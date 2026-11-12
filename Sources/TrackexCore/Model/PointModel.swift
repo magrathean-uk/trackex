@@ -1,0 +1,92 @@
+import Foundation
+
+extension Point {
+    /// The local calendar date at the point's own UTC offset (interface 1).
+    public var day: LocalDay {
+        let local = timestamp.epochMilliseconds + utcOffsetMinutes * 60_000
+        let days = CivilTime.floorDiv(CivilTime.floorDiv(local, 1000), 86_400)
+        let c = CivilTime.civilFromDays(days)
+        // The civil algorithm only yields real dates, so this cannot be nil.
+        return LocalDay(year: c.year, month: c.month, day: c.day)!
+    }
+
+    /// Haversine distance in metres (docs/api/hub-v1.md, geometry definitions).
+    public func distance(to other: Point) -> Double {
+        Geo.haversine(coordinate, other.coordinate)
+    }
+}
+
+/// Geometry shared by spacing and zones, using the contract's Earth radius.
+enum Geo {
+    static func haversine(_ a: Coordinate, _ b: Coordinate) -> Double {
+        let lat1 = a.latitude * .pi / 180
+        let lat2 = b.latitude * .pi / 180
+        let dLat = lat2 - lat1
+        let dLon = (b.longitude - a.longitude) * .pi / 180
+        let h = sin(dLat / 2) * sin(dLat / 2) + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
+        return 2 * Contract.earthRadiusMetres * asin(min(1, sqrt(h)))
+    }
+
+    /// Planar distance in the equirectangular projection around `origin` (hub-v1 geometry definitions).
+    static func planarDistance(from origin: Coordinate, to p: Coordinate) -> Double {
+        let lat0 = origin.latitude * .pi / 180
+        let x = Contract.earthRadiusMetres * cos(lat0) * (p.longitude - origin.longitude) * .pi / 180
+        let y = Contract.earthRadiusMetres * (p.latitude - origin.latitude) * .pi / 180
+        return hypot(x, y)
+    }
+}
+
+/// Interface 1 JSON form (`point.schema.json`): every member present, `lat`/`lon`, `utc_offset_min`.
+extension Point: Codable {
+    private enum Key: String, CodingKey {
+        case timestamp, utcOffsetMin = "utc_offset_min", lat, lon, altitude
+        case horizontalAccuracy = "horizontal_accuracy", speed, course, source, event
+        case synthetic, breakBefore = "break_before", keep
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        let text = try c.decode(String.self, forKey: .timestamp)
+        guard let stamp = CivilTime.parse(text) else {
+            throw DecodingError.dataCorruptedError(forKey: .timestamp, in: c, debugDescription: "not an ISO 8601 date-time with offset")
+        }
+        let offset = try c.decode(Int.self, forKey: .utcOffsetMin)
+        let lat = try c.decode(Double.self, forKey: .lat)
+        let lon = try c.decode(Double.self, forKey: .lon)
+        guard (-840...840).contains(offset) else {
+            throw DecodingError.dataCorruptedError(forKey: .utcOffsetMin, in: c, debugDescription: "offset out of range")
+        }
+        guard (-90...90).contains(lat), (-180...180).contains(lon) else {
+            throw DecodingError.dataCorruptedError(forKey: .lat, in: c, debugDescription: "coordinate out of range")
+        }
+        let altitude: Double? = try c.decodeNil(forKey: .altitude) ? nil : c.decode(Double.self, forKey: .altitude)
+        let event: PointEvent? = try c.decodeNil(forKey: .event) ? nil : c.decode(PointEvent.self, forKey: .event)
+        self.init(
+            timestamp: Date(epochMilliseconds: stamp.epochMilliseconds),
+            utcOffsetMinutes: offset, latitude: lat, longitude: lon, altitude: altitude,
+            horizontalAccuracy: try c.decode(Double.self, forKey: .horizontalAccuracy),
+            speed: try c.decode(Double.self, forKey: .speed),
+            course: try c.decode(Double.self, forKey: .course),
+            source: try c.decode(PointSource.self, forKey: .source), event: event,
+            synthetic: try c.decode(Bool.self, forKey: .synthetic),
+            breakBefore: try c.decode(Bool.self, forKey: .breakBefore),
+            keep: try c.decode(Bool.self, forKey: .keep))
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(CivilTime.format(epochMilliseconds: timestamp.epochMilliseconds, offsetMinutes: 0), forKey: .timestamp)
+        try c.encode(utcOffsetMinutes, forKey: .utcOffsetMin)
+        try c.encode(latitude, forKey: .lat)
+        try c.encode(longitude, forKey: .lon)
+        if let altitude { try c.encode(altitude, forKey: .altitude) } else { try c.encodeNil(forKey: .altitude) }
+        try c.encode(horizontalAccuracy, forKey: .horizontalAccuracy)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(course, forKey: .course)
+        try c.encode(source, forKey: .source)
+        if let event { try c.encode(event, forKey: .event) } else { try c.encodeNil(forKey: .event) }
+        try c.encode(synthetic, forKey: .synthetic)
+        try c.encode(breakBefore, forKey: .breakBefore)
+        try c.encode(keep, forKey: .keep)
+    }
+}

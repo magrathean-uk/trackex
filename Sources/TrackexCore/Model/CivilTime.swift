@@ -1,0 +1,140 @@
+import Foundation
+
+struct CivilDate: Equatable {
+    var year: Int
+    var month: Int
+    var day: Int
+}
+
+/// Calendar arithmetic that does not depend on the host time zone (Hinnant's civil-date algorithms).
+enum CivilTime {
+    static func daysFromCivil(year: Int, month: Int, day: Int) -> Int {
+        let y = month <= 2 ? year - 1 : year
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let mp = (month + 9) % 12
+        let doy = (153 * mp + 2) / 5 + day - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
+    }
+
+    static func civilFromDays(_ days: Int) -> CivilDate {
+        let z = days + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = doy - (153 * mp + 2) / 5 + 1
+        let month = mp < 10 ? mp + 3 : mp - 9
+        let year = yoe + era * 400 + (month <= 2 ? 1 : 0)
+        return CivilDate(year: year, month: month, day: day)
+    }
+
+    static func floorDiv(_ a: Int, _ b: Int) -> Int {
+        let q = a / b
+        return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
+    }
+
+    /// An ISO 8601 date-time with an explicit offset, as a UTC instant in milliseconds plus the offset.
+    struct Stamp: Equatable {
+        var epochMilliseconds: Int
+        var offsetMinutes: Int
+    }
+
+    /// Parses `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|+HHMM)` strictly. Digits after the third
+    /// fractional digit are truncated. Nil for a missing offset, an impossible date or time, or an
+    /// offset beyond 14 hours.
+    static func parse(_ text: String) -> Stamp? {
+        var scan = Scanner8(bytes: Array(text.utf8))
+        guard let y = scan.digits(4), scan.eat(45), let mo = scan.digits(2), scan.eat(45), let d = scan.digits(2), scan.eat(84),
+              let h = scan.digits(2), scan.eat(58), let mi = scan.digits(2), scan.eat(58), let s = scan.digits(2),
+              LocalDay(year: y, month: mo, day: d) != nil, h < 24, mi < 60, s < 60,
+              let millis = scan.fraction(), let offset = scan.offset(), scan.atEnd
+        else { return nil }
+        let seconds = daysFromCivil(year: y, month: mo, day: d) * 86_400 + h * 3600 + mi * 60 + s - offset * 60
+        return Stamp(epochMilliseconds: seconds * 1000 + millis, offsetMinutes: offset)
+    }
+
+    /// Byte cursor for `parse`.
+    private struct Scanner8 {
+        let bytes: [UInt8]
+        var i = 0
+
+        init(bytes: [UInt8]) { self.bytes = bytes }
+
+        var atEnd: Bool { i == bytes.count }
+
+        mutating func digits(_ n: Int) -> Int? {
+            guard i + n <= bytes.count else { return nil }
+            var v = 0
+            for k in 0..<n {
+                let c = bytes[i + k]
+                guard c >= 48, c <= 57 else { return nil }
+                v = v * 10 + Int(c - 48)
+            }
+            i += n
+            return v
+        }
+
+        mutating func eat(_ c: UInt8) -> Bool {
+            guard i < bytes.count, bytes[i] == c else { return false }
+            i += 1
+            return true
+        }
+
+        /// Optional `.digits`; milliseconds, with digits beyond the third truncated. Nil when `.` has no digit.
+        mutating func fraction() -> Int? {
+            guard eat(46) else { return 0 }
+            var millis = 0
+            var count = 0
+            while i < bytes.count, bytes[i] >= 48, bytes[i] <= 57 {
+                if count < 3 { millis = millis * 10 + Int(bytes[i] - 48) }
+                count += 1
+                i += 1
+            }
+            guard count > 0 else { return nil }
+            return count < 3 ? millis * [10, 100][2 - count] : millis
+        }
+
+        /// `Z`, `+HH:MM`, `+HHMM`: minutes east of UTC, or nil.
+        mutating func offset() -> Int? {
+            if eat(90) { return 0 }
+            guard i < bytes.count, bytes[i] == 43 || bytes[i] == 45 else { return nil }
+            let sign = bytes[i] == 43 ? 1 : -1
+            i += 1
+            guard let oh = digits(2) else { return nil }
+            _ = eat(58)
+            guard let om = digits(2), oh < 24, om < 60, oh * 60 + om <= 840 else { return nil }
+            return sign * (oh * 60 + om)
+        }
+    }
+
+    /// Formats the instant at the given offset: `Z` for 0, otherwise `+HH:MM`; milliseconds only when non-zero.
+    static func format(epochMilliseconds: Int, offsetMinutes: Int, utcDesignator: Bool = true) -> String {
+        let local = epochMilliseconds + offsetMinutes * 60_000
+        let totalSeconds = floorDiv(local, 1000)
+        let millis = local - totalSeconds * 1000
+        let days = floorDiv(totalSeconds, 86_400)
+        let secOfDay = totalSeconds - days * 86_400
+        let c = civilFromDays(days)
+        var text = String(
+            format: "%04d-%02d-%02dT%02d:%02d:%02d", c.year, c.month, c.day,
+            secOfDay / 3600, (secOfDay % 3600) / 60, secOfDay % 60)
+        if millis != 0 { text += String(format: ".%03d", millis) }
+        if offsetMinutes == 0, utcDesignator {
+            text += "Z"
+        } else {
+            let a = abs(offsetMinutes)
+            text += String(format: "%@%02d:%02d", offsetMinutes < 0 ? "-" : "+", a / 60, a % 60)
+        }
+        return text
+    }
+}
+
+extension Date {
+    /// The instant in whole milliseconds since the Unix epoch (the wire precision).
+    var epochMilliseconds: Int { Int((timeIntervalSince1970 * 1000).rounded()) }
+
+    init(epochMilliseconds: Int) { self.init(timeIntervalSince1970: Double(epochMilliseconds) / 1000) }
+}
