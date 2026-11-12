@@ -11,6 +11,14 @@
 	<key>NSMotionUsageDescription</key><string>Trackex uses motion data to tell when you are moving.</string>
 	<key>NSHealthShareUsageDescription</key><string>Trackex reads workouts and routes to complete your history.</string>
 	<key>NSHealthUpdateUsageDescription</key><string>Trackex saves tracking sessions as workouts.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>com.magrathean.trackex.watchkitapp</string>
+			<key>CFBundleURLSchemes</key>
+			<array><string>trackex</string></array>
+		</dict>
+	</array>
 	<key>WKApplication</key><true/>
 	<key>WKCompanionAppBundleIdentifier</key><string>com.magrathean.trackex</string>
 	<key>WKBackgroundModes</key>
