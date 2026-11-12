@@ -1,0 +1,151 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+
+private let pairReply = """
+{"device_id":"0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30","token":"trkx_fixturetokenNOTREAL_000000000000000",\
+"expires_at":"2026-07-16T10:00:00Z"}
+"""
+
+/// A paired client in front of a stub that answers every non-pairing request with `responder`.
+private func paired(_ responder: @escaping TLSStub.Responder) async throws -> (HubClient, TLSStub) {
+    let certificate = try StubCertificate.hub.get()
+    let stub = try await TLSStub(certificate: certificate) { request in
+        request.path == "/v1/pair" ? .json(200, pairReply) : responder(request)
+    }
+    let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+    let invitation = HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
+                                   expiresAt: Date(timeIntervalSinceNow: 600))
+    _ = try await client.pair(invitation, deviceName: "G iPhone")
+    return (client, stub)
+}
+
+private let june14 = LocalDay(year: 2026, month: 6, day: 14)!
+
+@Suite("HubClient typed requests for interfaces 2, 4 and 5")
+struct HubClientRequestTests {
+    @Test func ingestSendsAnOverlandBatchAndReturnsOnlyOnExactOK() async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("hub/valid/ingest-ok--reply.json")) }
+        let points = [samplePoint(), samplePoint(source: .watch)]
+        try await client.ingest(points, deviceID: "install-1")
+        let request = try #require(stub.requests.last)
+        #expect(request.method == "POST")
+        #expect(request.path == "/v1/ingest/overland")
+        #expect(request.header("Content-Type") == "application/json")
+        let records = try OverlandCodec.decode(request.body)
+        #expect(records.map(\.point) == points)
+        #expect(Set(records.map(\.deviceID)) == ["install-1"])
+    }
+
+    @Test(arguments: ["ingest-ok--not-ok.json", "ingest-ok--extra-member.json"])
+    func ingestRefusesAnythingButExactOK(_ name: String) async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("hub/invalid/\(name)")) }
+        await #expect(throws: HubError.malformedReply) { try await client.ingest([samplePoint()], deviceID: "install-1") }
+        #expect(stub.requests.last?.path == "/v1/ingest/overland")
+    }
+
+    @Test func ingestRejectsAnEmptyOrOverlongBatchWithoutSending() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"result":"ok"}"#) }
+        let before = stub.requests.count
+        await #expect(throws: HubError.rejected(status: 400, code: "invalid_body", message: "invalid body: locations is empty")) {
+            try await client.ingest([], deviceID: "install-1")
+        }
+        let tooMany = Array(repeating: samplePoint(), count: Contract.maxOverlandFeatures + 1)
+        await #expect(throws: HubError.rejected(status: 400, code: "too_many_features", message: "1001 features")) {
+            try await client.ingest(tooMany, deviceID: "install-1")
+        }
+        #expect(stub.requests.count == before)
+    }
+
+    @Test func historySendsIfNoneMatchAndPassesTheCursorThroughUnchanged() async throws {
+        let (client, stub) = try await paired { request in
+            if request.header("If-None-Match") == "\"v1\"" { return StubResponse(status: 304, body: Data()) }
+            return .file(200, fixture("hub/valid/days--first-page-with-cursor.json"),
+                              headers: ["ETag": "\"v2\""])
+        }
+        let end = LocalDay(year: 2026, month: 6, day: 30)!
+        let fresh = try await client.days(from: june14, to: end, cursor: "a+b/c=", ifNoneMatch: nil)
+        guard case let .fresh(page, etag) = fresh else { Issue.record("expected a fresh page"); return }
+        #expect(etag == "\"v2\"")
+        #expect(page.cursor == "eyJhZnRlciI6IjIwMjYtMDYtMTUifQ")
+        #expect(page.days.map(\.pointCount) == [51, 1])
+        #expect(page.days[1].maxSpeed == nil)
+        #expect(stub.requests.last?.target == "/v1/days?from=2026-06-14&to=2026-06-30&cursor=a%2Bb%2Fc%3D")
+
+        let cached = try await client.days(from: june14, to: end, cursor: nil, ifNoneMatch: "\"v1\"")
+        #expect(cached == .notModified)
+    }
+
+    @Test func dayDetailAndTracksDecodeTheHandComputedDay() async throws {
+        let (client, stub) = try await paired { request in
+            let name = request.path == "/v1/tracks" ? "tracks--zone-day-level3.json" : "day-detail--zone-day.json"
+            return .file(200, fixture("history/valid/\(name)"), headers: ["ETag": "\"t\""])
+        }
+        guard case let .fresh(detail, _) = try await client.day(june14, cursor: nil, ifNoneMatch: nil) else {
+            Issue.record("expected a fresh day"); return
+        }
+        #expect(detail.points.count == 51)
+        #expect(stub.requests.last?.target == "/v1/days/2026-06-14")
+
+        guard case let .fresh(tracks, etag) = try await client.tracks(period: .day(june14), level: 3, cursor: nil, ifNoneMatch: nil)
+        else { Issue.record("expected fresh tracks"); return }
+        #expect(etag == "\"t\"")
+        #expect(stub.requests.last?.target == "/v1/tracks?period=day&at=2026-06-14&level=3")
+        #expect(tracks.period == .day(june14))
+        #expect(tracks.level == 3)
+        #expect(tracks.days.first?.lines.first?.coordinates.count == 4)
+
+        _ = try await client.tracks(period: .all, level: 0, cursor: "c1", ifNoneMatch: nil)
+        #expect(stub.requests.last?.target == "/v1/tracks?period=all&level=0&cursor=c1")
+    }
+
+    @Test func deletionsSendTheirRequestsAndReturnTheCount() async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("history/valid/deleted--detour-circle.json")) }
+        #expect(try await client.deleteDay(june14) == 2)
+        #expect(stub.requests.last?.method == "DELETE")
+        #expect(stub.requests.last?.path == "/v1/days/2026-06-14")
+
+        let circle = ZoneCircle(centre: Coordinate(latitude: 49.9992805, longitude: 10.0419728), radiusMetres: 100)
+        #expect(try await client.deleteArea(circle) == 2)
+        let request = try #require(stub.requests.last)
+        #expect(request.path == "/v1/points/delete-area")
+        let sent = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Double])
+        let expected = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("history/valid/delete-area--detour-circle.json"))) as? [String: Double])
+        #expect(sent == expected)
+    }
+
+    @Test func errorRepliesMapToHubErrors() async throws {
+        let (client, stub) = try await paired { request in
+            switch request.path {
+            case "/v1/days/2026-06-14": .file(400, fixture("hub/valid/error--too-many-features.json"))
+            case "/v1/tracks": .json(500, #"{"error":{"code":"internal","message":"boom"}}"#)
+            case "/v1/days": .json(200, #"{"days":[]}"#)
+            default: .json(418, "not json")
+            }
+        }
+        await #expect(throws: HubError.rejected(status: 400, code: "too_many_features",
+                                                message: "a batch holds at most 1000 features")) {
+            try await client.deleteDay(june14)
+        }
+        await #expect(throws: HubError.server(status: 500, code: "internal")) {
+            try await client.tracks(period: .all, level: 3, cursor: nil, ifNoneMatch: nil)
+        }
+        await #expect(throws: HubError.malformedReply) {
+            try await client.days(from: june14, to: june14, cursor: nil, ifNoneMatch: nil)
+        }
+        await #expect(throws: HubError.rejected(status: 418, code: "unknown", message: "")) {
+            try await client.deleteArea(ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 10))
+        }
+        // None of these is a revoked bearer.
+        #expect(await pairedCredential(client) != nil)
+        #expect(stub.requests.count == 5)
+    }
+
+    @Test func aHubThatIsDownIsUnreachable() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"deleted":0}"#) }
+        stub.stop()
+        await #expect(throws: HubError.unreachable) { try await client.deleteDay(june14) }
+    }
+}

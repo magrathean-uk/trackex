@@ -1,0 +1,197 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+
+/// The repository's `fixtures/` folder, found from this file's path.
+let fixturesRoot = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("fixtures")
+
+func fixture(_ path: String) -> URL { fixturesRoot.appendingPathComponent(path) }
+
+private let pairReply = """
+{"device_id":"0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30","token":"trkx_fixturetokenNOTREAL_000000000000000",\
+"expires_at":"2026-07-16T10:00:00Z"}
+"""
+
+private func invitation(_ stub: TLSStub, pin: String) -> HubInvitation {
+    HubInvitation(hubURL: stub.url, tlsPin: pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE", expiresAt: Date(timeIntervalSinceNow: 600))
+}
+
+/// A stub that answers pairing, then `then` for everything else.
+private func pairingStub(_ certificate: StubCertificate, then: @escaping TLSStub.Responder) async throws -> TLSStub {
+    try await TLSStub(certificate: certificate) { request in
+        request.path == "/v1/pair" ? .json(200, pairReply) : then(request)
+    }
+}
+
+private func pairedClient(_ stub: TLSStub, _ certificate: StubCertificate,
+                          store: InMemorySecureItemStore = InMemorySecureItemStore()) async throws -> HubClient {
+    let client = HubClient(secureStore: store, requestTimeout: 5)
+    _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+    return client
+}
+
+private let day = LocalDay(year: 2026, month: 6, day: 14)!
+
+@Suite("HubClient pairing and pinned TLS against a local TLS stub")
+struct HubClientPairingTests {
+    @Test func pairingPinsTheInvitationCertificateAndKeepsTheBearerInTheSecureStore() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"deleted":3}"#) }
+        let store = InMemorySecureItemStore()
+        let client = HubClient(secureStore: store, requestTimeout: 5)
+        #expect(await client.pairingState() == .unpaired)
+
+        let credential = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        #expect(credential.tlsPin == certificate.pin)
+        #expect(credential.hubURL == stub.url)
+        #expect(credential.deviceID == UUID(uuidString: "0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30"))
+        #expect(await client.pairingState() == .paired(credential))
+        let pairRequest = try #require(stub.requests.first)
+        #expect(pairRequest.method == "POST")
+        #expect(pairRequest.header("Authorization") == nil)
+        let sent = try #require(JSONSerialization.jsonObject(with: pairRequest.body) as? [String: String])
+        #expect(sent == ["code": "Q2hhbmdlTWVJbkFUZXN0MDE", "device_name": "G iPhone"])
+        let record = try #require(try store.load(account: HubCredentialStore.account))
+        #expect(String(bytes: record, encoding: .utf8)?.contains("trkx_fixturetokenNOTREAL_000000000000000") == true)
+
+        #expect(try await client.deleteDay(day) == 3)
+        #expect(stub.requests.last?.header("Authorization") == "Bearer trkx_fixturetokenNOTREAL_000000000000000")
+
+        // A new client over the same store reads the pairing back.
+        #expect(await HubClient(secureStore: store).pairingState() == .paired(credential))
+    }
+
+    @Test func wrongFingerprintFailsClosedBeforeTheCodeIsSent() async throws {
+        let stub = try await pairingStub(try StubCertificate.hub.get()) { _ in .json(500, "{}") }
+        let store = InMemorySecureItemStore()
+        let client = HubClient(secureStore: store, requestTimeout: 5)
+        await #expect(throws: HubError.pinMismatch) {
+            try await client.pair(invitation(stub, pin: try StubCertificate.other.get().pin), deviceName: "G iPhone")
+        }
+        #expect(stub.requests.isEmpty)
+        #expect(try store.load(account: HubCredentialStore.account) == nil)
+        #expect(await client.pairingState() == .unpaired)
+    }
+
+    @Test func aHubPresentingAnotherCertificateGetsNoBearer() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"result":"ok"}"#) }
+        let client = try await pairedClient(stub, certificate)
+        let impostor = try await TLSStub(certificate: try StubCertificate.other.get()) { _ in .json(200, #"{"result":"ok"}"#) }
+        _ = try await client.updateHubURL(impostor.url)
+
+        await #expect(throws: HubError.pinMismatch) { try await client.ingest([samplePoint()], deviceID: "install-1") }
+        await #expect(throws: HubError.pinMismatch) {
+            try await client.days(from: day, to: day, cursor: nil, ifNoneMatch: nil)
+        }
+        #expect(impostor.requests.isEmpty)
+        // The pinned pairing itself is untouched.
+        if case .paired = await client.pairingState() {} else { Issue.record("pairing lost after a pin mismatch") }
+    }
+
+    @Test func revokedBearerSurfacesARePairState() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(401, #"{"error":{"code":"unauthorized","message":"revoked"}}"#) }
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
+        let paired = try #require(await pairedCredential(client))
+
+        await #expect(throws: HubError.unauthorized) { try await client.ingest([samplePoint()], deviceID: "install-1") }
+        #expect(await client.connectionState() == .rePairRequired(paired))
+        #expect(await client.pairingState() == .unpaired)
+        #expect(await HubClient(secureStore: store).connectionState() == .rePairRequired(paired))
+
+        // Fails closed: no further bearer request reaches the hub.
+        let sent = stub.requests.count
+        await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
+        await #expect(throws: HubError.unauthorized) { try await client.rotate() }
+        #expect(stub.requests.count == sent)
+
+        // Pairing again clears the state.
+        _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        #expect(await client.connectionState() == .paired(paired))
+    }
+
+    @Test func theHubAddressIsConfigurable() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let first = try await pairingStub(certificate) { _ in .json(200, #"{"deleted":1}"#) }
+        let client = try await pairedClient(first, certificate)
+        let moved = try await TLSStub(certificate: certificate) { _ in .json(200, #"{"deleted":2}"#) }
+        first.stop()
+
+        let credential = try await client.updateHubURL(moved.url.appendingPathComponent("hub/"))
+        #expect(credential.hubURL.absoluteString == "https://127.0.0.1:\(moved.port)/hub/")
+        #expect(try await client.deleteDay(day) == 2)
+        #expect(moved.requests.map(\.target) == ["/hub/v1/days/2026-06-14"])
+        await #expect(throws: HubError.pinMismatch) { _ = try await client.updateHubURL(URL(string: "http://127.0.0.1:1")!) }
+    }
+
+    @Test func usedInvitationIsRejectedWithItsCode() async throws {
+        let stub = try await TLSStub(certificate: try StubCertificate.hub.get()) { _ in
+            .json(401, #"{"error":{"code":"invitation_invalid","message":"used"}}"#)
+        }
+        let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+        await #expect(throws: HubError.rejected(status: 401, code: "invitation_invalid", message: "used")) {
+            try await client.pair(invitation(stub, pin: try StubCertificate.hub.get().pin), deviceName: "G iPhone")
+        }
+        #expect(await client.connectionState() == .unpaired)
+    }
+
+    @Test func rotateStoresTheSuccessorAndFlagsMaxLifetime() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let reply = try String(contentsOf: fixture("hub/valid/pair-response--rotate-max-lifetime.json"), encoding: .utf8)
+        let stub = try await pairingStub(certificate) { request in
+            request.path == "/v1/device/rotate" ? .json(200, reply) : .json(200, #"{"deleted":0}"#)
+        }
+        let client = try await pairedClient(stub, certificate)
+        let rotated = try await client.rotate()
+        #expect(rotated.atMaxLifetime)
+        #expect(rotated.expiresAt == Date(timeIntervalSince1970: 1_797_156_000))
+        #expect(stub.requests.last?.body.isEmpty == true)
+        #expect(await client.pairingState() == .paired(rotated))
+    }
+
+    @Test(arguments: [204, 401])
+    func revokeRemovesTheBearerWhenTheHubConfirmsOrAlreadyRevoked(status: Int) async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in
+            status == 204 ? StubResponse(status: 204, body: Data()) : .json(401, #"{"error":{"code":"unauthorized","message":"x"}}"#)
+        }
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
+        try await client.revoke()
+        #expect(stub.requests.last?.path == "/v1/device/revoke")
+        #expect(stub.requests.last?.body.isEmpty == true)
+        #expect(await client.pairingState() == .unpaired)
+        #expect(try store.load(account: HubCredentialStore.account) == nil)
+    }
+
+    @Test func revokeKeepsTheBearerWhenTheHubCannotBeReached() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(503, #"{"error":{"code":"not_ready","message":"db"}}"#) }
+        let client = try await pairedClient(stub, certificate)
+        await #expect(throws: HubError.server(status: 503, code: "not_ready")) { try await client.revoke() }
+        stub.stop()
+        await #expect(throws: HubError.unreachable) { try await client.revoke() }
+        if case .paired = await client.pairingState() {} else { Issue.record("bearer dropped before the hub confirmed") }
+    }
+
+    @Test func callsBeforePairingFailWithNotPaired() async throws {
+        let client = HubClient(secureStore: InMemorySecureItemStore())
+        await #expect(throws: HubError.notPaired) { try await client.deleteDay(day) }
+        await #expect(throws: HubError.notPaired) { _ = try await client.updateHubURL(URL(string: "https://127.0.0.1:1")!) }
+    }
+}
+
+func pairedCredential(_ client: HubClient) async -> HubCredential? {
+    if case let .paired(credential) = await client.pairingState() { return credential }
+    return nil
+}
+
+func samplePoint(source: PointSource = .phone) -> Point {
+    Point(timestamp: Date(timeIntervalSince1970: 1_781_420_400), utcOffsetMinutes: 60, latitude: 50, longitude: 10,
+          altitude: 200, horizontalAccuracy: 5, speed: 5, course: 90, source: source, keep: true)
+}

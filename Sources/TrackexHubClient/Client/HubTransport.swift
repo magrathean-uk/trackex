@@ -1,0 +1,114 @@
+// Source: teslatlas-service (app/Teslatlas/Networking/Hub/HubTransport.swift), AGPL-3.0-only, lifted: one
+// ephemeral session per request so no pooled connection skips the pin check, pin compared on the server-trust
+// challenge before any HTTP byte is sent, redirects refused.
+import CryptoKit
+import Foundation
+import Security
+import TrackexCore
+
+struct HubTransportResponse: Sendable {
+    let status: Int
+    let body: Data
+    let etag: String?
+}
+
+/// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).
+struct HubTransport: Sendable {
+    let tlsPin: String
+    let requestTimeout: TimeInterval
+
+    /// Sends `request` only over a connection whose leaf certificate matches `tlsPin`.
+    /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`.
+    func send(_ request: URLRequest) async throws -> HubTransportResponse {
+        guard let url = request.url, url.scheme == "https", let host = url.host(), HubWire.isPin(tlsPin) else {
+            throw HubError.pinMismatch
+        }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpCookieStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = requestTimeout * 4
+        configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        let delegate = PinnedSessionDelegate(tlsPin: tlsPin, host: host, port: url.port ?? 443)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        var request = request
+        request.timeoutInterval = requestTimeout
+        request.httpShouldHandleCookies = false
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard delegate.pinVerified, let http = response as? HTTPURLResponse else { throw HubError.pinMismatch }
+            return HubTransportResponse(status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"))
+        } catch let error as HubError {
+            throw error
+        } catch {
+            if delegate.pinRejected { throw HubError.pinMismatch }
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            throw HubError.unreachable
+        }
+    }
+
+    /// Lowercase hex SHA-256 of a certificate's DER bytes, the form of `tls_pin`.
+    static func fingerprint(_ certificate: SecCertificate) -> String {
+        SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Accepts the server only when its leaf certificate's SHA-256 equals the pin and the challenge is for the
+/// requested host and port. The flags are written on URLSession's delegate queue and read after the task
+/// finished, under the lock.
+final class PinnedSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let tlsPin: String
+    private let host: String
+    private let port: Int
+    private let lock = NSLock()
+    private var verified = false
+    private var rejected = false
+
+    init(tlsPin: String, host: String, port: Int) {
+        self.tlsPin = tlsPin
+        self.host = host.lowercased()
+        self.port = port
+    }
+
+    var pinVerified: Bool { lock.withLock { verified && !rejected } }
+    var pinRejected: Bool { lock.withLock { rejected } }
+
+    func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        decide(challenge, completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        decide(challenge, completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        // Never follow a redirect: the 3xx itself is the reply.
+        completionHandler(nil)
+    }
+
+    private func decide(_ challenge: URLAuthenticationChallenge,
+                        _ completionHandler: (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        let space = challenge.protectionSpace
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+            // HTTP authentication schemes: no credential is stored, so the reply's 401 reaches the caller.
+            completionHandler(.performDefaultHandling, nil)
+            return
+        }
+        guard let trust = space.serverTrust, space.host.lowercased() == host, space.port == port,
+              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+              HubTransport.fingerprint(leaf) == tlsPin else {
+            lock.withLock { rejected = true }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        lock.withLock { verified = true }
+        completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}

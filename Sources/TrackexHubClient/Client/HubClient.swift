@@ -1,0 +1,244 @@
+import Foundation
+import TrackexCore
+
+/// The pairing as the app's settings show it. `rePairRequired` means the hub answered 401 on a bearer route
+/// (the bearer is revoked or expired): every bearer call fails with `HubError.unauthorized` until G pairs again.
+public enum HubConnectionState: Sendable, Hashable {
+    case unpaired
+    case paired(HubCredential)
+    case rePairRequired(HubCredential)
+}
+
+/// `HubAPI` over HTTPS pinned to the invitation's certificate fingerprint (interfaces 2, 4, 5 and 6).
+///
+/// The bearer lives only in the `SecureItemStore` (the Keychain in the app). Every request opens a fresh
+/// pinned connection; a certificate other than the pinned one is `HubError.pinMismatch` before any byte of
+/// the request, the code or the bearer is sent.
+public actor HubClient: HubAPI {
+    private let store: HubCredentialStore
+    private let requestTimeout: TimeInterval
+    private var cached: HubDeviceCredential??
+
+    public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30) {
+        self.store = HubCredentialStore(secureStore: secureStore)
+        self.requestTimeout = requestTimeout
+    }
+
+    // MARK: Pairing state
+
+    private func credential() throws -> HubDeviceCredential? {
+        if let cached { return cached }
+        let loaded = try store.load()
+        cached = .some(loaded)
+        return loaded
+    }
+
+    private func persist(_ credential: HubDeviceCredential?) throws {
+        if let credential { try store.save(credential) } else { try store.delete() }
+        cached = .some(credential)
+    }
+
+    public func connectionState() -> HubConnectionState {
+        guard let stored = try? credential() else { return .unpaired }
+        return stored.rePairRequired ? .rePairRequired(stored.publicCredential) : .paired(stored.publicCredential)
+    }
+
+    /// `.unpaired` also while a re-pair is required, so the app offers pairing again.
+    public func pairingState() -> PairingState {
+        if case let .paired(credential) = connectionState() { return .paired(credential) }
+        return .unpaired
+    }
+
+    /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
+    /// the bearer stay: a hub at the new address must present the same certificate.
+    public func updateHubURL(_ url: URL) throws -> HubCredential {
+        guard url.scheme == "https", url.host() != nil else { throw HubError.pinMismatch }
+        guard var stored = try credential() else { throw HubError.notPaired }
+        stored.hubURL = url
+        try persist(stored)
+        return stored.publicCredential
+    }
+
+    // MARK: Interface 6
+
+    public func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential {
+        let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
+                                              options: [.sortedKeys])
+        let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
+        let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
+        guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
+        let reply = try decode { try HubWire.pairReply(response.body) }
+        let credential = HubDeviceCredential(
+            hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
+            expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+        try persist(credential)
+        return credential.publicCredential
+    }
+
+    public func rotate() async throws -> HubCredential {
+        let (stored, response) = try await authorised(HubRequest(method: "POST", path: "/v1/device/rotate"))
+        let reply = try decode { try HubWire.pairReply(response.body) }
+        let rotated = HubDeviceCredential(
+            hubURL: stored.hubURL, tlsPin: stored.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
+            expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+        try persist(rotated)
+        return rotated.publicCredential
+    }
+
+    public func revoke() async throws {
+        guard let stored = try credential() else { return }
+        if !stored.rePairRequired {
+            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke"),
+                                          to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
+            // 401 means the hub already treats this bearer as revoked.
+            guard (200..<300).contains(response.status) || response.status == 401 else {
+                throw failure(response, bearerRoute: true)
+            }
+        }
+        try persist(nil)
+    }
+
+    // MARK: Interface 2
+
+    public func ingest(_ points: [Point], deviceID: String) async throws {
+        let body: Data
+        do {
+            body = try OverlandCodec.encode(points, deviceID: deviceID)
+        } catch OverlandCodecError.tooManyFeatures(let count) {
+            throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
+        } catch {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "\(error)")
+        }
+        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/ingest/overland", body: body))
+        try decode { try HubWire.ingestOK(response.body) }
+    }
+
+    // MARK: Interface 4
+
+    public func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage> {
+        let query = [("from", start.description), ("to", end.description)] + Self.cursorItem(cursor)
+        return try await history(HubRequest(method: "GET", path: "/v1/days", query: query), ifNoneMatch, HubWire.daysPage)
+    }
+
+    public func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
+        let request = HubRequest(method: "GET", path: "/v1/days/\(date)", query: Self.cursorItem(cursor))
+        return try await history(request, ifNoneMatch, HubWire.dayDetailPage)
+    }
+
+    public func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage> {
+        let values = period.query
+        let query = [("period", values.period)] + (values.at.map { [("at", $0)] } ?? []) + [("level", String(level))]
+            + Self.cursorItem(cursor)
+        return try await history(HubRequest(method: "GET", path: "/v1/tracks", query: query), ifNoneMatch, HubWire.tracksPage)
+    }
+
+    // MARK: Interface 5
+
+    public func deleteDay(_ date: LocalDay) async throws -> Int {
+        let (_, response) = try await authorised(HubRequest(method: "DELETE", path: "/v1/days/\(date)"))
+        return try decode { try HubWire.deleted(response.body) }
+    }
+
+    public func deleteArea(_ circle: ZoneCircle) async throws -> Int {
+        let body = try JSONSerialization.data(
+            withJSONObject: ["lat": circle.centre.latitude, "lon": circle.centre.longitude, "radius_m": circle.radiusMetres],
+            options: [.sortedKeys])
+        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-area", body: body))
+        return try decode { try HubWire.deleted(response.body) }
+    }
+
+    // MARK: Plumbing
+
+    private static func cursorItem(_ cursor: String?) -> [(String, String)] {
+        cursor.map { [("cursor", $0)] } ?? []
+    }
+
+    private func history<Value: Sendable>(_ request: HubRequest, _ ifNoneMatch: String?,
+                                          _ decoder: (Data) throws -> Value) async throws -> HubResult<Value> {
+        var request = request
+        request.ifNoneMatch = ifNoneMatch
+        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
+        if response.status == 304 { return .notModified }
+        let value = try decode { try decoder(response.body) }
+        return .fresh(value, etag: response.etag)
+    }
+
+    /// Sends a bearer request and returns only a 2xx reply (or a status in `accepting`). A 401 marks the
+    /// pairing as needing a re-pair; after that no bearer request is sent.
+    private func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
+        -> (HubDeviceCredential, HubTransportResponse) {
+        guard let stored = try credential() else { throw HubError.notPaired }
+        guard !stored.rePairRequired else { throw HubError.unauthorized }
+        let response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
+        if response.status == 401 { try markRePairRequired(bearerOf: stored) }
+        guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
+            throw failure(response, bearerRoute: true)
+        }
+        return (stored, response)
+    }
+
+    private func markRePairRequired(bearerOf used: HubDeviceCredential) throws {
+        // Only the bearer that was refused: a pairing that replaced it meanwhile stays valid.
+        guard var current = try credential(), current.bearer == used.bearer else { return }
+        current.rePairRequired = true
+        try persist(current)
+    }
+
+    private func send(_ request: HubRequest, to hubURL: URL, pin: String, bearer: HubDeviceCredential?) async throws
+        -> HubTransportResponse {
+        guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
+        if let bearer { urlRequest = bearer.authorising(urlRequest) }
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout).send(urlRequest)
+    }
+
+    private func decode<Value>(_ body: () throws -> Value) throws -> Value {
+        do { return try body() } catch { throw HubError.malformedReply }
+    }
+
+    private func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
+        let envelope = try? HubWire.errorEnvelope(response.body)
+        switch response.status {
+        case 401 where bearerRoute:
+            return .unauthorized
+        case 400..<500:
+            return .rejected(status: response.status, code: envelope?.code ?? "unknown", message: envelope?.message ?? "")
+        default:
+            return .server(status: response.status, code: envelope?.code)
+        }
+    }
+}
+
+/// One hub request relative to the hub URL.
+struct HubRequest: Sendable {
+    var method: String
+    var path: String
+    var query: [(String, String)] = []
+    var body: Data?
+    var ifNoneMatch: String?
+
+    /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
+    static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+
+    func urlRequest(base: URL) -> URLRequest? {
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        let prefix = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast())
+            : components.percentEncodedPath
+        components.percentEncodedPath = prefix + path
+        components.percentEncodedQuery = query.isEmpty ? nil : query.map { name, value in
+            "\(name)=\(value.addingPercentEncoding(withAllowedCharacters: Self.unreserved) ?? "")"
+        }.joined(separator: "&")
+        components.fragment = nil
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
+        return request
+    }
+}
