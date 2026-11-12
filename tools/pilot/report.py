@@ -1,0 +1,651 @@
+#!/usr/bin/env python3
+"""Pilot report tool for M01 (watch handover). The log vocabulary is in tools/pilot/README.md.
+
+    report.py summary <logs>...              measured value of Q1 to Q9 per protocol phase
+    report.py check <report.md>              the pilot report names build and commit, every
+                                             question has a measured value, both bars pass or fail
+    report.py outing --logs <dir> [--hub]    every phone-less outing meets the takeover rules
+    report.py zone-sleep --logs <dir>        every zone stay sleeps GPS and recovers near the edge
+
+Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always fails.
+"""
+
+import argparse
+import datetime as dt
+import hashlib
+import http.client
+import ipaddress
+import json
+import math
+import os
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import urllib.parse
+from collections import Counter
+from pathlib import Path
+
+EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
+FIRST_POINT_BAR_M = 300.0
+ZONE_EXIT_BAR_M = 150.0
+MOVING_SPEED_MPS = 1.0
+MAX_MOVING_GAP_S = 60.0
+KINDS = {"session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm"}
+REQUIRED_TOUCHES = {"A": 0, "B": 1}
+DEFAULT_TOKEN_REF = "op://Personal/trackex-hub-tool/token"
+PLACEHOLDERS = {"", "-", "?", "...", "tbd", "todo", "n/a", "na", "none", "no data", "pending", "unknown"}
+
+
+class InputError(Exception):
+    """The input cannot be judged (exit 2)."""
+
+
+class Event:
+    __slots__ = ("t", "device", "build", "commit", "kind", "fields", "where")
+
+    def __init__(self, t, device, build, commit, kind, fields, where):
+        self.t, self.device, self.build, self.commit = t, device, build, commit
+        self.kind, self.fields, self.where = kind, fields, where
+
+    def f(self, key, default=None):
+        return self.fields.get(key, default)
+
+
+# Parsing
+
+
+def parse_time(text):
+    if not isinstance(text, str):
+        raise ValueError("t is not a string")
+    value = dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    if value.tzinfo is None:
+        raise ValueError("t has no offset")
+    return value.timestamp()
+
+
+def log_files(paths):
+    files = []
+    for raw in paths:
+        path = Path(raw)
+        if path.is_dir():
+            files += sorted(p for p in path.rglob("*") if p.is_file() and p.suffix in (".jsonl", ".log"))
+        elif path.is_file():
+            files.append(path)
+        else:
+            raise InputError(f"{raw}: no such file or directory")
+    if not files:
+        raise InputError("no log files (*.jsonl, *.log) found in " + ", ".join(map(str, paths)))
+    return files
+
+
+def load_events(paths):
+    events = []
+    for path in log_files(paths):
+        with open(path, encoding="utf-8") as handle:
+            for number, line in enumerate(handle, 1):
+                if not line.strip():
+                    continue
+                where = f"{path.name}:{number}"
+                try:
+                    obj = json.loads(line)
+                    if set(obj) != {"t", "device", "build", "commit", "kind", "fields"}:
+                        raise ValueError("keys are not {t, device, build, commit, kind, fields}")
+                    if obj["kind"] not in KINDS:
+                        raise ValueError(f"unknown kind {obj['kind']!r}")
+                    if obj["device"] not in ("phone", "watch") or not isinstance(obj["fields"], dict):
+                        raise ValueError("bad device or fields")
+                    events.append(Event(parse_time(obj["t"]), obj["device"], obj["build"], obj["commit"],
+                                        obj["kind"], obj["fields"], where))
+                except (ValueError, TypeError, KeyError) as error:
+                    raise InputError(f"{where}: not a diagnostics line ({error})") from error
+    if not events:
+        raise InputError("the logs hold no diagnostics line")
+    events.sort(key=lambda e: e.t)
+    return events
+
+
+# Geometry and helpers
+
+
+def distance_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
+
+
+def number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def coords(fields, lat_key="lat", lon_key="lon"):
+    lat, lon = number(fields.get(lat_key)), number(fields.get(lon_key))
+    return None if lat is None or lon is None else (lat, lon)
+
+
+def session(events, name):
+    return [e for e in events if e.kind == "session" and e.f("event") == name]
+
+
+def kept_points(events, device="watch"):
+    """Kept points from `fix` lines, one per timestamp (ms), in time order."""
+    points = {}
+    for e in events:
+        if e.kind == "fix" and e.device == device and e.f("kept") is True:
+            ts = number(e.f("ts"))
+            if ts is not None:
+                points.setdefault(int(ts), e)
+    return [points[k] for k in sorted(points)]
+
+
+def delivered_counts(events):
+    counts = Counter()
+    for e in events:
+        if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received" and e.f("committed") is True:
+            for item in str(e.f("timestamps", "")).split(","):
+                if item.strip():
+                    try:
+                        counts[int(item)] += 1
+                    except ValueError as error:
+                        raise InputError(f"{e.where}: timestamps holds {item.strip()!r}, not epoch ms") from error
+    return counts
+
+
+def fmt_m(value):
+    return f"{value:.1f} m"
+
+
+def offset_s(ts_ms, origin):
+    return f"+{ts_ms / 1000 - origin:.0f} s"
+
+
+# Outings
+
+
+def present(value):
+    return value is not None and not (isinstance(value, str) and value.strip().lower() in PLACEHOLDERS)
+
+
+def outings(events):
+    """(name, start, end) per outing; end is the first outing_end with the same id after the start, if any.
+    A start without an outing id has no end and is named after its log line."""
+    ends = session(events, "outing_end")
+    found = []
+    for start in session(events, "outing_start"):
+        oid = start.f("outing")
+        if not present(oid):
+            found.append((start.where, start, None))
+            continue
+        end = next((e for e in ends if e.f("outing") == oid and e.t >= start.t), None)
+        found.append((oid, start, end))
+    return found
+
+
+def in_window(events, start, end):
+    return [e for e in events if start.t <= e.t and (end is None or e.t <= end.t)]
+
+
+def edge_distance(point, fields, prefix):
+    centre = coords(fields, f"{prefix}lat", f"{prefix}lon")
+    radius = number(fields.get(f"{prefix}radius_m"))
+    if centre is None or radius is None:
+        return None
+    return max(0.0, distance_m(point[0], point[1], *centre) - radius)
+
+
+def first_point_distance(start, first):
+    """Distance from the first point to where the phone was left, or to that zone's edge."""
+    point = coords(first.fields)
+    if point is None:
+        return None
+    if number(start.f("zone_radius_m")) is not None:
+        return edge_distance(point, start.fields, "zone_")
+    phone = coords(start.fields, "phone_lat", "phone_lon")
+    return None if phone is None else distance_m(point[0], point[1], *phone)
+
+
+def outing_points(start, end, events):
+    """Kept watch points of an outing: inside its window and from its first tracking_start on."""
+    window = in_window(events, start, end)
+    tracking = session(window, "tracking_start")
+    since = tracking[0].t if tracking else start.t
+    return [p for p in kept_points(window) if p.t >= since]
+
+
+def check_outing(name, start, end, events, delivered):
+    """Returns (failures, facts) for one outing; each failure names the missed rule."""
+    failures, facts = [], {}
+    if not present(start.f("outing")):
+        failures.append("outing id: outing_start has no outing id, so its end cannot be paired")
+    mechanism = start.f("mechanism")
+    if mechanism not in REQUIRED_TOUCHES:
+        return failures + [f"mechanism: {mechanism!r} is not A or B"], facts
+    if end is None:
+        failures.append("outing end: no outing_end line")
+    window = in_window(events, start, end)
+    tracking = session(window, "tracking_start")
+    touches = number(tracking[0].f("touches")) if tracking else None
+    facts["touches"] = touches
+    if touches is None:
+        failures.append("touch count: no tracking_start with touches")
+    elif touches != REQUIRED_TOUCHES[mechanism]:
+        failures.append(f"touch count: {touches} touches, mechanism {mechanism} needs {REQUIRED_TOUCHES[mechanism]}")
+    points = outing_points(start, end, events)
+    if not points:
+        failures.append("kept points: no kept watch point")
+        return failures, facts
+    origin = number(points[0].f("ts")) / 1000
+    if mechanism == "A":
+        distance = first_point_distance(start, points[0])
+        facts["first_point_m"] = distance
+        if distance is None:
+            failures.append("first point: phone position or zone of the outing missing")
+        elif distance > FIRST_POINT_BAR_M:
+            failures.append(f"first point: {fmt_m(distance)} from the phone, over {FIRST_POINT_BAR_M:.0f} m")
+    gaps = []
+    for prev, cur in zip(points, points[1:]):
+        moving = all((number(p.f("speed")) or -1) > MOVING_SPEED_MPS for p in (prev, cur))
+        gap = (number(cur.f("ts")) - number(prev.f("ts"))) / 1000
+        if moving and gap > MAX_MOVING_GAP_S:
+            gaps.append(f"{gap:.0f} s after {offset_s(number(prev.f('ts')), origin)}")
+    facts["gaps"] = len(gaps)
+    if gaps:
+        failures.append(f"moving gap: {', '.join(gaps)} (over {MAX_MOVING_GAP_S:.0f} s)")
+    target = "hub" if delivered.get("hub") else "phone"
+    counts = delivered["counts"]
+    lost = [offset_s(int(number(p.f("ts"))), origin) for p in points if counts.get(int(number(p.f("ts"))), 0) == 0]
+    doubled = [offset_s(int(number(p.f("ts"))), origin) for p in points if counts.get(int(number(p.f("ts"))), 0) > 1]
+    facts["kept"], facts["lost"], facts["duplicated"] = len(points), len(lost), len(doubled)
+    if lost:
+        failures.append(f"exactly once: {len(lost)} kept point(s) never reached the {target} ({', '.join(lost)})")
+    if doubled:
+        failures.append(f"exactly once: {len(doubled)} kept point(s) reached the {target} twice or more "
+                        f"({', '.join(doubled)})")
+    return failures, facts
+
+
+# Zone stays
+
+
+class Stay:
+    """One stay of the watch in a zone. `since` is the previous watch zone line (fixes at or before it belong to
+    an earlier stay), `until` is this stay's exit or, without one, the next enter line."""
+    __slots__ = ("name", "enter", "exit", "since", "until")
+
+    def __init__(self, name, enter, exit_, since, until):
+        self.name, self.enter, self.exit, self.since, self.until = name, enter, exit_, since, until
+
+
+def zone_stays(events):
+    """Every stay of the watch in a zone, in time order; exit is None when it never left."""
+    lines = [e for e in events if e.kind == "zone" and e.device == "watch" and e.f("transition") in ("enter", "exit")]
+    stays, open_enter, previous, count = [], None, -math.inf, 0
+    for e in lines:
+        if e.f("transition") == "enter":
+            if open_enter is not None:
+                stays.append(Stay(f"stay {count}", open_enter, None, previous, e.t))
+                previous = open_enter.t
+            count += 1
+            open_enter = e
+        elif open_enter is not None:
+            stays.append(Stay(f"stay {count}", open_enter, e, previous, e.t))
+            previous, open_enter = e.t, None
+        else:
+            previous = e.t
+    if open_enter is not None:
+        stays.append(Stay(f"stay {count}", open_enter, None, previous, math.inf))
+    return stays
+
+
+def check_stay(stay, events):
+    failures, facts = [], {}
+    enter, exit_ = stay.enter, stay.exit
+    centre = coords(enter.fields)
+    radius = number(enter.f("radius_m"))
+    if centre is None or radius is None:
+        return ["zone: enter line has no lat, lon or radius_m"], facts
+    inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
+              and stay.since < e.t <= stay.until
+              and coords(e.fields) is not None and distance_m(*coords(e.fields), *centre) <= radius]
+    placing = [e for e in inside if e.t <= enter.t] or [e for e in inside if e.t > enter.t][:1]
+    placing_t = placing[-1].t if placing else enter.t
+    extra = [e for e in inside if e.t > placing_t]
+    facts["extra_fixes"] = len(extra)
+    if extra:
+        failures.append(f"GPS sleep: {len(extra)} full-accuracy fix(es) inside the zone after the one that placed "
+                        f"the watch inside (first {extra[0].t - enter.t:.0f} s after entering)")
+    if exit_ is None:
+        failures.append("recovery: no zone exit line")
+        return failures, facts
+    after = [p for p in kept_points(events) if p.t >= exit_.t]
+    if not after:
+        failures.append("recovery: no kept point after leaving")
+        return failures, facts
+    distance = edge_distance(coords(after[0].fields) or centre, enter.fields, "")
+    facts["exit_edge_m"] = distance
+    if coords(after[0].fields) is None:
+        failures.append("recovery: first point after leaving has no position")
+    elif distance > ZONE_EXIT_BAR_M:
+        failures.append(f"recovery: first point after leaving {fmt_m(distance)} from the zone edge, "
+                        f"over {ZONE_EXIT_BAR_M:.0f} m")
+    return failures, facts
+
+
+# Hub (read-only)
+
+
+def hub_token(ref):
+    command = os.environ.get("TRACKEX_OP_CACHED", "op-cached")
+    try:
+        result = subprocess.run([command, ref], capture_output=True, text=True, timeout=120, check=False)
+    except OSError as error:
+        raise InputError(f"hub token: cannot run {command} ({error.strerror})") from error
+    token = result.stdout.strip()
+    if result.returncode != 0 or not token:
+        raise InputError(f"hub token: {command} returned no value for {ref}")
+    return token
+
+
+class PinnedConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port, fingerprint):
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        super().__init__(host, port, context=context, timeout=30)
+        self.fingerprint = fingerprint
+
+    def connect(self):
+        super().connect()
+        seen = hashlib.sha256(self.sock.getpeercert(binary_form=True)).hexdigest()
+        if seen != self.fingerprint:
+            self.close()
+            raise InputError("hub: certificate fingerprint does not match the pinned one")
+
+
+def hub_connection(url, fingerprint):
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        if not fingerprint:
+            raise InputError("hub: an https hub needs --fingerprint (SHA-256 of its certificate)")
+        return PinnedConnection(parts.hostname, parts.port or 443, fingerprint.replace(":", "").lower())
+    if parts.scheme == "http":
+        try:
+            loopback = ipaddress.ip_address(socket.gethostbyname(parts.hostname or "")).is_loopback
+        except (OSError, ValueError):
+            loopback = False
+        if not loopback:
+            raise InputError("hub: plain http is allowed only on the loopback address")
+        return http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=30)
+    raise InputError(f"hub: unsupported URL {url!r}")
+
+
+def hub_watch_counts(url, token, fingerprint, dates):
+    """Counts the hub's watch points per timestamp (ms) over the given days (GET /v1/days/{date})."""
+    counts = Counter()
+    base = urllib.parse.urlsplit(url).path.rstrip("/")
+    for date in sorted(dates):
+        cursor = None
+        while True:
+            path = f"{base}/v1/days/{date}" + (f"?cursor={urllib.parse.quote(cursor, safe='')}" if cursor else "")
+            connection = hub_connection(url, fingerprint)
+            try:
+                connection.request("GET", path, headers={"Authorization": f"Bearer {token}",
+                                                         "Accept": "application/json"})
+                reply = connection.getresponse()
+                body = reply.read()
+            except OSError as error:
+                raise InputError(f"hub: GET /v1/days/{date} failed ({error})") from error
+            finally:
+                connection.close()
+            if reply.status != 200:
+                raise InputError(f"hub: GET /v1/days/{date} replied {reply.status}")
+            try:
+                page = json.loads(body)
+                for point in page["points"]:
+                    if point.get("source") == "watch":
+                        counts[round(parse_time(point["timestamp"]) * 1000)] += 1
+                cursor = page.get("cursor")
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                raise InputError(f"hub: GET /v1/days/{date} returned an unreadable page ({error!r})") from error
+            if not cursor:
+                break
+    return counts
+
+
+def days_around(points):
+    dates = set()
+    for p in points:
+        day = dt.datetime.fromtimestamp(number(p.f("ts")) / 1000, dt.timezone.utc).date()
+        dates.update(str(day + dt.timedelta(days=k)) for k in (-1, 0, 1))
+    return dates
+
+
+# Commands
+
+
+def cmd_outing(args):
+    events = load_events([args.logs])
+    found = outings(events)
+    if not found:
+        print("FAIL no phone-less outing in the logs")
+        return 1
+    if args.hub:
+        url = args.hub_url or os.environ.get("TRACKEX_HUB_URL")
+        if not url:
+            raise InputError("hub: --hub needs --hub-url or TRACKEX_HUB_URL")
+        all_points = [p for _, s, e in found for p in outing_points(s, e, events)]
+        counts = hub_watch_counts(url, hub_token(args.token_ref), args.fingerprint, days_around(all_points))
+        delivered = {"hub": True, "counts": counts}
+    else:
+        delivered = {"hub": False, "counts": delivered_counts(events)}
+    failed = 0
+    for name, start, end in found:
+        failures, facts = check_outing(name, start, end, events, delivered)
+        if failures:
+            failed += 1
+            for failure in failures:
+                print(f"FAIL outing {name}: {failure}")
+        else:
+            extra = f", first point {fmt_m(facts['first_point_m'])}" if facts.get("first_point_m") is not None else ""
+            print(f"PASS outing {name}: {facts['touches']} touches, {facts['kept']} kept points{extra}")
+    print(f"{len(found) - failed} of {len(found)} outings pass")
+    return 1 if failed else 0
+
+
+def cmd_zone_sleep(args):
+    events = load_events([args.logs])
+    stays = zone_stays(events)
+    if not stays:
+        print("FAIL no zone stay in the logs")
+        return 1
+    failed = 0
+    for stay in stays:
+        name = stay.name
+        failures, facts = check_stay(stay, events)
+        if failures:
+            failed += 1
+            for failure in failures:
+                print(f"FAIL {name}: {failure}")
+        else:
+            print(f"PASS {name}: first point after leaving {fmt_m(facts['exit_edge_m'])} from the edge")
+    print(f"{len(stays) - failed} of {len(stays)} stays pass")
+    return 1 if failed else 0
+
+
+def phase_windows(events):
+    markers = session(events, "phase")
+    windows = []
+    if not markers or events[0].t < markers[0].t:
+        windows.append(("before any phase", None, events[0].t, markers[0].t if markers else math.inf))
+    for i, marker in enumerate(markers):
+        end = markers[i + 1].t if i + 1 < len(markers) else math.inf
+        label = f"phase {marker.f('phase')}" + (f" (mechanism {marker.f('mechanism')})" if marker.f("mechanism") else "")
+        windows.append((label, marker, marker.t, end))
+    return windows
+
+
+def measure(events, all_events):
+    """Measured value of each question for one phase; 'no data' when nothing was logged."""
+    watch = [e for e in events if e.device == "watch"]
+    out = {}
+    dormant_starts, dormant_ends = session(watch, "dormant_start"), session(watch, "dormant_end")
+    if dormant_starts or dormant_ends:
+        reasons = Counter(e.f("reason", "unknown") for e in dormant_ends)
+        ended = ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) or "none ended"
+        out[1] = f"{len(dormant_starts)} dormant sessions started; ended: {ended}"
+    starts = session(watch, "tracking_start")
+    auto = [e for e in starts if e.f("trigger") == "auto"]
+    found = [(n, s, e) for n, s, e in outings(all_events) if s in events]
+    firsts = []
+    for _, start, end in found:
+        if start.f("mechanism") == "A":
+            pts = outing_points(start, end, all_events)
+            firsts.append(first_point_distance(start, pts[0]) if pts else None)
+    if starts or found:
+        text = f"{len(auto)} automatic tracking starts"
+        if firsts:
+            measured = [d for d in firsts if d is not None]
+            worst = fmt_m(max(measured)) if measured else "none"
+            bar = "pass" if measured and len(measured) == len(firsts) and max(measured) <= FIRST_POINT_BAR_M else "fail"
+            text += f"; A outings {len(firsts)}, worst first point {worst}, bar 300 m: {bar}"
+        out[2] = text
+    refresh = [e for e in watch if e.kind == "wake" and e.f("task") == "refresh"]
+    if refresh:
+        out[3] = f"{sum(e.f('fix_obtained') is True for e in refresh)} of {len(refresh)} refresh tasks obtained a fix"
+    presses = [e for e in starts if e.f("trigger") in ("action_button", "complication")]
+    if presses:
+        one = sum(number(e.f("touches")) == 1 for e in presses)
+        out[4] = f"{one} of {len(presses)} button or complication starts took one press"
+    fixes = Counter(e.f("source", "unknown") for e in watch if e.kind == "fix")
+    if fixes:
+        out[5] = "watch fixes by source: " + ", ".join(f"{k} {v}" for k, v in sorted(fixes.items()))
+    received = [e for e in events if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"]
+    if received:
+        woke = sum(e.f("app_state") == "not_running" for e in received)
+        counts = delivered_counts(all_events)
+        kept = [int(number(p.f("ts"))) for p in kept_points(events)]
+        once = sum(counts.get(ts, 0) == 1 for ts in kept)
+        out[6] = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
+                  f"delivered exactly once")
+    restarts = [e for e in watch if e.kind == "launch" and e.f("after_restart") is True]
+    rearm = Counter(e.f("event") for e in watch if e.kind == "rearm")
+    if restarts or rearm:
+        out[7] = (f"{len(restarts)} launches after restart; {rearm.get('notification_posted', 0)} notifications, "
+                  f"{rearm.get('tapped', 0)} taps, {rearm.get('rearmed', 0)} re-arms")
+    stays = [s for s in zone_stays(all_events) if s.enter in events]
+    if stays:
+        results = [check_stay(s, all_events) for s in stays]
+        extra = sum(f.get("extra_fixes", 0) for _, f in results)
+        edges = [f.get("exit_edge_m") for _, f in results]
+        measured = [d for d in edges if d is not None]
+        worst = fmt_m(max(measured)) if measured else "none"
+        bar = "pass" if measured and len(measured) == len(edges) and max(measured) <= ZONE_EXIT_BAR_M else "fail"
+        out[8] = (f"{len(stays)} stays, {extra} full-accuracy fixes inside after placement, worst first point "
+                  f"after leaving {worst} from the edge, bar 150 m: {bar}")
+    exits = session([e for e in events if e.device == "phone"], "exit_in_background")
+    if exits:
+        moved = []
+        for ex in exits:
+            launch = next((e for e in all_events if e.device == "phone" and e.kind == "launch" and e.t > ex.t), None)
+            a, b = coords(ex.fields), coords(launch.fields) if launch else None
+            moved.append(fmt_m(distance_m(*a, *b)) if a and b else "no relaunch with a position")
+        out[9] = "moved before relaunch: " + ", ".join(moved)
+    return out
+
+
+def cmd_summary(args):
+    events = load_events(args.logs)
+    builds = sorted({(e.device, e.build, e.commit) for e in events})
+    for device, build, commit in builds:
+        print(f"{device}: build {build} commit {commit}")
+    for label, _, start, end in phase_windows(events):
+        window = [e for e in events if start <= e.t < end]
+        values = measure(window, events)
+        print(f"\n{label}")
+        for question in range(1, 10):
+            print(f"  Q{question}: {values.get(question, 'no data')}")
+    return 0
+
+
+def clean(value):
+    return value.strip().strip("`*_").strip()
+
+
+def cmd_check(args):
+    path = Path(args.report)
+    if not path.is_file():
+        raise InputError(f"{path}: no such file")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    problems = []
+
+    def field(name, pattern):
+        for line in lines:
+            match = re.match(rf"^\s*(?:[-*]\s*)?{name}:\s*(.*)$", line, re.IGNORECASE)
+            if match:
+                value = clean(match.group(1))
+                if value.lower() in PLACEHOLDERS or not re.fullmatch(pattern, value):
+                    return None
+                return value
+        return None
+
+    if field("build", r"\S+") is None:
+        problems.append("build: line missing, empty or a placeholder")
+    if field("commit", r"[0-9a-fA-F]{7,40}") is None:
+        problems.append("commit: line missing, a placeholder or not a commit hash")
+    sections, current = {}, None
+    for line in lines:
+        heading = re.match(r"^(#{1,6})\s*Q([1-9])\b", line)
+        if heading:
+            current = int(heading.group(2))
+            sections.setdefault(current, [])
+        elif re.match(r"^#{1,6}\s", line):
+            current = None
+        elif current is not None:
+            sections[current].append(line)
+    for question in range(1, 10):
+        if question not in sections:
+            problems.append(f"Q{question}: no section")
+            continue
+        values = [clean(m.group(1)) for line in sections[question]
+                  if (m := re.match(r"^\s*(?:[-*]\s*)?measured:\s*(.*)$", line, re.IGNORECASE))]
+        if not values or all(v.lower() in PLACEHOLDERS for v in values):
+            problems.append(f"Q{question}: no measured value")
+    for bar in ("300", "150"):
+        verdicts = [clean(m.group(1)).lower() for line in lines
+                    if (m := re.match(rf"^\s*(?:[-*]\s*)?bar\s+{bar}\s*m:\s*(.*)$", line, re.IGNORECASE))]
+        if not verdicts or any(v not in ("pass", "fail") for v in verdicts):
+            problems.append(f"bar {bar} m: no pass or fail")
+    for problem in problems:
+        print(f"FAIL {path.name}: {problem}")
+    if not problems:
+        print(f"PASS {path.name}: build, commit, Q1 to Q9 measured, both bars judged")
+    return 1 if problems else 0
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="report.py", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    summary = sub.add_parser("summary", help="measured value of Q1 to Q9 per protocol phase")
+    summary.add_argument("logs", nargs="+")
+    check = sub.add_parser("check", help="check the pilot report")
+    check.add_argument("report")
+    outing = sub.add_parser("outing", help="check every phone-less outing")
+    outing.add_argument("--logs", required=True)
+    outing.add_argument("--hub", action="store_true", help="check delivery on the hub instead of the phone")
+    outing.add_argument("--hub-url", help="hub base URL (default TRACKEX_HUB_URL)")
+    outing.add_argument("--fingerprint", help="SHA-256 fingerprint of the hub certificate (https)")
+    outing.add_argument("--token-ref", default=DEFAULT_TOKEN_REF, help="1Password reference read through op-cached")
+    zone = sub.add_parser("zone-sleep", help="check every zone stay")
+    zone.add_argument("--logs", required=True)
+    args = parser.parse_args(argv)
+    handlers = {"summary": cmd_summary, "check": cmd_check, "outing": cmd_outing, "zone-sleep": cmd_zone_sleep}
+    try:
+        return handlers[args.command](args)
+    except InputError as error:
+        print(f"ERROR {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

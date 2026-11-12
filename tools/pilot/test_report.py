@@ -1,0 +1,567 @@
+"""Tests for tools/pilot/report.py with synthetic logs and a stub hub serving fixtures/history/."""
+
+import contextlib
+import copy
+import datetime as dt
+import io
+import json
+import math
+import os
+import stat
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+import report
+
+REPO = Path(__file__).resolve().parents[2]
+DAY_FIXTURE = REPO / "fixtures" / "history" / "valid" / "day-detail--zone-day.json"
+PHONE = (50.0, 10.0)
+T0 = 1781420400.0  # 2026-06-14T07:00:00Z, the fixture day
+TOKEN = "stub-tool-token"
+
+
+def iso(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def north(origin, metres):
+    return origin[0] + math.degrees(metres / report.EARTH_RADIUS_M), origin[1]
+
+
+class Log:
+    """Synthetic diagnostics lines in the interface 9 shape."""
+
+    def __init__(self):
+        self.lines = []
+
+    def add(self, t, device, kind, **fields):
+        self.lines.append({"t": iso(t), "device": device, "build": "7", "commit": "abc1234",
+                           "kind": kind, "fields": fields})
+
+    def fix(self, t, position, speed=5.0, kept=True, full_accuracy=True, source="gps"):
+        self.add(t, "watch", "fix", ts=round(t * 1000), lat=position[0], lon=position[1], speed=speed,
+                 accuracy=5.0, kept=kept, full_accuracy=full_accuracy, source=source)
+
+    def deliver(self, t, times, committed=True, app_state="not_running"):
+        self.add(t, "phone", "transfer", direction="received", committed=committed, app_state=app_state,
+                 install_id="0f6c2b1e-8d4a-4c55-9a0e-5b2f6e7d8c90", seq=1, count=len(times),
+                 timestamps=",".join(str(round(x * 1000)) for x in times))
+
+    def outing(self, name, start, times, *, mechanism="A", touches=None, first_m=100.0, spacing_m=100.0,
+               speeds=None, deliver=True, zone=None):
+        start_fields = {"outing": name, "mechanism": mechanism, "phone_lat": PHONE[0], "phone_lon": PHONE[1]}
+        if zone:
+            start_fields.update(zone_lat=PHONE[0], zone_lon=PHONE[1], zone_radius_m=zone)
+        self.add(start, "watch", "session", event="outing_start", **start_fields)
+        if touches is not False:
+            default = 0 if mechanism == "A" else 1
+            self.add(start + 0.5, "watch", "session", event="tracking_start",
+                     trigger="auto" if mechanism == "A" else "action_button",
+                     touches=default if touches is None else touches)
+        for i, t in enumerate(times):
+            self.fix(t, north(PHONE, first_m + i * spacing_m), speed=(speeds or {}).get(i, 5.0))
+        self.add(times[-1] + 1 if times else start + 1, "watch", "session", event="outing_end", outing=name)
+        if deliver:
+            self.deliver(times[-1] + 2 if times else start + 2, times)
+
+    def write(self, directory, name="watch.jsonl"):
+        path = Path(directory) / name
+        with open(path, "a", encoding="utf-8") as handle:
+            for line in self.lines:
+                handle.write(json.dumps(line) + "\n")
+        return path
+
+
+def run(argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = report.main(argv)
+    return code, out.getvalue() + err.getvalue()
+
+
+class LogDirTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, log, command="outing", extra=()):
+        log.write(self.dir)
+        return run([command, "--logs", self.dir, *extra])
+
+
+class OutingTests(LogDirTest):
+    def walk(self, count=6, step=20):
+        return [T0 + 10 + i * step for i in range(count)]
+
+    def test_passing_outing_under_a(self):
+        log = Log()
+        log.outing("o1", T0, self.walk(), first_m=299)
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing o1", out)
+
+    def test_first_point_301_m_away_fails(self):
+        log = Log()
+        log.outing("o1", T0, self.walk(), first_m=301)
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing o1: first point: 301.0 m", out)
+
+    def test_first_point_measured_to_the_zone_edge(self):
+        log = Log()
+        log.outing("inside", T0, self.walk(), first_m=499, zone=200)
+        log.outing("far", T0 + 1000, [T0 + 1010 + i * 20 for i in range(4)], first_m=501, zone=200)
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("PASS outing inside", out)
+        self.assertIn("FAIL outing far: first point: 301.0 m", out)
+
+    def test_moving_gap_of_60_s_passes_and_61_s_fails(self):
+        log = Log()
+        log.outing("ok", T0, [T0 + 10, T0 + 70, T0 + 90])
+        log.outing("gap", T0 + 1000, [T0 + 1010, T0 + 1071, T0 + 1090])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("PASS outing ok", out)
+        self.assertIn("FAIL outing gap: moving gap: 61 s", out)
+
+    def test_gap_while_not_moving_passes(self):
+        log = Log()
+        log.outing("still", T0, [T0 + 10, T0 + 300, T0 + 320], speeds={0: 0.5})
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+
+    def test_lost_watch_point_fails(self):
+        log = Log()
+        times = self.walk()
+        log.outing("o1", T0, times, deliver=False)
+        log.deliver(times[-1] + 2, times[:2] + times[3:])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) never reached the phone", out)
+
+    def test_duplicated_watch_point_fails(self):
+        log = Log()
+        times = self.walk()
+        log.outing("o1", T0, times)
+        log.deliver(times[-1] + 5, times[1:2])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) reached the phone twice", out)
+
+    def test_repeated_uncommitted_batch_is_not_a_duplicate(self):
+        log = Log()
+        times = self.walk()
+        log.outing("o1", T0, times)
+        log.deliver(times[-1] + 5, times, committed=False)
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+
+    def test_touch_count_per_mechanism(self):
+        log = Log()
+        log.outing("a-touched", T0, self.walk(), touches=1)
+        log.outing("b-one", T0 + 1000, [T0 + 1010 + i * 20 for i in range(3)], mechanism="B", first_m=900)
+        log.outing("b-none", T0 + 2000, [T0 + 2010 + i * 20 for i in range(3)], mechanism="B", touches=0)
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing a-touched: touch count: 1 touches, mechanism A needs 0", out)
+        self.assertIn("PASS outing b-one", out)
+        self.assertIn("FAIL outing b-none: touch count: 0 touches, mechanism B needs 1", out)
+
+    def test_absent_values_fail(self):
+        log = Log()
+        log.outing("no-start", T0, self.walk(), touches=False)
+        log.add(T0 + 1000, "watch", "session", event="outing_start", outing="no-points", mechanism="A",
+                phone_lat=PHONE[0], phone_lon=PHONE[1])
+        log.add(T0 + 1001, "watch", "session", event="tracking_start", trigger="auto", touches=0)
+        log.add(T0 + 1100, "watch", "session", event="outing_end", outing="no-points")
+        log.add(T0 + 2000, "watch", "session", event="outing_start", outing="no-phone", mechanism="A")
+        log.add(T0 + 2001, "watch", "session", event="tracking_start", trigger="auto", touches=0)
+        log.fix(T0 + 2010, PHONE)
+        log.deliver(T0 + 2020, [T0 + 2010])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing no-start: touch count: no tracking_start", out)
+        self.assertIn("FAIL outing no-points: kept points: no kept watch point", out)
+        self.assertIn("FAIL outing no-phone: first point: phone position or zone of the outing missing", out)
+        self.assertIn("FAIL outing no-phone: outing end: no outing_end line", out)
+
+    def test_outing_start_without_an_id_fails(self):
+        log = Log()
+        log.outing("", T0, self.walk())
+        log.outing("o2", T0 + 1000, [T0 + 1010 + i * 20 for i in range(3)])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing watch.jsonl:1: outing id: outing_start has no outing id", out)
+        self.assertIn("FAIL outing watch.jsonl:1: outing end: no outing_end line", out)
+        self.assertIn("PASS outing o2", out)
+
+    def test_repeated_outing_id_pairs_each_start_with_its_own_end(self):
+        log = Log()
+        log.outing("walk", T0, self.walk())
+        log.outing("walk", T0 + 1000, [T0 + 1010, T0 + 1071, T0 + 1090])
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("PASS outing walk: 0 touches, 6 kept points", out)
+        self.assertIn("FAIL outing walk: moving gap: 61 s", out)
+        self.assertNotIn("outing end", out)
+
+    def test_malformed_transfer_timestamps_are_unusable_input(self):
+        log = Log()
+        log.outing("o1", T0, self.walk(), deliver=False)
+        log.add(T0 + 200, "phone", "transfer", direction="received", committed=True, app_state="background",
+                timestamps="12,abc")
+        code, out = self.check(log)
+        self.assertEqual(code, 2)
+        self.assertIn("timestamps holds 'abc', not epoch ms", out)
+
+    def test_logs_without_an_outing_fail(self):
+        log = Log()
+        log.add(T0, "watch", "heartbeat", stale=False)
+        code, out = self.check(log)
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL no phone-less outing", out)
+
+    def test_malformed_line_is_unusable_input(self):
+        Path(self.dir, "bad.jsonl").write_text('{"t":"x"}\n', encoding="utf-8")
+        code, out = run(["outing", "--logs", self.dir])
+        self.assertEqual(code, 2)
+        self.assertIn("bad.jsonl:1: not a diagnostics line", out)
+
+    def test_empty_logs_are_unusable_input(self):
+        Path(self.dir, "empty.jsonl").write_text("\n", encoding="utf-8")
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 2)
+        self.assertIn("no diagnostics line", out)
+
+    def test_reads_the_line_swift_writes(self):
+        line = ('{"t":"2026-06-14T07:00:00.250Z","device":"watch","build":"42","commit":"abc1234",'
+                '"kind":"fix","fields":{"kept":true,"lat":50.5,"speed":null,"ts":1781420400250}}\n')
+        Path(self.dir, "swift.jsonl").write_text(line, encoding="utf-8")
+        events = report.load_events([self.dir])
+        self.assertEqual(events[0].t, T0 + 0.25)
+        self.assertEqual(report.kept_points(events)[0].f("ts"), 1781420400250)
+
+
+class StubHub:
+    """Serves GET /v1/days/{date} from fixtures/history/ plus the given watch points, 20 per page."""
+
+    def __init__(self, watch_times, raw=None):
+        fixture = json.loads(DAY_FIXTURE.read_text(encoding="utf-8"))
+        points = list(fixture["points"])
+        for t in watch_times:
+            point = copy.deepcopy(fixture["points"][0])
+            point.update(timestamp=iso(t), source="watch")
+            points.append(point)
+        self.day, self.points, self.requests, self.raw = fixture["date"], points, [], raw
+        hub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                hub.requests.append(self.path)
+                if self.headers.get("Authorization") != f"Bearer {TOKEN}":
+                    return self.reply(401, {"error": {"code": "unauthorized", "message": "bearer"}})
+                if hub.raw is not None:
+                    return self.reply(200, hub.raw)
+                path, _, query = self.path.partition("?")
+                date = path.rsplit("/", 1)[-1]
+                page = int(query.split("=")[1][1:]) if query.startswith("cursor=") else 0
+                points = hub.points if date == hub.day else []
+                chunk = points[page * 20:(page + 1) * 20]
+                more = (page + 1) * 20 < len(points)
+                self.reply(200, {"date": date, "points": chunk, "cursor": f"p{page + 1}" if more else None})
+
+            def reply(self, status, body):
+                data = body if isinstance(body, bytes) else json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class HubOutingTests(LogDirTest):
+    def setUp(self):
+        super().setUp()
+        op = Path(self.dir).parent / f"op-cached-{os.getpid()}-{id(self)}"
+        op.write_text(f"#!/bin/sh\n[ \"$1\" = \"{report.DEFAULT_TOKEN_REF}\" ] && echo {TOKEN}\n", encoding="utf-8")
+        op.chmod(op.stat().st_mode | stat.S_IXUSR)
+        self.op = op
+        self.env = mock.patch.dict(os.environ, {"TRACKEX_OP_CACHED": str(op)})
+        self.env.start()
+        self.times = [T0 + 10 + i * 20 for i in range(5)]
+
+    def tearDown(self):
+        self.env.stop()
+        self.op.unlink()
+        super().tearDown()
+
+    def hub_check(self, hub_times, raw=None):
+        hub = StubHub(hub_times, raw)
+        self.addCleanup(hub.close)
+        log = Log()
+        log.outing("o1", T0, self.times, deliver=False)
+        log.write(self.dir)
+        code, out = run(["outing", "--logs", self.dir, "--hub", "--hub-url", hub.url])
+        return code, out, hub
+
+    def test_every_watch_point_on_the_hub_once_passes(self):
+        code, out, hub = self.hub_check(self.times)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing o1", out)
+        self.assertTrue(any("cursor=p2" in r for r in hub.requests), hub.requests)
+        self.assertTrue(all(r.startswith("/v1/days/") for r in hub.requests))
+
+    def test_lost_watch_point_on_the_hub_fails(self):
+        code, out, _ = self.hub_check(self.times[:-1])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) never reached the hub", out)
+
+    def test_duplicated_watch_point_on_the_hub_fails(self):
+        code, out, _ = self.hub_check(self.times + self.times[:1])
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) reached the hub twice", out)
+
+    def test_malformed_hub_page_is_unusable_input(self):
+        for raw in (b"not json", {"points": [{"source": "watch"}]}, {"cursor": None}):
+            with self.subTest(raw=raw):
+                code, out, _ = self.hub_check(self.times, raw)
+                self.assertEqual(code, 2, out)
+                self.assertIn("returned an unreadable page", out)
+                self.assertNotIn("Traceback", out)
+
+    def test_wrong_bearer_is_unusable_input(self):
+        self.op.write_text("#!/bin/sh\necho wrong\n", encoding="utf-8")
+        code, out, _ = self.hub_check(self.times)
+        self.assertEqual(code, 2)
+        self.assertIn("replied 401", out)
+        self.assertNotIn("wrong", out)
+
+    def test_missing_token_is_unusable_input(self):
+        self.op.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        code, out, _ = self.hub_check(self.times)
+        self.assertEqual(code, 2)
+        self.assertIn("hub token", out)
+
+    def test_https_hub_needs_a_pinned_fingerprint(self):
+        Log().write(self.dir)
+        log = Log()
+        log.outing("o1", T0, self.times)
+        log.write(self.dir)
+        code, out = run(["outing", "--logs", self.dir, "--hub", "--hub-url", "https://10.0.0.1:8443"])
+        self.assertEqual(code, 2)
+        self.assertIn("needs --fingerprint", out)
+
+
+class ZoneSleepTests(LogDirTest):
+    def stay(self, log, start, *, second_fix=False, exit_m=100.0, leave=True, after=True, placing_after=False):
+        inside = north(PHONE, 50)
+        if not placing_after:
+            log.fix(start, inside, kept=False)
+        log.add(start + 1, "watch", "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        if placing_after:
+            log.fix(start + 5, inside, kept=False)
+        log.fix(start + 30, inside, kept=False, full_accuracy=False)
+        if second_fix:
+            log.fix(start + 60, inside, kept=False)
+        if leave:
+            log.add(start + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        if after:
+            log.fix(start + 110, north(PHONE, 200 + exit_m))
+
+    def test_passing_stay(self):
+        log = Log()
+        self.stay(log, T0, exit_m=149)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS stay 1", out)
+
+    def test_second_full_accuracy_fix_inside_fails(self):
+        log = Log()
+        self.stay(log, T0, second_fix=True)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: GPS sleep: 1 full-accuracy fix(es) inside the zone", out)
+
+    def test_second_stay_in_the_same_zone_with_the_placing_fix_after_enter_passes(self):
+        log = Log()
+        self.stay(log, T0, exit_m=50)
+        self.stay(log, T0 + 1000, exit_m=50, placing_after=True)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS stay 1", out)
+        self.assertIn("PASS stay 2", out)
+
+    def test_second_fix_in_a_repeated_stay_fails_only_that_stay(self):
+        log = Log()
+        self.stay(log, T0, exit_m=50)
+        self.stay(log, T0 + 1000, exit_m=50, placing_after=True, second_fix=True)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("PASS stay 1", out)
+        self.assertIn("FAIL stay 2: GPS sleep: 1 full-accuracy fix(es) inside the zone", out)
+
+    def test_stay_without_exit_ends_at_the_next_enter(self):
+        log = Log()
+        self.stay(log, T0, leave=False, after=False)
+        self.stay(log, T0 + 1000, exit_m=50, placing_after=True)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: recovery: no zone exit line", out)
+        self.assertNotIn("FAIL stay 1: GPS sleep", out)
+        self.assertIn("PASS stay 2", out)
+
+    def test_first_point_after_leaving_151_m_from_the_edge_fails(self):
+        log = Log()
+        self.stay(log, T0, exit_m=151)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: recovery: first point after leaving 151.0 m from the zone edge", out)
+
+    def test_absent_exit_or_point_fails(self):
+        log = Log()
+        self.stay(log, T0, after=False)
+        self.stay(log, T0 + 1000, leave=False, after=False)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: recovery: no kept point after leaving", out)
+        self.assertIn("FAIL stay 2: recovery: no zone exit line", out)
+
+    def test_logs_without_a_stay_fail(self):
+        log = Log()
+        log.fix(T0, PHONE)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL no zone stay", out)
+
+
+class SummaryTests(LogDirTest):
+    def test_measured_values_per_phase(self):
+        log = Log()
+        log.add(T0 - 100, "watch", "session", event="phase", phase=1, mechanism="A")
+        log.add(T0 - 90, "watch", "session", event="dormant_start")
+        log.fix(T0 - 80, PHONE, source="phone", kept=False)
+        log.add(T0 - 50, "watch", "session", event="phase", phase=2, mechanism="A")
+        log.outing("o1", T0, [T0 + 10, T0 + 30], first_m=250)
+        log.add(T0 + 40, "watch", "session", event="dormant_end", reason="phone_absent")
+        log.add(T0 + 45, "watch", "wake", task="refresh", fix_obtained=True)
+        log.add(T0 + 500, "watch", "session", event="phase", phase=6)
+        log.add(T0 + 510, "phone", "session", event="exit_in_background", lat=PHONE[0], lon=PHONE[1])
+        log.add(T0 + 900, "phone", "launch", reason="location", lat=north(PHONE, 420)[0], lon=PHONE[1])
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        phase1, phase2, phase6 = out.split("\nphase 1")[1], out.split("\nphase 2")[1], out.split("\nphase 6")[1]
+        self.assertIn("Q1: 1 dormant sessions started; ended: none ended", phase1)
+        self.assertIn("Q5: watch fixes by source: phone 1", phase1)
+        self.assertIn("Q2: no data", phase1)
+        self.assertIn("Q1: 0 dormant sessions started; ended: phone_absent 1", phase2)
+        self.assertIn("worst first point 250.0 m, bar 300 m: pass", phase2)
+        self.assertIn("Q3: 1 of 1 refresh tasks obtained a fix", phase2)
+        self.assertIn("Q6: 1 transfers, 1 woke a not-running app; 2 of 2 kept points delivered exactly once", phase2)
+        self.assertIn("Q9: moved before relaunch: 420.0 m", phase6)
+        self.assertIn("watch: build 7 commit abc1234", out)
+
+
+GOOD_REPORT = """# M01 watch handover report
+
+build: 7
+commit: abc1234
+
+""" + "\n".join(f"## Q{n}\n\nmeasured: value {n}\n" for n in range(1, 10)) + """
+## Bars
+
+- bar 300 m: pass
+- bar 150 m: fail
+"""
+
+
+class SummaryOutingAgreementTests(LogDirTest):
+    def test_q2_first_point_starts_at_tracking_start_like_the_outing_check(self):
+        log = Log()
+        log.add(T0 - 50, "watch", "session", event="phase", phase=2, mechanism="A")
+        log.add(T0, "watch", "session", event="outing_start", outing="o1", mechanism="A",
+                phone_lat=PHONE[0], phone_lon=PHONE[1])
+        log.fix(T0 + 0.2, north(PHONE, 900))
+        log.add(T0 + 0.5, "watch", "session", event="tracking_start", trigger="auto", touches=0)
+        log.fix(T0 + 10, north(PHONE, 120))
+        log.fix(T0 + 30, north(PHONE, 220))
+        log.add(T0 + 31, "watch", "session", event="outing_end", outing="o1")
+        log.deliver(T0 + 32, [T0 + 10, T0 + 30])
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("worst first point 120.0 m, bar 300 m: pass", out)
+        code, out = run(["outing", "--logs", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("first point 120.0 m", out)
+
+
+class CheckTests(unittest.TestCase):
+    def check(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "M01-watch-handover.md")
+            path.write_text(text, encoding="utf-8")
+            return run(["check", str(path)])
+
+    def test_complete_report_passes(self):
+        code, out = self.check(GOOD_REPORT)
+        self.assertEqual(code, 0, out)
+
+    def test_missing_build_or_commit_fails(self):
+        code, out = self.check(GOOD_REPORT.replace("build: 7\n", ""))
+        self.assertEqual(code, 1)
+        self.assertIn("build: line missing", out)
+        code, out = self.check(GOOD_REPORT.replace("commit: abc1234\n", "commit:\n"))
+        self.assertEqual(code, 1)
+        self.assertIn("commit: line missing", out)
+
+    def test_placeholder_build_or_commit_fails(self):
+        for build in ("TBD", "-", "?", "`n/a`", "unknown"):
+            with self.subTest(build=build):
+                code, out = self.check(GOOD_REPORT.replace("build: 7\n", f"build: {build}\n"))
+                self.assertEqual(code, 1, out)
+                self.assertIn("build: line missing, empty or a placeholder", out)
+        code, out = self.check(GOOD_REPORT.replace("commit: abc1234\n", "commit: TBD\n"))
+        self.assertEqual(code, 1)
+        self.assertIn("commit: line missing, a placeholder or not a commit hash", out)
+
+    def test_question_without_measured_value_fails(self):
+        code, out = self.check(GOOD_REPORT.replace("measured: value 3", "measured: TBD")
+                               .replace("## Q5\n\nmeasured: value 5\n", ""))
+        self.assertEqual(code, 1)
+        self.assertIn("Q3: no measured value", out)
+        self.assertIn("Q5: no section", out)
+
+    def test_bar_without_pass_or_fail_fails(self):
+        code, out = self.check(GOOD_REPORT.replace("bar 150 m: fail", "bar 150 m: unclear")
+                               .replace("- bar 300 m: pass\n", ""))
+        self.assertEqual(code, 1)
+        self.assertIn("bar 300 m: no pass or fail", out)
+        self.assertIn("bar 150 m: no pass or fail", out)
+
+    def test_missing_report_is_unusable_input(self):
+        code, out = run(["check", "/nonexistent/report.md"])
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
