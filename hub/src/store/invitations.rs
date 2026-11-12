@@ -1,0 +1,34 @@
+//! Single-use invitations (interface 6).
+
+use rusqlite::{Connection, params};
+
+use super::StoreError;
+
+/// Stores a new invitation by the hash of its one-time code.
+pub fn insert_invitation(
+    conn: &Connection,
+    code_hash: &[u8],
+    created_ms: i64,
+    expires_ms: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO invitations (code_hash, created_ms, expires_ms) VALUES (?1, ?2, ?3)",
+        params![code_hash, created_ms, expires_ms],
+    )?;
+    Ok(())
+}
+
+/// Marks an unused, unexpired invitation used at `now_ms`. Returns false, changing nothing,
+/// for a used, expired or unknown code.
+pub fn redeem_invitation(
+    conn: &Connection,
+    code_hash: &[u8],
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE invitations SET used_ms = ?2
+         WHERE code_hash = ?1 AND used_ms IS NULL AND expires_ms > ?2",
+        params![code_hash, now_ms],
+    )?;
+    Ok(changed == 1)
+}

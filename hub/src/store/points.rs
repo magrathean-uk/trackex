@@ -1,0 +1,123 @@
+//! Point rows (interface 1) keyed by the interface 2 idempotency key.
+
+use rusqlite::{Connection, params};
+
+use super::StoreError;
+
+const MS_PER_DAY: i64 = 86_400_000;
+
+/// Origin of a point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Phone,
+    Watch,
+    Health,
+    Gpx,
+    Timeline,
+    Overland,
+}
+
+impl Source {
+    /// The wire and storage name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Phone => "phone",
+            Self::Watch => "watch",
+            Self::Health => "health",
+            Self::Gpx => "gpx",
+            Self::Timeline => "timeline",
+            Self::Overland => "overland",
+        }
+    }
+}
+
+/// Stop marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    Arrived,
+    Left,
+}
+
+impl Event {
+    /// The wire and storage name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Arrived => "arrived",
+            Self::Left => "left",
+        }
+    }
+}
+
+/// One point as stored; `device_id`, `ts_ms` and `source` form the idempotency key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewPoint {
+    pub device_id: String,
+    pub ts_ms: i64,
+    pub utc_offset_min: i32,
+    pub lat: f64,
+    pub lon: f64,
+    pub altitude: Option<f64>,
+    pub horizontal_accuracy: f64,
+    pub speed: f64,
+    pub course: f64,
+    pub source: Source,
+    pub event: Option<Event>,
+    pub synthetic: bool,
+    pub break_before: bool,
+    pub keep: bool,
+}
+
+/// The local calendar date `YYYY-MM-DD` of `ts_ms + utc_offset_min`.
+pub fn day_key(ts_ms: i64, utc_offset_min: i32) -> String {
+    let local_ms = ts_ms + i64::from(utc_offset_min) * 60_000;
+    let (y, m, d) = civil_from_days(local_ms.div_euclid(MS_PER_DAY));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Proleptic Gregorian date of a day count from 1970-01-01 (Howard Hinnant's algorithm).
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
+/// Inserts a point unless its idempotency key is already stored (the first write wins and
+/// nothing is updated). Returns whether a row was added.
+pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError> {
+    let added = conn.execute(
+        "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
+             horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         ON CONFLICT (device_id, ts_ms, source) DO NOTHING",
+        params![
+            p.device_id,
+            p.ts_ms,
+            p.utc_offset_min,
+            day_key(p.ts_ms, p.utc_offset_min),
+            p.lat,
+            p.lon,
+            p.altitude,
+            p.horizontal_accuracy,
+            p.speed,
+            p.course,
+            p.source.as_str(),
+            p.event.map(Event::as_str),
+            p.synthetic,
+            p.break_before,
+            p.keep,
+        ],
+    )?;
+    Ok(added == 1)
+}
+
+/// Number of stored points.
+pub fn count(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row("SELECT count(*) FROM points", [], |row| row.get(0))?)
+}
