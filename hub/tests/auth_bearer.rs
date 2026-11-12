@@ -1,0 +1,428 @@
+//! Interface 6 over HTTP: pairing, the bearer gate on every `/v1/` route, rotation with its
+//! grace window and retry, sliding and maximum lifetime, and revocation.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+use hub::api::ApiState;
+use hub::auth::token;
+use hub::store::{Store, invitations};
+use rusqlite::Connection;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const DAY: i64 = 86_400_000;
+/// 2026-06-14T11:00:00Z.
+const T0: i64 = 1_781_434_800_000;
+
+struct Hub {
+    dir: PathBuf,
+    addr: SocketAddr,
+    clock: Arc<AtomicI64>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Hub {
+    async fn start(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("trackex-auth-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.sqlite");
+        drop(Store::open(&db).unwrap());
+        let clock = Arc::new(AtomicI64::new(T0));
+        let reader = Arc::clone(&clock);
+        let state =
+            ApiState::with_clock(db.clone(), Arc::new(move || reader.load(Ordering::SeqCst)));
+        let app = hub::cli::app_with(state, db);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Self {
+            dir,
+            addr,
+            clock,
+            server,
+        }
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(self.dir.join("hub.sqlite")).unwrap()
+    }
+
+    fn set_time(&self, ms: i64) {
+        self.clock.store(ms, Ordering::SeqCst);
+    }
+
+    /// A fresh invitation code, valid for an hour from the current clock.
+    fn invite(&self) -> String {
+        let code = token::new_secret();
+        let now = self.clock.load(Ordering::SeqCst);
+        invitations::insert_invitation(
+            &self.db(),
+            &token::sha256(code.as_bytes()),
+            now,
+            now + 3_600_000,
+        )
+        .unwrap();
+        code
+    }
+
+    async fn send(&self, method: &str, path: &str, bearer: Option<&str>, body: &str) -> Reply {
+        self.send_raw(method, path, bearer.map(|t| format!("Bearer {t}")), body)
+            .await
+    }
+
+    async fn send_raw(
+        &self,
+        method: &str,
+        path: &str,
+        authorization: Option<String>,
+        body: &str,
+    ) -> Reply {
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        let mut req =
+            format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        if let Some(value) = authorization {
+            req.push_str(&format!("Authorization: {value}\r\n"));
+        }
+        if !body.is_empty() {
+            req.push_str("Content-Type: application/json\r\n");
+        }
+        req.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).await.unwrap();
+        let status = raw[9..12].parse().unwrap();
+        let body = raw
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b.to_owned())
+            .unwrap_or_default();
+        Reply { status, body, raw }
+    }
+
+    /// Pairs a device and returns `(device_id, token)`.
+    async fn pair(&self) -> (String, String) {
+        let code = self.invite();
+        let reply = self.send("POST", "/v1/pair", None, &pair_body(&code)).await;
+        assert_eq!(reply.status, 200, "{}", reply.raw);
+        (reply.field("device_id"), reply.field("token"))
+    }
+
+    async fn rotate(&self, bearer: &str) -> Reply {
+        self.send("POST", "/v1/device/rotate", Some(bearer), "")
+            .await
+    }
+
+    /// Status of an authenticated probe: 404 means the bearer passed the gate, 401 that it did not.
+    async fn probe(&self, bearer: &str) -> u16 {
+        self.send("GET", "/v1/probe", Some(bearer), "").await.status
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.server.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Reply {
+    status: u16,
+    body: String,
+    raw: String,
+}
+
+impl Reply {
+    /// A top-level string member of a flat JSON reply.
+    fn field(&self, name: &str) -> String {
+        let key = format!("\"{name}\":\"");
+        let start = self
+            .body
+            .find(&key)
+            .unwrap_or_else(|| panic!("{name} in {}", self.raw))
+            + key.len();
+        let end = self.body[start..].find('"').unwrap() + start;
+        self.body[start..end].to_owned()
+    }
+
+    fn assert_error(&self, status: u16, code: &str) {
+        assert_eq!(self.status, status, "{}", self.raw);
+        assert!(
+            self.body
+                .starts_with(&format!("{{\"error\":{{\"code\":\"{code}\",\"message\":\"")),
+            "{}",
+            self.raw
+        );
+    }
+}
+
+fn pair_body(code: &str) -> String {
+    format!(r#"{{"code":"{code}","device_name":"G iPhone"}}"#)
+}
+
+#[tokio::test]
+async fn auth_pair_redeems_an_invitation_once_and_stores_only_a_hash() {
+    let hub = Hub::start("pair").await;
+    let code = hub.invite();
+    let first = hub.send("POST", "/v1/pair", None, &pair_body(&code)).await;
+    assert_eq!(first.status, 200, "{}", first.raw);
+    let device_id = first.field("device_id");
+    let bearer = first.field("token");
+    assert_eq!(device_id.len(), 36);
+    assert!(token::is_bearer_shaped(&bearer));
+    assert_eq!(first.field("expires_at"), "2026-07-14T11:00:00Z");
+    assert!(!first.body.contains("reason"));
+
+    let (hash, name): (Vec<u8>, String) = hub
+        .db()
+        .query_row(
+            "SELECT bearer_hash, name FROM devices WHERE device_id = ?1",
+            [&device_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(hash, token::sha256(bearer.as_bytes()));
+    assert_eq!(name, "G iPhone");
+    let dump: String = hub
+        .db()
+        .query_row(
+            "SELECT group_concat(quote(bearer_hash) || name || device_id) FROM devices",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!dump.contains(&bearer), "plaintext bearer stored");
+    let linked: String = hub
+        .db()
+        .query_row("SELECT device_id FROM invitations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(linked, device_id);
+    assert_eq!(hub.probe(&bearer).await, 404);
+
+    let reused = hub.send("POST", "/v1/pair", None, &pair_body(&code)).await;
+    reused.assert_error(401, "invitation_invalid");
+    let devices: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM devices", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(devices, 1, "a reused invitation created a device");
+}
+
+#[tokio::test]
+async fn auth_pair_refuses_unknown_expired_and_malformed_requests() {
+    let hub = Hub::start("pair-refusals").await;
+    let unknown = hub
+        .send("POST", "/v1/pair", None, &pair_body(&token::new_secret()))
+        .await;
+    unknown.assert_error(401, "invitation_invalid");
+
+    let code = hub.invite();
+    hub.set_time(T0 + 3_600_000);
+    let expired = hub.send("POST", "/v1/pair", None, &pair_body(&code)).await;
+    expired.assert_error(401, "invitation_invalid");
+
+    hub.set_time(T0);
+    let code = hub.invite();
+    for body in [
+        "".to_owned(),
+        "not json".to_owned(),
+        format!(r#"{{"code":"{code}"}}"#),
+        format!(r#"{{"code":"{code}","device_name":""}}"#),
+        format!(r#"{{"code":"{code}","device_name":"x","extra":1}}"#),
+        format!(r#"{{"code":"{code}","code":"{code}","device_name":"x"}}"#),
+        r#"{"code":"short","device_name":"x"}"#.to_owned(),
+    ] {
+        hub.send("POST", "/v1/pair", None, &body)
+            .await
+            .assert_error(400, "invalid_body");
+    }
+    let big = format!(
+        r#"{{"code":"{code}","device_name":"{}"}}"#,
+        "x".repeat(5000)
+    );
+    hub.send("POST", "/v1/pair", None, &big)
+        .await
+        .assert_error(413, "payload_too_large");
+    // None of the refusals consumed the invitation.
+    let ok = hub.send("POST", "/v1/pair", None, &pair_body(&code)).await;
+    assert_eq!(ok.status, 200, "{}", ok.raw);
+}
+
+#[tokio::test]
+async fn auth_every_v1_route_refuses_missing_wrong_and_revoked_bearers() {
+    let hub = Hub::start("gate").await;
+    let (device_id, bearer) = hub.pair().await;
+    let routes = [
+        ("POST", "/v1/device/rotate"),
+        ("POST", "/v1/device/revoke"),
+        ("GET", "/v1/days?from=2026-06-01&to=2026-06-30"),
+        ("POST", "/v1/ingest/overland"),
+        ("DELETE", "/v1/days/2026-06-14"),
+        ("GET", "/v1"),
+        ("GET", "/v1/probe"),
+    ];
+    let wrong = token::new_secret();
+    let headers = [
+        None,
+        Some(format!("Bearer {wrong}")),
+        Some(format!("Basic {bearer}")),
+        Some(format!("Bearer {bearer}x+")),
+        Some("Bearer".to_owned()),
+    ];
+    for (method, path) in routes {
+        for header in &headers {
+            hub.send_raw(method, path, header.clone(), "{bad")
+                .await
+                .assert_error(401, "unauthorized");
+        }
+    }
+    // The bearer itself passes the gate: an unknown route is then 404, a known one works.
+    assert_eq!(hub.probe(&bearer).await, 404);
+    hub.send("GET", "/v1/probe", Some(&bearer), "")
+        .await
+        .assert_error(404, "not_found");
+    assert_eq!(
+        hub.send_raw("GET", "/v1/probe", Some(format!("bearer {bearer}")), "")
+            .await
+            .status,
+        404
+    );
+
+    // Revoked from the box (`trackex-hub revoke` runs the same UPDATE).
+    hub.db()
+        .execute(
+            "UPDATE devices SET revoked_ms = ?2 WHERE device_id = ?1",
+            rusqlite::params![device_id, T0],
+        )
+        .unwrap();
+    for (method, path) in routes {
+        hub.send(method, path, Some(&bearer), "")
+            .await
+            .assert_error(401, "unauthorized");
+    }
+    // Public routes stay open.
+    assert_eq!(hub.send("GET", "/healthz", None, "").await.status, 200);
+    assert_eq!(hub.send("GET", "/readyz", None, "").await.status, 200);
+}
+
+#[tokio::test]
+async fn auth_revoke_takes_no_body_and_then_refuses_the_bearer() {
+    let hub = Hub::start("revoke").await;
+    let (_, bearer) = hub.pair().await;
+    hub.send("POST", "/v1/device/revoke", Some(&bearer), "{}")
+        .await
+        .assert_error(400, "invalid_body");
+    let big = "x".repeat(10_000);
+    hub.send("POST", "/v1/device/revoke", Some(&bearer), &big)
+        .await
+        .assert_error(400, "invalid_body");
+    assert_eq!(hub.probe(&bearer).await, 404, "a refused revoke revoked");
+
+    let done = hub
+        .send("POST", "/v1/device/revoke", Some(&bearer), "")
+        .await;
+    assert_eq!(done.status, 204, "{}", done.raw);
+    assert!(done.body.is_empty());
+    hub.send("POST", "/v1/device/revoke", Some(&bearer), "")
+        .await
+        .assert_error(401, "unauthorized");
+    assert_eq!(hub.probe(&bearer).await, 401);
+}
+
+#[tokio::test]
+async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successor() {
+    let hub = Hub::start("rotate").await;
+    let (device_id, b0) = hub.pair().await;
+
+    hub.set_time(T0 + DAY);
+    let first = hub.rotate(&b0).await;
+    assert_eq!(first.status, 200, "{}", first.raw);
+    assert_eq!(first.field("device_id"), device_id);
+    let b1 = first.field("token");
+    assert_ne!(b1, b0);
+    assert!(token::is_bearer_shaped(&b1));
+    assert_eq!(first.field("expires_at"), "2026-07-15T11:00:00Z");
+
+    // The replaced bearer still works, and a retry with it returns the same successor.
+    hub.set_time(T0 + DAY + 3_600_000);
+    assert_eq!(hub.probe(&b0).await, 404);
+    assert_eq!(hub.probe(&b1).await, 404);
+    let retry = hub.rotate(&b0).await;
+    assert_eq!(retry.status, 200, "{}", retry.raw);
+    assert_eq!(retry.field("token"), b1);
+
+    // The grace window ends 24 hours after the rotation (exclusive).
+    hub.set_time(T0 + 2 * DAY - 1);
+    assert_eq!(hub.probe(&b0).await, 404);
+    hub.set_time(T0 + 2 * DAY);
+    assert_eq!(hub.probe(&b0).await, 401);
+    hub.rotate(&b0).await.assert_error(401, "unauthorized");
+    assert_eq!(hub.probe(&b1).await, 404);
+
+    // A further rotation ends the earlier bearer's grace at once.
+    let b2 = hub.rotate(&b1).await.field("token");
+    let b3 = hub.rotate(&b2).await.field("token");
+    assert_eq!(hub.probe(&b1).await, 401);
+    assert_eq!(hub.probe(&b2).await, 404);
+    assert_eq!(hub.probe(&b3).await, 404);
+
+    // The hub secret behind the successors is stored once; bearers are not.
+    let secrets: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM hub_secret", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(secrets, 1);
+}
+
+#[tokio::test]
+async fn auth_expiry_slides_with_use_and_stops_at_the_maximum_lifetime() {
+    let hub = Hub::start("lifetime").await;
+    let (_, idle) = hub.pair().await;
+    let (_, active) = hub.pair().await;
+
+    // Unused for 30 days: expired.
+    hub.set_time(T0 + 30 * DAY - 1);
+    assert_eq!(hub.probe(&active).await, 404);
+    hub.set_time(T0 + 30 * DAY);
+    assert_eq!(
+        hub.probe(&idle).await,
+        401,
+        "an idle bearer outlived 30 days"
+    );
+
+    // Used every 20 days: still valid near the 180-day maximum, never past it.
+    let mut t = T0 + 30 * DAY - 1;
+    while t + 20 * DAY < T0 + 180 * DAY {
+        t += 20 * DAY;
+        hub.set_time(t);
+        assert_eq!(hub.probe(&active).await, 404, "at day {}", (t - T0) / DAY);
+    }
+    // Within 30 days of the maximum, rotation cannot move the expiry: max_lifetime.
+    hub.set_time(T0 + 175 * DAY);
+    let capped = hub.rotate(&active).await;
+    assert_eq!(capped.status, 200, "{}", capped.raw);
+    assert_eq!(capped.field("token"), active);
+    assert_eq!(capped.field("reason"), "max_lifetime");
+    assert_eq!(capped.field("expires_at"), "2026-12-11T11:00:00Z");
+    hub.set_time(T0 + 180 * DAY - 1);
+    assert_eq!(hub.probe(&active).await, 404);
+    hub.set_time(T0 + 180 * DAY);
+    assert_eq!(hub.probe(&active).await, 401);
+}
+
+#[tokio::test]
+async fn auth_rotation_issues_while_the_expiry_can_still_move() {
+    let hub = Hub::start("rotate-near-max").await;
+    let (_, bearer) = hub.pair().await;
+    // Unused since pairing: the stored expiry is day 30; a rotation on day 29 moves it to day 59.
+    hub.set_time(T0 + 29 * DAY);
+    let rotated = hub.rotate(&bearer).await;
+    assert_eq!(rotated.status, 200, "{}", rotated.raw);
+    assert_ne!(rotated.field("token"), bearer);
+    assert!(!rotated.body.contains("reason"));
+    assert_eq!(rotated.field("expires_at"), "2026-08-12T11:00:00Z");
+}

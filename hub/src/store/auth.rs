@@ -1,0 +1,271 @@
+//! Paired devices, bearer lookup, rotation and revocation (interface 6).
+//!
+//! Bearers and invitation codes arrive here only as SHA-256 hashes; the caller makes and hashes
+//! the secrets. Lifetimes follow the Teslatlas current-hub contract: a bearer's expiry slides to
+//! at most [`IDLE_LIFETIME_MS`] from its last use and never past [`MAX_LIFETIME_MS`] from
+//! pairing; after a rotation the replaced bearer stays valid for [`GRACE_MS`], and only the
+//! bearer replaced by the latest rotation has such a window.
+
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+use super::StoreError;
+use super::invitations::redeem_invitation;
+
+const DAY_MS: i64 = 86_400_000;
+
+/// A bearer's expiry slides to at most this long after its last use.
+pub const IDLE_LIFETIME_MS: i64 = 30 * DAY_MS;
+/// No bearer of a pairing outlives this, counted from pairing.
+pub const MAX_LIFETIME_MS: i64 = 180 * DAY_MS;
+/// How long the bearer replaced by a rotation stays valid.
+pub const GRACE_MS: i64 = DAY_MS;
+
+/// A device to create when its invitation is redeemed.
+#[derive(Debug, Clone)]
+pub struct NewDevice<'a> {
+    pub device_id: &'a str,
+    pub name: &'a str,
+    pub bearer_hash: &'a [u8],
+}
+
+/// The bearer lifetime a new pairing gets at `now_ms`: `(expires_ms, max_expires_ms)`.
+pub fn initial_lifetime(now_ms: i64) -> (i64, i64) {
+    let max = now_ms.saturating_add(MAX_LIFETIME_MS);
+    (now_ms.saturating_add(IDLE_LIFETIME_MS).min(max), max)
+}
+
+/// Redeems the invitation hashing to `code_hash` and creates the device with its first bearer,
+/// in one transaction. Returns the bearer's expiry, or `None` (changing nothing) for a used,
+/// expired or unknown code.
+pub fn pair_device(
+    conn: &mut Connection,
+    code_hash: &[u8],
+    device: &NewDevice<'_>,
+    now_ms: i64,
+) -> Result<Option<i64>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !redeem_invitation(&tx, code_hash, now_ms)? {
+        return Ok(None);
+    }
+    let (expires_ms, max_expires_ms) = initial_lifetime(now_ms);
+    tx.execute(
+        "INSERT INTO devices (device_id, name, bearer_hash, created_ms, expires_ms, max_expires_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            device.device_id,
+            device.name,
+            device.bearer_hash,
+            now_ms,
+            expires_ms,
+            max_expires_ms
+        ],
+    )?;
+    tx.execute(
+        "UPDATE invitations SET device_id = ?2 WHERE code_hash = ?1",
+        params![code_hash, device.device_id],
+    )?;
+    tx.commit()?;
+    Ok(Some(expires_ms))
+}
+
+/// Which of a device's bearers was presented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BearerKind {
+    /// The current bearer; `expires_ms` is its expiry before this use moved it.
+    Current { expires_ms: i64 },
+    /// The bearer replaced by the latest rotation, inside its grace window.
+    Grace,
+}
+
+/// A device that presented a valid bearer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Authenticated {
+    pub device_id: String,
+    pub kind: BearerKind,
+}
+
+struct DeviceRow {
+    device_id: String,
+    is_current: bool,
+    expires_ms: i64,
+    max_expires_ms: i64,
+    previous_valid_until_ms: Option<i64>,
+    revoked_ms: Option<i64>,
+}
+
+fn device_by_bearer(conn: &Connection, hash: &[u8]) -> Result<Option<DeviceRow>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT device_id, bearer_hash = ?1, expires_ms, max_expires_ms,
+                    previous_valid_until_ms, revoked_ms
+             FROM devices WHERE bearer_hash = ?1 OR previous_bearer_hash = ?1",
+            [hash],
+            |row| {
+                Ok(DeviceRow {
+                    device_id: row.get(0)?,
+                    is_current: row.get(1)?,
+                    expires_ms: row.get(2)?,
+                    max_expires_ms: row.get(3)?,
+                    previous_valid_until_ms: row.get(4)?,
+                    revoked_ms: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// The presented bearer's standing at `now_ms`, or `None` for an unknown, expired or revoked one.
+fn classify(row: &DeviceRow, now_ms: i64) -> Option<BearerKind> {
+    if row.revoked_ms.is_some() {
+        return None;
+    }
+    if row.is_current {
+        return (now_ms < row.expires_ms).then_some(BearerKind::Current {
+            expires_ms: row.expires_ms,
+        });
+    }
+    row.previous_valid_until_ms
+        .is_some_and(|until| now_ms < until)
+        .then_some(BearerKind::Grace)
+}
+
+fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
+    now_ms
+        .saturating_add(IDLE_LIFETIME_MS)
+        .min(row.max_expires_ms)
+}
+
+/// Checks the bearer hashing to `hash` at `now_ms`. A valid current bearer's expiry slides
+/// forward (never past the pairing's maximum). `None` means unknown, expired or revoked.
+pub fn authenticate(
+    conn: &Connection,
+    hash: &[u8],
+    now_ms: i64,
+) -> Result<Option<Authenticated>, StoreError> {
+    let Some(row) = device_by_bearer(conn, hash)? else {
+        return Ok(None);
+    };
+    let Some(kind) = classify(&row, now_ms) else {
+        return Ok(None);
+    };
+    if row.is_current {
+        let slid = slid_expiry(&row, now_ms);
+        if slid > row.expires_ms {
+            conn.execute(
+                "UPDATE devices SET expires_ms = ?2
+                 WHERE device_id = ?1 AND expires_ms < ?2 AND revoked_ms IS NULL",
+                params![row.device_id, slid],
+            )?;
+        }
+    }
+    Ok(Some(Authenticated {
+        device_id: row.device_id,
+        kind,
+    }))
+}
+
+/// The outcome of a rotation request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rotation {
+    /// A successor bearer, newly issued or re-derived for a retry with the replaced bearer.
+    Successor { token: String, expires_ms: i64 },
+    /// The expiry cannot move later: nothing was issued and the presented bearer stays current.
+    MaxLifetime { expires_ms: i64 },
+}
+
+/// Derives a successor bearer: `(secret, device_id, replaced bearer hash) -> (token, token hash)`.
+pub type Derive<'a> = &'a dyn Fn(&[u8], &str, &[u8]) -> (String, [u8; 32]);
+
+/// Rotates the bearer hashing to `hash`, in one transaction.
+///
+/// With the current bearer it issues the successor `derive` makes from the hub secret and the
+/// replaced bearer's hash, valid until `min(now + 30 days, pairing maximum)`, and keeps the
+/// replaced bearer valid for [`GRACE_MS`]. When the expiry already reached the pairing maximum
+/// before this request (`expires_before_ms`, the expiry before this request's use slid it), no
+/// rotation can move it later: it issues nothing and answers [`Rotation::MaxLifetime`]. With the replaced bearer inside its grace window it
+/// re-derives and returns the same successor. `None` for an unknown, expired or revoked bearer.
+/// `fresh_secret` is stored as the hub secret if there is none yet.
+pub fn rotate_bearer(
+    conn: &mut Connection,
+    hash: &[u8],
+    expires_before_ms: Option<i64>,
+    now_ms: i64,
+    fresh_secret: &[u8; 32],
+    derive: Derive<'_>,
+) -> Result<Option<Rotation>, StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let Some(row) = device_by_bearer(&tx, hash)? else {
+        return Ok(None);
+    };
+    let Some(kind) = classify(&row, now_ms) else {
+        return Ok(None);
+    };
+    let secret = hub_secret(&tx, fresh_secret)?;
+    let (token, token_hash) = derive(&secret, &row.device_id, hash);
+    let rotation = match kind {
+        BearerKind::Grace => {
+            let current_matches: bool = tx.query_row(
+                "SELECT bearer_hash = ?2 FROM devices WHERE device_id = ?1",
+                params![row.device_id, token_hash.as_slice()],
+                |r| r.get(0),
+            )?;
+            if !current_matches {
+                return Ok(None);
+            }
+            Rotation::Successor {
+                token,
+                expires_ms: row.expires_ms,
+            }
+        }
+        BearerKind::Current { .. } => {
+            let new_expiry = slid_expiry(&row, now_ms);
+            let before = expires_before_ms.unwrap_or(row.expires_ms);
+            if before >= row.max_expires_ms {
+                Rotation::MaxLifetime {
+                    expires_ms: row.expires_ms,
+                }
+            } else {
+                tx.execute(
+                    "UPDATE devices SET bearer_hash = ?3, previous_bearer_hash = ?2,
+                            previous_valid_until_ms = ?4, expires_ms = ?5
+                     WHERE device_id = ?1 AND bearer_hash = ?2",
+                    params![
+                        row.device_id,
+                        hash,
+                        token_hash.as_slice(),
+                        now_ms.saturating_add(GRACE_MS),
+                        new_expiry
+                    ],
+                )?;
+                Rotation::Successor {
+                    token,
+                    expires_ms: new_expiry,
+                }
+            }
+        }
+    };
+    tx.commit()?;
+    Ok(Some(rotation))
+}
+
+/// The hub secret, storing `fresh` first when there is none.
+pub fn hub_secret(conn: &Connection, fresh: &[u8; 32]) -> Result<Vec<u8>, StoreError> {
+    conn.execute(
+        "INSERT OR IGNORE INTO hub_secret (id, secret) VALUES (1, ?1)",
+        [fresh.as_slice()],
+    )?;
+    Ok(
+        conn.query_row("SELECT secret FROM hub_secret WHERE id = 1", [], |row| {
+            row.get(0)
+        })?,
+    )
+}
+
+/// Revokes `device_id` at `now_ms`. Returns false when it is unknown or already revoked.
+pub fn revoke_device(conn: &Connection, device_id: &str, now_ms: i64) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE devices SET revoked_ms = ?2 WHERE device_id = ?1 AND revoked_ms IS NULL",
+        params![device_id, now_ms],
+    )?;
+    Ok(changed == 1)
+}

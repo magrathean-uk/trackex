@@ -3,6 +3,7 @@
 //! The module only uses `super`/`self` paths and external crates, so integration tests can also
 //! compile it on its own.
 
+pub mod auth;
 pub mod geometry;
 pub mod invitations;
 pub mod migrations;

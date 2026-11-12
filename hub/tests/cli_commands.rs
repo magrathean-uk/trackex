@@ -134,7 +134,10 @@ fn cli_migrate_creates_and_then_leaves_the_database() {
     let hub = Hub::new("migrate");
     let first = hub.run(&["migrate"]);
     assert!(first.status.success(), "{}", text(&first.stderr));
-    assert!(text(&first.stdout).contains("applied 1 migration(s); schema version 1"));
+    let latest = hub::store::migrations::LATEST;
+    assert!(text(&first.stdout).contains(&format!(
+        "applied {latest} migration(s); schema version {latest}"
+    )));
     let again = hub.run(&["migrate"]);
     assert!(again.status.success());
     assert!(text(&again.stdout).contains("applied 0 migration(s)"));
@@ -210,11 +213,11 @@ fn cli_devices_lists_and_revoke_revokes() {
 }
 
 #[test]
-fn cli_invite_is_refused_until_pairing_exists() {
+fn cli_invite_is_refused_until_serve_created_the_certificate() {
     let hub = Hub::new("invite");
     let out = hub.run(&["invite"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("pairing is not available"));
+    assert!(text(&out.stderr).contains("start the hub once"));
 }
 
 async fn get(addr: std::net::SocketAddr, path: &str) -> String {

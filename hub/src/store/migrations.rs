@@ -5,7 +5,10 @@ use rusqlite::{Connection, TransactionBehavior};
 use super::StoreError;
 
 /// Every migration in order; migration `n` (1-based) sets `user_version` to `n`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../../migrations/0001_initial.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../../migrations/0001_initial.sql"),
+    include_str!("../../migrations/0002_hub_secret.sql"),
+];
 
 /// The schema version this build writes and reads.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;

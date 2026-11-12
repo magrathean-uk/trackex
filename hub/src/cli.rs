@@ -1,7 +1,8 @@
 //! Command line: `trackex-hub [--config <path>] <command>`.
 //!
 //! Commands: `serve`, `invite`, `devices`, `revoke <device-id>`, `migrate` and
-//! `backup --out <dir>`. `serve` also answers `GET /readyz` with database readiness.
+//! `backup --out <dir>`. `serve` runs HTTPS with the hub's self-signed certificate (created on
+//! first start) and also answers `GET /readyz` with database readiness.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -17,9 +18,11 @@ use axum::{Json, Router};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::Serialize;
 
+use crate::api::{self, ApiState};
+use crate::auth::{self, token};
 use crate::config::Config;
-use crate::store::{Store, migrations};
-use crate::{backup, server};
+use crate::store::{Store, invitations, migrations};
+use crate::{backup, server, tls};
 
 /// The configuration file read when `--config` is not given.
 pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
@@ -28,7 +31,7 @@ pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
 pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
 
 commands:
-  serve                 run the HTTP server (migrates the database first)
+  serve                 run the HTTPS server (migrates the database first)
   invite                print a single-use pairing invitation
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
@@ -137,6 +140,7 @@ cli_error_from!(
     crate::config::ConfigError,
     crate::store::StoreError,
     backup::BackupError,
+    tls::TlsError,
     rusqlite::Error,
     std::io::Error
 );
@@ -152,9 +156,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     match &invocation.command {
         Command::Help => Ok(()),
         Command::Serve => serve(&config),
-        Command::Invite => Err(CliError(
-            "invite: pairing is not available in this build yet".to_owned(),
-        )),
+        Command::Invite => invite(&config),
         Command::Devices => devices(&config),
         Command::Revoke { device_id } => revoke(&config, device_id),
         Command::Migrate => migrate(&config),
@@ -269,17 +271,52 @@ fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
     }
 }
 
+/// The URL devices use for a hub bound to `bind`.
+fn hub_url(config: &Config) -> String {
+    format!("https://{}", config.bind)
+}
+
+/// Prints one JSON line (`invitation.schema.json`): hub URL, certificate pin, a single-use code
+/// stored only as its hash, and the code's expiry.
+fn invite(config: &Config) -> Result<(), CliError> {
+    let (cert, key) = tls::paths_for(&config.database);
+    let identity = tls::load(&cert, &key)?;
+    let conn = open_existing(&config.database)?;
+    let code = token::new_secret();
+    let now = now_ms();
+    let expires = now.saturating_add(auth::INVITATION_LIFETIME_MS);
+    invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), now, expires)?;
+    // Every value is URL-safe, hex or a timestamp, so none needs JSON escaping.
+    println!(
+        r#"{{"hub_url":"{}","tls_pin":"{}","code":"{code}","expires_at":"{}"}}"#,
+        hub_url(config),
+        identity.pin(),
+        auth::iso_utc_ms(expires)
+    );
+    Ok(())
+}
+
 fn serve(config: &Config) -> Result<(), CliError> {
     drop(Store::open(&config.database)?);
+    let (cert, key) = tls::paths_for(&config.database);
+    let identity = tls::load_or_create(&cert, &key, config.bind.ip())?;
+    let tls_config = identity.server_config()?;
+    let listener = std::net::TcpListener::bind(config.bind)
+        .map_err(|e| CliError(format!("cannot bind {}: {e}", config.bind)))?;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind(config.bind)
-            .await
-            .map_err(|e| CliError(format!("cannot bind {}: {e}", config.bind)))?;
-        eprintln!("trackex-hub: listening on {}", config.bind);
-        axum::serve(listener, app(config.database.clone()))
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
+        eprintln!(
+            "trackex-hub: listening on {} (tls_pin {})",
+            hub_url(config),
+            identity.pin()
+        );
+        server::serve_tls(
+            listener,
+            tls_config,
+            app(config.database.clone()),
+            shutdown_signal(),
+        )
+        .await?;
         Ok(())
     })
 }
@@ -308,11 +345,18 @@ async fn shutdown_signal() {
 
 /// The hub's routes plus `GET /readyz`, which checks the database at `database`.
 pub fn app(database: PathBuf) -> Router {
-    server::router().merge(
-        Router::new()
-            .route("/readyz", get(readyz))
-            .with_state(Arc::new(database)),
-    )
+    app_with(ApiState::new(database.clone()), database)
+}
+
+/// [`app`] with explicit API state (tests pass a controllable clock).
+pub fn app_with(state: ApiState, database: PathBuf) -> Router {
+    server::router()
+        .merge(
+            Router::new()
+                .route("/readyz", get(readyz))
+                .with_state(Arc::new(database)),
+        )
+        .merge(api::router(state))
 }
 
 #[derive(Serialize)]
