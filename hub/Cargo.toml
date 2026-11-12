@@ -1,0 +1,24 @@
+[package]
+name = "trackex-hub"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+description = "Self-hosted hub for trackex location history"
+publish = false
+
+[lib]
+name = "hub"
+path = "src/lib.rs"
+
+[[bin]]
+name = "trackex-hub"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "io-util"] }
+toml = "1"
