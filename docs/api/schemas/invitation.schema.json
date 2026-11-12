@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "trackex-hub invite output (interface 6)",
+  "type": "object",
+  "properties": {
+    "hub_url": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https://"
+    },
+    "tls_pin": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase SHA-256 of the leaf certificate DER."
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,64}$"
+    },
+    "expires_at": {
+      "$ref": "defs.schema.json#/$defs/utc_timestamp"
+    }
+  },
+  "required": [
+    "hub_url",
+    "tls_pin",
+    "code",
+    "expires_at"
+  ],
+  "additionalProperties": false
+}

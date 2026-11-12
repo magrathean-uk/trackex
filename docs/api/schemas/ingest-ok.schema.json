@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/ingest/overland 200 reply",
+  "type": "object",
+  "properties": {
+    "result": {
+      "const": "ok"
+    }
+  },
+  "required": [
+    "result"
+  ],
+  "additionalProperties": false
+}

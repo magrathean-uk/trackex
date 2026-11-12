@@ -1,0 +1,64 @@
+/// Build identity embedded in Info.plist (`CFBundleVersion`, `TrackexCommit`).
+public struct BuildIdentity: Sendable, Hashable {
+    public enum Device: String, Sendable, Hashable {
+        case phone, watch
+    }
+
+    public var device: Device
+    public var buildNumber: String
+    public var commit: String
+
+    public init(device: Device, buildNumber: String, commit: String) {
+        self.device = device
+        self.buildNumber = buildNumber
+        self.commit = commit
+    }
+}
+
+/// Everything the iOS shell builds once at launch and passes to every feature entry.
+public struct AppEnvironment: Sendable {
+    public var build: BuildIdentity
+    /// The phone app install's stable identifier (`device_id` of every upload).
+    public var installID: String
+    public var location: any LocationSampleSource
+    public var pointSink: any PointSink
+    public var zoneFilter: any ZoneFiltering
+    public var zones: any ZoneStoring
+    public var outbox: any Outbox
+    public var deletions: any DeletionCoordinator
+    public var hub: any HubAPI
+    public var history: any HistoryReading
+    public var watchdog: any Watchdog
+    public var renderer: any GlowRendering
+    public var diagnostics: any DiagnosticsLog
+
+    public init(
+        build: BuildIdentity,
+        installID: String,
+        location: any LocationSampleSource,
+        pointSink: any PointSink,
+        zoneFilter: any ZoneFiltering,
+        zones: any ZoneStoring,
+        outbox: any Outbox,
+        deletions: any DeletionCoordinator,
+        hub: any HubAPI,
+        history: any HistoryReading,
+        watchdog: any Watchdog,
+        renderer: any GlowRendering,
+        diagnostics: any DiagnosticsLog
+    ) {
+        self.build = build
+        self.installID = installID
+        self.location = location
+        self.pointSink = pointSink
+        self.zoneFilter = zoneFilter
+        self.zones = zones
+        self.outbox = outbox
+        self.deletions = deletions
+        self.hub = hub
+        self.history = history
+        self.watchdog = watchdog
+        self.renderer = renderer
+        self.diagnostics = diagnostics
+    }
+}

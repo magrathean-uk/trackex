@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/days reply (interface 4)",
+  "type": "object",
+  "properties": {
+    "days": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "$ref": "defs.schema.json#/$defs/date"
+          },
+          "distance_m": {
+            "type": "number",
+            "minimum": 0
+          },
+          "duration_s": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "max_speed_mps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "point_count": {
+            "$ref": "defs.schema.json#/$defs/count"
+          }
+        },
+        "required": [
+          "date",
+          "distance_m",
+          "duration_s",
+          "max_speed_mps",
+          "point_count"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "cursor": {
+      "$ref": "defs.schema.json#/$defs/cursor"
+    }
+  },
+  "required": [
+    "days",
+    "cursor"
+  ],
+  "additionalProperties": false
+}

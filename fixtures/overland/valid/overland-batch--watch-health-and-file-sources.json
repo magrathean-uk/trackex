@@ -1,0 +1,99 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.001
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T11:00:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "watch"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0019
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T11:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "watch"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0019
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T11:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0028
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T11:00:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "gpx"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0037
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T11:01:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "timeline"
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/pair and POST /v1/device/rotate reply (interface 6)",
+  "type": "object",
+  "properties": {
+    "device_id": {
+      "$ref": "defs.schema.json#/$defs/uuid"
+    },
+    "token": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{32,128}$"
+    },
+    "expires_at": {
+      "$ref": "defs.schema.json#/$defs/utc_timestamp"
+    },
+    "reason": {
+      "const": "max_lifetime"
+    }
+  },
+  "required": [
+    "device_id",
+    "token",
+    "expires_at"
+  ],
+  "additionalProperties": false
+}

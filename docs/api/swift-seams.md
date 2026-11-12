@@ -1,0 +1,242 @@
+# Trackex Swift seams (interface 9)
+
+Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCore/Seams/` (contract module; read-only for every other module). Every Sources module depends on `TrackexCore` in `Package.swift`, and the iPhone and watch app targets link the `TrackexCore` product (`project.yml`), so every consumer in the ARCHITECTURE.md ownership map reaches the seams with `import TrackexCore`. A change needs a DECISIONS.md entry and a contract task.
+
+## Rules
+- Swift 6 language mode with complete strict concurrency. Every protocol is `Sendable`; every value type is `Sendable`, and `Hashable` except the generic wrappers `HubResult` and `HistoryValue` and `AppEnvironment`, which holds the service existentials (`Contract` is a caseless namespace).
+- The seams import only Foundation, CoreGraphics (`GlowRendering`) and SwiftUI (`FeatureEntry`, behind `#if canImport(SwiftUI)`), so `TrackexCore` builds for iOS, watchOS and the macOS test host. Core Location, HealthKit, WatchConnectivity and UserNotifications stay in the implementing modules under `#if os(iOS) || os(watchOS)`.
+- Concrete types take a name other than their seam's, so a file importing both modules never sees two types of one name: for example `GRDBPointSink`, `StoreOutbox`, `OutboxDeletionCoordinator`, `HubClient`, `HistoryStore`, `PhoneWatchdog`, `GlowRenderCore`, `JSONLinesDiagnosticsLog`, `ZoneFilter`, `CoreLocationSampleSource`. Milestone text that names a seam (for example "`DeletionCoordinator` deletes locally") means the module's implementation of it.
+- Tests use the real implementation or a scripted conformer of the seam; no seam is mocked by subclassing.
+
+## Value types
+
+| File | Types |
+|---|---|
+| `Contract.swift` | `Contract`: the hub-v1 constants (`simplificationTolerancesMetres` `[2, 8, 25, 60]`, `keepMarginMetres` 60 = `KEEP_MARGIN_M`, `segmentGapSeconds` 600, `sourceOverlapSeconds` 120, `visitRadiusMetres` 50, `rimToleranceMetres` 0.1, `earthRadiusMetres`, `maxOverlandFeatures` 1000, `maxWatchBatchPoints` 500, `circleRadiusRange` 10...5000, `watchContextSchema` 1) |
+| `Point.swift` | `Point` (interface 1 fields), `PointSource` (with `priority`), `PointEvent`, `Coordinate`, `ZoneCircle`, `LocalDay` (`YYYY-MM-DD`, `Comparable`, `Codable` as a string) |
+| `LocationSampleSource.swift` | `LocationSample`, `LocationAuthorization`, `LocationBlock`, `LocationEvent`, `LocationSessionHandle` |
+| `PointSink.swift` | `WatchBatchKey`, `PointOrigin`, `PointSinkReceipt` |
+| `ZoneFiltering.swift` | `ZoneFilterState` |
+| `Outbox.swift` | `OutboxStatus` |
+| `DeletionCoordinator.swift` | `DeletionTarget`, `DeletionID`, `DeletionTicket`, `DeletionState` |
+| `HubAPI.swift` | `HubInvitation`, `HubCredential`, `PairingState`, `HubResult`, `TrackPeriod`, `DaySummary`, `DaysPage`, `DayDetailPage`, `TrackLine`, `DayTrack`, `TracksPage`, `HubError` |
+| `HistoryReading.swift` | `HistoryOrigin`, `HistoryValue`, `DayDetail`, `TrackSet` |
+| `Watchdog.swift` | `WatchdogReason`, `WatchdogAction` |
+| `GlowRendering.swift` | `GlowProjection` (protocol), `GlowStyle` |
+| `DiagnosticsLog.swift` | `DiagnosticsKind`, `DiagnosticsValue`, `DiagnosticsEvent` |
+| `ZoneStoring.swift` | `Zone` |
+| `AppEnvironment.swift` | `BuildIdentity`, `AppEnvironment` |
+
+`Point` is declared here as the frozen field set. Its behaviour (day key at the point's own offset, `PointSpacing`, the Overland and JSON codecs, `Codable` conformance) is M01-T01's work in `TrackexCore/Model` and `TrackexCore/Codec`, as extensions; those files must not declare a second `Point`.
+
+## Seams and implementers
+
+| Seam | Implemented in | Task |
+|---|---|---|
+| `LocationSampleSource` | `TrackexTracking` | M01-T04, M03-T04 |
+| `PointSink` | `TrackexStore` | M03-T03 |
+| `ZoneFiltering` | `TrackexCore/Zones/ZoneFilter.swift` | M03-T02 |
+| `ZoneStoring` | `TrackexStore` | M03-T03 |
+| `Outbox`, `DeletionCoordinator` | `TrackexHubClient/Outbox` | M03-T06 |
+| `HubAPI` | `TrackexHubClient` | M03-T05 |
+| `HistoryReading` | `TrackexHistory` | M05-T01 |
+| `Watchdog` | `TrackexTracking/Watchdog` | M03-T07 |
+| `GlowRendering` | `TrackexUI/Map/Render` | M05-T02 |
+| `DiagnosticsLog` | `TrackexDiagnostics` | M01-T02 |
+| `AppEnvironment`, `FeatureEntry` | built by the iOS shell; adopted by each `App/iOS/<Name>/<Name>Feature.swift` | M01-T06, M03-T09 and the feature tasks |
+
+## `LocationSampleSource`
+
+```swift
+public protocol LocationSampleSource: Sendable {
+    func authorization() -> LocationAuthorization
+    @MainActor func beginSessions() -> any LocationSessionHandle
+    func updates() -> AsyncStream<LocationEvent>
+    func waitUntilOutside(_ zones: [ZoneCircle]) async throws
+}
+```
+
+Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beginSessions` creates the service and background activity sessions, also synchronously within a background relaunch; `updates` yields `.sample`, `.stationary`, `.visit(.arrived | .left, sample)` and `.blocked`; cancelling the consuming task stops it. `waitUntilOutside` stops full-accuracy updates and returns once the device has left every given zone (zone sleep), throwing `CancellationError` when cancelled. Tests drive the engine with a scripted conformer.
+
+## `PointSink`: transaction semantics (interfaces 7 and 8)
+
+```swift
+public protocol PointSink: Sendable {
+    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt
+    func ackedSeq(installID: UUID) async throws -> Int
+}
+public enum PointOrigin { case phone, watch(WatchBatchKey), health(routeID:), gpx(routeID:), timeline(routeID:) }
+```
+
+The only input of the phone store. One `commit` is one GRDB write transaction that, in order:
+1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded, writes nothing and returns `repeatedBatch = true` with the current `ackedSeq`.
+2. Applies the stored zones through `ZoneFiltering`, carrying the stream's persisted `ZoneFilterState` (one per stream: the phone; each watch `installID`; each import route). With `endOfStream` it also calls `finish` so the held point is released.
+3. Drops every point that matches a tombstone (its local day for a day tombstone, inside the circle for an area tombstone) and is older than that tombstone's `deleted_at`.
+4. Ignores points whose idempotency key (install identifier, timestamp in milliseconds, source) is already stored (`duplicates`).
+5. Writes each remaining point with one pending-upload row, and the stream's new `ZoneFilterState`.
+6. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
+
+Nothing is visible before the transaction commits; a throw means nothing was written. The receipt reports `stored`, `droppedInZone`, `droppedByTombstone`, `duplicates` and, for a watch batch, `ackedSeq` and `repeatedBatch`. The watch receiver publishes the interface 7 context only after `commit` returns, and on every launch republishes `ackedSeq(installID:)` (0 when nothing was committed).
+
+## `ZoneFiltering` and `ZoneFilterState`
+
+```swift
+public struct ZoneFilterState: Sendable, Hashable {
+    public var previousRaw: Point?
+    public var previousRawInside: Bool
+    public var held: Point?
+}
+public protocol ZoneFiltering: Sendable {
+    func filter(_ points: [Point], zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
+    func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
+}
+```
+
+Input is one time-ordered stream; output follows hub-v1 interfaces 1 and 3: no point inside the union of the zones; a synthetic rim point where the track leaves the outside and one, with `breakBefore`, where it re-enters; a raw edge between two outside points that crosses a zone becomes two rim points with a break; `keep` on every point that, or whose raw edge to a neighbour, lies within `Contract.keepMarginMetres` of a zone; no rim point inside another circle. The last outside point is held in `held` until its successor's raw edge is known, because that edge can set its `keep`; `finish` releases it. Split invariance: for any split of an input into `a` and `b`, `filter(a) + filter(b) + finish` equals `filter(a + b) + finish` when the same state value is carried through.
+
+## `Outbox`
+
+```swift
+public protocol Outbox: Sendable {
+    func flush() async
+    func status() async throws -> OutboxStatus
+    func statusUpdates() -> AsyncStream<OutboxStatus>
+}
+```
+
+One FIFO of `batch` and `delete` operations in the store. A batch (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in one transaction before its first attempt and sent through `HubAPI.ingest`; its points leave pending state only when the hub replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or quarantined. `HubError.rejected` quarantines the operation with its points (kept, counted in `OutboxStatus`); `unreachable` and `server` stop the flush with backoff. Concurrent `flush` calls coalesce. Flushes run on new points, on relaunch and from a background URLSession.
+
+## `DeletionCoordinator`
+
+```swift
+public protocol DeletionCoordinator: Sendable {
+    func delete(_ target: DeletionTarget) async throws -> DeletionTicket
+    func state(of id: DeletionID) async throws -> DeletionState
+    func updates(for id: DeletionID) -> AsyncStream<DeletionState>
+    func pending() async throws -> [DeletionTicket]
+}
+```
+
+`delete` removes the matching points, markers and their rows from batches not yet sent and records a permanent tombstone (`.day` key or `.area` circle, `deleted_at`) in one transaction, returning the local count; it lets a batch in flight finish and enqueues the hub delete behind it. `DeletionState` is `.pending(localDeleted:)` until the hub replied `{"deleted": n}`, then `.confirmed(localDeleted:hubDeleted:)`, or `.quarantined` on a refusal. The UI reports completion only on `.confirmed`, then calls `HistoryReading.invalidate(after:)`.
+
+## `HubAPI`
+
+```swift
+public protocol HubAPI: Sendable {
+    func pairingState() async -> PairingState
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
+    func rotate() async throws -> HubCredential
+    func revoke() async throws
+    func ingest(_ points: [Point], deviceID: String) async throws
+    func days(from: LocalDay, to: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DaysPage>
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<TracksPage>
+    func deleteDay(_ date: LocalDay) async throws -> Int
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int
+}
+```
+
+Typed requests for hub-v1 interfaces 2, 4, 5 and 6 over a session pinned to `HubCredential.tlsPin` (SHA-256 of the leaf DER; any other certificate is `HubError.pinMismatch` before a byte is sent). The bearer lives only in the Keychain. `ingest` returns only on exactly `{"result":"ok"}`; `deviceID` is `AppEnvironment.installID`. History calls return `.notModified` on 304 and `.fresh(value, etag:)` otherwise. `rotate` sets `HubCredential.atMaxLifetime` when the reply carries `"reason":"max_lifetime"` (G must re-pair). Errors map to `HubError`: 401 `unauthorized` on bearer routes, 401 `invitation_invalid` from `pair` is `rejected(status: 401, code: "invitation_invalid", message:)`, other 4xx `rejected(status:code:message:)`, 5xx `server`, no connection `unreachable`, a 2xx body that fails its schema `malformedReply`.
+
+## `HistoryReading`
+
+```swift
+public protocol HistoryReading: Sendable {
+    func days(from: LocalDay, to: LocalDay) async throws -> HistoryValue<[DaySummary]>
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail>
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet>
+    func clipCircles() async throws -> [ZoneCircle]
+    func invalidate(after target: DeletionTarget) async
+}
+```
+
+Fetches through `HubAPI` with `If-None-Match`, follows every cursor page, caches replies on disk and serves the cache (`origin == .cache`) when the hub is unreachable. `day` merges the phone's not-yet-uploaded points. Every value, fetched or cached, has the tombstones applied: a tombstoned day is removed; an area tombstone clips the days up to its `deleted_at` like a zone. `clipCircles` returns the zones and the area tombstones for the renderer.
+
+## `Watchdog`
+
+```swift
+public protocol Watchdog: Sendable {
+    func appDidLaunch(authorization: LocationAuthorization) async
+    func didRecord(_ point: Point) async
+    func handleTap(_ reason: WatchdogReason) async -> WatchdogAction
+}
+```
+
+One notification per episode for `locationOff` and `locationDowngraded` (checked on each launch) and `notRunningWhileMoving` (a location trigger on leaving a circle around the last recorded position, moved by `didRecord`, radius from a setting with a named default). `handleTap` ends the episode and returns `.rearmTracking` or `.openLocationSettings`. It never alerts for the watch or during a still period.
+
+## `GlowRendering`
+
+```swift
+public protocol GlowRendering: Sendable {
+    func draw(_ tracks: [DayTrack], in context: CGContext, projection: some GlowProjection,
+              clipCircles: [ZoneCircle], style: GlowStyle)
+}
+```
+
+CoreGraphics only, host-testable on macOS. Clips out every circle first (`GlowProjection.unitsPerMetre` sizes them), then strokes each `TrackLine` on its own (never joining two) with an additive blend, alpha growing with `visits`, coloured by speed on a fixed scale when `style.colourBySpeed`.
+
+## `DiagnosticsLog`
+
+```swift
+public protocol DiagnosticsLog: Sendable {
+    func record(_ event: DiagnosticsEvent)
+}
+```
+
+Appends one JSON line `{"t","device","build","commit","kind","fields"}` per event; `device`, `build` and `commit` come from the `BuildIdentity` the log was made with. Kinds: `session`, `fix`, `transfer`, `heartbeat`, `launch`, `wake`, `zone`, `alert`, `rearm`. `record` never blocks the caller and never throws.
+
+## `ZoneStoring`
+
+```swift
+public protocol ZoneStoring: Sendable {
+    func zones() async throws -> [Zone]
+    func save(_ zone: Zone) async throws
+    func remove(id: UUID) async throws
+    func updates() -> AsyncStream<[Zone]>
+}
+```
+
+The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. A radius outside `Contract.circleRadiusRange` is refused.
+
+## `AppEnvironment`
+
+```swift
+public struct AppEnvironment: Sendable {
+    public var build: BuildIdentity
+    public var installID: String
+    public var location: any LocationSampleSource
+    public var pointSink: any PointSink
+    public var zoneFilter: any ZoneFiltering
+    public var zones: any ZoneStoring
+    public var outbox: any Outbox
+    public var deletions: any DeletionCoordinator
+    public var hub: any HubAPI
+    public var history: any HistoryReading
+    public var watchdog: any Watchdog
+    public var renderer: any GlowRendering
+    public var diagnostics: any DiagnosticsLog
+}
+```
+
+The iOS shell (`App/iOS/TrackexApp.swift`) builds one value at launch from the concrete modules and passes it to every feature entry. `installID` is a UUID string persisted at first launch, independent of pairing, and is the `device_id` of every upload. `build` carries `CFBundleVersion` and `TrackexCommit` from Info.plist.
+
+## Feature entries
+
+```swift
+@MainActor
+public protocol FeatureEntry {
+    associatedtype Entry: View
+    static func launch(_ environment: AppEnvironment)   // default: does nothing
+    static func entry(_ environment: AppEnvironment) -> Entry
+}
+```
+
+Each feature folder declares one entry type adopting it: `WatchFeature` (`App/iOS/Watch/WatchFeature.swift`), `ZonesFeature`, `MapFeature`, `DayFeature`, `ImportFeature`. The shell calls `launch` once per process launch from `didFinishLaunching` (background relaunches included, before any scene; it starts background work such as the watch context publisher and Health background delivery and presents no UI) and places `entry` in its navigation. For example:
+
+```swift
+enum MapFeature: FeatureEntry {
+    static func entry(_ environment: AppEnvironment) -> some View { MapRoot(history: environment.history) }
+}
+```
+
+The M00-T01 stubs (`static var entry: some View`, called without an environment) predate this signature. Each stub adopts `FeatureEntry` in the first task that edits its file, and the shell switches to `launch` and `entry(_:)` when it first builds an `AppEnvironment`; until then the stubs stay as they are and still compile.

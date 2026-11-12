@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/days/{date} reply (interface 4)",
+  "type": "object",
+  "properties": {
+    "date": {
+      "$ref": "defs.schema.json#/$defs/date"
+    },
+    "points": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "$ref": "point.schema.json"
+      }
+    },
+    "cursor": {
+      "$ref": "defs.schema.json#/$defs/cursor"
+    }
+  },
+  "required": [
+    "date",
+    "points",
+    "cursor"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,1022 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:00:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0013991,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0013991,
+          50.000045
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0027982,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:00:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0027982,
+          50.000045
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:00:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0041973,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:01:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0041973,
+          50.000045
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:01:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0055964,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:01:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0069955,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:01:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0083946,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:02:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0097937,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:02:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0111928,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:02:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0118923,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:02:50+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_synthetic": true,
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0160896,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:03:50+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_synthetic": true,
+        "trackex_break": true,
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0167891,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:04:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0181882,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:04:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_keep": true
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0195873,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:04:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0209864,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:05:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0223855,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:05:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0237846,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:05:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0251837,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:06:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0265828,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:06:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0279819,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T08:06:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_event": "arrived"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0279819,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:00:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone",
+        "trackex_event": "left"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.029381,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0307801,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:00:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0321792,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:01:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0335783,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:01:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0349774,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:01:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0363764,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:02:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0377755,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:02:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0391746,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:02:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 68.2,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0405737,
+          50.0003597
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:03:00+01:00",
+        "speed": 5.39,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.0003597
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:03:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0433719,
+          50.0003597
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:03:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 111.8,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.044771,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:04:00+01:00",
+        "speed": 5.39,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0461701,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:04:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0475692,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:04:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0489683,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:05:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0503674,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:05:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0517665,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:05:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0531656,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:06:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0545647,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:06:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0559638,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T10:06:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          49.9964027
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:00:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          49.997302
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:00:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          49.9982014
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:00:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          49.9991007
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:01:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:01:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.0008993
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:01:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.0017986
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:02:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.002698
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:02:20+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0419728,
+          50.0035973
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T14:02:40+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 0.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    }
+  ]
+}

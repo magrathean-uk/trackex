@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "invalid_radius",
+    "message": "radius_m must be between 10 and 5000"
+  }
+}

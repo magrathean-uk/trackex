@@ -1,0 +1,33 @@
+{
+  "type": "FeatureCollection",
+  "period": "day",
+  "at": "2026-06-14",
+  "level": 0,
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              10.0,
+              50.0
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "date": "2026-06-14",
+        "lines": [
+          {
+            "source": "phone",
+            "mean_speed_mps": null,
+            "visits": 1
+          }
+        ]
+      }
+    }
+  ],
+  "cursor": null
+}

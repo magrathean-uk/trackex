@@ -1,0 +1,23 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T09:00:00+01:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 360,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    }
+  ]
+}

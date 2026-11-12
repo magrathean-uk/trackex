@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "heartbeat_at": "2026-06-16T10:20:00Z",
+  "zones": [],
+  "mode": "b",
+  "stale_after_s": 180,
+  "config_version": 8,
+  "ack": {
+    "install_id": "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43",
+    "acked_seq": 3
+  }
+}

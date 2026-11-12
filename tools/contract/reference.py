@@ -1,0 +1,265 @@
+"""Reference arithmetic for docs/api/hub-v1.md (interfaces 3, 4 and 5).
+
+It exists to compute and cross-check the expected history fixtures; it is not the hub.
+Points are dicts in the interface 1 JSON form (docs/api/schemas/point.schema.json) plus
+`device_id`. Every constant here is quoted in hub-v1.md and swift-seams.md.
+"""
+import math
+from datetime import datetime, timedelta, timezone
+
+EARTH_RADIUS_M = 6371008.8
+SEGMENT_GAP_S = 600
+OVERLAP_GAP_S = 120
+TOLERANCES_M = (2.0, 8.0, 25.0, 60.0)  # simplification levels 0, 1, 2, 3
+KEEP_MARGIN_M = TOLERANCES_M[3]
+VISIT_RADIUS_M = 50.0
+# A line touching a rim within this distance (coordinate rounding) does not enter the circle.
+RIM_TOLERANCE_M = 0.1
+SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
+# gpx and timeline share the "files" rank.
+SOURCE_RANK = {"phone": 0, "watch": 1, "health": 2, "gpx": 3, "timeline": 3, "overland": 4}
+
+
+# ---------------------------------------------------------------- time and day keys
+
+def parse_utc(ts):
+    return datetime.strptime(ts.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z" if "." in ts else "%Y-%m-%dT%H:%M:%S%z")
+
+
+def format_utc(dt):
+    dt = dt.astimezone(timezone.utc)
+    ms = dt.microsecond // 1000
+    base = dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return f"{base}.{ms:03d}Z" if ms else f"{base}Z"
+
+
+def epoch_ms(p):
+    dt = parse_utc(p["timestamp"])
+    return int(round(dt.timestamp() * 1000))
+
+
+def day_key(p):
+    local = parse_utc(p["timestamp"]) + timedelta(minutes=p["utc_offset_min"])
+    return local.strftime("%Y-%m-%d")
+
+
+def sort_key(p):
+    return (epoch_ms(p), SOURCE_RANK[p["source"]], p.get("device_id", ""))
+
+
+# ---------------------------------------------------------------- geometry
+
+def haversine_m(a, b):
+    lat1, lon1, lat2, lon2 = map(math.radians, (a["lat"], a["lon"], b["lat"], b["lon"]))
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
+
+
+def project(origin_lat, origin_lon, lat, lon):
+    """Local equirectangular metres around an origin."""
+    x = math.radians(lon - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
+    y = math.radians(lat - origin_lat) * EARTH_RADIUS_M
+    return x, y
+
+
+def unproject(origin_lat, origin_lon, x, y):
+    lat = origin_lat + math.degrees(y / EARTH_RADIUS_M)
+    lon = origin_lon + math.degrees(x / (EARTH_RADIUS_M * math.cos(math.radians(origin_lat))))
+    return lat, lon
+
+
+def point_segment_distance(p, a, b):
+    """Planar distance from p to the closed segment ab."""
+    ax, ay = a
+    bx, by = b
+    px, py = p
+    dx, dy = bx - ax, by - ay
+    if dx == 0 and dy == 0:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def edge_circle_gap(a, b, circle):
+    """Metres between the raw edge a-b (points) and the circle's rim; negative when it enters."""
+    pa = project(circle["lat"], circle["lon"], a["lat"], a["lon"])
+    pb = project(circle["lat"], circle["lon"], b["lat"], b["lon"])
+    return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
+
+
+def point_circle_gap(p, circle):
+    return edge_circle_gap(p, p, circle)
+
+
+# ---------------------------------------------------------------- interface 5 flags
+
+def source_sequences(points):
+    """Points grouped by source, each in time order: the neighbour relation of interfaces 3 and 5."""
+    seqs = {}
+    for p in sorted(points, key=sort_key):
+        seqs.setdefault(p["source"], []).append(p)
+    return seqs
+
+
+def mark_keep(points, circles):
+    """Set keep on every point that, or whose raw edge to a neighbour, is within KEEP_MARGIN_M of a circle."""
+    for seq in source_sequences(points).values():
+        for i, p in enumerate(seq):
+            near = any(point_circle_gap(p, c) <= KEEP_MARGIN_M for c in circles)
+            for j in (i - 1, i + 1):
+                if 0 <= j < len(seq):
+                    near = near or any(edge_circle_gap(p, seq[j], c) <= KEEP_MARGIN_M for c in circles)
+            if near:
+                p["keep"] = True
+
+
+def delete_area(points, circle):
+    """Apply interface 5 delete-area: return (remaining points, deleted count)."""
+    remaining, deleted = [], 0
+    for seq in source_sequences(points).values():
+        removed_before = False
+        prev = None
+        for p in seq:
+            if point_circle_gap(p, circle) < 0:
+                deleted += 1
+                removed_before = True
+                continue
+            if removed_before or (prev is not None and edge_circle_gap(prev, p, circle) < 0):
+                p["break_before"] = True
+            removed_before = False
+            prev = p
+            remaining.append(p)
+    mark_keep(remaining, [circle])
+    return sorted(remaining, key=sort_key), deleted
+
+
+# ---------------------------------------------------------------- interface 3 segments
+
+def displayed(points):
+    """Hide a point when a higher-priority source has a point within OVERLAP_GAP_S of it."""
+    ordered = sorted(points, key=sort_key)
+    out = []
+    for p in ordered:
+        t, rank = epoch_ms(p), SOURCE_RANK[p["source"]]
+        hidden = any(
+            SOURCE_RANK[q["source"]] < rank and abs(epoch_ms(q) - t) <= OVERLAP_GAP_S * 1000 for q in ordered
+        )
+        if not hidden:
+            out.append(p)
+    return out
+
+
+def segments(day_points):
+    """Split one local day's displayed points into route segments."""
+    segs, current, prev = [], [], None
+    for p in displayed(day_points):
+        new = (
+            prev is None
+            or p["break_before"]
+            or prev["event"] == "arrived"
+            or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
+            or p["source"] != prev["source"]
+        )
+        if new and current:
+            segs.append(current)
+            current = []
+        current.append(p)
+        prev = p
+    if current:
+        segs.append(current)
+    return segs
+
+
+def segment_distance(seg):
+    return sum(haversine_m(a, b) for a, b in zip(seg, seg[1:]))
+
+
+def segment_duration_ms(seg):
+    return epoch_ms(seg[-1]) - epoch_ms(seg[0])
+
+
+def round_half_up(x, places):
+    q = 10 ** places
+    return math.floor(x * q + 0.5) / q
+
+
+def day_summary(day, day_points):
+    segs = segments(day_points)
+    speeds = [p["speed"] for s in segs for p in s if p["speed"] >= 0]
+    return {
+        "date": day,
+        "distance_m": round_half_up(sum(segment_distance(s) for s in segs), 1),
+        "duration_s": sum(segment_duration_ms(s) for s in segs) // 1000,
+        "max_speed_mps": round_half_up(max(speeds), 2) if speeds else None,
+        "point_count": len(day_points),
+    }
+
+
+# ---------------------------------------------------------------- simplification
+
+def _dp(xy, lo, hi, tol, keep_idx):
+    """Douglas-Peucker over xy[lo..hi]; first index wins a tie; adds kept indices."""
+    best, best_i = -1.0, None
+    for i in range(lo + 1, hi):
+        d = point_segment_distance(xy[i], xy[lo], xy[hi])
+        if d > best:
+            best, best_i = d, i
+    if best_i is not None and best > tol:
+        keep_idx.add(best_i)
+        _dp(xy, lo, best_i, tol, keep_idx)
+        _dp(xy, best_i, hi, tol, keep_idx)
+
+
+def simplify(seg, level):
+    """Interface 3 simplification of one segment; returns the kept points in order."""
+    if len(seg) <= 2:
+        return list(seg)
+    o = seg[0]
+    xy = [project(o["lat"], o["lon"], p["lat"], p["lon"]) for p in seg]
+    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"]})
+    kept = set(forced)
+    for lo, hi in zip(forced, forced[1:]):
+        _dp(xy, lo, hi, TOLERANCES_M[level], kept)
+    return [seg[i] for i in sorted(kept)]
+
+
+def line_properties(seg, visits):
+    duration = segment_duration_ms(seg) / 1000
+    mean = round_half_up(segment_distance(seg) / duration, 2) if duration > 0 else None
+    return {"source": seg[0]["source"], "mean_speed_mps": mean, "visits": visits}
+
+
+def visits_for(seg, all_days):
+    """Distinct days with a displayed point within VISIT_RADIUS_M of the line's start and of its end."""
+    start, end = seg[0], seg[-1]
+    count = 0
+    for day_points in all_days.values():
+        shown = displayed(day_points)
+        if any(haversine_m(start, p) <= VISIT_RADIUS_M for p in shown) and any(
+            haversine_m(end, p) <= VISIT_RADIUS_M for p in shown
+        ):
+            count += 1
+    return count
+
+
+def day_track(day, day_points, level, all_days):
+    coords, lines = [], []
+    for seg in segments(day_points):
+        if len(seg) < 2:
+            continue
+        coords.append([[p["lon"], p["lat"]] for p in simplify(seg, level)])
+        lines.append(line_properties(seg, visits_for(seg, all_days)))
+    if not coords:
+        return None
+    return {
+        "type": "Feature",
+        "geometry": {"type": "MultiLineString", "coordinates": coords},
+        "properties": {"date": day, "lines": lines},
+    }
+
+
+def by_day(points):
+    days = {}
+    for p in sorted(points, key=sort_key):
+        days.setdefault(day_key(p), []).append(p)
+    return days

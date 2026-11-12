@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Point (interface 1, JSON form)",
+  "type": "object",
+  "properties": {
+    "timestamp": {
+      "$ref": "defs.schema.json#/$defs/utc_timestamp"
+    },
+    "utc_offset_min": {
+      "type": "integer",
+      "minimum": -840,
+      "maximum": 840
+    },
+    "lat": {
+      "$ref": "defs.schema.json#/$defs/latitude"
+    },
+    "lon": {
+      "$ref": "defs.schema.json#/$defs/longitude"
+    },
+    "altitude": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "horizontal_accuracy": {
+      "type": "number",
+      "minimum": -1,
+      "description": "Metres; -1 means unknown."
+    },
+    "speed": {
+      "type": "number",
+      "minimum": -1,
+      "description": "m/s; negative (-1) means unknown."
+    },
+    "course": {
+      "type": "number",
+      "minimum": -1,
+      "exclusiveMaximum": 360,
+      "description": "Degrees from true north; -1 means unknown."
+    },
+    "source": {
+      "$ref": "defs.schema.json#/$defs/source"
+    },
+    "event": {
+      "$ref": "defs.schema.json#/$defs/event"
+    },
+    "synthetic": {
+      "type": "boolean"
+    },
+    "break_before": {
+      "type": "boolean"
+    },
+    "keep": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "timestamp",
+    "utc_offset_min",
+    "lat",
+    "lon",
+    "altitude",
+    "horizontal_accuracy",
+    "speed",
+    "course",
+    "source",
+    "event",
+    "synthetic",
+    "break_before",
+    "keep"
+  ],
+  "additionalProperties": false
+}

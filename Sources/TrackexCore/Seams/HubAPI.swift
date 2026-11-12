@@ -1,0 +1,184 @@
+import Foundation
+
+/// The single-use invitation printed by `trackex-hub invite` (interface 6).
+public struct HubInvitation: Sendable, Hashable {
+    public var hubURL: URL
+    /// Lowercase hex SHA-256 of the hub's leaf certificate DER.
+    public var tlsPin: String
+    public var code: String
+    public var expiresAt: Date
+
+    public init(hubURL: URL, tlsPin: String, code: String, expiresAt: Date) {
+        self.hubURL = hubURL
+        self.tlsPin = tlsPin
+        self.code = code
+        self.expiresAt = expiresAt
+    }
+}
+
+/// What the app may know about its pairing. The bearer itself stays in the Keychain.
+public struct HubCredential: Sendable, Hashable {
+    public var hubURL: URL
+    public var tlsPin: String
+    public var deviceID: UUID
+    public var expiresAt: Date
+    /// True when a rotate reply carried `"reason":"max_lifetime"`: the bearer cannot be
+    /// extended and G must re-pair before `expiresAt`.
+    public var atMaxLifetime: Bool
+
+    public init(hubURL: URL, tlsPin: String, deviceID: UUID, expiresAt: Date, atMaxLifetime: Bool = false) {
+        self.hubURL = hubURL
+        self.tlsPin = tlsPin
+        self.deviceID = deviceID
+        self.expiresAt = expiresAt
+        self.atMaxLifetime = atMaxLifetime
+    }
+}
+
+public enum PairingState: Sendable, Hashable {
+    case unpaired
+    case paired(HubCredential)
+}
+
+/// A history reply: `notModified` answers a matching `If-None-Match` (HTTP 304).
+public enum HubResult<Value: Sendable>: Sendable {
+    case notModified
+    case fresh(Value, etag: String?)
+}
+
+extension HubResult: Equatable where Value: Equatable {}
+
+public enum TrackPeriod: Sendable, Hashable {
+    case all
+    case year(Int)
+    case month(year: Int, month: Int)
+    case day(LocalDay)
+
+    /// Query values for `period` and `at` (nil for `all`).
+    public var query: (period: String, at: String?) {
+        switch self {
+        case .all: ("all", nil)
+        case let .year(year): ("year", String(format: "%04d", year))
+        case let .month(year, month): ("month", String(format: "%04d-%02d", year, month))
+        case let .day(day): ("day", day.description)
+        }
+    }
+}
+
+/// One entry of `GET /v1/days`.
+public struct DaySummary: Sendable, Hashable {
+    public var date: LocalDay
+    public var distanceMetres: Double
+    public var durationSeconds: Int
+    /// Nil when no displayed point has a known speed.
+    public var maxSpeed: Double?
+    public var pointCount: Int
+
+    public init(date: LocalDay, distanceMetres: Double, durationSeconds: Int, maxSpeed: Double?, pointCount: Int) {
+        self.date = date
+        self.distanceMetres = distanceMetres
+        self.durationSeconds = durationSeconds
+        self.maxSpeed = maxSpeed
+        self.pointCount = pointCount
+    }
+}
+
+public struct DaysPage: Sendable, Hashable {
+    public var days: [DaySummary]
+    public var cursor: String?
+
+    public init(days: [DaySummary], cursor: String?) {
+        self.days = days
+        self.cursor = cursor
+    }
+}
+
+public struct DayDetailPage: Sendable, Hashable {
+    public var date: LocalDay
+    public var points: [Point]
+    public var cursor: String?
+
+    public init(date: LocalDay, points: [Point], cursor: String?) {
+        self.date = date
+        self.points = points
+        self.cursor = cursor
+    }
+}
+
+/// One route segment as drawn at a level.
+public struct TrackLine: Sendable, Hashable {
+    public var coordinates: [Coordinate]
+    public var source: PointSource
+    public var meanSpeed: Double?
+    public var visits: Int
+
+    public init(coordinates: [Coordinate], source: PointSource, meanSpeed: Double?, visits: Int) {
+        self.coordinates = coordinates
+        self.source = source
+        self.meanSpeed = meanSpeed
+        self.visits = visits
+    }
+}
+
+/// One day of `GET /v1/tracks` (one MultiLineString feature).
+public struct DayTrack: Sendable, Hashable {
+    public var date: LocalDay
+    public var lines: [TrackLine]
+
+    public init(date: LocalDay, lines: [TrackLine]) {
+        self.date = date
+        self.lines = lines
+    }
+}
+
+public struct TracksPage: Sendable, Hashable {
+    public var period: TrackPeriod
+    public var level: Int
+    public var days: [DayTrack]
+    public var cursor: String?
+
+    public init(period: TrackPeriod, level: Int, days: [DayTrack], cursor: String?) {
+        self.period = period
+        self.level = level
+        self.days = days
+        self.cursor = cursor
+    }
+}
+
+public enum HubError: Error, Sendable, Hashable {
+    case notPaired
+    /// 401: missing, wrong or revoked bearer.
+    case unauthorized
+    /// The server certificate's SHA-256 differs from the pinned one; nothing was sent.
+    case pinMismatch
+    /// No connection (tunnel off, hub down, timeout).
+    case unreachable
+    /// 4xx with the error envelope: the request is invalid and must not be retried unchanged.
+    case rejected(status: Int, code: String, message: String)
+    /// 5xx or any other failure worth retrying later.
+    case server(status: Int, code: String?)
+    /// A 2xx reply that does not match its schema.
+    case malformedReply
+}
+
+/// The hub over the pinned HTTPS session (interfaces 2, 4, 5 and 6).
+public protocol HubAPI: Sendable {
+    func pairingState() async -> PairingState
+    /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
+    /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
+    func rotate() async throws -> HubCredential
+    /// Revokes the bearer on the hub (401 counts as already revoked) and removes it from the Keychain.
+    func revoke() async throws
+    /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`.
+    /// `deviceID` is the app install's stable identifier, part of the idempotency key.
+    func ingest(_ points: [Point], deviceID: String) async throws
+    func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage>
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage>
+    /// Returns `n` of `{"deleted": n}`.
+    func deleteDay(_ date: LocalDay) async throws -> Int
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int
+}

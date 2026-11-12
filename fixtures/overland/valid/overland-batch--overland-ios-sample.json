@@ -1,0 +1,107 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0012,
+          50.0003
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T08:00:00+0100",
+        "altitude": 212,
+        "speed": 4,
+        "horizontal_accuracy": 30,
+        "vertical_accuracy": -1,
+        "motion": [
+          "walking"
+        ],
+        "pauses": false,
+        "activity": "other_navigation",
+        "desired_accuracy": 100,
+        "deferred": 1000,
+        "significant_change": "disabled",
+        "locations_in_payload": 3,
+        "battery_state": "unplugged",
+        "battery_level": 0.89,
+        "device_id": "overland-iphone",
+        "wifi": ""
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0018,
+          50.0006
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T08:00:15+0100",
+        "altitude": 213,
+        "speed": 4.2,
+        "horizontal_accuracy": 10,
+        "vertical_accuracy": 6,
+        "motion": [
+          "walking"
+        ],
+        "pauses": false,
+        "activity": "other_navigation",
+        "desired_accuracy": 100,
+        "deferred": 1000,
+        "significant_change": "disabled",
+        "locations_in_payload": 3,
+        "battery_state": "unplugged",
+        "battery_level": 0.89,
+        "device_id": "overland-iphone",
+        "wifi": ""
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0025,
+          50.0009
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T08:00:30+0100",
+        "altitude": 213,
+        "speed": -1,
+        "course": -1,
+        "horizontal_accuracy": 65,
+        "vertical_accuracy": -1,
+        "motion": [],
+        "pauses": false,
+        "activity": "other_navigation",
+        "desired_accuracy": 100,
+        "deferred": 1000,
+        "significant_change": "disabled",
+        "locations_in_payload": 3,
+        "battery_state": "unplugged",
+        "battery_level": 0.88,
+        "device_id": "overland-iphone",
+        "wifi": "home"
+      }
+    }
+  ],
+  "current": {
+    "type": "Feature",
+    "geometry": {
+      "type": "Point",
+      "coordinates": [
+        10.0025,
+        50.0009
+      ]
+    },
+    "properties": {
+      "timestamp": "2026-06-15T08:00:30+0100",
+      "speed": -1
+    }
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/points/delete-area request (interface 5)",
+  "$ref": "defs.schema.json#/$defs/circle"
+}

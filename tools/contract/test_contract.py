@@ -1,0 +1,276 @@
+"""Tests for the contract checker, the schema validator and the fixture semantics."""
+import json
+import math
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import check  # noqa: E402
+import make_history  # noqa: E402
+import reference as ref  # noqa: E402
+from schemalite import SchemaError, Validator, check_format, strict_load  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+FIX = os.path.join(ROOT, "fixtures")
+
+
+def load(*parts):
+    return strict_load(os.path.join(FIX, *parts))
+
+
+class CopiedRepo(unittest.TestCase):
+    """Each test gets a scratch copy of docs/api/schemas and fixtures to break."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="contract-test-")
+        shutil.copytree(os.path.join(ROOT, "docs", "api", "schemas"), os.path.join(self.tmp, "docs", "api", "schemas"))
+        shutil.copytree(FIX, os.path.join(self.tmp, "fixtures"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def problems(self):
+        return check.check(self.tmp)[0]
+
+
+class CheckerTests(CopiedRepo):
+    def test_repository_passes(self):
+        problems, counts = check.check(ROOT)
+        self.assertEqual(problems, [])
+        self.assertGreater(counts["valid"], 0)
+        self.assertGreater(counts["invalid"], 0)
+
+    def test_invalid_fixture_in_valid_folder_fails(self):
+        src = self.path("fixtures", "overland", "invalid", "overland-batch--latitude-out-of-range.json")
+        dst = self.path("fixtures", "overland", "valid", "overland-batch--latitude-out-of-range.json")
+        shutil.move(src, dst)
+        problems = self.problems()
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("valid/overland-batch--latitude-out-of-range.json: invalid against overland-batch", problems[0])
+
+    def test_every_invalid_fixture_fails_when_moved_to_valid(self):
+        for area in ("overland", "watch", "hub"):
+            folder = self.path("fixtures", area, "invalid")
+            for name in sorted(os.listdir(folder)):
+                with self.subTest(name=name):
+                    shutil.move(os.path.join(folder, name), self.path("fixtures", area, "valid", name))
+                    self.assertTrue(any(name in p for p in self.problems()))
+                    shutil.move(self.path("fixtures", area, "valid", name), os.path.join(folder, name))
+
+    def test_valid_fixture_in_invalid_folder_fails(self):
+        shutil.move(
+            self.path("fixtures", "hub", "valid", "health--healthz.json"),
+            self.path("fixtures", "hub", "invalid", "health--healthz.json"),
+        )
+        self.assertIn("invalid fixture passes health", " ".join(self.problems()))
+
+    def test_unknown_schema_and_bad_names_fail(self):
+        with open(self.path("fixtures", "hub", "valid", "nosuch--x.json"), "w") as f:
+            f.write("{}")
+        with open(self.path("fixtures", "hub", "valid", "noseparator.json"), "w") as f:
+            f.write("{}")
+        with open(self.path("fixtures", "hub", "loose--x.json"), "w") as f:
+            f.write("{}")
+        text = " ".join(self.problems())
+        self.assertIn("unknown schema 'nosuch'", text)
+        self.assertIn("name must be <schema>--<case>.json", text)
+        self.assertIn("outside a valid/ or invalid/ folder", text)
+
+    def test_unsupported_keyword_fails(self):
+        p = self.path("docs", "api", "schemas", "health.schema.json")
+        doc = json.load(open(p))
+        doc["patternProperties"] = {"^x": {}}
+        json.dump(doc, open(p, "w"))
+        self.assertIn("unsupported keyword 'patternProperties'", " ".join(self.problems()))
+
+    def test_schema_without_valid_fixture_fails(self):
+        for name in ("health--healthz.json", "health--readyz.json"):
+            os.remove(self.path("fixtures", "hub", "valid", name))
+        self.assertIn("schema health: no valid fixture", self.problems())
+
+    def test_duplicate_key_in_valid_fixture_fails(self):
+        with open(self.path("fixtures", "hub", "valid", "health--dup.json"), "w") as f:
+            f.write('{"status":"ok","status":"ok"}')
+        self.assertIn("not strict JSON", " ".join(self.problems()))
+
+    def test_main_exit_codes(self):
+        self.assertEqual(check.main(["check.py", self.tmp]), 0)
+        os.remove(self.path("fixtures", "hub", "valid", "ingest-ok--reply.json"))
+        self.assertEqual(check.main(["check.py", self.tmp]), 1)
+
+
+class ValidatorTests(unittest.TestCase):
+    def test_date_time_edges(self):
+        ok = ["2026-06-14T07:00:00Z", "2026-06-14T08:00:00+01:00", "2026-06-14T08:00:00+0100",
+              "2026-06-14T07:00:00.123Z", "2024-02-29T00:00:00-05:00"]
+        bad = ["2026-06-14T07:00:00", "2026-06-14 07:00:00Z", "2026-02-30T00:00:00Z", "2026-06-14T24:00:00Z",
+               "2026-06-14T07:60:00Z", "2026-06-14T07:00:00+19:00", "2026-06-14T07:00:00+01:60", "2026-6-14T07:00:00Z"]
+        for v in ok:
+            self.assertIsNone(check_format("date-time", v), v)
+        for v in bad:
+            self.assertIsNotNone(check_format("date-time", v), v)
+
+    def test_date_and_uuid(self):
+        self.assertIsNone(check_format("date", "2026-06-14"))
+        self.assertIsNotNone(check_format("date", "2026-06-31"))
+        self.assertIsNone(check_format("uuid", "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"))
+        self.assertIsNotNone(check_format("uuid", "3f2a6c1e8d4b4f7a9c2e5b1d0a7e6f43"))
+
+    def test_booleans_are_not_numbers(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        self.assertTrue(v.errors({"deleted": True}, "deleted.schema.json"))
+        self.assertFalse(v.errors({"deleted": 3}, "deleted.schema.json"))
+
+    def test_nan_literal_rejected(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            f.write('{"deleted": NaN}')
+        try:
+            with self.assertRaises(ValueError):
+                strict_load(f.name)
+        finally:
+            os.remove(f.name)
+
+    def test_broken_ref_rejected(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "x.schema.json"), "w") as f:
+                json.dump({"$ref": "defs.schema.json#/$defs/nothing"}, f)
+            with open(os.path.join(tmp, "defs.schema.json"), "w") as f:
+                json.dump({"$defs": {}}, f)
+            with self.assertRaises(SchemaError):
+                Validator(tmp).check_schema("x.schema.json")
+        finally:
+            shutil.rmtree(tmp)
+
+
+def chord_gap(a, b, circle, samples=50):
+    """Smallest haversine gap between the chord a-b and the circle rim (negative: enters)."""
+    worst = math.inf
+    for i in range(samples + 1):
+        t = i / samples
+        p = {"lat": a[1] + (b[1] - a[1]) * t, "lon": a[0] + (b[0] - a[0]) * t}
+        worst = min(worst, ref.haversine_m(p, circle) - circle["radius_m"])
+    return worst
+
+
+class HistoryFixtureTests(unittest.TestCase):
+    def setUp(self):
+        self.zone = load("history", "valid", "zones--zone-day.json")["zones"][0]
+        self.deleted = load("history", "valid", "delete-area--detour-circle.json")
+        self.detail = load("history", "valid", "day-detail--zone-day.json")
+
+    def test_fixtures_match_the_scenario(self):
+        self.assertEqual(make_history.main(["make_history.py", "--check"]), 0)
+
+    def test_no_line_enters_a_circle_or_crosses_a_break(self):
+        points = self.detail["points"]
+        breaks = {(p["lon"], p["lat"]) for p in points if p["break_before"]}
+        for level in (0, 3):
+            track = load("history", "valid", f"tracks--zone-day-level{level}.json")
+            lines = track["features"][0]["geometry"]["coordinates"]
+            self.assertEqual(len(lines), 5)
+            for line in lines:
+                self.assertTrue(all(tuple(v) not in breaks for v in line[1:]), "a line joins across a break")
+                for a, b in zip(line, line[1:]):
+                    for c in (self.zone, self.deleted):
+                        self.assertGreater(chord_gap(a, b, c), -ref.RIM_TOLERANCE_M, f"level {level} chord enters a circle")
+
+    def test_detour_needs_the_keep_flags(self):
+        """Without keep points, the level 3 chord of the detour segment would cross the deleted circle."""
+        days = ref.by_day([dict(p, device_id="fixture-phone") for p in self.detail["points"]])
+        detour = [s for s in ref.segments(days["2026-06-14"]) if s[0]["event"] == "left"][0]
+        bare = [dict(p, keep=False) for p in detour]
+        line = [[p["lon"], p["lat"]] for p in ref.simplify(bare, 3)]
+        self.assertTrue(any(chord_gap(a, b, self.deleted) < 0 for a, b in zip(line, line[1:])))
+        raw = [[p["lon"], p["lat"]] for p in detour]
+        self.assertTrue(all(chord_gap(a, b, self.deleted) > ref.KEEP_MARGIN_M for a, b in zip(raw[:8], raw[1:8])))
+        self.assertTrue(all(chord_gap(a, b, self.deleted) > 0 for a, b in zip(raw, raw[1:])))
+
+    def test_deletion_effects(self):
+        batch = load("history", "valid", "overland-batch--zone-day.json")["locations"]
+        inside = [
+            f for f in batch
+            if ref.haversine_m({"lat": f["geometry"]["coordinates"][1], "lon": f["geometry"]["coordinates"][0]}, self.deleted)
+            < self.deleted["radius_m"]
+        ]
+        self.assertEqual(len(inside), load("history", "valid", "deleted--detour-circle.json")["deleted"])
+        self.assertEqual(len(batch) - len(inside), len(self.detail["points"]))
+        self.assertTrue(all(ref.point_circle_gap(p, self.deleted) >= 0 for p in self.detail["points"]))
+        self.assertEqual(sum(p["break_before"] for p in self.detail["points"]), 2)
+        days = load("history", "valid", "days--zone-day.json")["days"]
+        self.assertEqual(days[0]["point_count"], len(self.detail["points"]))
+
+    def test_health_points_are_counted_but_not_drawn(self):
+        health = [p for p in self.detail["points"] if p["source"] == "health"]
+        self.assertEqual(len(health), 3)
+        track = load("history", "valid", "tracks--zone-day-level0.json")["features"][0]
+        drawn = {tuple(v) for line in track["geometry"]["coordinates"] for v in line}
+        self.assertFalse(any((p["lon"], p["lat"]) in drawn for p in health))
+        self.assertEqual({line["source"] for line in track["properties"]["lines"]}, {"phone"})
+
+
+class WatchFixtureTests(unittest.TestCase):
+    def acked(self, committed):
+        n = 0
+        while n + 1 in committed:
+            n += 1
+        return n
+
+    def test_out_of_order_and_repeated_batches(self):
+        order = [
+            ("watch-batch--out-of-order-1-of-2-seq2.json", "watch-phone-context--after-seq2-only.json"),
+            ("watch-batch--out-of-order-2-of-2-seq1.json", "watch-phone-context--after-seq1.json"),
+            ("watch-batch--repeated-1-of-2-seq3.json", "watch-phone-context--after-repeated-seq3.json"),
+            ("watch-batch--repeated-2-of-2-seq3.json", "watch-phone-context--after-repeated-seq3.json"),
+        ]
+        committed = set()
+        for batch_name, context_name in order:
+            batch = load("watch", "valid", batch_name)
+            committed.add(batch["seq"])
+            context = load("watch", "valid", context_name)
+            self.assertEqual(context["ack"]["install_id"], batch["install_id"])
+            self.assertEqual(context["ack"]["acked_seq"], self.acked(committed), batch_name)
+        self.assertEqual(load("watch", "valid", order[2][0]), load("watch", "valid", order[3][0]))
+
+    def test_batch_size_boundaries(self):
+        self.assertEqual(len(load("overland", "valid", "overland-batch--max-1000-features.json")["locations"]), 1000)
+        self.assertEqual(len(load("overland", "invalid", "overland-batch--1001-features.json")["locations"]), 1001)
+        self.assertEqual(len(load("watch", "invalid", "watch-batch--501-points.json")["points"]), 501)
+
+
+class SwiftConstantsTests(unittest.TestCase):
+    """Sources/TrackexCore/Seams/Contract.swift carries the same numbers as reference.py."""
+
+    def setUp(self):
+        import re
+
+        with open(os.path.join(ROOT, "Sources", "TrackexCore", "Seams", "Contract.swift"), encoding="utf-8") as f:
+            text = f.read()
+        self.values = {}
+        for name, raw in re.findall(r"static let (\w+)(?::[^=]+)?= ([^\n]+)", text):
+            self.values[name] = raw.strip()
+
+    def number(self, name):
+        return float(self.values[name].replace("_", ""))
+
+    def test_constants_match_reference(self):
+        tol = [float(x) for x in self.values["simplificationTolerancesMetres"].strip("[]").split(",")]
+        self.assertEqual(tuple(tol), ref.TOLERANCES_M)
+        self.assertEqual(self.number("keepMarginMetres"), ref.KEEP_MARGIN_M)
+        self.assertEqual(self.number("segmentGapSeconds"), ref.SEGMENT_GAP_S)
+        self.assertEqual(self.number("sourceOverlapSeconds"), ref.OVERLAP_GAP_S)
+        self.assertEqual(self.number("visitRadiusMetres"), ref.VISIT_RADIUS_M)
+        self.assertEqual(self.number("rimToleranceMetres"), ref.RIM_TOLERANCE_M)
+        self.assertEqual(self.number("earthRadiusMetres"), ref.EARTH_RADIUS_M)
+
+
+if __name__ == "__main__":
+    unittest.main()

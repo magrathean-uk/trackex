@@ -1,0 +1,38 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -0.1276,
+          51.5072
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-15T23:59:59Z"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          -0.1277,
+          51.5073
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T00:00:01.250Z",
+        "device_id": "",
+        "unknown_member": {
+          "nested": true
+        },
+        "trackex_future_flag": true
+      }
+    }
+  ],
+  "trip": {
+    "distance": 12
+  }
+}

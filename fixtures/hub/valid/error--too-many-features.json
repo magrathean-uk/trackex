@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "too_many_features",
+    "message": "a batch holds at most 1000 features"
+  }
+}

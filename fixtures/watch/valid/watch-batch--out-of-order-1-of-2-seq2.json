@@ -1,0 +1,51 @@
+{
+  "install_id": "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43",
+  "seq": 2,
+  "points": [
+    {
+      "timestamp": "2026-06-16T10:02:00Z",
+      "utc_offset_min": 60,
+      "lat": 50.0,
+      "lon": 10.2,
+      "altitude": 180.0,
+      "horizontal_accuracy": 6.0,
+      "speed": 5.0,
+      "course": 0.0,
+      "source": "watch",
+      "event": null,
+      "synthetic": false,
+      "break_before": false,
+      "keep": false
+    },
+    {
+      "timestamp": "2026-06-16T10:02:20Z",
+      "utc_offset_min": 60,
+      "lat": 50.0009,
+      "lon": 10.2,
+      "altitude": 180.0,
+      "horizontal_accuracy": 6.0,
+      "speed": 5.0,
+      "course": 0.0,
+      "source": "watch",
+      "event": null,
+      "synthetic": false,
+      "break_before": false,
+      "keep": false
+    },
+    {
+      "timestamp": "2026-06-16T10:02:40Z",
+      "utc_offset_min": 60,
+      "lat": 50.0018,
+      "lon": 10.2,
+      "altitude": 180.0,
+      "horizontal_accuracy": 6.0,
+      "speed": 5.0,
+      "course": 0.0,
+      "source": "watch",
+      "event": null,
+      "synthetic": false,
+      "break_before": false,
+      "keep": false
+    }
+  ]
+}

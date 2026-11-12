@@ -1,0 +1,41 @@
+import Foundation
+
+public struct OutboxStatus: Sendable, Hashable {
+    /// Points with a pending-upload row (not yet confirmed by the hub).
+    public var pendingPoints: Int
+    /// Operations waiting or in flight, batches and deletions together.
+    public var queuedOperations: Int
+    /// Operations the hub refused as invalid; kept with their points, never deleted.
+    public var quarantinedOperations: Int
+    public var quarantinedPoints: Int
+    /// Deletions not yet confirmed with `{"deleted": n}`.
+    public var pendingDeletions: Int
+    public var lastUploadAt: Date?
+
+    public init(
+        pendingPoints: Int = 0, queuedOperations: Int = 0, quarantinedOperations: Int = 0,
+        quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil
+    ) {
+        self.pendingPoints = pendingPoints
+        self.queuedOperations = queuedOperations
+        self.quarantinedOperations = quarantinedOperations
+        self.quarantinedPoints = quarantinedPoints
+        self.pendingDeletions = pendingDeletions
+        self.lastUploadAt = lastUploadAt
+    }
+}
+
+/// The phone's single FIFO of `batch` and `delete` operations (interface 8).
+///
+/// A batch operation (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in
+/// one transaction before its first attempt; its points leave pending state only when the hub
+/// replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or
+/// quarantined. An unreachable hub stops the flush with backoff; nothing is dropped.
+public protocol Outbox: Sendable {
+    /// Forms batches and sends operations in order until the queue is empty or the hub is
+    /// unreachable. Concurrent calls coalesce into one flush.
+    func flush() async
+    func status() async throws -> OutboxStatus
+    /// Emits the current status, then every change.
+    func statusUpdates() -> AsyncStream<OutboxStatus>
+}

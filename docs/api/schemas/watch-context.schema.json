@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Watch to phone application context (interface 7)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "install_id": {
+      "$ref": "defs.schema.json#/$defs/uuid"
+    },
+    "watch_state": {
+      "enum": [
+        "idle",
+        "dormant",
+        "full",
+        "zone-sleep",
+        "stopped",
+        "needs-re-arm"
+      ]
+    },
+    "last_seq": {
+      "$ref": "defs.schema.json#/$defs/count"
+    }
+  },
+  "required": [
+    "schema",
+    "install_id",
+    "watch_state",
+    "last_seq"
+  ],
+  "additionalProperties": false
+}

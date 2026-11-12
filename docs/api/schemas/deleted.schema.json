@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DELETE /v1/days/{date} and POST /v1/points/delete-area reply (interface 5)",
+  "type": "object",
+  "properties": {
+    "deleted": {
+      "$ref": "defs.schema.json#/$defs/count"
+    }
+  },
+  "required": [
+    "deleted"
+  ],
+  "additionalProperties": false
+}

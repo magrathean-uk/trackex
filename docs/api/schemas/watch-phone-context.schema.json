@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Phone to watch application context (interface 7)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "heartbeat_at": {
+      "$ref": "defs.schema.json#/$defs/utc_timestamp"
+    },
+    "zones": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "defs.schema.json#/$defs/circle"
+      }
+    },
+    "mode": {
+      "enum": [
+        "a",
+        "b"
+      ],
+      "description": "a: zero touch (mechanism A); b: one press (mechanism B)."
+    },
+    "stale_after_s": {
+      "type": "integer",
+      "minimum": 30,
+      "maximum": 3600
+    },
+    "config_version": {
+      "$ref": "defs.schema.json#/$defs/count"
+    },
+    "ack": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "install_id": {
+              "$ref": "defs.schema.json#/$defs/uuid"
+            },
+            "acked_seq": {
+              "$ref": "defs.schema.json#/$defs/count"
+            }
+          },
+          "required": [
+            "install_id",
+            "acked_seq"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "heartbeat_at",
+    "zones",
+    "mode",
+    "stale_after_s",
+    "config_version",
+    "ack"
+  ],
+  "additionalProperties": false
+}

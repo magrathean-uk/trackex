@@ -1,0 +1,19 @@
+{
+  "days": [
+    {
+      "date": "2026-06-14",
+      "distance_m": 4215.4,
+      "duration_s": 840,
+      "max_speed_mps": 5.39,
+      "point_count": 51
+    },
+    {
+      "date": "2026-06-15",
+      "distance_m": 0.0,
+      "duration_s": 0,
+      "max_speed_mps": null,
+      "point_count": 1
+    }
+  ],
+  "cursor": "eyJhZnRlciI6IjIwMjYtMDYtMTUifQ"
+}

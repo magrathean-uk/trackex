@@ -1,0 +1,257 @@
+# Trackex hub API v1 and device payloads
+
+Frozen contract for ARCHITECTURE.md interfaces 1 to 8. Interface 9 (the Swift seams) is in `docs/api/swift-seams.md`. A change needs a DECISIONS.md entry and a contract task.
+
+Machine-readable parts:
+- `docs/api/schemas/*.schema.json`: one JSON Schema (draft 2020-12 subset) per body; `defs.schema.json` holds shared definitions and is not a body.
+- `fixtures/<area>/valid/<schema>--<case>.json` validates against `<schema>`; `fixtures/<area>/invalid/<schema>--<case>.json` must fail it. Areas: `overland` (ingest batches), `watch` (interface 7 payloads), `history` (the hand-computed day), `hub` (the other bodies).
+- `python3 tools/contract/check.py` validates every fixture; `python3 -m unittest discover -s tools/contract` tests the checker and the fixture semantics.
+- `tools/contract/reference.py` is the reference arithmetic for interfaces 3 to 5 (not the hub); `tools/contract/make_history.py` builds `fixtures/history/` from its scenario and `--check` proves the files still match.
+
+## Constants
+
+| Name | Value | Use |
+|---|---|---|
+| Level 0 tolerance | 2 m | `GET /v1/tracks?level=0` |
+| Level 1 tolerance | 8 m | `level=1` |
+| Level 2 tolerance | 25 m | `level=2` |
+| Level 3 tolerance | 60 m | `level=3` |
+| `KEEP_MARGIN_M` | 60 m (the level 3 tolerance) | `keep` flag, interfaces 3 and 5 |
+| Segment gap | 600 s | interface 3 |
+| Source overlap gap | 120 s | interface 3 |
+| `VISIT_RADIUS_M` | 50 m | `visits` per line, interface 4 |
+| Rim tolerance | 0.1 m | a line closer than this to a rim still counts as outside (coordinate rounding) |
+| Earth radius | 6 371 008.8 m | haversine and the local projection |
+| Ingest batch | at most 1000 features | interface 2 |
+| Watch batch | at most 500 points | interface 7 |
+| Circle radius | 10 m to 5000 m | zones and delete-area |
+
+The Swift values are `Contract` in `Sources/TrackexCore/Seams/Contract.swift`; the Python values are at the top of `tools/contract/reference.py`.
+
+## General rules
+- Transport: HTTPS only, self-signed leaf certificate pinned by SHA-256 of its DER (interface 6); the hub listens on the WireGuard address only.
+- Bodies are UTF-8 JSON (`Content-Type: application/json`). Request bodies above 4 MiB are refused with 413 `payload_too_large`. Duplicate member names and `NaN`/`Infinity` make a body invalid.
+- Every `/v1/` route except `POST /v1/pair` needs `Authorization: Bearer <token>`; a missing, wrong, expired or revoked bearer is 401 `unauthorized` on every such route, whatever else is wrong with the request.
+- Every non-2xx JSON reply uses the error envelope (`error.schema.json`): `{"error":{"code":"<[a-z_]{1,64}>","message":"<text>"}}`. 304 and 204 have no body.
+- Timestamps: ISO 8601. Hub replies and device payloads use UTC with `Z` and at most millisecond precision (`2026-06-14T07:00:00Z`, `2026-06-14T07:00:00.250Z`); Overland input may carry any offset (`+01:00`, `+0100`, `Z`).
+- Dates are local calendar dates `YYYY-MM-DD`. A point's day is the date of `timestamp + utc_offset_min`.
+- Coordinates are WGS84 degrees; GeoJSON order is `[lon, lat]`.
+
+### Geometry definitions
+- Distance between two points: haversine with the Earth radius above.
+- Local projection: equirectangular around an origin: `x = R * cos(lat0) * (lon - lon0)`, `y = R * (lat - lat0)` (radians). Point-to-edge and chord distances are planar in this projection; for a circle the origin is the circle centre, for simplification it is the segment's first point.
+- Gap between a point or raw edge and a circle: the planar distance from the circle centre to the point or closed segment, minus the radius. A raw edge "crosses" a circle when its gap is negative; a point is "inside" when its gap is negative.
+
+## Interface 1: Point
+
+Schema `point.schema.json` (the JSON form used in day detail and watch batches; every member is required):
+
+| Member | Type | Meaning |
+|---|---|---|
+| `timestamp` | UTC date-time | the fix time |
+| `utc_offset_min` | integer -840..840 | the device's UTC offset at `timestamp` |
+| `lat`, `lon` | number | WGS84 degrees |
+| `altitude` | number or null | metres; null when unknown |
+| `horizontal_accuracy` | number >= -1 | metres; -1 means unknown |
+| `speed` | number >= -1 | m/s; negative means unknown |
+| `course` | number -1..<360 | degrees from true north; -1 means unknown |
+| `source` | `phone`, `watch`, `health`, `gpx`, `timeline`, `overland` | origin |
+| `event` | null, `arrived`, `left` | stop marker |
+| `synthetic` | boolean | zone-edge point made by `ZoneFiltering` |
+| `break_before` | boolean | no line from the previous point |
+| `keep` | boolean | simplification keeps it as a vertex |
+
+```json
+{"timestamp":"2026-06-14T07:02:50Z","utc_offset_min":60,"lat":50.0,"lon":10.0118923,"altitude":200.0,
+ "horizontal_accuracy":5.0,"speed":5.0,"course":90.0,"source":"phone","event":null,
+ "synthetic":true,"break_before":false,"keep":true}
+```
+
+A synthetic rim point takes its position on the rim of the circle the raw edge crosses, its timestamp interpolated along the raw edge by length, and every other numeric field from the edge's outside raw point.
+
+## Interface 2: Ingest
+
+`POST /v1/ingest/overland`, bearer, body `overland-batch.schema.json`:
+
+```json
+{"locations":[
+  {"type":"Feature","geometry":{"type":"Point","coordinates":[10.0112,50.0]},
+   "properties":{"timestamp":"2026-06-15T09:00:20+01:00","speed":5.0,"horizontal_accuracy":5.0,"altitude":200.0,
+                 "course":90.0,"device_id":"fixture-phone","trackex_source":"phone","trackex_keep":true}},
+  {"type":"Feature","geometry":{"type":"Point","coordinates":[10.0161,50.0]},
+   "properties":{"timestamp":"2026-06-15T09:01:30+01:00","speed":5.0,"horizontal_accuracy":5.0,"altitude":200.0,
+                 "course":90.0,"device_id":"fixture-phone","trackex_source":"phone",
+                 "trackex_synthetic":true,"trackex_break":true,"trackex_keep":true}}]}
+```
+
+Reply 200 with exactly `{"result":"ok"}` (`ingest-ok.schema.json`).
+
+Mapping to interface 1:
+
+| Overland | Point | When missing |
+|---|---|---|
+| `geometry.coordinates[0]`, `[1]` | `lon`, `lat` (a third element is ignored) | invalid |
+| `properties.timestamp` | `timestamp` (UTC instant, truncated to milliseconds) and `utc_offset_min` (from the offset; `Z` is 0) | invalid |
+| `speed` | `speed` (negative stored as -1) | -1 |
+| `horizontal_accuracy` | `horizontal_accuracy` (negative stored as -1) | -1 |
+| `altitude` | `altitude` | null |
+| `course` | `course` (negative stored as -1) | -1 |
+| `device_id` | idempotency key part, stored with the point | `""` |
+| `trackex_source` | `source` | `overland` |
+| `trackex_event` | `event` | null |
+| `trackex_synthetic`, `trackex_break`, `trackex_keep` | `synthetic`, `break_before`, `keep` | false |
+
+Rules:
+- Unknown properties, unknown Feature members and unknown top-level members (Overland's `current`, `trip`) are ignored.
+- The phone sends its install identifier (a UUID persisted at first launch, independent of pairing) as `device_id` for every point it uploads, including relayed watch, Health and file points; the source keeps their keys apart.
+- Validation is all or nothing: a batch with no `locations`, an empty or over-long `locations` array (more than 1000 is 400 `too_many_features`), a coordinate out of range, a timestamp that is not an ISO 8601 date-time with an offset, an impossible date, an unknown `trackex_source` or `trackex_event`, a flag that is not a boolean or a numeric property that is not a number is 400 `invalid_body` and stores nothing.
+- Idempotency key: (`device_id`, `timestamp` as a UTC instant in milliseconds, `source`). A feature whose key is already stored is ignored (the first write wins; nothing is updated); a repeated batch therefore changes nothing. Within one batch the first feature with a key wins.
+- A feature whose key is in the deleted keys (interface 5) is dropped.
+- After storing, the hub rebuilds the geometry of every affected day.
+
+Fixtures: `fixtures/overland/valid/` holds the Overland iOS sample (`overland-ios-sample`, a stand-in in Overland's documented format until M02-T08 replaces it with a real capture, DEC-008), zone-edge and break points, keep points with `arrived` and `left`, a minimal batch with unknown members (its points default to source `overland`), watch, Health and file sources, and exactly 1000 features; `fixtures/overland/invalid/` holds one file per rejection above, including 1001 features and a duplicate member name. The hub conformance test replays every valid file twice and every invalid file once.
+
+## Interface 3: Route segments and simplification
+
+One rule serves storage, hub geometry, simplification and rendering.
+
+1. Displayed points. Within a local day, a point is hidden when a point of a higher-priority source lies within 120 s of it. Priority: `phone`, `watch`, `health`, then files (`gpx` and `timeline`, equal rank), then `overland`. Hidden points stay stored, appear in day detail and count in `point_count`.
+2. Order: by timestamp, then source priority, then `device_id`.
+3. Segments. A segment of displayed points ends before a point with `break_before`, after a point whose `event` is `arrived`, where consecutive points are more than 600 s apart, and where the source changes. Segments never cross a local day boundary. A segment of one point has no line.
+4. Neighbours. For `keep` and for interface 5, a point's neighbours are the previous and next point of the same source in the order of rule 2 (hidden or not).
+5. `keep`. A point is `keep` when it, or its raw edge to either neighbour, has a gap of at most `KEEP_MARGIN_M` to a zone circle (set by `ZoneFiltering` on the device) or to a deleted circle (set by delete-area on the hub). The flag is stored per point, so every rebuild keeps it.
+6. Simplification, per segment and level: project the segment around its first point; the forced vertices are both endpoints and every `keep` point; between each pair of consecutive forced vertices run Douglas-Peucker with point-to-segment distance, splitting at the point of greatest distance when that distance is strictly greater than the level's tolerance (the lowest index wins a tie). The output is the forced and split vertices in their original order: a subset of the segment's points, never a join of two segments.
+7. Guarantee. Every raw point between two output vertices lies within the tolerance of their chord, so every chord point lies within the tolerance of a raw edge it replaces. Raw edges that are not `keep` edges have a gap above `KEEP_MARGIN_M`, which is at least every tolerance, so no simplified line enters a zone or deleted circle at any level (beyond the 0.1 m rim tolerance).
+
+## Interface 4: History
+
+All three routes: bearer, `GET`, strong `ETag` on every 200 reply, `If-None-Match` with the current tag gives 304 with no body. Opaque `cursor`: pass the reply's `cursor` back unchanged with the same other parameters for the next page; `null` means the last page; a cursor from another query or a malformed one is 400 `invalid_cursor`. Malformed parameters are 400 `invalid_query`.
+
+### `GET /v1/days?from=<date>&to=<date>`
+
+Inclusive range, `from <= to`, at most 3660 days; at most 366 days per page, ascending. Only days with at least one stored point appear. Reply `days.schema.json`:
+
+```json
+{"days":[{"date":"2026-06-14","distance_m":4215.4,"duration_s":840,"max_speed_mps":5.39,"point_count":51}],"cursor":null}
+```
+
+- `distance_m`: sum of haversine distances between consecutive points of every segment (full resolution, displayed points), rounded half up to 0.1 m. Consumers compare within 0.1 m.
+- `duration_s`: sum over segments of last minus first timestamp, in milliseconds, divided by 1000 and floored.
+- `max_speed_mps`: the highest known speed of a displayed point, rounded half up to 0.01; null when none is known.
+- `point_count`: every stored point of the day, all sources, hidden ones included.
+
+### `GET /v1/days/{date}`
+
+Full-resolution points of every source with their flags, in the order of interface 3 rule 2, at most 5000 per page. Reply `day-detail.schema.json`; an unknown or empty day is 200 with no points. Points carry no `device_id`.
+
+```json
+{"date":"2026-06-14","points":[{"timestamp":"2026-06-14T07:00:00Z","utc_offset_min":60,"lat":50.0,"lon":10.0,
+  "altitude":200.0,"horizontal_accuracy":5.0,"speed":5.0,"course":90.0,"source":"phone","event":null,
+  "synthetic":false,"break_before":false,"keep":false}],"cursor":null}
+```
+
+### `GET /v1/tracks?period=all|year|month|day&at=<prefix>&level=0..3`
+
+`at` is absent for `all` and `YYYY`, `YYYY-MM` or `YYYY-MM-DD` for `year`, `month` and `day`. Reply `tracks.schema.json`: a GeoJSON FeatureCollection with one Feature per day that has a line (ascending), whose geometry is a MultiLineString with one line per segment of two or more points, simplified at `level`, and whose `properties.lines[i]` describes `coordinates[i]`:
+
+- `source`: the segment's source.
+- `mean_speed_mps`: segment distance divided by segment duration, rounded half up to 0.01; null for a zero duration.
+- `visits`: the number of distinct days, over all stored history, with a displayed point within `VISIT_RADIUS_M` of the line's first vertex and a displayed point within `VISIT_RADIUS_M` of its last vertex; at least 1. Brightness grows with it.
+
+A page holds whole days and at most 50 000 vertices (always at least one day). The all-time level 3 reply, summed over every page, stays within the vertex budget M02 tests.
+
+First line of `fixtures/history/valid/tracks--zone-day-level3.json` (segment A: start, the two `keep` points before zone Z and the synthetic edge point):
+
+```json
+{"type":"FeatureCollection","period":"day","at":"2026-06-14","level":3,
+ "features":[{"type":"Feature","geometry":{"type":"MultiLineString","coordinates":[[[10.0,50.0],[10.0097937,50.0],[10.0111928,50.0],[10.0118923,50.0]]]},
+   "properties":{"date":"2026-06-14","lines":[{"source":"phone","mean_speed_mps":5.0,"visits":1}]}}],
+ "cursor":null}
+```
+
+### The hand-computed day (`fixtures/history/valid/`)
+
+Inputs: `overland-batch--zone-day.json` (53 features, uploaded once), `zones--zone-day.json` (zone Z, already applied by the phone) and `delete-area--detour-circle.json` (circle D, deleted after the upload). Expected replies after the deletion: `deleted--detour-circle.json`, `days--zone-day.json`, `day-detail--zone-day.json`, `tracks--zone-day-level0.json`, `tracks--zone-day-level3.json`. The scenario in local metres is in the docstring of `tools/contract/make_history.py`; the arithmetic:
+
+| Segment | Points | Distance | Duration | Notes |
+|---|---|---|---|---|
+| A | 10 | 850.0 m | 170 s | ends at the synthetic edge point where the track enters Z |
+| B | 10 | 850.0 m | 170 s | starts at the synthetic edge point with `break_before`; ends at `arrived` |
+| C | 21 | 2015.4 m | 400 s | starts at `left`; detour around D with `keep` on five points |
+| E1 | 3 | 200.0 m | 40 s | ends before the two points deleted inside D |
+| E2 | 4 | 300.0 m | 60 s | first point has `break_before` (it followed a removed point) |
+| Day | 51 stored (48 displayed, 3 hidden health) | 4215.4 m | 840 s | max speed 5.39 m/s on the detour edge (107.7 m in 20 s) |
+
+Three health points overlap segment A within 120 s, so only the phone line is drawn. Without the `keep` flags, level 3 would draw C's detour as one straight chord through D; the tests in `tools/contract/test_contract.py` prove both that and that no line at level 0 or 3 enters Z or D or joins across a break.
+
+## Interface 5: Deletion
+
+- `DELETE /v1/days/{date}`: removes every point of that local day, all sources. Reply `{"deleted": n}` (`deleted.schema.json`); a day with no points is `{"deleted": 0}`.
+- `POST /v1/points/delete-area`, body `delete-area.schema.json`: `{"lat": <deg>, "lon": <deg>, "radius_m": <10..5000>}`; a radius out of range is 400 `invalid_radius`. Removes every point inside the circle (negative gap), all sources and days. Reply `{"deleted": n}`.
+- Delete-area then sets `break_before` on every remaining point that followed a removed point in its source sequence, or whose raw edge from its predecessor crosses the circle, and sets `keep` per interface 3 rule 5 against the circle.
+- Both record the idempotency key of every deleted point (device, timestamp, source; no coordinates), so ingest never recreates it, and rebuild the affected days' geometry. The hub stores nothing about the circle.
+
+## Interface 6: Pairing and transport
+
+- `trackex-hub invite` prints one JSON line (`invitation.schema.json`), single use, expiring:
+
+```json
+{"hub_url":"https://10.8.0.1:8443","tls_pin":"9f2c...f0d1","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}
+```
+
+  `tls_pin` is the lowercase hex SHA-256 of the leaf certificate's DER bytes (not a public-key pin). The phone compares it on the connection that carries the code before sending the code, and on every later connection.
+- `POST /v1/pair`, no bearer, body `pair-request.schema.json` `{"code":"...","device_name":"G iPhone"}` (at most 4096 bytes). Reply 200 `pair-response.schema.json` `{"device_id":"<uuid>","token":"<32..128 url-safe chars>","expires_at":"<date-time>"}`. A used, expired or unknown code is 401 `invitation_invalid` and consumes nothing else. The hub stores only a hash of the token; the phone stores it in the Keychain.
+- Rotation and revocation follow the Teslatlas current-hub contract (`~/dev/source/teslatlas-service/hub/protocol/docs/reference/current-hub.md`, "Rotation, lifetime and revocation"): `POST /v1/device/rotate` (bearer, no body) replies like pair; the replaced bearer stays valid for 24 hours, and a retry with it inside that window returns the same successor; only the most recently replaced bearer has a grace window. A bearer's expiry slides to at most 30 days from use and never beyond 180 days from pairing; when rotation cannot move it later, the reply is the current bearer with `"reason":"max_lifetime"` and G re-pairs. `POST /v1/device/revoke` (bearer, empty body; a body is 400 `invalid_body`) replies 204; afterwards that bearer is 401 everywhere, so a 401 on revoke means already revoked. `trackex-hub revoke <device_id>` does the same from the box.
+- `GET /healthz` and `GET /readyz` need no token: 200 `{"status":"ok"}` and 200 `{"status":"ready"}` (`health.schema.json`); `/readyz` is 503 `not_ready` while the database is unavailable.
+
+Error codes:
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `invalid_body` | a body fails its schema or a rule above |
+| 400 | `too_many_features` | more than 1000 features |
+| 400 | `invalid_query` | a missing or malformed query parameter or path date |
+| 400 | `invalid_cursor` | a cursor not issued for this query |
+| 400 | `invalid_radius` | delete-area radius outside 10 to 5000 m |
+| 401 | `unauthorized` | missing, wrong, expired or revoked bearer |
+| 401 | `invitation_invalid` | pairing code used, expired or unknown |
+| 404 | `not_found` | unknown route |
+| 413 | `payload_too_large` | body above 4 MiB |
+| 500 | `internal` | anything else; retry later |
+| 503 | `not_ready` | database unavailable; retry later |
+
+A device retries 5xx, 503 and network failures; it never retries a 4xx unchanged (the outbox quarantines it).
+
+## Interface 7: Watch and phone payloads
+
+WatchConnectivity carries each payload as a property-list dictionary with one key, `payload`, whose value is the UTF-8 JSON of the body as `Data` (property lists cannot hold null, and one JSON body keeps the schema exact).
+
+- Phone to watch, `updateApplicationContext`, `watch-phone-context.schema.json`, always the whole context because each update replaces the last:
+
+```json
+{"schema":1,"heartbeat_at":"2026-06-16T10:20:00Z","zones":[{"lat":50.0,"lon":10.2,"radius_m":150}],
+ "mode":"a","stale_after_s":180,"config_version":7,
+ "ack":{"install_id":"3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43","acked_seq":2}}
+```
+
+  `mode` is `a` (mechanism A, zero touch) or `b` (mechanism B, one press); `stale_after_s` (30 to 3600) is the heartbeat age after which the watch treats the phone as absent; `config_version` increases with every change of zones, mode or threshold; `ack` is null until the phone has committed a batch of the paired watch's current `install_id`. Every member is required.
+- Watch to phone, `transferUserInfo`, `watch-batch.schema.json`: `{"install_id":"<uuid>","seq":<1..>,"points":[<1..500 points, source watch>]}`.
+- Watch to phone, `updateApplicationContext`, `watch-context.schema.json`: `{"schema":1,"install_id":"<uuid>","watch_state":"idle|dormant|full|zone-sleep|stopped|needs-re-arm","last_seq":<n>}`.
+
+Rules:
+- `install_id` is a UUID the watch persists at first launch. `seq` starts at 1 and is a persisted counter written before the batch is sent, never reused for that `install_id`. The watch persists every point until it is acknowledged.
+- The phone commits a batch's points (through `PointSink`), their pending-upload rows, the `(install_id, seq)` record and the new `acked_seq` in one store transaction, and only then publishes the context. `acked_seq` is the highest `n` such that every batch `1..n` of that `install_id` is committed. A later batch that arrives first is stored but does not move `acked_seq` past the gap; a repeated `(install_id, seq)` is a no-op. On every launch the phone republishes the stored `acked_seq`.
+- The watch deletes batches only at or below `acked_seq` and resends unacknowledged batches that have no outstanding transfer.
+- Under mechanism A, the watch app's first run after a restart sets `needs-re-arm` and posts exactly one local notification whose tap opens the app and re-arms tracking; the phone does not alert for the watch.
+
+Fixtures (`fixtures/watch/valid/`), in arrival order: `out-of-order-1-of-2-seq2` then context `after-seq2-only` (`acked_seq` 0); `out-of-order-2-of-2-seq1` then `after-seq1` (2); `repeated-1-of-2-seq3` then `after-repeated-seq3` (3); `repeated-2-of-2-seq3` (identical) leaves the same context. Plus a zone-edge batch, a first-launch context with `ack` null, a mode B context without zones and two watch contexts. `fixtures/watch/invalid/` covers sequence 0, 501 points, no points, a phone point, a missing or non-UUID `install_id`, a non-UTC point timestamp, an unknown point member, partial contexts, a 5 m zone, an unknown mode or state and schema 2.
+
+## Interface 8: Phone store, outbox and deletion
+
+The phone keeps points, outbox operations, tombstones and watch acknowledgement state in one GRDB database. The Swift side is specified in `docs/api/swift-seams.md` (`PointSink`, `Outbox`, `DeletionCoordinator`, `HistoryReading`); the wire effects are:
+
+- A batch operation is formed from pending rows in one transaction (at most 1000 points) and sent as one interface 2 request; its points leave pending state only on exactly `{"result":"ok"}`. Resending it after a crash is safe because of the idempotency key.
+- One FIFO of `batch` and `delete` operations: an operation is sent only after every earlier one was acknowledged or quarantined. A 4xx reply quarantines the operation; its points stay in the store, counted in Settings, never deleted.
+- A deletion removes the matching points and their rows from unsent batches with a permanent tombstone (day key or circle, `deleted_at`) in one transaction, lets a batch in flight finish, then enqueues the hub delete behind it. It is complete only when the hub replied `{"deleted": n}`; then the affected cache entries are refetched.
+- `PointSink` drops any later point that matches a tombstone and is older than its `deleted_at`; `HistoryReading` applies the tombstones to every cached or fetched reply, so deleted data never shows, also offline.
+- The zones file the Diagnostics screen exports (read by `tools/e2e/day-check.sh`) is `zones.schema.json`: `{"zones":[{"lat","lon","radius_m"}]}`.
