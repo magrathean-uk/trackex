@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Stub for `gh` used by run.sh. It logs each call to $STUB_LOG and answers from
+# STUB_* environment variables with the value `--jq` would have produced.
+# A value of FAIL makes that call exit 1, as gh does on an HTTP error.
+set -u
+printf '%s\n' "$*" >> "$STUB_LOG"
+answer() {
+  if [ "$1" = FAIL ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+  printf '%s\n' "$1"; exit 0
+}
+case "$*" in
+  "repo view "*" --json visibility --jq .visibility") answer "$STUB_VISIBILITY" ;;
+  "api repos/"*"/actions/permissions --jq .enabled") answer "$STUB_ACTIONS" ;;
+  "api repos/"*"/hooks --jq length") answer "$STUB_HOOKS" ;;
+  "api repos/"*"/keys --jq length") answer "$STUB_KEYS" ;;
+  "api repos/"*"/compare/main..."*" --jq .status") answer "$STUB_COMPARE" ;;
+esac
+echo "gh-stub: unexpected call: $*" >&2
+exit 3
