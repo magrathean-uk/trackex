@@ -1,0 +1,17 @@
+included:
+  - Sources
+  - Tests
+  - App
+  - AppTests
+  - AppUITests
+excluded:
+  - .build
+  - build
+  - DerivedData
+disabled_rules:
+  - todo
+line_length:
+  warning: 140
+  error: 160
+identifier_name:
+  min_length: 1

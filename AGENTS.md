@@ -4,20 +4,22 @@
 Purpose: Personal location and speed history: iPhone app, Apple Watch app and a self-hosted Rust hub; the main view is an all-time map of where the owner has been.
 
 ## Commands
-- Build: `TODO`
-- One test: `TODO`; full suite: `TODO`
-- Lint and format: `TODO`
+All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_DEV_BUILDS/trackex`.
+- Build: `scripts/build-apps.sh` (XcodeGen, then the iPhone app with its Watch app, unsigned, simulator destination); hub: `cargo build --manifest-path hub/Cargo.toml`.
+- One test: `scripts/swift-test.sh <TestTarget> --filter <pattern>`; full suite: `scripts/swift-test.sh`; hub tests: `cargo test --manifest-path hub/Cargo.toml`.
+- Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, exact Swift pins); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
 
 ## Conventions
 - Only what differs from the language and framework defaults.
 
 ## Project rules
 - Approved targets follow `~/AGENTS.md`: reviewed integration/pushes and existing preview/test deployment; production remains reserved.
-- Additional project constraints: TODO (concrete exceptions only; do not repeat the machine rules).
-- Never: TODO
+- Local gates only: no hosted CI service is referenced anywhere. GitHub is a private repository used as storage only.
+- The hub is deployed only in the infra-service shape approved in Q17: native service under its own service user, a port registered in the infra `ports.tsv` and bound to the WireGuard address only, its SQLite database in the nightly backup, and no DNS, resolver, WireGuard or network configuration touched.
+- Never: reference a hosted CI service, write build output outside `$CLEAN_DEV_BUILDS/trackex`, or commit pilot logs, exported zones or coordinates.
 
 ## Done when
-- `TODO` (the acceptance command)
+- `scripts/gate.sh` exits zero (swift tests, app builds, lint, design lint, gitleaks, dependency audit, provenance and contract checks), run through `~/.agents/skills/plan/scripts/hostload.sh`.
 
 Multi-session work: `.plan/STATE.md` is the state of play; `.plan/DECISIONS.md` holds G's rulings.
 

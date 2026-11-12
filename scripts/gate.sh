@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The whole local gate. Run it through hostload.sh (app builds are heavy). Stops reporting
+# nothing: every step runs and the exit code is non-zero if any failed.
+set -uo pipefail
+. "$(dirname "$0")/_common.sh"
+
+failed=()
+step() {
+  local name="$1"; shift
+  echo "== $name"
+  "$@" || failed+=("$name")
+}
+S="$ROOT/scripts"
+step swift-test "$S/swift-test.sh"
+step build-apps "$S/build-apps.sh"
+step lint "$S/lint.sh"
+step lint-design "$S/lint-design.sh"
+step audit-deps "$S/audit-deps.sh"
+step gitleaks gitleaks dir . --config .gitleaks.toml --no-banner --redact
+step provenance python3 -I tools/provenance/check.py
+step contract python3 -I tools/contract/check.py
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "GATE FAILED: ${failed[*]}" >&2
+  exit 1
+fi
+echo "GATE PASSED"

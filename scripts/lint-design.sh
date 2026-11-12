@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fails on a hard-coded colour or font outside Sources/TrackexUI/DesignSystem/.
+set -euo pipefail
+. "$(dirname "$0")/_common.sh"
+
+pattern='Color\((red|white|hue|\.sRGB|\.displayP3|\.init)|Color\(\s*(red|white):|UIColor\(|NSColor\(|Color\(#colorLiteral|#colorLiteral|\.system\(size:|\.custom\(|Font\.system\(size|UIFont\(|NSFont\(|Color\.(red|green|blue|black|white|orange|yellow|pink|purple|gray|brown|cyan|mint|teal|indigo)\b|\.(foreground|background|tint|fill|stroke)Style\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\b|\.(foregroundColor|foregroundStyle|background|tint)\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\)'
+found=0
+while IFS= read -r f; do
+  case "$f" in Sources/TrackexUI/DesignSystem/*) continue ;; esac
+  [ -f "$f" ] || continue
+  if grep -HnE -- "$pattern" "$f"; then found=1; fi
+done < <(git ls-files -co --exclude-standard -- 'Sources/*.swift' 'App/*.swift')
+[ "$found" -eq 0 ] || fail "hard-coded colour or font outside Sources/TrackexUI/DesignSystem/"
