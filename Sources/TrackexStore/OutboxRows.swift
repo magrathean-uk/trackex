@@ -1,0 +1,119 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+public enum OutboxOperationKind: Sendable, Hashable {
+    case batch
+    case delete(DeletionTarget)
+}
+
+public enum OutboxOperationState: String, Sendable, Hashable {
+    case queued
+    case inFlight = "in_flight"
+    case acknowledged
+    case quarantined
+}
+
+/// One row of the outbox FIFO (interface 8), ordered by `id`.
+public struct OutboxOperation: Sendable, Hashable {
+    public var id: Int64
+    public var kind: OutboxOperationKind
+    public var state: OutboxOperationState
+    /// Pending-upload rows assigned to a batch; 0 for a delete.
+    public var pointCount: Int
+    /// Points removed from the phone store by a delete; nil for a batch.
+    public var localDeleted: Int?
+}
+
+/// Pending-upload rows and outbox operations. Sending, retry and quarantine policy belong to the
+/// `Outbox` implementation in TrackexHubClient; these are the store transactions it runs.
+extension PhoneStore {
+    /// Every point with a pending-upload row, in commit order.
+    public func pendingPoints() async throws -> [Point] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+                ORDER BY point.id
+                """).map(PointRows.point)
+        }
+    }
+
+    /// The points of one batch operation, in commit order.
+    public func batchPoints(_ id: Int64) async throws -> [Point] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+                WHERE pending_upload.batch_id = ? ORDER BY point.id
+                """, arguments: [id]).map(PointRows.point)
+        }
+    }
+
+    /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
+    public func operations() async throws -> [OutboxOperation] {
+        try await writer.read { db in try Self.fetchOperations(db, includeAcknowledged: false) }
+    }
+
+    /// Forms one batch operation from up to `limit` pending rows not yet in a batch, oldest first,
+    /// and appends it to the FIFO, in one transaction. Nil when no such row exists.
+    public func formBatch(limit: Int = Contract.maxOverlandFeatures) async throws -> OutboxOperation? {
+        guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
+        let nowMs = clock().storeMilliseconds
+        return try await writer.write { db in
+            let ids = try Int64.fetchAll(
+                db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id LIMIT ?",
+                arguments: [limit])
+            guard !ids.isEmpty else { return nil }
+            try db.execute(
+                sql: "INSERT INTO outbox_operation (kind, state, created_ms) VALUES ('batch', 'queued', ?)", arguments: [nowMs])
+            let batch = db.lastInsertedRowID
+            for id in ids {
+                try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [batch, id])
+            }
+            return OutboxOperation(id: batch, kind: .batch, state: .queued, pointCount: ids.count, localDeleted: nil)
+        }
+    }
+
+    /// Marks a queued operation as sent. A batch in flight is no longer an unsent batch.
+    public func markInFlight(_ id: Int64) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE outbox_operation SET state = 'in_flight' WHERE id = ? AND state = 'queued'", arguments: [id])
+            guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+        }
+    }
+
+    /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state.
+    public func acknowledgeBatch(_ id: Int64) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE outbox_operation SET state = 'acknowledged' WHERE id = ? AND kind = 'batch' AND state = 'in_flight'",
+                arguments: [id])
+            guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            try db.execute(sql: "DELETE FROM pending_upload WHERE batch_id = ?", arguments: [id])
+        }
+    }
+
+    static func fetchOperations(_ db: Database, includeAcknowledged: Bool) throws -> [OutboxOperation] {
+        let filter = includeAcknowledged ? "" : "WHERE state != 'acknowledged'"
+        return try Row.fetchAll(db, sql: """
+            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
+                   (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
+            FROM outbox_operation o \(filter) ORDER BY o.id
+            """).map { row in
+            let kindText: String = row["kind"]
+            let stateText: String = row["state"]
+            var kind = OutboxOperationKind.batch
+            if kindText == "delete" {
+                if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
+                    kind = .delete(.day(day))
+                } else {
+                    kind = .delete(.area(ZoneCircle(
+                        centre: Coordinate(latitude: row["delete_lat"], longitude: row["delete_lon"]),
+                        radiusMetres: row["delete_radius_m"])))
+                }
+            }
+            return OutboxOperation(
+                id: row["id"], kind: kind, state: OutboxOperationState(rawValue: stateText) ?? .queued,
+                pointCount: row["point_count"], localDeleted: row["local_deleted"])
+        }
+    }
+}

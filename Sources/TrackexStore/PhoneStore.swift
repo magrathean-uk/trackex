@@ -1,0 +1,117 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+public enum StoreError: Error, Sendable, Equatable {
+    /// A watch batch sequence below 1 (interface 7 starts at 1).
+    case invalidSequence(Int)
+    /// A zone or delete-area radius outside `Contract.circleRadiusRange`.
+    case radiusOutOfRange(Double)
+    /// A batch limit below 1 or above `Contract.maxOverlandFeatures`.
+    case invalidBatchLimit(Int)
+    /// The operation does not exist or is not in a state that allows the change.
+    case operationNotAvailable(Int64)
+}
+
+/// Points in each write transaction where a test can abort it (see `CrashSafetyTests`).
+enum StoreStep: String, Sendable, CaseIterable {
+    // PointSink.commit, in order.
+    case batchChecked, zonesApplied, tombstonesApplied, pointsWritten, markersWritten
+    case pendingRowsWritten, filterStateWritten, batchRecorded, ackedSeqWritten
+    // Local deletion, in order.
+    case matchingPointsDeleted, unsentBatchesPruned, deleteOperationQueued, tombstoneWritten
+
+    static let commitSteps: [StoreStep] = [
+        .batchChecked, .zonesApplied, .tombstonesApplied, .pointsWritten, .markersWritten,
+        .pendingRowsWritten, .filterStateWritten, .batchRecorded, .ackedSeqWritten
+    ]
+    static let deletionSteps: [StoreStep] = [
+        .matchingPointsDeleted, .unsentBatchesPruned, .deleteOperationQueued, .tombstoneWritten
+    ]
+}
+
+/// The phone's single GRDB database (interface 8): points, markers, zones, pending-upload rows,
+/// outbox operations, permanent tombstones, watch acknowledgement state per install, per-stream
+/// zone filter state, the Health route anchor and imported route UUIDs.
+///
+/// Every public write is one transaction. `pointSink` is the only way points enter the store.
+public final class PhoneStore: Sendable {
+    let writer: DatabaseQueue
+    let clock: @Sendable () -> Date
+    let zoneFilter: any ZoneFiltering
+    let fault: (@Sendable (StoreStep) throws -> Void)?
+
+    /// Opens (creating when absent) the database file and applies pending migrations.
+    public convenience init(path: String, clock: @escaping @Sendable () -> Date = { Date() }) throws {
+        try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
+    }
+
+    /// A private in-memory database, for previews and tests.
+    public static func inMemory(clock: @escaping @Sendable () -> Date = { Date() }) throws -> PhoneStore {
+        try PhoneStore(writer: DatabaseQueue(), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
+    }
+
+    init(
+        writer: DatabaseQueue, clock: @escaping @Sendable () -> Date, zoneFilter: any ZoneFiltering,
+        fault: (@Sendable (StoreStep) throws -> Void)?
+    ) throws {
+        self.writer = writer
+        self.clock = clock
+        self.zoneFilter = zoneFilter
+        self.fault = fault
+        try Schema.migrator.migrate(writer)
+    }
+
+    /// The `PointSink` over this store.
+    public var pointSink: GRDBPointSink { GRDBPointSink(store: self) }
+
+    /// The `ZoneStoring` over this store.
+    public var zoneStore: GRDBZoneStore { GRDBZoneStore(store: self) }
+
+    func step(_ s: StoreStep) throws {
+        try fault?(s)
+    }
+
+    // MARK: Inspection for tests
+
+    /// Opens a database file with an abort hook called at each `StoreStep`.
+    convenience init(path: String, clock: @escaping @Sendable () -> Date, fault: (@Sendable (StoreStep) throws -> Void)?) throws {
+        try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: fault)
+    }
+
+    /// Migration identifiers already applied, in order.
+    func appliedMigrations() throws -> [String] {
+        try writer.read { db in try Schema.migrator.appliedMigrations(db) }
+    }
+
+    func tableNames() throws -> Set<String> {
+        try writer.read { db in
+            Set(try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"))
+        }
+    }
+
+    /// Row count of one of the store's own tables (the name is never caller data).
+    func rowCount(_ table: String) throws -> Int {
+        try writer.read { db in try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM \(table)") ?? 0 }
+    }
+
+    /// The persisted filter state of a stream, as stored bytes; nil when the stream has none.
+    func filterStateBytes(_ origin: PointOrigin) throws -> Data? {
+        try writer.read { db in
+            try Data.fetchOne(
+                db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [GRDBPointSink.streamKey(origin)])
+        }
+    }
+}
+
+extension Date {
+    var storeMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
+
+    init(storeMilliseconds ms: Int64) { self.init(timeIntervalSince1970: Double(ms) / 1000) }
+}
+
+func validateRadius(_ radius: Double) throws {
+    guard radius.isFinite, Contract.circleRadiusRange.contains(radius) else {
+        throw StoreError.radiusOutOfRange(radius)
+    }
+}

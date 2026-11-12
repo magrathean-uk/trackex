@@ -1,0 +1,77 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+/// Row mapping for the `point` table.
+enum PointRows {
+    static let columns = """
+        point.id, point.t_ms, point.utc_offset_min, point.lat, point.lon, point.altitude,
+        point.horizontal_accuracy, point.speed, point.course, point.source, point.event,
+        point.synthetic, point.break_before, point.keep
+        """
+
+    /// Inserts the point; nil when its idempotency key (timestamp, source) is already stored.
+    static func insert(_ p: Point, _ db: Database) throws -> Int64? {
+        try db.execute(
+            sql: """
+                INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy,
+                                   speed, course, source, event, synthetic, break_before, keep)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (t_ms, source) DO NOTHING
+                """,
+            arguments: [
+                p.timestamp.storeMilliseconds, p.utcOffsetMinutes, p.day.description, p.latitude, p.longitude,
+                p.altitude, p.horizontalAccuracy, p.speed, p.course, p.source.rawValue, p.event?.rawValue,
+                p.synthetic, p.breakBefore, p.keep
+            ])
+        return db.changesCount == 1 ? db.lastInsertedRowID : nil
+    }
+
+    static func point(_ row: Row) -> Point {
+        let event: String? = row["event"]
+        let source: String = row["source"]
+        return Point(
+            timestamp: Date(storeMilliseconds: row["t_ms"]),
+            utcOffsetMinutes: row["utc_offset_min"],
+            latitude: row["lat"],
+            longitude: row["lon"],
+            altitude: row["altitude"],
+            horizontalAccuracy: row["horizontal_accuracy"],
+            speed: row["speed"],
+            course: row["course"],
+            source: PointSource(rawValue: source) ?? .overland,
+            event: event.flatMap(PointEvent.init(rawValue:)),
+            synthetic: row["synthetic"],
+            breakBefore: row["break_before"],
+            keep: row["keep"])
+    }
+}
+
+/// A permanent deletion record (interface 8).
+struct Tombstone {
+    var target: DeletionTarget
+    var deletedMs: Int64
+
+    /// The point matches the tombstone and is older than its `deleted_at`.
+    func covers(_ p: Point) -> Bool {
+        guard p.timestamp.storeMilliseconds < deletedMs else { return false }
+        switch target {
+        case .day(let day): return p.day == day
+        case .area(let circle): return ZoneSet(circles: [circle]).contains(p)
+        }
+    }
+
+    static func fetchAll(_ db: Database) throws -> [Tombstone] {
+        try Row.fetchAll(db, sql: "SELECT kind, day, lat, lon, radius_m, deleted_ms FROM tombstone ORDER BY id").compactMap { row in
+            let kind: String = row["kind"]
+            let deleted: Int64 = row["deleted_ms"]
+            if kind == "day" {
+                let text: String = row["day"]
+                return LocalDay(text).map { Tombstone(target: .day($0), deletedMs: deleted) }
+            }
+            let circle = ZoneCircle(
+                centre: Coordinate(latitude: row["lat"], longitude: row["lon"]), radiusMetres: row["radius_m"])
+            return Tombstone(target: .area(circle), deletedMs: deleted)
+        }
+    }
+}
