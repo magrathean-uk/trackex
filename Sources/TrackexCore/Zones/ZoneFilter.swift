@@ -1,0 +1,140 @@
+import Foundation
+
+/// The `ZoneFiltering` implementation (interfaces 1 and 3 of docs/api/hub-v1.md).
+///
+/// Walks a time-ordered stream one raw edge at a time. Raw points inside the union of the zones are
+/// dropped; a raw edge that enters, leaves or crosses the union yields synthetic rim points (the
+/// re-entry one with `breakBefore`); `keep` is set on every point that, or whose raw edge to a
+/// neighbour, lies within `Contract.keepMarginMetres` of a zone. The last outside point waits in
+/// `ZoneFilterState.held` until its successor's raw edge is known. `finish` releases it and starts a
+/// fresh stream: no raw edge is drawn from before a `finish` to after it.
+public struct ZoneFilter: ZoneFiltering {
+    public init() {}
+
+    public func filter(_ points: [Point], zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
+        let circles = ZoneSet(circles: zones).circles
+        var out: [Point] = []
+        for p in points {
+            let inside = circles.contains { Self.gap(of: p.coordinate, to: $0) < 0 }
+            let pointNear = circles.contains { Self.gap(of: p.coordinate, to: $0) <= Contract.keepMarginMetres }
+            var candidate = p
+            candidate.keep = p.keep || pointNear
+            if let prev = state.previousRaw {
+                let edge = Self.analyse(from: prev.coordinate, to: p.coordinate, circles: circles)
+                if var h = state.held {
+                    h.keep = h.keep || edge.near
+                    out.append(h)
+                }
+                var entryEmitted = false
+                for (start, end) in edge.intervals {
+                    if start > 0 {
+                        out.append(Self.rimPoint(t: start, from: prev, to: p, circles: circles, entry: false))
+                    }
+                    if end < 1 {
+                        out.append(Self.rimPoint(t: end, from: prev, to: p, circles: circles, entry: true))
+                        entryEmitted = true
+                    }
+                }
+                if !inside {
+                    candidate.keep = candidate.keep || edge.near
+                    if state.previousRawInside && !entryEmitted { candidate.breakBefore = true }
+                }
+            }
+            state.previousRaw = p
+            state.previousRawInside = inside
+            state.held = inside ? nil : candidate
+        }
+        return out
+    }
+
+    public func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
+        let released = state.held.map { [$0] } ?? []
+        state = ZoneFilterState()
+        return released
+    }
+
+    // MARK: Geometry
+
+    /// Metres from the circle's rim to the point: negative inside.
+    private static func gap(of c: Coordinate, to circle: ZoneCircle) -> Double {
+        Geo.planarDistance(from: circle.centre, to: c) - circle.radiusMetres
+    }
+
+    private static func project(_ c: Coordinate, around origin: Coordinate) -> (x: Double, y: Double) {
+        let lat0 = origin.latitude * .pi / 180
+        return (Contract.earthRadiusMetres * cos(lat0) * (c.longitude - origin.longitude) * .pi / 180,
+                Contract.earthRadiusMetres * (c.latitude - origin.latitude) * .pi / 180)
+    }
+
+    /// Whether the raw edge is within the keep margin of a circle, and the merged parameter intervals
+    /// `(start, end)` in 0...1 along the edge that lie inside the union of the circles it crosses.
+    private static func analyse(from a: Coordinate, to b: Coordinate, circles: [ZoneCircle])
+        -> (near: Bool, intervals: [(Double, Double)]) {
+        var near = false
+        var raw: [(Double, Double)] = []
+        for circle in circles {
+            let pa = project(a, around: circle.centre)
+            let pb = project(b, around: circle.centre)
+            let dx = pb.x - pa.x
+            let dy = pb.y - pa.y
+            let len2 = dx * dx + dy * dy
+            let r = circle.radiusMetres
+            let tClosest = len2 > 0 ? min(max(-(pa.x * dx + pa.y * dy) / len2, 0), 1) : 0
+            let minDist = hypot(pa.x + tClosest * dx, pa.y + tClosest * dy)
+            let edgeGap = minDist - r
+            if edgeGap <= Contract.keepMarginMetres { near = true }
+            guard len2 > 0 else { continue }
+            let aIn = hypot(pa.x, pa.y) < r
+            let bIn = hypot(pb.x, pb.y) < r
+            if !aIn && !bIn && edgeGap > -Contract.rimToleranceMetres { continue }
+            let qb = 2 * (pa.x * dx + pa.y * dy)
+            let disc = qb * qb - 4 * len2 * (pa.x * pa.x + pa.y * pa.y - r * r)
+            guard disc > 0 else { continue }
+            let root = disc.squareRoot()
+            let s = max((-qb - root) / (2 * len2), 0)
+            let e = min((-qb + root) / (2 * len2), 1)
+            if e > s { raw.append((s, e)) }
+        }
+        var merged: [(Double, Double)] = []
+        for iv in raw.sorted(by: { $0.0 < $1.0 }) {
+            if let last = merged.last, iv.0 <= last.1 {
+                merged[merged.count - 1].1 = max(last.1, iv.1)
+            } else {
+                merged.append(iv)
+            }
+        }
+        return (near, merged)
+    }
+
+    /// A synthetic rim point at parameter `t` of the raw edge `from`-`to`, nudged by millimetres along
+    /// the edge until no circle contains it. An `entry` point (the track re-enters the outside) takes
+    /// its fields from `to` and carries the break; an exit point takes them from `from`. Time is
+    /// interpolated along the edge.
+    private static func rimPoint(t: Double, from: Point, to: Point, circles: [ZoneCircle], entry: Bool) -> Point {
+        let direction: Double = entry ? 1 : -1
+        let length = Geo.haversine(from.coordinate, to.coordinate)
+        let step = length > 0 ? 0.001 / length : 0
+        var u = t
+        func coordinate(at u: Double) -> Coordinate {
+            Coordinate(latitude: from.latitude + u * (to.latitude - from.latitude),
+                       longitude: from.longitude + u * (to.longitude - from.longitude))
+        }
+        var tries = 0
+        while step > 0, tries < 2000, circles.contains(where: { gap(of: coordinate(at: u), to: $0) < 0 }) {
+            u = min(max(u + direction * step, 0), 1)
+            tries += 1
+        }
+        let c = coordinate(at: u)
+        let t0 = from.timestamp.epochMilliseconds
+        let t1 = to.timestamp.epochMilliseconds
+        var p = entry ? to : from
+        p.latitude = c.latitude
+        p.longitude = c.longitude
+        p.timestamp = Date(epochMilliseconds: t0 + Int((Double(t1 - t0) * u).rounded()))
+        p.event = nil
+        p.synthetic = true
+        p.breakBefore = entry
+        p.keep = true
+        return p
+    }
+}
