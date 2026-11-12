@@ -1,0 +1,49 @@
+// swift-tools-version: 6.4
+import PackageDescription
+
+let package = Package(
+    name: "Trackex",
+    platforms: [.iOS("26.4"), .watchOS("26.4"), .macOS(.v26)],
+    products: [
+        .library(name: "TrackexCore", targets: ["TrackexCore"]),
+        .library(name: "TrackexDiagnostics", targets: ["TrackexDiagnostics"]),
+        .library(name: "TrackexWatchSync", targets: ["TrackexWatchSync"]),
+        .library(name: "TrackexStore", targets: ["TrackexStore"]),
+        .library(name: "TrackexTracking", targets: ["TrackexTracking"]),
+        .library(name: "TrackexHubClient", targets: ["TrackexHubClient"]),
+        .library(name: "TrackexHistory", targets: ["TrackexHistory"]),
+        .library(name: "TrackexImport", targets: ["TrackexImport"]),
+        .library(name: "TrackexUI", targets: ["TrackexUI"]),
+        .executable(name: "TrackexE2E", targets: ["TrackexE2E"])
+    ],
+    dependencies: [
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.9.0"),
+        .package(url: "https://github.com/vincentneo/CoreGPX", exact: "0.9.4")
+    ],
+    targets: [
+        .target(name: "TrackexCore"),
+        .target(name: "TrackexDiagnostics", dependencies: ["TrackexCore"]),
+        .target(name: "TrackexWatchSync", dependencies: ["TrackexCore"]),
+        .target(name: "TrackexStore", dependencies: [
+            "TrackexCore", .product(name: "GRDB", package: "GRDB.swift")
+        ]),
+        .target(name: "TrackexTracking", dependencies: ["TrackexCore", "TrackexDiagnostics"]),
+        .target(name: "TrackexHubClient", dependencies: ["TrackexCore", "TrackexStore"]),
+        .target(name: "TrackexHistory", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
+        .target(name: "TrackexImport", dependencies: [
+            "TrackexCore", "TrackexStore", .product(name: "CoreGPX", package: "CoreGPX")
+        ]),
+        .target(name: "TrackexUI", dependencies: ["TrackexCore"]),
+        .executableTarget(name: "TrackexE2E", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
+        .testTarget(name: "TrackexCoreTests", dependencies: ["TrackexCore"]),
+        .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),
+        .testTarget(name: "TrackexWatchSyncTests", dependencies: ["TrackexWatchSync"]),
+        .testTarget(name: "TrackexStoreTests", dependencies: ["TrackexStore"]),
+        .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
+        .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),
+        .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory"]),
+        .testTarget(name: "TrackexImportTests", dependencies: ["TrackexImport"]),
+        .testTarget(name: "TrackexUITests", dependencies: ["TrackexUI"])
+    ],
+    swiftLanguageModes: [.v6]
+)

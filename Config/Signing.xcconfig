@@ -1,0 +1,4 @@
+#include "Version.xcconfig"
+CODE_SIGN_STYLE = Automatic
+DEVELOPMENT_TEAM =
+#include? "Signing.local.xcconfig"

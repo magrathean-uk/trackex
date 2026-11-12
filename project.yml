@@ -1,0 +1,112 @@
+name: Trackex
+options:
+  bundleIdPrefix: com.magrathean
+  deploymentTarget:
+    iOS: '26.4'
+    watchOS: '26.4'
+  xcodeVersion: '27.2'
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+configFiles:
+  Debug: Config/Version.xcconfig
+  Release: Config/Version.xcconfig
+packages:
+  Trackex:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    SWIFT_APPROACHABLE_CONCURRENCY: NO
+    GENERATE_INFOPLIST_FILE: NO
+targets:
+  Trackex:
+    type: application
+    platform: iOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: App/iOS
+        excludes: [Info.plist, Trackex.entitlements]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex
+        INFOPLIST_FILE: App/iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/iOS/Trackex.entitlements
+        TARGETED_DEVICE_FAMILY: '1'
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_PREVIEWS: YES
+    dependencies:
+      - package: Trackex
+        products: [TrackexCore, TrackexDiagnostics, TrackexWatchSync, TrackexStore, TrackexTracking, TrackexHubClient, TrackexHistory, TrackexImport, TrackexUI]
+      - target: TrackexWatch
+  TrackexWatch:
+    type: application
+    platform: watchOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: App/Watch
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp
+        INFOPLIST_FILE: App/Watch/Info.plist
+    dependencies:
+      - package: Trackex
+        products: [TrackexCore, TrackexDiagnostics, TrackexWatchSync, TrackexUI]
+      - target: TrackexWatchWidget
+  TrackexWatchWidget:
+    type: app-extension
+    platform: watchOS
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    sources:
+      - path: App/WatchWidget
+        excludes: [Info.plist]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp.widget
+        INFOPLIST_FILE: App/WatchWidget/Info.plist
+        ENABLE_APP_INTENTS_METADATA_GENERATION: YES
+        SKIP_INSTALL: YES
+  TrackexTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: AppTests
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.tests
+        GENERATE_INFOPLIST_FILE: YES
+    dependencies:
+      - target: Trackex
+  TrackexUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: AppUITests
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Trackex
+    dependencies:
+      - target: Trackex
+schemes:
+  Trackex:
+    build:
+      targets:
+        Trackex: all
+    test:
+      targets: [TrackexTests, TrackexUITests]
