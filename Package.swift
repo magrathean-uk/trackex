@@ -33,7 +33,7 @@ let package = Package(
         .target(name: "TrackexImport", dependencies: [
             "TrackexCore", "TrackexStore", .product(name: "CoreGPX", package: "CoreGPX")
         ]),
-        .target(name: "TrackexUI", dependencies: ["TrackexCore"]),
+        .target(name: "TrackexUI", dependencies: ["TrackexCore"], resources: [.process("Resources")]),
         .executableTarget(name: "TrackexE2E", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
         .testTarget(name: "TrackexCoreTests", dependencies: ["TrackexCore"]),
         .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),
