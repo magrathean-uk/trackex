@@ -1,13 +1,9 @@
-//! Store schema and migration tests. `hub::store` is not yet declared in `src/lib.rs`, so the
-//! module is compiled into this test crate directly.
-
-#[allow(dead_code)]
-#[path = "../src/store/mod.rs"]
-mod store;
+//! Store schema and migration tests.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use hub::store;
 use rusqlite::Connection;
 use store::points::{Event, NewPoint, Source, day_key, insert_point};
 use store::{Store, StoreError, geometry, invitations, migrations};
@@ -123,6 +119,35 @@ fn store_rerunning_migrations_is_a_no_op() {
         migrations::version(store.conn()).unwrap(),
         migrations::LATEST
     );
+}
+
+#[test]
+fn store_concurrent_migrations_apply_each_step_once() {
+    // Several processes starting together: every opener succeeds and the steps run once in total.
+    for round in 0..8 {
+        let db = TempDb::new(&format!("race{round}"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let path = db.0.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut conn = Connection::open(&path).unwrap();
+                    conn.busy_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                    barrier.wait();
+                    migrations::migrate(&mut conn)
+                })
+            })
+            .collect();
+        let applied: usize = threads
+            .into_iter()
+            .map(|t| t.join().unwrap().expect("a concurrent migrate failed"))
+            .sum();
+        assert_eq!(applied, migrations::MIGRATIONS.len());
+        let conn = Connection::open(&db.0).unwrap();
+        assert_eq!(migrations::version(&conn).unwrap(), migrations::LATEST);
+    }
 }
 
 #[test]

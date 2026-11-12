@@ -1,0 +1,375 @@
+//! Command line: `trackex-hub [--config <path>] <command>`.
+//!
+//! Commands: `serve`, `invite`, `devices`, `revoke <device-id>`, `migrate` and
+//! `backup --out <dir>`. `serve` also answers `GET /readyz` with database readiness.
+
+use std::ffi::OsString;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::config::Config;
+use crate::store::{Store, migrations};
+use crate::{backup, server};
+
+/// The configuration file read when `--config` is not given.
+pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
+
+/// Usage text printed by `--help` and after a usage error.
+pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
+
+commands:
+  serve                 run the HTTP server (migrates the database first)
+  invite                print a single-use pairing invitation
+  devices               list paired devices
+  revoke <device-id>    revoke a device's bearer
+  migrate               apply pending schema migrations
+  backup --out <dir>    write a consistent snapshot of the database into <dir>
+
+The configuration defaults to /etc/trackex-hub/config.toml.";
+
+/// A parsed subcommand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Help,
+    Serve,
+    Invite,
+    Devices,
+    Revoke { device_id: String },
+    Migrate,
+    Backup { out: PathBuf },
+}
+
+/// A parsed command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Invocation {
+    pub config: PathBuf,
+    pub command: Command,
+}
+
+/// Parses the arguments after the program name. `--config <path>` comes before the command.
+pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, String> {
+    let mut args = args.into_iter();
+    let mut config = None;
+    let name = loop {
+        let Some(arg) = args.next() else {
+            return Err("missing command".to_owned());
+        };
+        match arg.to_str() {
+            Some("--config") => {
+                if config.is_some() {
+                    return Err("--config given twice".to_owned());
+                }
+                let path = args.next().ok_or("--config needs a path")?;
+                config = Some(PathBuf::from(path));
+            }
+            Some("-h" | "--help" | "help") => {
+                break "help".to_owned();
+            }
+            Some(name) => break name.to_owned(),
+            None => return Err("command is not UTF-8".to_owned()),
+        }
+    };
+    let rest: Vec<OsString> = args.collect();
+    let command = match (name.as_str(), rest.as_slice()) {
+        ("help", []) => Command::Help,
+        ("serve", []) => Command::Serve,
+        ("invite", []) => Command::Invite,
+        ("devices", []) => Command::Devices,
+        ("migrate", []) => Command::Migrate,
+        ("revoke", [id]) => {
+            let device_id = id.to_str().ok_or("device id is not UTF-8")?;
+            if device_id.is_empty() || device_id.starts_with('-') {
+                return Err(format!("invalid device id {device_id:?}"));
+            }
+            Command::Revoke {
+                device_id: device_id.to_owned(),
+            }
+        }
+        ("revoke", _) => return Err("revoke takes exactly one device id".to_owned()),
+        ("backup", [flag, dir]) if flag == "--out" && !dir.is_empty() => Command::Backup {
+            out: PathBuf::from(dir),
+        },
+        ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("help" | "serve" | "invite" | "devices" | "migrate", _) => {
+            return Err(format!("{name} takes no arguments"));
+        }
+        _ => return Err(format!("unknown command {name:?}")),
+    };
+    Ok(Invocation {
+        config: config.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG)),
+        command,
+    })
+}
+
+/// A failed command, reported on stderr with exit status 1.
+#[derive(Debug)]
+pub struct CliError(pub String);
+
+impl fmt::Display for CliError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+macro_rules! cli_error_from {
+    ($($t:ty),*) => {$(
+        impl From<$t> for CliError {
+            fn from(e: $t) -> Self {
+                Self(e.to_string())
+            }
+        }
+    )*};
+}
+
+cli_error_from!(
+    crate::config::ConfigError,
+    crate::store::StoreError,
+    backup::BackupError,
+    rusqlite::Error,
+    std::io::Error
+);
+
+/// Runs a parsed command; `Help` prints the usage and needs no config.
+pub fn run(invocation: &Invocation) -> Result<(), CliError> {
+    if invocation.command == Command::Help {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let config = Config::load(&invocation.config)
+        .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
+    match &invocation.command {
+        Command::Help => Ok(()),
+        Command::Serve => serve(&config),
+        Command::Invite => Err(CliError(
+            "invite: pairing is not available in this build yet".to_owned(),
+        )),
+        Command::Devices => devices(&config),
+        Command::Revoke { device_id } => revoke(&config, device_id),
+        Command::Migrate => migrate(&config),
+        Command::Backup { out } => {
+            let path = backup::snapshot_file(&config.database, out, now_ms())?;
+            println!("{}", path.display());
+            Ok(())
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` for a UTC time in milliseconds.
+fn iso_utc(ms: i64) -> String {
+    let stamp = backup::utc_stamp(ms);
+    format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        &stamp[0..4],
+        &stamp[4..6],
+        &stamp[6..8],
+        &stamp[9..11],
+        &stamp[11..13],
+        &stamp[13..15]
+    )
+}
+
+/// Opens an existing database without creating or migrating it.
+fn open_existing(database: &Path) -> Result<Connection, CliError> {
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| CliError(format!("cannot open {}: {e}", database.display())))?;
+    // Wait for a running hub's writer instead of failing at once with SQLITE_BUSY.
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+fn migrate(config: &Config) -> Result<(), CliError> {
+    let before = if config.database.exists() {
+        migrations::version(&open_existing(&config.database)?)?
+    } else {
+        0
+    };
+    let store = Store::open(&config.database)?;
+    let after = migrations::version(store.conn())?;
+    println!(
+        "applied {} migration(s); schema version {after}",
+        after.saturating_sub(before)
+    );
+    Ok(())
+}
+
+fn devices(config: &Config) -> Result<(), CliError> {
+    let conn = open_existing(&config.database)?;
+    let mut stmt = conn.prepare(
+        "SELECT device_id, name, created_ms, expires_ms, revoked_ms FROM devices ORDER BY created_ms",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, Option<i64>>(4)?,
+        ))
+    })?;
+    println!("device_id\tname\tpaired\texpires\tstatus");
+    for row in rows {
+        let (id, name, created, expires, revoked) = row?;
+        let status = match revoked {
+            Some(ms) => format!("revoked {}", iso_utc(ms)),
+            None => "active".to_owned(),
+        };
+        println!(
+            "{id}\t{name}\t{}\t{}\t{status}",
+            iso_utc(created),
+            iso_utc(expires)
+        );
+    }
+    Ok(())
+}
+
+fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
+    let conn = open_existing(&config.database)?;
+    let changed = conn.execute(
+        "UPDATE devices SET revoked_ms = ?2 WHERE device_id = ?1 AND revoked_ms IS NULL",
+        params![device_id, now_ms()],
+    )?;
+    if changed == 1 {
+        println!("revoked {device_id}");
+        return Ok(());
+    }
+    let revoked: Option<Option<i64>> = conn
+        .query_row(
+            "SELECT revoked_ms FROM devices WHERE device_id = ?1",
+            [device_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match revoked {
+        Some(Some(ms)) => {
+            println!("{device_id} was already revoked at {}", iso_utc(ms));
+            Ok(())
+        }
+        _ => Err(CliError(format!("unknown device {device_id:?}"))),
+    }
+}
+
+fn serve(config: &Config) -> Result<(), CliError> {
+    drop(Store::open(&config.database)?);
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(config.bind)
+            .await
+            .map_err(|e| CliError(format!("cannot bind {}: {e}", config.bind)))?;
+        eprintln!("trackex-hub: listening on {}", config.bind);
+        axum::serve(listener, app(config.database.clone()))
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        Ok(())
+    })
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// The hub's routes plus `GET /readyz`, which checks the database at `database`.
+pub fn app(database: PathBuf) -> Router {
+    server::router().merge(
+        Router::new()
+            .route("/readyz", get(readyz))
+            .with_state(Arc::new(database)),
+    )
+}
+
+#[derive(Serialize)]
+struct Ready {
+    status: &'static str,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(Serialize)]
+struct ErrorDetail {
+    code: &'static str,
+    message: String,
+}
+
+async fn readyz(State(database): State<Arc<PathBuf>>) -> Response {
+    let checked = tokio::task::spawn_blocking(move || database_ready(&database)).await;
+    match checked {
+        Ok(Ok(())) => Json(Ready { status: "ready" }).into_response(),
+        Ok(Err(message)) => not_ready(message),
+        Err(_) => not_ready("readiness check failed".to_owned()),
+    }
+}
+
+fn not_ready(message: String) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(ErrorBody {
+            error: ErrorDetail {
+                code: "not_ready",
+                message,
+            },
+        }),
+    )
+        .into_response()
+}
+
+/// Ok when the database exists, is at this build's schema version and its points are readable.
+pub fn database_ready(database: &Path) -> Result<(), String> {
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("database unavailable: {e}"))?;
+    let version = migrations::version(&conn).map_err(|e| format!("database unreadable: {e}"))?;
+    if version != migrations::LATEST {
+        return Err(format!(
+            "database schema version {version}, this hub needs {}",
+            migrations::LATEST
+        ));
+    }
+    conn.query_row("SELECT count(*) FROM points", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map_err(|e| format!("database unreadable: {e}"))?;
+    Ok(())
+}

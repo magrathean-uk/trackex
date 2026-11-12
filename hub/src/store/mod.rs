@@ -63,6 +63,9 @@ impl Store {
     /// foreign keys and applies pending migrations.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let mut conn = Connection::open(path)?;
+        // Set first, so two processes opening a new database at once wait instead of failing
+        // with SQLITE_BUSY while one of them switches it to WAL.
+        conn.busy_timeout(Duration::from_secs(5))?;
         let mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -70,7 +73,6 @@ impl Store {
         }
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.busy_timeout(Duration::from_secs(5))?;
         migrations::migrate(&mut conn)?;
         Ok(Self { conn })
     }

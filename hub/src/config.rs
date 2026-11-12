@@ -2,10 +2,15 @@
 //!
 //! Unknown keys are refused, and the bind address must be loopback or a
 //! private address (the hub is bound to the WireGuard address only).
+//!
+//! ```toml
+//! bind = "10.8.0.1:8443"
+//! database = "/var/lib/trackex-hub/trackex.sqlite"   # optional, this is the default
+//! ```
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -15,6 +20,16 @@ use serde::Deserialize;
 pub struct Config {
     /// Socket address the HTTP server listens on, for example `10.8.0.1:8443`.
     pub bind: SocketAddr,
+    /// SQLite database file; created and migrated by `serve` and `migrate`.
+    #[serde(default = "default_database")]
+    pub database: PathBuf,
+}
+
+/// The database path used when the configuration names none.
+pub const DEFAULT_DATABASE: &str = "/var/lib/trackex-hub/trackex.sqlite";
+
+fn default_database() -> PathBuf {
+    PathBuf::from(DEFAULT_DATABASE)
 }
 
 /// Why a configuration was refused.

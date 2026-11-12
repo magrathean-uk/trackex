@@ -1,6 +1,6 @@
 //! Numbered schema migrations tracked in `PRAGMA user_version`.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use super::StoreError;
 
@@ -17,21 +17,28 @@ pub fn version(conn: &Connection) -> Result<u32, StoreError> {
 
 /// Applies every pending migration, each in its own transaction with its version bump.
 /// Returns how many were applied; a database at `LATEST` is left untouched (0).
+///
+/// Each step takes the write lock first (`BEGIN IMMEDIATE`) and reads `user_version` inside the
+/// transaction, so two processes starting together apply each migration exactly once: the second
+/// waits for the lock (the connection's busy timeout) and then sees the version already bumped.
 pub fn migrate(conn: &mut Connection) -> Result<usize, StoreError> {
-    let found = version(conn)?;
-    if found > LATEST {
-        return Err(StoreError::NewerSchema {
-            found,
-            supported: LATEST,
-        });
-    }
     let mut applied = 0;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as u32 + 1)?;
+    loop {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = version(&tx)?;
+        if found > LATEST {
+            return Err(StoreError::NewerSchema {
+                found,
+                supported: LATEST,
+            });
+        }
+        if found == LATEST {
+            tx.commit()?;
+            return Ok(applied);
+        }
+        tx.execute_batch(MIGRATIONS[found as usize])?;
+        tx.pragma_update(None, "user_version", found + 1)?;
         tx.commit()?;
         applied += 1;
     }
-    Ok(applied)
 }

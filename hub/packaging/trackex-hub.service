@@ -1,0 +1,46 @@
+# trackex hub, a native service under its own user. Hardening follows teslatlas-hub.service.
+# The bind address (the WireGuard address only) and the database path come from the config file;
+# the database lives in the state directory. Restart=always also covers a start before the
+# WireGuard address exists.
+[Unit]
+Description=trackex hub
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=trackex
+Group=trackex
+StateDirectory=trackex-hub
+StateDirectoryMode=0700
+ExecStartPre=/usr/local/bin/trackex-hub --config /etc/trackex-hub/config.toml migrate
+ExecStart=/usr/local/bin/trackex-hub --config /etc/trackex-hub/config.toml serve
+Restart=always
+RestartMode=direct
+RestartSec=5
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/trackex-hub
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

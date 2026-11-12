@@ -1,0 +1,144 @@
+//! `backup::snapshot`: a `VACUUM INTO` copy holding exactly the points written before it.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use hub::backup;
+use hub::store::Store;
+use hub::store::points::{NewPoint, Source, insert_point};
+use rusqlite::{Connection, OpenFlags};
+
+/// A scratch directory under the routed temporary directory, removed on drop.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("trackex-backup-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn point(ts_ms: i64) -> NewPoint {
+    NewPoint {
+        device_id: "fixture-phone".to_owned(),
+        ts_ms,
+        utc_offset_min: 0,
+        lat: 50.0,
+        lon: 10.0,
+        altitude: None,
+        horizontal_accuracy: 5.0,
+        speed: 1.0,
+        course: 0.0,
+        source: Source::Phone,
+        event: None,
+        synthetic: false,
+        break_before: false,
+        keep: false,
+    }
+}
+
+fn timestamps(conn: &Connection) -> BTreeSet<i64> {
+    let mut stmt = conn.prepare("SELECT ts_ms FROM points").unwrap();
+    stmt.query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+const NOW: i64 = 1_781_420_570_000; // 2026-06-14T07:02:50Z
+
+#[test]
+fn backup_snapshot_holds_exactly_the_points_written_before_it() {
+    let dir = TempDir::new("points");
+    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
+    let before: BTreeSet<i64> = (0..50).map(|i| NOW + i * 1000).collect();
+    for ts in &before {
+        assert!(insert_point(store.conn(), &point(*ts)).unwrap());
+    }
+
+    let out = dir.0.join("out");
+    let snap = backup::snapshot(store.conn(), &out, NOW).unwrap();
+    assert_eq!(snap, out.join("trackex-20260614T070250Z.sqlite"));
+
+    for i in 50..80 {
+        assert!(insert_point(store.conn(), &point(NOW + i * 1000)).unwrap());
+    }
+    assert_eq!(timestamps(store.conn()).len(), 80);
+
+    let copy = Connection::open_with_flags(&snap, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let integrity: String = copy
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+    assert_eq!(timestamps(&copy), before);
+    let journal: String = copy
+        .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+        .unwrap();
+    assert_ne!(journal, "wal", "a snapshot is a single self-contained file");
+
+    // Only the snapshot is in the directory: no partial file is left behind.
+    let names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, ["trackex-20260614T070250Z.sqlite"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&snap).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let dir_mode = std::fs::metadata(&out).unwrap().permissions().mode();
+        assert_eq!(
+            dir_mode & 0o777,
+            0o700,
+            "the output directory is created private"
+        );
+    }
+}
+
+#[test]
+fn backup_never_overwrites_an_existing_snapshot() {
+    let dir = TempDir::new("exists");
+    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
+    insert_point(store.conn(), &point(NOW)).unwrap();
+    let out = dir.0.join("out");
+    let first = backup::snapshot(store.conn(), &out, NOW).unwrap();
+    let bytes = std::fs::read(&first).unwrap();
+    insert_point(store.conn(), &point(NOW + 1)).unwrap();
+    let err = backup::snapshot(store.conn(), &out, NOW).unwrap_err();
+    assert!(
+        matches!(err, backup::BackupError::Exists(ref p) if *p == first),
+        "{err:?}"
+    );
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+}
+
+#[test]
+fn backup_of_a_missing_database_fails_and_creates_nothing() {
+    let dir = TempDir::new("missing");
+    let missing = dir.0.join("absent.sqlite");
+    let out = dir.0.join("out");
+    assert!(backup::snapshot_file(&missing, &out, NOW).is_err());
+    assert!(!missing.exists());
+    let left = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn backup_stamp_is_utc() {
+    assert_eq!(backup::utc_stamp(0), "19700101T000000Z");
+    assert_eq!(backup::utc_stamp(1_709_251_199_999), "20240229T235959Z");
+    assert_eq!(
+        backup::snapshot_name(NOW),
+        "trackex-20260614T070250Z.sqlite"
+    );
+}
