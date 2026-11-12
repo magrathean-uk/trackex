@@ -37,7 +37,7 @@ let package = Package(
         .executableTarget(name: "TrackexE2E", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
         .testTarget(name: "TrackexCoreTests", dependencies: ["TrackexCore"]),
         .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),
-        .testTarget(name: "TrackexWatchSyncTests", dependencies: ["TrackexWatchSync"]),
+        .testTarget(name: "TrackexWatchSyncTests", dependencies: ["TrackexWatchSync", "TrackexStore"]),
         .testTarget(name: "TrackexStoreTests", dependencies: ["TrackexStore"]),
         .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
         .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),

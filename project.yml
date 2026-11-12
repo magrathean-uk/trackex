@@ -88,7 +88,7 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: Trackex
-  TrackexUITests:
+  TrackexAppUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
@@ -109,4 +109,4 @@ schemes:
       targets:
         Trackex: all
     test:
-      targets: [TrackexTests, TrackexUITests]
+      targets: [TrackexTests, TrackexAppUITests]
