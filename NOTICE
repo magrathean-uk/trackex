@@ -1,0 +1,25 @@
+Trackex is licensed under AGPL-3.0-only (see LICENSE).
+
+Code copied into this repository keeps a "Source: <donor>" header naming one
+of the donors below. tools/provenance/check.py fails on a Source header whose
+donor is not listed here. Files from an MPL-2.0 donor keep the MPL-2.0 header.
+Licence texts are in LICENSES/.
+
+Donor | Licence | Use
+teslatlas-service | AGPL-3.0-only | own code, copied
+unsaid | AGPL-3.0-only | own code, project setup pattern
+Codexex | AGPL-3.0-only | own code, copied
+Termex | AGPL-3.0-only | own code, release script pattern
+infra | AGPL-3.0-only | own code, service template
+CodyBontecou/whereday | AGPL-3.0-only | copied
+pka/owntrack-rs | AGPL-3.0-only | copied into the hub
+lenilsonjr/pulso | MIT | copied
+sobri909/LocoKit2 | MPL-2.0 | copied selected files, MPL-2.0 per file
+traccar/traccar-client-ios | Apache-2.0 | copied
+aaronpk/Overland-iOS | Apache-2.0 | copied and behaviour reference
+groue/GRDB.swift | MIT | dependency
+vincentneo/CoreGPX | MIT | dependency
+georust/geo | MIT OR Apache-2.0 | dependency
+georust/gpx | MIT OR Apache-2.0 | dependency
+georust/geojson | MIT OR Apache-2.0 | dependency
+ts95/WatchConnectivitySwift | MIT | optional dependency
