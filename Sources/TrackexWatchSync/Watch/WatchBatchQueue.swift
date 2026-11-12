@@ -1,0 +1,137 @@
+import Foundation
+import TrackexCore
+
+/// Durable storage for the watch's sync state. `save` must replace the previous value atomically.
+public protocol WatchSyncPersistence: Sendable {
+    func load() throws -> Data?
+    func save(_ data: Data) throws
+}
+
+/// One file, written atomically. On the watch it stays readable after first unlock, so background
+/// launches can append points while the watch is locked.
+public struct FileWatchSyncPersistence: WatchSyncPersistence {
+    public let url: URL
+
+    public init(url: URL) { self.url = url }
+
+    public func load() throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    public func save(_ data: Data) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS) || os(watchOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+    }
+}
+
+public enum WatchBatchQueueError: Error, Equatable {
+    /// Only points with source `watch` enter the queue.
+    case notAWatchPoint
+}
+
+/// The watch side of interface 7. Every point is persisted until the phone acknowledges its batch;
+/// `installID` is created and persisted at first launch; `seq` is persisted before a batch is
+/// returned for sending and is never reused. Every mutation is saved before it takes effect, so a
+/// failed save throws and leaves the queue as it was.
+public actor WatchBatchQueue {
+    private struct Snapshot: Codable, Equatable {
+        var installID: UUID
+        var lastSeq: Int
+        var pending: [Point]
+        var unacknowledged: [Batch]
+    }
+
+    private struct Batch: Codable, Equatable {
+        var seq: Int
+        var points: [Point]
+    }
+
+    private let persistence: any WatchSyncPersistence
+    private var snapshot: Snapshot
+
+    /// Loads the persisted state, or creates and saves a new install at first launch.
+    public init(persistence: any WatchSyncPersistence, newInstallID: @Sendable () -> UUID = { UUID() }) throws {
+        self.persistence = persistence
+        if let data = try persistence.load() {
+            snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+        } else {
+            let fresh = Snapshot(installID: newInstallID(), lastSeq: 0, pending: [], unacknowledged: [])
+            try persistence.save(try JSONEncoder().encode(fresh))
+            snapshot = fresh
+        }
+    }
+
+    public var installID: UUID { snapshot.installID }
+    /// The highest sequence assigned so far; 0 before the first batch.
+    public var lastSeq: Int { snapshot.lastSeq }
+    /// Points not yet sealed into a batch.
+    public var pendingPointCount: Int { snapshot.pending.count }
+    /// Sequences sealed but not yet acknowledged, ascending.
+    public var unacknowledgedSeqs: [Int] { snapshot.unacknowledged.map(\.seq) }
+
+    /// Persists new points; they are sent by the next `seal`.
+    public func append(_ points: [Point]) throws {
+        guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
+        guard !points.isEmpty else { return }
+        var next = snapshot
+        next.pending += points
+        try commit(next)
+    }
+
+    /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints`, each
+    /// with the next sequence, persists them and returns them for sending.
+    @discardableResult
+    public func seal() throws -> [WatchBatch] {
+        guard !snapshot.pending.isEmpty else { return [] }
+        var next = snapshot
+        var sealed: [Batch] = []
+        var rest = next.pending[...]
+        while !rest.isEmpty {
+            next.lastSeq += 1
+            let chunk = rest.prefix(Contract.maxWatchBatchPoints)
+            sealed.append(Batch(seq: next.lastSeq, points: Array(chunk)))
+            rest = rest.dropFirst(chunk.count)
+        }
+        next.pending = []
+        next.unacknowledged += sealed
+        try commit(next)
+        return sealed.map(batch)
+    }
+
+    /// Unacknowledged batches whose transfer is not outstanding (`outstanding` holds the sequences
+    /// of the transfers WatchConnectivity still has queued). Send each again.
+    public func batchesToSend(outstanding: Set<Int>) -> [WatchBatch] {
+        snapshot.unacknowledged.filter { !outstanding.contains($0.seq) }.map(batch)
+    }
+
+    /// Deletes every batch at or below `ack.ackedSeq` when the ack is for this install; returns how
+    /// many batches were deleted. An ack for another install, or nil, deletes nothing.
+    @discardableResult
+    public func acknowledge(_ ack: WatchAck?) throws -> Int {
+        guard let ack, ack.installID == snapshot.installID else { return 0 }
+        var next = snapshot
+        next.unacknowledged.removeAll { $0.seq <= ack.ackedSeq }
+        let removed = snapshot.unacknowledged.count - next.unacknowledged.count
+        if removed > 0 { try commit(next) }
+        return removed
+    }
+
+    /// The watch's application context for a tracking state.
+    public func context(state: WatchState) -> WatchContext {
+        WatchContext(installID: snapshot.installID, state: state, lastSeq: snapshot.lastSeq)
+    }
+
+    private func batch(_ stored: Batch) -> WatchBatch {
+        WatchBatch(installID: snapshot.installID, seq: stored.seq, points: stored.points)
+    }
+
+    private func commit(_ next: Snapshot) throws {
+        try persistence.save(try JSONEncoder().encode(next))
+        snapshot = next
+    }
+}

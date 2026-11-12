@@ -1,0 +1,206 @@
+import Foundation
+import Testing
+@testable import TrackexWatchSync
+
+private let t0 = Date(timeIntervalSince1970: 1_781_604_000)
+
+private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+/// A policy under mechanism A, armed, with a heartbeat at t0 and the first launch recorded.
+private func armedA(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
+    var policy = WatchTrackingPolicy(mode: .a, staleAfter: staleAfter)
+    _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
+    _ = policy.handle(.heartbeat, at: t0)
+    _ = policy.handle(.arm, at: t0)
+    return policy
+}
+
+private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
+    var policy = WatchTrackingPolicy(mode: .b, staleAfter: staleAfter)
+    _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
+    _ = policy.handle(.heartbeat, at: t0)
+    return policy
+}
+
+@Suite struct WatchTrackingPolicyTests {
+    @Test func startsIdleWithoutALocationSession() {
+        let policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        #expect(policy.state == .idle)
+        #expect(policy.locationDemand == .none)
+        #expect(!policy.isPhoneAbsent(at: at(10_000)))
+    }
+
+    @Test func mechanismAStaleHeartbeatSwitchesToFull() {
+        var policy = armedA()
+        #expect(policy.state == .dormant)
+        #expect(policy.locationDemand == .dormant)
+        #expect(policy.handle(.tick, at: at(180)) == [])
+        #expect(policy.state == .dormant)
+        #expect(policy.handle(.tick, at: at(181)) == [])
+        #expect(policy.state == .full)
+        #expect(policy.locationDemand == .full)
+    }
+
+    @Test func mechanismAHeartbeatReturnStopsAndFlushes() {
+        var policy = armedA()
+        _ = policy.handle(.tick, at: at(300))
+        #expect(policy.handle(.heartbeat, at: at(600)) == [.flush])
+        #expect(policy.state == .dormant)
+        #expect(policy.handle(.heartbeat, at: at(610)) == [])
+    }
+
+    @Test func stalenessThresholdIsConfigurable() {
+        var short = armedA(staleAfter: 60)
+        _ = short.handle(.tick, at: at(61))
+        #expect(short.state == .full)
+
+        var reconfigured = armedA(staleAfter: 60)
+        _ = reconfigured.handle(.configure(mode: .a, staleAfter: 600), at: at(30))
+        _ = reconfigured.handle(.tick, at: at(300))
+        #expect(reconfigured.state == .dormant)
+        _ = reconfigured.handle(.tick, at: at(601))
+        #expect(reconfigured.state == .full)
+    }
+
+    @Test func enteringAndLeavingAZoneSleepsAndWakesTheGPS() {
+        var policy = armedA()
+        _ = policy.handle(.tick, at: at(200))
+        #expect(policy.handle(.enteredZone, at: at(210)) == [])
+        #expect(policy.state == .zoneSleep)
+        #expect(policy.locationDemand == .sleeping)
+        #expect(policy.handle(.leftZone, at: at(220)) == [])
+        #expect(policy.state == .full)
+
+        // Inside a zone when the phone goes missing: straight to zone sleep; heartbeat return flushes.
+        var inside = armedA()
+        _ = inside.handle(.enteredZone, at: at(10))
+        #expect(inside.state == .dormant)
+        _ = inside.handle(.tick, at: at(200))
+        #expect(inside.state == .zoneSleep)
+        #expect(inside.handle(.heartbeat, at: at(300)) == [.flush])
+        #expect(inside.state == .dormant)
+        _ = inside.handle(.leftZone, at: at(310))
+        #expect(inside.state == .dormant)
+    }
+
+    @Test func restartUnderAEntersNeedsReArmWithOneAlertPerEpisode() {
+        var policy = armedA()
+        _ = policy.handle(.tick, at: at(200))
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(300)) == [.postReArmNotification])
+        #expect(policy.state == .needsReArm)
+        #expect(policy.locationDemand == .none)
+        // A second launch in the same boot, and a further restart before the tap, stay silent.
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(310)) == [])
+        #expect(policy.handle(.launched(bootID: "boot-3"), at: at(320)) == [])
+        #expect(policy.handle(.heartbeat, at: at(330)) == [])
+        #expect(policy.handle(.tick, at: at(900)) == [])
+        #expect(policy.state == .needsReArm)
+    }
+
+    @Test func reArmTapReturnsToDormantAndEndsTheEpisode() {
+        var policy = armedA()
+        _ = policy.handle(.launched(bootID: "boot-2"), at: at(10))
+        _ = policy.handle(.heartbeat, at: at(20))
+        #expect(policy.handle(.reArmTapped, at: at(30)) == [])
+        #expect(policy.state == .dormant)
+        #expect(policy.handle(.reArmTapped, at: at(40)) == [])
+        #expect(policy.handle(.launched(bootID: "boot-3"), at: at(50)) == [.postReArmNotification])
+
+        // Tapped while the phone is away: tracking starts at once.
+        var away = armedA()
+        _ = away.handle(.launched(bootID: "boot-2"), at: at(10))
+        _ = away.handle(.tick, at: at(500))
+        _ = away.handle(.reArmTapped, at: at(510))
+        #expect(away.state == .full)
+    }
+
+    @Test func restartWhileNotArmedPostsNothing() {
+        var policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        #expect(policy.handle(.launched(bootID: "boot-1"), at: t0) == [])
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(10)) == [])
+        #expect(policy.state == .idle)
+        _ = policy.handle(.arm, at: at(20))
+        _ = policy.handle(.stopPressed, at: at(30))
+        #expect(policy.handle(.launched(bootID: "boot-3"), at: at(40)) == [])
+        #expect(policy.state == .stopped)
+    }
+
+    @Test func restartUnderBPostsNoAlert() {
+        var policy = idleB()
+        _ = policy.handle(.startPressed, at: at(10))
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(20)) == [])
+        #expect(policy.state == .idle)
+        #expect(policy.handle(.launched(bootID: "boot-3"), at: at(30)) == [])
+        #expect(policy.handle(.reArmTapped, at: at(40)) == [])
+        #expect(policy.state == .idle)
+    }
+
+    @Test func mechanismBStartsInOnePress() {
+        var policy = idleB()
+        #expect(policy.locationDemand == .none)
+        #expect(policy.handle(.startPressed, at: at(10)) == [])
+        #expect(policy.state == .full)
+        #expect(policy.handle(.startPressed, at: at(20)) == [])
+        #expect(policy.state == .full)
+    }
+
+    @Test func mechanismBNudgesOncePerAbsenceAndNeverWhileFresh() {
+        var policy = idleB()
+        #expect(policy.handle(.tick, at: at(180)) == [])
+        #expect(policy.handle(.tick, at: at(181)) == [.nudge])
+        #expect(policy.state == .idle)
+        #expect(policy.handle(.tick, at: at(400)) == [])
+        #expect(policy.handle(.heartbeat, at: at(500)) == [])
+        #expect(policy.handle(.tick, at: at(681)) == [.nudge])
+
+        var tracking = idleB()
+        _ = tracking.handle(.startPressed, at: at(10))
+        #expect(tracking.handle(.tick, at: at(400)) == [])
+    }
+
+    @Test func mechanismBStopsByItselfWhenTheHeartbeatReturns() {
+        var policy = idleB()
+        _ = policy.handle(.tick, at: at(200))
+        _ = policy.handle(.startPressed, at: at(210))
+        _ = policy.handle(.enteredZone, at: at(220))
+        #expect(policy.state == .zoneSleep)
+        #expect(policy.handle(.heartbeat, at: at(300)) == [.flush])
+        #expect(policy.state == .idle)
+        #expect(policy.locationDemand == .none)
+    }
+
+    @Test func mechanismBNeverArmsADormantSession() {
+        var policy = idleB()
+        #expect(policy.handle(.arm, at: at(10)) == [])
+        #expect(policy.state == .idle)
+    }
+
+    @Test func stopPressedFlushesAndStops() {
+        var policy = idleB()
+        _ = policy.handle(.startPressed, at: at(10))
+        #expect(policy.handle(.stopPressed, at: at(20)) == [.flush])
+        #expect(policy.state == .stopped)
+        #expect(policy.handle(.stopPressed, at: at(30)) == [])
+        #expect(policy.handle(.tick, at: at(500)) == [.nudge])
+    }
+
+    @Test func switchingToBDropsTheDormantSessionAndTheEpisode() {
+        var policy = armedA()
+        _ = policy.handle(.configure(mode: .b, staleAfter: 180), at: at(10))
+        #expect(policy.state == .idle)
+
+        var episode = armedA()
+        _ = episode.handle(.launched(bootID: "boot-2"), at: at(10))
+        _ = episode.handle(.configure(mode: .b, staleAfter: 180), at: at(20))
+        #expect(episode.state == .idle)
+    }
+
+    @Test func survivesPersistence() throws {
+        var policy = armedA()
+        _ = policy.handle(.tick, at: at(200))
+        _ = policy.handle(.enteredZone, at: at(210))
+        var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONEncoder().encode(policy))
+        #expect(restored == policy)
+        #expect(restored.handle(.launched(bootID: "boot-2"), at: at(220)) == [.postReArmNotification])
+    }
+}

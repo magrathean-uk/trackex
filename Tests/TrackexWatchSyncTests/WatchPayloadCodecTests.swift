@@ -1,0 +1,119 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexWatchSync
+
+private enum Kind: String, CaseIterable {
+    case point = "point--"
+    case batch = "watch-batch--"
+    case phoneContext = "watch-phone-context--"
+    case watchContext = "watch-context--"
+
+    init(_ url: URL) throws {
+        let name = url.lastPathComponent
+        // Longest prefix first: "watch-phone-context--" also starts with "watch-".
+        let match = Kind.allCases.sorted { $0.rawValue.count > $1.rawValue.count }.first { name.hasPrefix($0.rawValue) }
+        self = try #require(match, "unknown fixture kind \(name)")
+    }
+
+    /// Decodes and re-encodes; returns the encoded body.
+    func roundTrip(_ data: Data) throws -> Data {
+        switch self {
+        case .point:
+            let value = try WatchPayloadCodec.decodePoint(data)
+            let again = try WatchPayloadCodec.encode(value)
+            #expect(try WatchPayloadCodec.decodePoint(again) == value)
+            return again
+        case .batch:
+            let value = try WatchPayloadCodec.decodeBatch(data)
+            let again = try WatchPayloadCodec.encode(value)
+            #expect(try WatchPayloadCodec.decodeBatch(again) == value)
+            return again
+        case .phoneContext:
+            let value = try WatchPayloadCodec.decodePhoneContext(data)
+            let again = try WatchPayloadCodec.encode(value)
+            #expect(try WatchPayloadCodec.decodePhoneContext(again) == value)
+            return again
+        case .watchContext:
+            let value = try WatchPayloadCodec.decodeWatchContext(data)
+            let again = try WatchPayloadCodec.encode(value)
+            #expect(try WatchPayloadCodec.decodeWatchContext(again) == value)
+            return again
+        }
+    }
+}
+
+@Suite struct WatchPayloadCodecTests {
+    @Test func fixturesExist() throws {
+        #expect(try watchFixtures("valid").count == 13)
+        #expect(try watchFixtures("invalid").count == 18)
+    }
+
+    @Test func everyValidFixtureDecodesAndEncodesToTheSameJSON() throws {
+        for url in try watchFixtures("valid") {
+            let data = try Data(contentsOf: url)
+            let encoded = try Kind(url).roundTrip(data)
+            #expect(try sameJSON(encoded, data), "\(url.lastPathComponent)")
+        }
+    }
+
+    @Test func everyInvalidFixtureIsRejected() throws {
+        for url in try watchFixtures("invalid") {
+            let data = try Data(contentsOf: url)
+            #expect(throws: WatchPayloadError.self, "\(url.lastPathComponent)") { _ = try Kind(url).roundTrip(data) }
+        }
+    }
+
+    @Test func decodedValuesMatchTheContract() throws {
+        let context = try WatchPayloadCodec.decodePhoneContext(watchFixture("watch-phone-context--after-seq1"))
+        #expect(context.mode == .a)
+        #expect(context.staleAfterSeconds == 180)
+        #expect(context.configVersion == 7)
+        #expect(context.zones.map(\.radiusMetres) == [150, 400])
+        #expect(context.ack == WatchAck(installID: try #require(UUID(uuidString: "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43")), ackedSeq: 2))
+        #expect(context.heartbeatAt == Date(timeIntervalSince1970: 1_781_605_200))
+        #expect(try WatchPayloadCodec.decodePhoneContext(watchFixture("watch-phone-context--first-launch-no-ack")).ack == nil)
+
+        let batch = try WatchPayloadCodec.decodeBatch(watchFixture("watch-batch--out-of-order-1-of-2-seq2"))
+        #expect(batch.seq == 2)
+        #expect(batch.points.allSatisfy { $0.source == .watch })
+        let state = try WatchPayloadCodec.decodeWatchContext(watchFixture("watch-context--needs-re-arm"))
+        #expect(state.state == .needsReArm)
+        #expect(state.lastSeq == 4)
+    }
+
+    @Test func encoderRefusesWhatTheSchemaRejects() throws {
+        let id = UUID()
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 0, points: [watchPoint(0)])) }
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 1, points: [])) }
+        let tooMany = (0...Contract.maxWatchBatchPoints).map { watchPoint($0) }
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 1, points: tooMany)) }
+        let full = Array(tooMany.dropLast())
+        let largest = try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 1, points: full))
+        #expect(try WatchPayloadCodec.decodeBatch(largest).points.count == 500)
+        var phone = watchPoint(0)
+        phone.source = .phone
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 1, points: [phone])) }
+        let context = PhoneContext(heartbeatAt: Date(), zones: [], mode: .b, staleAfterSeconds: 29, configVersion: 0, ack: nil)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(context) }
+    }
+
+    @Test func utcTimestampsKeepMillisecondsAndRejectOffsets() throws {
+        let date = Date(timeIntervalSince1970: 1_781_605_200.123)
+        #expect(UTCTimestamp.format(date) == "2026-06-16T10:20:00.123Z")
+        #expect(UTCTimestamp.parse("2026-06-16T10:20:00.123Z") == date)
+        #expect(UTCTimestamp.parse("2026-06-16T10:20:00.5Z") == Date(timeIntervalSince1970: 1_781_605_200.5))
+        #expect(UTCTimestamp.format(Date(timeIntervalSince1970: 1_781_605_200)) == "2026-06-16T10:20:00Z")
+        for bad in ["2026-06-16T11:20:00+01:00", "2026-06-16T10:20:00.1234Z", "2026-02-30T10:20:00Z", "2026-06-16 10:20:00Z"] {
+            #expect(UTCTimestamp.parse(bad) == nil, "\(bad)")
+        }
+    }
+
+    @Test func envelopeCarriesOneDataMember() throws {
+        let body = try watchFixture("watch-context--full")
+        let dictionary = WatchPayloadCodec.envelope(body)
+        #expect(try WatchPayloadCodec.body(of: dictionary) == body)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": "text"]) }
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": body, "extra": 1]) }
+    }
+}
