@@ -4,6 +4,7 @@
 //! 401 `unauthorized` before the route sees the request; an unknown `/v1/` path is 404
 //! `not_found` only for a valid bearer.
 
+pub mod history;
 pub mod ingest;
 
 use std::path::PathBuf;
@@ -12,11 +13,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
 use serde::Serialize;
 
 use crate::auth;
+use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
 
 /// Current UTC time in milliseconds; replaceable in tests.
@@ -41,6 +43,7 @@ struct Inner {
     database: PathBuf,
     store: Mutex<Option<Store>>,
     clock: Clock,
+    visits: Arc<VisitCache>,
 }
 
 impl ApiState {
@@ -56,6 +59,7 @@ impl ApiState {
                 database,
                 store: Mutex::new(None),
                 clock,
+                visits: Arc::default(),
             }),
         }
     }
@@ -63,6 +67,11 @@ impl ApiState {
     /// The current time in UTC milliseconds.
     pub fn now_ms(&self) -> i64 {
         (self.inner.clock)()
+    }
+
+    /// The `visits` index cache of the history API.
+    pub fn visit_cache(&self) -> Arc<VisitCache> {
+        Arc::clone(&self.inner.visits)
     }
 
     /// Runs `f` on the store in a blocking task, opening (and migrating) it first if needed.
@@ -171,6 +180,9 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/device/rotate", post(auth::rotate))
         .route("/v1/device/revoke", post(auth::revoke))
         .route("/v1/ingest/overland", post(ingest::overland))
+        .route("/v1/days", get(history::days))
+        .route("/v1/days/{date}", get(history::day_detail))
+        .route("/v1/tracks", get(history::tracks))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),

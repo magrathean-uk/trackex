@@ -1,0 +1,163 @@
+//! Interface 3 rules 1 to 3 and the interface 4 day summary.
+
+use crate::store::points::{Event, NewPoint};
+
+use super::{OVERLAP_GAP_MS, SEGMENT_GAP_MS, haversine_m, rank, round_half_up};
+
+/// Indices of the displayed points of one local day, in order: a point is hidden when a point
+/// of a higher-priority source lies within 120 s of it. `points` is in interface 3 rule 2 order.
+pub fn displayed(points: &[NewPoint]) -> Vec<usize> {
+    let mut by_rank: [Vec<i64>; 5] = Default::default();
+    for p in points {
+        by_rank[usize::from(rank(p.source))].push(p.ts_ms);
+    }
+    for times in &mut by_rank {
+        times.sort_unstable();
+    }
+    let near = |times: &[i64], t: i64| {
+        let i = times.partition_point(|&x| x < t - OVERLAP_GAP_MS);
+        times.get(i).is_some_and(|&x| x <= t + OVERLAP_GAP_MS)
+    };
+    (0..points.len())
+        .filter(|&i| {
+            let p = &points[i];
+            !by_rank[..usize::from(rank(p.source))]
+                .iter()
+                .any(|times| near(times, p.ts_ms))
+        })
+        .collect()
+}
+
+/// Splits displayed points (indices into `points`) into route segments: a segment ends before a
+/// `break_before` point, after an `arrived` point, at a gap over 600 s and at a source switch.
+pub fn segments(points: &[NewPoint], shown: &[usize]) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    for &i in shown {
+        let p = &points[i];
+        if let Some(&last) = current.last() {
+            let prev = &points[last];
+            if p.break_before
+                || prev.event == Some(Event::Arrived)
+                || p.ts_ms - prev.ts_ms > SEGMENT_GAP_MS
+                || p.source != prev.source
+            {
+                out.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(i);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Sum of haversine distances between consecutive points of a segment, metres.
+pub fn segment_distance(points: &[NewPoint], seg: &[usize]) -> f64 {
+    seg.windows(2)
+        .map(|w| {
+            let (a, b) = (&points[w[0]], &points[w[1]]);
+            haversine_m(a.lat, a.lon, b.lat, b.lon)
+        })
+        .sum()
+}
+
+/// Last minus first timestamp of a segment, milliseconds.
+pub fn segment_duration_ms(points: &[NewPoint], seg: &[usize]) -> i64 {
+    match (seg.first(), seg.last()) {
+        (Some(&a), Some(&b)) => points[b].ts_ms - points[a].ts_ms,
+        _ => 0,
+    }
+}
+
+/// Segment distance over duration, rounded half up to 0.01 m/s; `None` for a zero duration.
+pub fn mean_speed(points: &[NewPoint], seg: &[usize]) -> Option<f64> {
+    let ms = segment_duration_ms(points, seg);
+    (ms > 0).then(|| round_half_up(segment_distance(points, seg) / (ms as f64 / 1000.0), 2))
+}
+
+/// One `GET /v1/days` entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DaySummary {
+    pub distance_m: f64,
+    pub duration_s: i64,
+    pub max_speed_mps: Option<f64>,
+    pub point_count: usize,
+}
+
+/// The interface 4 summary of one local day's points (interface 3 rule 2 order).
+pub fn summary(points: &[NewPoint]) -> DaySummary {
+    let shown = displayed(points);
+    let segs = segments(points, &shown);
+    let distance: f64 = segs.iter().map(|s| segment_distance(points, s)).sum();
+    let duration_ms: i64 = segs.iter().map(|s| segment_duration_ms(points, s)).sum();
+    let max_speed = shown
+        .iter()
+        .map(|&i| points[i].speed)
+        .filter(|&s| s >= 0.0)
+        .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
+    DaySummary {
+        distance_m: round_half_up(distance, 1),
+        duration_s: duration_ms.div_euclid(1000),
+        max_speed_mps: max_speed.map(|s| round_half_up(s, 2)),
+        point_count: points.len(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::points::Source;
+
+    fn pt(t_s: i64, source: Source) -> NewPoint {
+        NewPoint {
+            device_id: "d".into(),
+            ts_ms: t_s * 1000,
+            utc_offset_min: 0,
+            lat: 50.0,
+            lon: 10.0 + t_s as f64 * 1e-4,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 1.0,
+            course: -1.0,
+            source,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+        }
+    }
+
+    #[test]
+    fn history_hides_lower_priority_points_within_120_s() {
+        let pts = vec![
+            pt(0, Source::Health),
+            pt(100, Source::Phone),
+            pt(220, Source::Health),
+            pt(221, Source::Health),
+            pt(400, Source::Overland),
+            pt(400, Source::Gpx),
+            pt(401, Source::Timeline),
+        ];
+        // health at 0 and 220 lie within 120 s of the phone point; 221 does not; overland at 400
+        // is hidden by gpx; timeline shares the files rank with gpx and stays.
+        assert_eq!(displayed(&pts), vec![1, 3, 5, 6]);
+    }
+
+    #[test]
+    fn history_segments_end_at_breaks_arrivals_gaps_and_source_switches() {
+        let mut pts: Vec<NewPoint> = [0, 10, 20, 30, 40, 641, 650, 660, 670]
+            .iter()
+            .map(|&t| pt(t, Source::Phone))
+            .collect();
+        pts[2].break_before = true;
+        pts[3].event = Some(Event::Arrived);
+        pts[8].source = Source::Watch;
+        let shown: Vec<usize> = (0..pts.len()).collect();
+        assert_eq!(
+            segments(&pts, &shown),
+            vec![vec![0, 1], vec![2, 3], vec![4], vec![5, 6, 7], vec![8]]
+        );
+    }
+}

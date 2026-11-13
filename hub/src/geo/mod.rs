@@ -1,0 +1,189 @@
+//! Interface 3 geometry (`docs/api/hub-v1.md`): displayed points, route segments, simplification,
+//! day summaries, the per-day geometry cache and the `visits` index of interface 4.
+
+pub mod day;
+pub mod segments;
+pub mod simplify;
+pub mod visits;
+
+use crate::store::points::Source;
+
+/// Earth radius for haversine and the local projection, metres.
+pub const EARTH_RADIUS_M: f64 = 6_371_008.8;
+/// Simplification tolerance of levels 0 to 3, metres.
+pub const TOLERANCES_M: [f64; 4] = [2.0, 8.0, 25.0, 60.0];
+/// `KEEP_MARGIN_M`: the level 3 tolerance.
+pub const KEEP_MARGIN_M: f64 = TOLERANCES_M[3];
+/// Consecutive points further apart than this end a segment, milliseconds.
+pub const SEGMENT_GAP_MS: i64 = 600_000;
+/// A higher-priority point within this time hides a point, milliseconds.
+pub const OVERLAP_GAP_MS: i64 = 120_000;
+/// `VISIT_RADIUS_M` for the `visits` count per line.
+pub const VISIT_RADIUS_M: f64 = 50.0;
+
+/// Display priority rank: phone, watch, health, files (gpx and timeline share a rank), overland.
+pub fn rank(source: Source) -> u8 {
+    match source {
+        Source::Phone => 0,
+        Source::Watch => 1,
+        Source::Health => 2,
+        Source::Gpx | Source::Timeline => 3,
+        Source::Overland => 4,
+    }
+}
+
+/// Haversine distance in metres.
+pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dlat = p2 - p1;
+    let dlon = (lon2 - lon1).to_radians();
+    let h = (dlat / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dlon / 2.0).sin().powi(2);
+    2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
+}
+
+/// Local equirectangular metres of `(lat, lon)` around `(lat0, lon0)`.
+pub fn project(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
+    let x = (lon - lon0).to_radians() * EARTH_RADIUS_M * lat0.to_radians().cos();
+    let y = (lat - lat0).to_radians() * EARTH_RADIUS_M;
+    (x, y)
+}
+
+/// Planar distance from `p` to the closed segment `a`-`b`.
+pub fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0.0 {
+        return (p.0 - a.0).hypot(p.1 - a.1);
+    }
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0);
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
+/// Gap between the edge `a`-`b` (lat, lon) and a circle: centre distance minus radius, metres;
+/// negative when the edge enters the circle.
+pub fn edge_circle_gap(a: (f64, f64), b: (f64, f64), centre: (f64, f64), radius_m: f64) -> f64 {
+    let pa = project(centre.0, centre.1, a.0, a.1);
+    let pb = project(centre.0, centre.1, b.0, b.1);
+    point_segment_distance((0.0, 0.0), pa, pb) - radius_m
+}
+
+/// `floor(x * 10^places + 0.5) / 10^places`.
+pub fn round_half_up(x: f64, places: i32) -> f64 {
+    let q = 10f64.powi(places);
+    (x * q + 0.5).floor() / q
+}
+
+/// A JSON number for a finite `f64` (shortest round-trip form, never an exponent).
+pub fn json_number(x: f64) -> String {
+    if x.is_finite() {
+        format!("{x}")
+    } else {
+        "null".to_owned()
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS[.mmm]Z` for UTC milliseconds.
+pub fn format_utc_ms(ts_ms: i64) -> String {
+    let days = ts_ms.div_euclid(86_400_000);
+    let ms_of_day = ts_ms.rem_euclid(86_400_000);
+    let (y, m, d) = civil_from_days(days);
+    let (h, rest) = (ms_of_day / 3_600_000, ms_of_day % 3_600_000);
+    let (min, rest) = (rest / 60_000, rest % 60_000);
+    let (s, ms) = (rest / 1000, rest % 1000);
+    if ms == 0 {
+        format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+    } else {
+        format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}.{ms:03}Z")
+    }
+}
+
+/// Day number from 1970-01-01 of a valid `YYYY-MM-DD`, or `None` when it is not a real date.
+pub fn parse_date(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let digits = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = &s[r];
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (y, m, d) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+/// Whether `s` is `YYYY-MM` with a month from 01 to 12.
+pub fn is_year_month(s: &str) -> bool {
+    s.len() == 7 && parse_date(&format!("{s}-01")).is_some()
+}
+
+/// Whether `s` is four digits.
+pub fn is_year(s: &str) -> bool {
+    s.len() == 4 && s.bytes().all(|c| c.is_ascii_digit())
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Proleptic Gregorian date of a day count from 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_dates_round_trip_and_reject_impossible_ones() {
+        assert_eq!(parse_date("1970-01-01"), Some(0));
+        assert_eq!(parse_date("2024-02-29"), Some(19_782));
+        assert_eq!(parse_date("2023-02-29"), None);
+        assert_eq!(parse_date("2026-13-01"), None);
+        assert_eq!(parse_date("2026-6-14"), None);
+        assert_eq!(parse_date("+026-06-14"), None);
+        assert_eq!(format_utc_ms(1_781_420_400_000), "2026-06-14T07:00:00Z");
+        assert_eq!(format_utc_ms(1_781_420_400_250), "2026-06-14T07:00:00.250Z");
+        assert!(is_year_month("2026-06") && !is_year_month("2026-00"));
+        assert!(is_year("2026") && !is_year("202x"));
+    }
+
+    #[test]
+    fn history_round_half_up_matches_the_contract() {
+        assert_eq!(round_half_up(2.25, 1), 2.3);
+        assert_eq!(round_half_up(0.125, 2), 0.13);
+        assert_eq!(round_half_up(4215.36, 1), 4215.4);
+        assert_eq!(json_number(10.0), "10");
+        assert_eq!(json_number(0.0000001), "0.0000001");
+    }
+}

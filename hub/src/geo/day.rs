@@ -1,0 +1,243 @@
+//! Per-day simplified geometry: built from the stored points at all four levels and cached in
+//! `day_geometry` as a GeoJSON Feature without `visits` (visits depend on every other day, so
+//! they are added when a reply is formed). Ingest clears a day's rows; a read rebuilds them.
+
+use axum::Json;
+use rusqlite::Connection;
+use serde::Deserialize;
+
+use crate::store::StoreError;
+use crate::store::geometry;
+use crate::store::points::NewPoint;
+
+use super::segments::{displayed, mean_speed, segments};
+use super::simplify::simplify;
+use super::{TOLERANCES_M, json_number};
+
+/// One drawn line of a day: a segment simplified at one level.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub source: String,
+    pub mean_speed_mps: Option<f64>,
+    /// `[lon, lat]` vertices.
+    pub coordinates: Vec<[f64; 2]>,
+}
+
+/// The lines of one day at `level`, one per segment of two or more displayed points.
+pub fn day_lines(points: &[NewPoint], level: u8) -> Vec<Line> {
+    let tolerance = TOLERANCES_M[usize::from(level)];
+    let shown = displayed(points);
+    segments(points, &shown)
+        .into_iter()
+        .filter(|seg| seg.len() >= 2)
+        .map(|seg| Line {
+            source: points[seg[0]].source.as_str().to_owned(),
+            mean_speed_mps: mean_speed(points, &seg),
+            coordinates: simplify(points, &seg, tolerance)
+                .into_iter()
+                .map(|i| [points[i].lon, points[i].lat])
+                .collect(),
+        })
+        .collect()
+}
+
+/// The cache text of a day's lines: a GeoJSON Feature whose lines carry no `visits`; empty when
+/// the day has no line.
+pub fn feature_text(date: &str, lines: &[Line]) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut s =
+        String::from(r#"{"type":"Feature","geometry":{"type":"MultiLineString","coordinates":["#);
+    push_coordinates(&mut s, lines);
+    s.push_str(r#"]},"properties":{"date":""#);
+    s.push_str(date);
+    s.push_str(r#"","lines":["#);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push_str(r#"{"source":""#);
+        s.push_str(&line.source);
+        s.push_str(r#"","mean_speed_mps":"#);
+        s.push_str(&line.mean_speed_mps.map_or("null".to_owned(), json_number));
+        s.push('}');
+    }
+    s.push_str("]}}");
+    s
+}
+
+/// Appends `[[lon,lat],...],...` for every line.
+pub fn push_coordinates(s: &mut String, lines: &[Line]) {
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('[');
+        for (j, [lon, lat]) in line.coordinates.iter().enumerate() {
+            if j > 0 {
+                s.push(',');
+            }
+            s.push('[');
+            s.push_str(&json_number(*lon));
+            s.push(',');
+            s.push_str(&json_number(*lat));
+            s.push(']');
+        }
+        s.push(']');
+    }
+}
+
+#[derive(Deserialize)]
+struct CachedFeature {
+    geometry: CachedGeometry,
+    properties: CachedProperties,
+}
+
+#[derive(Deserialize)]
+struct CachedGeometry {
+    coordinates: Vec<Vec<[f64; 2]>>,
+}
+
+#[derive(Deserialize)]
+struct CachedProperties {
+    lines: Vec<CachedLine>,
+}
+
+#[derive(Deserialize)]
+struct CachedLine {
+    source: String,
+    mean_speed_mps: Option<f64>,
+}
+
+/// Parses cache text written by [`feature_text`]; `None` when it is not such text.
+pub fn parse_feature(text: &str) -> Option<Vec<Line>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let f = Json::<CachedFeature>::from_bytes(text.as_bytes()).ok()?.0;
+    if f.geometry.coordinates.len() != f.properties.lines.len() {
+        return None;
+    }
+    Some(
+        f.properties
+            .lines
+            .into_iter()
+            .zip(f.geometry.coordinates)
+            .map(|(l, coordinates)| Line {
+                source: l.source,
+                mean_speed_mps: l.mean_speed_mps,
+                coordinates,
+            })
+            .collect(),
+    )
+}
+
+/// Rebuilds all four levels of `day` from its stored points, all or nothing (a savepoint, so it
+/// also works inside a caller's transaction); a day without points loses its rows. Deletion
+/// (interface 5) calls this for every affected day.
+pub fn rebuild_day(conn: &Connection, day: &str) -> Result<(), StoreError> {
+    conn.execute_batch("SAVEPOINT rebuild_day")?;
+    match write_levels(conn, day) {
+        Ok(()) => {
+            conn.execute_batch("RELEASE rebuild_day")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO rebuild_day; RELEASE rebuild_day");
+            Err(e)
+        }
+    }
+}
+
+fn write_levels(conn: &Connection, day: &str) -> Result<(), StoreError> {
+    let points = geometry::day_points(conn, day)?;
+    geometry::clear_day(conn, day)?;
+    if !points.is_empty() {
+        for level in 0..4u8 {
+            let lines = day_lines(&points, level);
+            let vertices: usize = lines.iter().map(|l| l.coordinates.len()).sum();
+            let count = u32::try_from(vertices).unwrap_or(u32::MAX);
+            geometry::put(conn, day, level, &feature_text(day, &lines), count)?;
+        }
+    }
+    Ok(())
+}
+
+/// The cached lines of `day` at `level` and their vertex count, rebuilding the day first when
+/// its rows were cleared by an ingest or cannot be read.
+pub fn cached_lines(
+    conn: &Connection,
+    day: &str,
+    level: u8,
+) -> Result<(Vec<Line>, u32), StoreError> {
+    if let Some((text, count)) = geometry::get(conn, day, level)?
+        && let Some(lines) = parse_feature(&text)
+    {
+        return Ok((lines, count));
+    }
+    rebuild_day(conn, day)?;
+    Ok(geometry::get(conn, day, level)?
+        .and_then(|(text, count)| parse_feature(&text).map(|lines| (lines, count)))
+        .unwrap_or((Vec::new(), 0)))
+}
+
+/// The vertex count of `day` at `level`, rebuilding the day first when its rows were cleared.
+pub fn vertex_count(conn: &Connection, day: &str, level: u8) -> Result<u32, StoreError> {
+    if let Some(count) = geometry::vertex_count(conn, day, level)? {
+        return Ok(count);
+    }
+    rebuild_day(conn, day)?;
+    Ok(geometry::vertex_count(conn, day, level)?.unwrap_or(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Store;
+    use crate::store::points::{NewPoint, Source, insert_point};
+
+    #[test]
+    fn history_rebuild_day_works_alone_and_inside_a_transaction() {
+        let dir = std::env::temp_dir().join(format!("trackex-geo-day-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let p = |i: i64| NewPoint {
+            device_id: "d".into(),
+            ts_ms: 1_781_420_400_000 + i * 20_000,
+            utc_offset_min: 60,
+            lat: 50.0,
+            lon: 10.0 + i as f64 * 0.001,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 5.0,
+            course: -1.0,
+            source: Source::Phone,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+        };
+        for i in 0..3 {
+            insert_point(store.conn(), &p(i)).unwrap();
+        }
+        rebuild_day(store.conn(), "2026-06-14").unwrap();
+        let (lines, count) = cached_lines(store.conn(), "2026-06-14", 0).unwrap();
+        assert_eq!((lines.len(), count), (1, 2));
+        assert_eq!(lines[0].source, "phone");
+        assert_eq!(
+            parse_feature(&feature_text("2026-06-14", &lines)),
+            Some(lines)
+        );
+
+        let tx = store.conn_mut().transaction().unwrap();
+        tx.execute("DELETE FROM points", []).unwrap();
+        rebuild_day(&tx, "2026-06-14").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(geometry::get(store.conn(), "2026-06-14", 0).unwrap(), None);
+        assert_eq!(vertex_count(store.conn(), "2026-06-14", 3).unwrap(), 0);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
