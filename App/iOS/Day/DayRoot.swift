@@ -165,7 +165,7 @@ struct DayRouteView: View {
                 renderer.draw(
                     [DayTrack(date: day, lines: lines)],
                     in: cg, projection: projection, clipCircles: clipCircles,
-                    style: GlowStyle(lineWidth: 2.5, baseAlpha: 0.9, colourBySpeed: true))
+                    style: GlowStyle(lineWidth: TTRoute.dayLineWidth, baseAlpha: TTRoute.dayBaseAlpha, colourBySpeed: true))
             }
         }
         .accessibilityLabel("Route of the day")

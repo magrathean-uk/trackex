@@ -14,9 +14,9 @@ public final class GlowOverlay: NSObject, MKOverlay {
 /// tile drawing on any thread.
 public struct GlowOverlayContent: Sendable {
     /// Width of a line's core on screen, in points; the halo is three times as wide.
-    public static let lineWidthPoints: CGFloat = 2.5
+    public static let lineWidthPoints: CGFloat = TTRoute.allTimeLineWidth
     /// Alpha of one visit; brightness adds up with visits and overlapping routes.
-    public static let baseAlpha: CGFloat = 0.35
+    public static let baseAlpha: CGFloat = TTRoute.allTimeBaseAlpha
 
     struct Entry: Sendable {
         let date: LocalDay

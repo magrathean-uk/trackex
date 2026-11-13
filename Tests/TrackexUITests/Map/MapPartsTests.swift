@@ -96,12 +96,20 @@ struct MapSpeedLegendTests {
     @Test("The legend samples the renderer's own speed colours from end to end")
     func matchesRenderer() {
         let stops = MapSpeedLegend.stops
-        let scale = GlowRenderCore.speedScale
         #expect(stops.first?.location == 0)
         #expect(stops.last?.location == 1)
-        #expect(stops.first?.colour == GlowRenderCore.speedColour(scale.lowerBound))
-        #expect(stops.last?.colour == GlowRenderCore.speedColour(scale.upperBound))
-        #expect(MapSpeedLegend.labelSpeeds == [scale.lowerBound, 17.5, scale.upperBound])
+        #expect(stops.first?.colour == TTRoute.speedColour(0))
+        #expect(stops.last?.colour == TTRoute.speedColour(TTRoute.speedScaleTop))
+    }
+
+    @Test("Ticks sit at their ramp positions, in the locale's unit")
+    func ticks() {
+        let kmh = MapSpeedLegend.tickSpeeds(locale: Locale(identifier: "de_DE"))
+        #expect(kmh.map { ($0 * 3.6).rounded() } == [5, 20, 50, 100])
+        #expect(MapSpeedLegend.tickSpeeds(locale: Locale(identifier: "en_US")).map { ($0 * 2.236_936).rounded() } == [5, 10, 30, 60])
+        let positions = kmh.map(MapSpeedLegend.tickLocation)
+        #expect(positions == positions.sorted() && positions.allSatisfy { $0 > 0 && $0 < 1 })
+        #expect(abs(positions[3] - (100 / 3.6 / 36).squareRoot()) < 1e-5)
     }
 
     @Test("Labels use the locale's road speed unit")

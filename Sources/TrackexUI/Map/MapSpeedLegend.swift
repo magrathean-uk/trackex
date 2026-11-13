@@ -16,15 +16,12 @@ public struct MapSpeedLegend: View {
                 startPoint: .leading, endPoint: .trailing)
                 .frame(height: TTSpace.s)
                 .clipShape(Capsule())
-            HStack {
-                ForEach(Self.labelSpeeds, id: \.self) { speed in
-                    Text(Self.label(speed))
-                    if speed != Self.labelSpeeds.last { Spacer(minLength: TTSpace.s) }
-                }
-            }
-            .font(TTType.caption)
-            .foregroundStyle(.secondary)
-            .monospacedDigit()
+            Color.clear
+                .frame(height: TTSpace.l)
+                .overlay { tickLabels }
+                .font(TTType.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
         }
         .padding(TTSpace.m)
         .frame(maxWidth: 240)
@@ -34,22 +31,50 @@ public struct MapSpeedLegend: View {
         .accessibilityIdentifier("map.speedLegend")
     }
 
-    /// Gradient stops sampled from `GlowRenderCore.speedColour` across `GlowRenderCore.speedScale`,
-    /// so the legend shows exactly the colours the renderer draws.
-    nonisolated static var stops: [(location: Double, colour: CGColor)] {
-        let scale = GlowRenderCore.speedScale
-        let count = 8
-        return (0...count).map { index in
-            let location = Double(index) / Double(count)
-            let speed = scale.lowerBound + location * (scale.upperBound - scale.lowerBound)
-            return (location, GlowRenderCore.speedColour(speed))
+    /// Labels at their ramp positions; the end ones are pulled inside the legend.
+    private var tickLabels: some View {
+        GeometryReader { proxy in
+            ForEach(Self.tickSpeeds(), id: \.self) { speed in
+                Text(Self.label(speed))
+                    .fixedSize()
+                    .position(x: Self.labelCentre(for: speed, width: proxy.size.width), y: proxy.size.height / 2)
+            }
         }
     }
 
-    /// Speeds (m/s) labelled under the gradient: both ends of the scale and its middle.
-    nonisolated static var labelSpeeds: [Double] {
-        let scale = GlowRenderCore.speedScale
-        return [scale.lowerBound, (scale.lowerBound + scale.upperBound) / 2, scale.upperBound]
+    /// Gradient stops sampled from `TTRoute.colour(atPosition:)`, so the legend shows exactly the
+    /// colours the renderer draws.
+    nonisolated static var stops: [(location: Double, colour: CGColor)] {
+        let count = 8
+        return (0...count).map { index in
+            let location = Double(index) / Double(count)
+            return (location, TTRoute.colour(atPosition: location))
+        }
+    }
+
+    /// The labelled speeds (m/s): 5, 20, 50 and 100 km/h, or 5, 10, 30 and 60 mph in a miles locale.
+    nonisolated static func tickSpeeds(locale: Locale = .autoupdatingCurrent) -> [Double] {
+        if usesMiles(locale) {
+            return TTRoute.legendTicksMph.map { metresPerSecond($0, unit: .milesPerHour) }
+        }
+        return TTRoute.legendTicksKmh.map { metresPerSecond($0, unit: .kilometersPerHour) }
+    }
+
+    private nonisolated static func metresPerSecond(_ value: Double, unit: UnitSpeed) -> Double {
+        Measurement(value: value, unit: unit).converted(to: .metersPerSecond).value
+    }
+
+    /// A tick's position along the legend, 0 to 1: its place on the ramp.
+    nonisolated static func tickLocation(_ metresPerSecond: Double) -> Double {
+        TTRoute.speedPosition(metresPerSecond)
+    }
+
+    private nonisolated static func labelCentre(for speed: Double, width: CGFloat) -> CGFloat {
+        CGFloat(tickLocation(speed)) * width
+    }
+
+    private nonisolated static func usesMiles(_ locale: Locale) -> Bool {
+        locale.measurementSystem == .us || locale.measurementSystem == .uk
     }
 
     /// A speed in the locale's road unit, whole numbers.
@@ -60,7 +85,7 @@ public struct MapSpeedLegend: View {
     }
 
     private static var accessibilityText: String {
-        let speeds = labelSpeeds
-        return "Speed colours from blue at \(label(speeds[0])) to red at \(label(speeds[speeds.count - 1]))"
+        let speeds = tickSpeeds()
+        return "Speed colours from violet at \(label(speeds[0])) to pale yellow at \(label(speeds[speeds.count - 1]))"
     }
 }
