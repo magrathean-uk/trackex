@@ -1,0 +1,67 @@
+#!/bin/bash
+# Stub for `asc` used by testflight-test.sh. It logs each call to $STUB_LOG and
+# answers from STUB_* environment variables. A value of FAIL makes that call
+# exit 1, as asc does on an API error.
+#   STUB_APP          app record ID for the bundle, none, or after-create (none
+#                     until `web apps create` was called) (default app-1)
+#   STUB_GROUP_INTERNAL  true or false for the configured group (default true)
+#   STUB_GROUPS       none: the app has no groups
+#   STUB_BUILDS       space-separated earlier build numbers (default "3 12 7")
+#   STUB_EXTERNAL     groups the build is in that are external (default 0)
+#   STUB_BUNDLES      present or missing (default present)
+#   STUB_WEB          true when an Apple Account web session is signed in
+set -u
+printf '%s\n' "$*" >> "$STUB_LOG"
+# Credentials must arrive as a complete environment set, never as a profile.
+if [ -z "${ASC_KEY_ID:-}" ] || [ -z "${ASC_ISSUER_ID:-}" ] || [ ! -s "${ASC_PRIVATE_KEY_PATH:-/nonexistent}" ] \
+  || [ -n "${ASC_PROFILE:-}" ]; then
+  echo "asc-stub: credentials missing from the environment" >&2
+  exit 4
+fi
+
+answer() {
+  if [ "$1" = FAIL ]; then echo "Error: API 500" >&2; exit 1; fi
+  printf '%s\n' "$1"; exit 0
+}
+app="${STUB_APP:-app-1}"
+if [ "$app" = after-create ]; then
+  if grep -q "^web apps create" "$STUB_LOG"; then app="app-1"; else app="none"; fi
+fi
+upload_default='{"buildId":"bld-new"}'
+add_default='{"ok":true}'
+case "$*" in
+  "apps list --bundle-id "*)
+    if [ "$app" = none ]; then answer '{"data":[]}'; fi
+    [ "$app" = FAIL ] && answer FAIL
+    answer "{\"data\":[{\"id\":\"$app\",\"attributes\":{\"bundleId\":\"com.magrathean.trackex\"}}]}" ;;
+  "testflight groups list --app "*)
+    [ "${STUB_GROUPS:-}" = none ] && answer '{"data":[]}'
+    answer "{\"data\":[{\"id\":\"grp-other\",\"attributes\":{\"name\":\"Public\",\"isInternalGroup\":false}},{\"id\":\"grp-1\",\"attributes\":{\"name\":\"Trackex Internal\",\"isInternalGroup\":${STUB_GROUP_INTERNAL:-true}}}]}" ;;
+  "builds list --app "*" --processing-state all --paginate --output json")
+    builds="${STUB_BUILDS-3 12 7}"
+    [ "$builds" = FAIL ] && answer FAIL
+    items=""
+    for b in $builds; do items="$items${items:+,}{\"id\":\"b-$b\",\"attributes\":{\"version\":\"$b\"}}"; done
+    answer "{\"data\":[$items]}" ;;
+  "builds upload "*) answer "${STUB_UPLOAD:-$upload_default}" ;;
+  "builds list --app "*" --build-number "*) answer '{"data":[{"id":"bld-found"}]}' ;;
+  "builds add-groups "*) answer "${STUB_ADD:-$add_default}" ;;
+  "testflight groups list --build-id "*" --external --output json")
+    n="${STUB_EXTERNAL:-0}"
+    items=""
+    while [ "$n" -gt 0 ]; do items="$items${items:+,}{\"id\":\"grp-other\"}"; n=$((n - 1)); done
+    answer "{\"groups\":[$items]}" ;;
+  "bundle-ids list --identifier "*)
+    id="$4"
+    [ "${STUB_BUNDLES:-present}" = missing ] && answer '{"data":[]}'
+    answer "{\"data\":[{\"id\":\"rid-$id\",\"attributes\":{\"identifier\":\"$id\"}}]}" ;;
+  "bundle-ids create --identifier "*) answer "{\"data\":{\"id\":\"rid-new-$4\"}}" ;;
+  "bundle-ids capabilities add "*) answer '{"data":{"id":"cap-1"}}' ;;
+  "web auth status --output json") answer "{\"authenticated\":${STUB_WEB:-false}}" ;;
+  "web app-groups list "*) answer '{"data":[{"id":"ag-1","attributes":{"identifier":"group.com.magrathean.trackex.watch"}}]}' ;;
+  "web app-groups assign "*) answer '{"ok":true}' ;;
+  "web apps create "*) answer '{"ok":true}' ;;
+  "testflight groups create "*) answer '{"data":{"id":"grp-1"}}' ;;
+esac
+echo "asc-stub: unexpected call: $*" >&2
+exit 3

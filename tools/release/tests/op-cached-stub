@@ -1,0 +1,15 @@
+#!/bin/bash
+# Stub for `op-cached` used by testflight-test.sh: fake values, never a real secret.
+# `--path` writes a fake key file under $STUB_WORK and prints its path.
+set -u
+printf 'op-cached %s\n' "$*" >> "$STUB_LOG"
+case "$*" in
+  "--path op://"*"/credential")
+    f="$STUB_WORK/fake-key.p8"
+    printf 'not a key\n' > "$f"
+    chmod 600 "$f"
+    echo "$f" ;;
+  "op://"*"/key_id") echo FAKEKEYID ;;
+  "op://"*"/issuer_id") echo 00000000-0000-0000-0000-000000000000 ;;
+  *) echo "op-cached-stub: unexpected call: $*" >&2; exit 3 ;;
+esac

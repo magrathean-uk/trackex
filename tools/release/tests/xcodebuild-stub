@@ -1,0 +1,50 @@
+#!/bin/bash
+# Stub for `xcodebuild` used by testflight-test.sh. It logs each call to
+# $STUB_LOG. `archive` writes an archive whose iPhone app and embedded Watch
+# app carry the CURRENT_PROJECT_VERSION and TRACKEX_COMMIT overrides it was
+# given; `-exportArchive` zips that app into Trackex.ipa. Export runs with a
+# system-only PATH, so this stub uses absolute tool paths.
+#   STUB_NO_WATCH=1   the archive lacks the embedded Watch app
+#   STUB_EXPORT_BUILD the exported package carries this build number instead
+set -u
+printf 'xcodebuild %s\n' "$*" >> "$STUB_LOG"
+
+plist() { # plist <file> <bundle id> <build> <commit>
+  /bin/mkdir -p "$(/usr/bin/dirname "$1")"
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict></dict></plist>\n' > "$1"
+  /usr/bin/plutil -insert CFBundleIdentifier -string "$2" "$1"
+  /usr/bin/plutil -insert CFBundleVersion -string "$3" "$1"
+  /usr/bin/plutil -insert TrackexCommit -string "$4" "$1"
+}
+
+mode="" archive="" export_path="" build="" commit=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    archive) mode="archive" ;;
+    -exportArchive) mode="export" ;;
+    -archivePath) archive="$2"; shift ;;
+    -exportPath) export_path="$2"; shift ;;
+    CURRENT_PROJECT_VERSION=*) build="${1#*=}" ;;
+    TRACKEX_COMMIT=*) commit="${1#*=}" ;;
+  esac
+  shift
+done
+
+case "$mode" in
+  archive)
+    app="$archive/Products/Applications/Trackex.app"
+    plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
+    [ "${STUB_NO_WATCH:-0}" = 1 ] || \
+      plist "$app/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$build" "$commit"
+    ;;
+  export)
+    stage="$export_path/stage"
+    /bin/mkdir -p "$stage/Payload"
+    /bin/cp -R "$archive/Products/Applications/Trackex.app" "$stage/Payload/"
+    if [ -n "${STUB_EXPORT_BUILD:-}" ]; then
+      /usr/bin/plutil -replace CFBundleVersion -string "$STUB_EXPORT_BUILD" "$stage/Payload/Trackex.app/Info.plist"
+    fi
+    (cd "$stage" && /usr/bin/zip -qry "$export_path/Trackex.ipa" Payload)
+    ;;
+  *) echo "xcodebuild-stub: unexpected call" >&2; exit 3 ;;
+esac
