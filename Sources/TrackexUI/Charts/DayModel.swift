@@ -35,6 +35,10 @@ public final class DayModel {
     /// True when the figures come from the cache because the hub was unreachable.
     public private(set) var fromCache = false
 
+    /// The nearest earlier and later days that have history; nil at either end or when the list is unreadable.
+    public private(set) var previousDay: LocalDay?
+    public private(set) var nextDay: LocalDay?
+
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false
 
@@ -62,6 +66,21 @@ public final class DayModel {
         } catch {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         }
+    }
+
+    /// Finds the neighbouring days with history for the day pill. A failed read leaves both nil,
+    /// so the arrows are disabled rather than the screen failing.
+    public func loadNeighbours() async {
+        guard let start = LocalDay(year: 2000, month: 1, day: 1), let end = LocalDay(year: 2999, month: 12, day: 31),
+              let value = try? await history.days(from: start, to: end)
+        else {
+            previousDay = nil
+            nextDay = nil
+            return
+        }
+        let neighbours = DayNeighbours.around(day, in: value.value.filter { $0.pointCount > 0 }.map(\.date))
+        previousDay = neighbours.previous
+        nextDay = neighbours.next
     }
 
     public func askToDelete() {
@@ -112,5 +131,12 @@ public final class DayModel {
         case let .failed(message): message
         case .idle, .confirming, .running: nil
         }
+    }
+}
+
+/// The days either side of one day, among the days that have history.
+public enum DayNeighbours {
+    public static func around(_ day: LocalDay, in days: [LocalDay]) -> (previous: LocalDay?, next: LocalDay?) {
+        (days.filter { $0 < day }.max(), days.filter { $0 > day }.min())
     }
 }

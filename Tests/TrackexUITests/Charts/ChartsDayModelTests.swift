@@ -123,6 +123,17 @@ struct ChartsDayModelTests {
         if case .failed = model.phase {} else { Issue.record("expected a failed phase") }
     }
 
+    @Test("An unreadable days list leaves no neighbours and does not fail the day")
+    func neighboursFailSoft() async {
+        let rig = make()
+        let model = rig.model
+        await model.load()
+        await model.loadNeighbours()
+        #expect(model.previousDay == nil)
+        #expect(model.nextDay == nil)
+        #expect(model.phase == .ready)
+    }
+
     @Test("Delete asks once, deletes the day, shows pending then confirmed and invalidates the cache")
     func deleteFlow() async {
         let rig = make()
@@ -194,5 +205,27 @@ struct ChartsDayModelTests {
         #expect(model.deletionBanner?.contains("bad_request") == true)
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)
+    }
+}
+
+@Suite("Charts day neighbours")
+struct ChartsDayNeighbourTests {
+    private func day(_ text: String) -> LocalDay { LocalDay(text)! }
+
+    @Test("Picks the nearest earlier and later day, skipping the day itself")
+    func nearest() {
+        let days = ["2026-11-01", "2026-11-05", "2026-11-09", "2026-11-12"].map(day)
+        let result = DayNeighbours.around(day("2026-11-09"), in: days)
+        #expect(result.previous == day("2026-11-05"))
+        #expect(result.next == day("2026-11-12"))
+    }
+
+    @Test("Ends of the history have no neighbour on that side; an empty list has none")
+    func ends() {
+        let days = ["2026-11-01", "2026-11-05"].map(day)
+        #expect(DayNeighbours.around(day("2026-11-01"), in: days).previous == nil)
+        #expect(DayNeighbours.around(day("2026-11-05"), in: days).next == nil)
+        let none = DayNeighbours.around(day("2026-11-05"), in: [])
+        #expect(none.previous == nil && none.next == nil)
     }
 }
