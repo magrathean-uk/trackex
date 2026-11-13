@@ -5,7 +5,8 @@ import GRDB
 enum Schema {
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
-        "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks"
+        "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
+        "0010-watch-held"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -135,6 +136,19 @@ enum Schema {
         m.registerMigration("0009-outbox-acks") { db in
             // When the hub acknowledged an operation; nil for a batch acknowledged locally (no upload).
             try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN acked_ms INTEGER")
+        }
+        m.registerMigration("0010-watch-held") { db in
+            // A watch batch that arrives above a gap, held unfiltered (its points as JSON) until the
+            // batches below it are committed; the row goes in the transaction that commits it.
+            try db.execute(sql: """
+                CREATE TABLE watch_held (
+                    install_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL CHECK (seq >= 2),
+                    points BLOB NOT NULL,
+                    received_ms INTEGER NOT NULL,
+                    PRIMARY KEY (install_id, seq)
+                ) WITHOUT ROWID;
+                """)
         }
         return m
     }

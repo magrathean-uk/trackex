@@ -8,6 +8,11 @@ import TrackexCore
 /// the stream's persisted `ZoneFilterState`, tombstones, points with markers and one pending-upload
 /// row each, the new filter state and, for a watch batch, the `(install_id, seq)` record and the
 /// new contiguous `acked_seq`. A throw anywhere rolls all of it back.
+///
+/// A watch batch above a gap (`seq > acked_seq + 1`) is held as it arrived, before any filtering,
+/// and does not move `acked_seq`; the commit that closes the gap writes it, and every held batch
+/// that follows on, in sequence order through the stream's one filter state. So arrival order
+/// never adds rim points or breaks.
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
 
@@ -31,22 +36,46 @@ public struct GRDBPointSink: PointSink {
     private func commit(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64, _ db: Database
     ) throws -> PointSinkReceipt {
-        var receipt = PointSinkReceipt()
-        var watchKey: WatchBatchKey?
-        if case .watch(let key) = origin {
-            guard key.seq >= 1 else { throw StoreError.invalidSequence(key.seq) }
-            let current = try Self.ackedSeq(key.installID, db)
-            if try key.seq <= current || Self.isRecorded(key, db) {
-                return PointSinkReceipt(ackedSeq: current, repeatedBatch: true)
-            }
-            watchKey = key
+        guard case .watch(let key) = origin else {
+            var receipt = PointSinkReceipt()
+            try store.step(.batchChecked)
+            try write(points, stream: Self.streamKey(origin), endOfStream: endOfStream, into: &receipt, db)
+            return receipt
+        }
+        guard key.seq >= 1 else { throw StoreError.invalidSequence(key.seq) }
+        let current = try Self.ackedSeq(key.installID, db)
+        if try key.seq <= current || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {
+            return PointSinkReceipt(ackedSeq: current, repeatedBatch: true)
         }
         try store.step(.batchChecked)
+        guard key.seq == current + 1 else {
+            // A later batch that arrives first is held, unfiltered, until the gap below it closes, so
+            // `ZoneFilter` sees the stream in sequence order whatever the arrival order.
+            try HeldBatchRows.hold(key, points: points, nowMs: nowMs, db)
+            try store.step(.batchHeld)
+            return PointSinkReceipt(ackedSeq: current)
+        }
+        var receipt = PointSinkReceipt()
+        let stream = Self.streamKey(origin)
+        try write(points, stream: stream, endOfStream: endOfStream, into: &receipt, db)
+        var acked = try record(key, nowMs: nowMs, db)
+        // The gap is closed: commit every held batch that now follows on, in sequence order.
+        while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
+            try write(held, stream: stream, endOfStream: false, into: &receipt, db)
+            acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
+        }
+        receipt.ackedSeq = acked
+        return receipt
+    }
 
+    /// Zones, tombstones, points with markers and one pending-upload row each, and the stream's new
+    /// filter state; adds its counts to `receipt`.
+    private func write(
+        _ points: [Point], stream: String, endOfStream: Bool, into receipt: inout PointSinkReceipt, _ db: Database
+    ) throws {
         let zones = try GRDBZoneStore.circles(db)
         let zoneSet = ZoneSet(circles: zones)
-        receipt.droppedInZone = points.count { zoneSet.contains($0) }
-        let stream = Self.streamKey(origin)
+        receipt.droppedInZone += points.count { zoneSet.contains($0) }
         var state = try FilterStateRows.load(stream, db)
         var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
         if endOfStream { filtered += store.zoneFilter.finish(zones: zones, state: &state) }
@@ -54,7 +83,7 @@ public struct GRDBPointSink: PointSink {
 
         let tombstones = try Tombstone.fetchAll(db)
         let kept = filtered.filter { p in !tombstones.contains { $0.covers(p) } }
-        receipt.droppedByTombstone = filtered.count - kept.count
+        receipt.droppedByTombstone += filtered.count - kept.count
         try store.step(.tombstonesApplied)
 
         var ids: [Int64] = []
@@ -67,7 +96,7 @@ public struct GRDBPointSink: PointSink {
                 receipt.duplicates += 1
             }
         }
-        receipt.stored = ids.count
+        receipt.stored += ids.count
         try store.step(.pointsWritten)
 
         for (id, event) in markers {
@@ -82,11 +111,6 @@ public struct GRDBPointSink: PointSink {
 
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
-
-        if let key = watchKey {
-            receipt.ackedSeq = try record(key, nowMs: nowMs, db)
-        }
-        return receipt
     }
 
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches
@@ -133,6 +157,31 @@ public struct GRDBPointSink: PointSink {
         case .gpx(let id): "gpx:\(id)"
         case .timeline(let id): "timeline:\(id)"
         }
+    }
+}
+
+/// Watch batches received above a gap, kept unfiltered until the batches below them are committed.
+enum HeldBatchRows {
+    static func contains(_ key: WatchBatchKey, _ db: Database) throws -> Bool {
+        try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM watch_held WHERE install_id = ? AND seq = ?)",
+            arguments: [key.installID.uuidString, key.seq]) ?? false
+    }
+
+    static func hold(_ key: WatchBatchKey, points: [Point], nowMs: Int64, _ db: Database) throws {
+        try db.execute(
+            sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, ?, ?, ?)",
+            arguments: [key.installID.uuidString, key.seq, try JSONEncoder().encode(points), nowMs])
+    }
+
+    /// Removes and returns the held batch's points; nil when that batch is not held.
+    static func take(_ key: WatchBatchKey, _ db: Database) throws -> [Point]? {
+        let args: StatementArguments = [key.installID.uuidString, key.seq]
+        guard let data = try Data.fetchOne(
+            db, sql: "SELECT points FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
+        else { return nil }
+        try db.execute(sql: "DELETE FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
+        return try JSONDecoder().decode([Point].self, from: data)
     }
 }
 

@@ -1,0 +1,234 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexCore
+import TrackexStore
+@testable import TrackexWatchSync
+
+/// The phone receiver end to end, from a sealed watch batch through `PointSink` into the GRDB store and
+/// its outbox. The watch stream's newest point stays held by `ZoneFilter` until the next batch (its raw
+/// edge to the successor can set `keep`), so each check expects every point but the newest one sent.
+@Suite struct PhoneReceiverTests {
+    // MARK: M01-T03 cases
+
+    @Test func batchTwoBeforeBatchOneIsHeldUnacknowledgedThenBothCommit() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        let one = try await h.seal(watchTrack(0..<10))
+        let two = try await h.seal(watchTrack(10..<20))
+        let install = await h.watch.installID
+
+        let early = try await h.transfer(two)
+        #expect(early == PointSinkReceipt(ackedSeq: 0))
+        #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 0))
+        #expect(try await h.pending().isEmpty)
+
+        let closing = try await h.transfer(one)
+        #expect(closing.ackedSeq == 2)
+        #expect(closing.stored == 19)
+        #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+        #expect(try await h.outboxPoints() == watchTrack(0..<19))
+    }
+
+    @Test func duplicateDeliveryAddsNothingAndRepublishesTheAck() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        let one = try await h.seal(watchTrack(0..<10))
+        try await h.transfer(one)
+        let contexts = h.link.sent.count
+        let again = try await h.transfer(one)
+        #expect(again.repeatedBatch)
+        #expect(again.stored == 0)
+        #expect(h.link.sent.count == contexts + 1)
+        #expect(h.link.last?.ack?.ackedSeq == 1)
+        #expect(try await h.pending() == watchTrack(0..<9))
+    }
+
+    @Test func aLostAcknowledgementIsRepairedByTheResend() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(h.seal(watchTrack(0..<10)))
+        // The context never reaches the watch; it resends.
+        try await h.resendUnacknowledged()
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+        #expect(try await h.pending() == watchTrack(0..<9))
+    }
+
+    @Test func aWatchRestartBetweenSendAndAckLosesAndDuplicatesNothing() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(h.seal(watchTrack(0..<10)))
+        try h.restartWatch()
+        try await h.watch.append(watchTrack(10..<20))
+        try await h.watch.seal()
+        try await h.resendUnacknowledged()
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+        #expect(try await h.outboxPoints() == watchTrack(0..<19))
+    }
+
+    // MARK: Deleted day
+
+    @Test func aBatchForADeletedDayIsAcknowledgedAndStoresNothingOfThatDay() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        let one = try await h.seal(watchTrack(0..<10))
+        let late = try await h.seal(watchTrack(10..<20))
+        try await h.transfer(one)
+        let deleted = watchPoint(0).day
+        _ = try await h.phone.store.deleteLocally(.day(deleted))
+
+        let receipt = try await h.transfer(late)
+        // The held point of batch 1 and the first nine of batch 2; the newest is held.
+        #expect(receipt.droppedByTombstone == 10)
+        #expect(receipt.ackedSeq == 2)
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+
+        // The next day's points are kept.
+        let nextDay = (0..<5).map { watchPoint(86_400 + $0) }
+        #expect(nextDay[0].day != deleted)
+        try await h.transfer(h.seal(nextDay))
+        let pending = try await h.pending()
+        #expect(pending.allSatisfy { $0.day != deleted })
+        #expect(pending == Array(nextDay.dropLast()))
+    }
+
+    // MARK: Crashes
+
+    enum Crash: CaseIterable, Sendable {
+        case beforeCommit, afterCommitBeforePublish, afterPublish
+    }
+
+    @Test(arguments: Crash.allCases)
+    func afterACrashTheRelaunchAndResendStoreEveryPointOnce(crash: Crash) async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(h.seal(watchTrack(0..<10)))
+        try await h.deliverLatestContext()
+        let two = try await h.seal(watchTrack(10..<20))
+        let install = await h.watch.installID
+        let contextsBefore = h.link.sent.count
+
+        switch crash {
+        case .beforeCommit:
+            h.phone.sink.crashBeforeNextCommit()
+            await #expect(throws: ScriptedFailure.self) { try await h.transfer(two) }
+            #expect(h.link.sent.count == contextsBefore)
+            #expect(try await h.pending() == watchTrack(0..<9))
+        case .afterCommitBeforePublish:
+            h.link.failNextSend()
+            await #expect(throws: ScriptedFailure.self) { try await h.transfer(two) }
+            #expect(h.link.sent.count == contextsBefore)
+            #expect(try await h.pending() == watchTrack(0..<19))
+        case .afterPublish:
+            try await h.transfer(two)
+            #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
+            // The process dies before the context reaches the watch.
+        }
+
+        try h.relaunchPhone()
+        let launch = try await h.launchPhone()
+        #expect(launch.ack == WatchAck(installID: install, ackedSeq: crash == .beforeCommit ? 1 : 2))
+        // The watch has not seen the launch context yet and resends batch 2.
+        #expect(await h.watch.unacknowledgedSeqs == [2])
+        try await h.resendUnacknowledged()
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+        #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
+        #expect(try await h.outboxPoints() == watchTrack(0..<19))
+
+        // The next batch releases the held point: every point of batches 1 and 2 is stored once.
+        try await h.transfer(h.seal(watchTrack(20..<21)))
+        #expect(try await h.outboxPoints() == [watchPoint(19)])
+    }
+
+    // MARK: Ordering and launch
+
+    @Test func theContextIsPublishedOnlyAfterTheCommit() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(h.seal(watchTrack(0..<10)))
+        try await h.transfer(h.seal(watchTrack(10..<20)))
+        #expect(h.link.sent.map { $0.ack?.ackedSeq } == [nil, 1, 2])
+        #expect(h.link.pendingAtSend == [0, 9, 19])
+    }
+
+    /// iOS launches the app in the background to hand over a queued transfer: the delivery arrives
+    /// before the receiver runs, is kept, and is handled after the launch context with the stored ack.
+    @Test func aTransferThatLaunchedTheAppIsCommittedAfterTheLaunchRepublish() async throws {
+        let zone = ZoneCircle(centre: Coordinate(latitude: 51, longitude: 11), radiusMetres: 100)
+        let h = try await ReceiverHarness(zones: [zone])
+        try await h.launchPhone()
+        try await h.transfer(h.seal(watchTrack(0..<10)))
+        let install = await h.watch.installID
+        let two = try await h.seal(watchTrack(10..<20))
+
+        try h.relaunchPhone()
+        let before = h.link.sent.count
+        let receiver = h.phone.receiver
+        receiver.deliver(.batch(try WatchPayloadCodec.encode(two)))
+        let watchContext = await h.watch.context(state: .full)
+        receiver.deliver(.watchContext(try WatchPayloadCodec.encode(watchContext)))
+        receiver.finishInbox()
+        await receiver.run(zones: try await h.storedZones())
+
+        let sent = Array(h.link.sent[before...])
+        #expect(sent.map(\.ack) == [WatchAck(installID: install, ackedSeq: 1), WatchAck(installID: install, ackedSeq: 2)])
+        #expect(sent.allSatisfy { $0.zones == [zone] })
+        #expect(try await h.pending() == watchTrack(0..<19))
+    }
+
+    @Test func aBatchThatFailsToDecodeIsRecordedAndTheNextOneIsHandled() async throws {
+        let h = try await ReceiverHarness()
+        let log = RecordingLog()
+        let store = try PhoneStore(path: h.databasePath)
+        let link = h.link
+        let publisher = PhoneContextPublisher { try link.send($0, pending: 0) }
+        let receiver = PhoneWatchReceiver(sink: store.pointSink, publisher: publisher, installs: h.installs, diagnostics: log)
+        let batch = try await h.seal(watchTrack(0..<3))
+        receiver.deliver(.batch(Data("{}".utf8)))
+        receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
+        receiver.finishInbox()
+        await receiver.run(zones: nil)
+        #expect(try await store.pendingPoints() == watchTrack(0..<2))
+        let transfers = log.events.filter { $0.kind == .transfer }
+        #expect(transfers.map { $0.fields["committed"] } == [.bool(false), .bool(true)])
+    }
+
+    // MARK: Out of order through a zone
+
+    /// Batches that arrive out of order reach `ZoneFilter` in sequence order, so the stored stream equals
+    /// the in-order one: no extra rim point and no extra break.
+    @Test(arguments: [[3, 1, 2], [2, 3, 1], [3, 2, 1]])
+    func outOfOrderBatchesThroughAZoneStoreTheInOrderStream(order: [Int]) async throws {
+        // Centred on point 15 with a 10 m radius: points 7 to 23 lie inside.
+        let zone = ZoneCircle(centre: watchPoint(15).coordinate, radiusMetres: 10)
+
+        func run(_ order: [Int]) async throws -> [Point] {
+            let h = try await ReceiverHarness(zones: [zone])
+            try await h.launchPhone()
+            var batches: [WatchBatch] = []
+            for range in [0..<10, 10..<20, 20..<30] { batches.append(try await h.seal(watchTrack(range))) }
+            for seq in order { try await h.transfer(batches[seq - 1]) }
+            try await h.deliverLatestContext()
+            #expect(await h.watch.unacknowledgedSeqs.isEmpty)
+            return try await h.pending()
+        }
+
+        let inOrder = try await run([1, 2, 3])
+        #expect(inOrder.filter(\.synthetic).count == 2)
+        #expect(inOrder.filter(\.breakBefore).count == 1)
+        #expect(inOrder.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+        #expect(try await run(order) == inOrder)
+    }
+}
+
+final class RecordingLog: DiagnosticsLog {
+    private let all = Mutex<[DiagnosticsEvent]>([])
+    var events: [DiagnosticsEvent] { all.withLock { $0 } }
+    func record(_ event: DiagnosticsEvent) { all.withLock { $0.append(event) } }
+}

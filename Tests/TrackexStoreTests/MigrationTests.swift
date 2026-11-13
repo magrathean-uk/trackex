@@ -6,7 +6,7 @@ import TrackexCore
 @Suite struct MigrationTests {
     static let tables: Set<String> = [
         "point", "marker", "zone", "outbox_operation", "pending_upload", "tombstone", "watch_ack", "watch_batch",
-        "filter_state", "health_anchor", "imported_route"
+        "filter_state", "health_anchor", "imported_route", "watch_held"
     ]
 
     @Test func fromEmptyAppliesEveryNumberedMigrationInOrder() throws {

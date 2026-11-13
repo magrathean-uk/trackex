@@ -18,6 +18,8 @@ enum StoreStep: String, Sendable, CaseIterable {
     // PointSink.commit, in order.
     case batchChecked, zonesApplied, tombstonesApplied, pointsWritten, markersWritten
     case pendingRowsWritten, filterStateWritten, batchRecorded, ackedSeqWritten
+    // PointSink.commit of a watch batch above a gap.
+    case batchHeld
     // Local deletion, in order.
     case matchingPointsDeleted, unsentBatchesPruned, deleteOperationQueued, tombstoneWritten
 

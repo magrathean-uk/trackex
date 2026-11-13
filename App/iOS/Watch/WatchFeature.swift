@@ -1,5 +1,68 @@
+import Foundation
 import SwiftUI
+import TrackexCore
+import TrackexWatchSync
 
-enum WatchFeature {
-    @MainActor static var entry: some View { Text("Watch") }
+/// The watch link on the phone. `launch` runs from `didFinishLaunching` on every launch, including the
+/// background launch iOS makes to hand over a queued watch transfer: it builds the receiver before the
+/// WatchConnectivity session activates, so no delivery is missed, republishes the stored zones and
+/// `acked_seq`, then commits each batch through the environment's `PointSink` before acknowledging it.
+enum WatchFeature: FeatureEntry {
+    @MainActor private static var runtime: WatchRuntime?
+
+    @MainActor static func launch(_ environment: AppEnvironment) {
+        guard runtime == nil else { return }
+        runtime = WatchRuntime.start(environment)
+    }
+
+    @MainActor static func entry(_ environment: AppEnvironment) -> some View { Text("Watch") }
+}
+
+/// The phone's persisted current watch install, so every launch republishes its stored `acked_seq`.
+struct UserDefaultsWatchInstallStore: WatchInstallStoring, @unchecked Sendable {
+    static let key = "watch.currentInstallID"
+    let defaults: UserDefaults
+
+    func load() -> UUID? { defaults.string(forKey: Self.key).flatMap(UUID.init(uuidString:)) }
+    func save(_ id: UUID) { defaults.set(id.uuidString, forKey: Self.key) }
+}
+
+/// The objects that live for the whole process.
+@MainActor
+struct WatchRuntime {
+    let link: WatchConnectivityLink
+    let context: ContextPublisher
+    let receiver: PhoneWatchReceiver
+    let run: Task<Void, Never>
+
+    static func start(_ environment: AppEnvironment, defaults: UserDefaults = .standard) -> WatchRuntime {
+        let settings = PilotSettingsStore(defaults: defaults).current
+        let watchLogs = AppServices.supportDirectory().deletingLastPathComponent()
+            .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
+        let link = WatchConnectivityLink(watchLogDirectory: watchLogs)
+        let context = ContextPublisher(
+            zoneStore: environment.zones, link: link, mode: settings.mode,
+            staleAfterSeconds: settings.staleAfterSeconds, configVersion: settings.configVersion)
+        let receiver = PhoneWatchReceiver(
+            sink: environment.pointSink, publisher: context.publisher,
+            installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics)
+        link.attach(receiver)
+        let zones = environment.zones
+        // A context sent before activation fails; once activated, the launch context goes out again.
+        link.setOnActivated {
+            Task {
+                let stored = try? await zones.zones().map(\.circle)
+                _ = try? await receiver.launch(zones: stored)
+            }
+        }
+        link.activate()
+        // The launch context (stored zones and acked_seq) goes out before any batch is handled, so no
+        // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
+        let run = Task {
+            let stored = try? await zones.zones().map(\.circle)
+            await receiver.run(zones: stored)
+        }
+        context.launch(ack: nil, heartbeatEvery: .seconds(settings.heartbeatSeconds))
+        return WatchRuntime(link: link, context: context, receiver: receiver, run: run)
+    }
 }

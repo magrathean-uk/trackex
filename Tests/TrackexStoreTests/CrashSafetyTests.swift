@@ -12,6 +12,7 @@ import TrackexCore
         var points: Int
         var markers: Int
         var recordedBatches: Int
+        var heldBatches: Int
         var filterState: Data?
         var operations: Int
         var tombstones: Int
@@ -22,6 +23,7 @@ import TrackexCore
             points = try store.rowCount("point")
             markers = try store.rowCount("marker")
             recordedBatches = try store.rowCount("watch_batch")
+            heldBatches = try store.rowCount("watch_held")
             filterState = try store.filterStateBytes(watchOrigin(1))
             operations = try store.rowCount("outbox_operation")
             tombstones = try store.rowCount("tombstone")
@@ -62,6 +64,53 @@ import TrackexCore
         #expect(after.pending.count == before.pending.count + 4)
         #expect(after.markers == before.markers + 1)
         #expect(after.filterState != before.filterState)
+    }
+
+    /// The commit that closes a gap also commits the held batch; aborted at any step, the held batch
+    /// stays held and nothing of either batch is stored.
+    @Test(arguments: StoreStep.commitSteps)
+    func gapClosingCommitAbortedAtAnyStepKeepsTheHeldBatch(step: StoreStep) async throws {
+        let db = try TempDatabase()
+        do {
+            let store = try db.open()
+            #expect(try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: false).ackedSeq == 1)
+            #expect(try await store.pointSink.commit(batch(3), origin: watchOrigin(3), endOfStream: false).ackedSeq == 1)
+        }
+        let before = try await Snapshot(db.open())
+        #expect(before.heldBatches == 1)
+
+        let probe = FaultProbe(step)
+        do {
+            let store = try db.open(fault: probe.hook)
+            await #expect(throws: InjectedAbort(step: step)) {
+                try await store.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false)
+            }
+        }
+        #expect(probe.didFire)
+
+        let reopened = try db.open()
+        #expect(try await Snapshot(reopened) == before)
+        let retry = try await reopened.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false)
+        #expect(retry.ackedSeq == 3)
+        #expect(retry.stored == 8)
+        let after = try await Snapshot(db.open())
+        #expect(after.heldBatches == 0)
+        #expect(after.pending.count == before.pending.count + 8)
+    }
+
+    @Test func holdingABatchAbortedLeavesNothingHeld() async throws {
+        let db = try TempDatabase()
+        let probe = FaultProbe(.batchHeld)
+        do {
+            let store = try db.open(fault: probe.hook)
+            await #expect(throws: InjectedAbort(step: .batchHeld)) {
+                try await store.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false)
+            }
+        }
+        #expect(probe.didFire)
+        let reopened = try db.open()
+        #expect(try reopened.rowCount("watch_held") == 0)
+        #expect(try await reopened.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false) == PointSinkReceipt(ackedSeq: 0))
     }
 
     @Test(arguments: StoreStep.deletionSteps)

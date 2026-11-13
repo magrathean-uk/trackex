@@ -69,14 +69,16 @@ import TrackexCore
         let one = try await sink.commit(track(from: 0, count: 3, source: .watch), origin: watchOrigin(1), endOfStream: false)
         #expect(one.ackedSeq == 1)
         #expect(!one.repeatedBatch)
+        let pointsBeforeGap = try store.rowCount("point")
         let three = try await sink.commit(track(from: 100, count: 3, source: .watch), origin: watchOrigin(3), endOfStream: false)
-        #expect(three.ackedSeq == 1)
-        #expect(three.stored > 0)
-        let pointsAfterGap = try store.rowCount("point")
+        #expect(three == PointSinkReceipt(ackedSeq: 1))
+        #expect(try store.rowCount("point") == pointsBeforeGap)
+        #expect(try store.rowCount("watch_held") == 1)
         let two = try await sink.commit(track(from: 50, count: 3, source: .watch), origin: watchOrigin(2), endOfStream: false)
         #expect(two.ackedSeq == 3)
-        #expect(try store.rowCount("point") > pointsAfterGap)
+        #expect(two.stored == 6)
         #expect(try store.rowCount("watch_batch") == 0)
+        #expect(try store.rowCount("watch_held") == 0)
 
         let rowsBefore = try store.rowCount("point")
         let pendingBefore = try store.rowCount("pending_upload")
@@ -92,11 +94,61 @@ import TrackexCore
         #expect(try await sink.ackedSeq(installID: UUID()) == 0)
     }
 
-    @Test func aRecordedBatchAboveAGapIsARepeat() async throws {
+    @Test func aHeldBatchAboveAGapIsARepeat() async throws {
         let store = try PhoneStore.inMemory()
-        _ = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
+        let first = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
+        #expect(first == PointSinkReceipt(ackedSeq: 0))
         let again = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
         #expect(again == PointSinkReceipt(ackedSeq: 0, repeatedBatch: true))
+        #expect(try store.rowCount("watch_held") == 1)
+        #expect(try store.rowCount("point") == 0)
+    }
+
+    /// Batches 3 and 2 before 1 through a zone give exactly the points of 1, 2, 3 in order: the
+    /// held batches reach `ZoneFilter` in sequence order, so no extra rim point or break appears.
+    @Test(arguments: [[1, 2, 3], [3, 2, 1], [2, 3, 1], [3, 1, 2]])
+    func arrivalOrderDoesNotChangeTheFilteredStream(order: [Int]) async throws {
+        let zone = ZoneCircle(centre: Coordinate(latitude: north(300), longitude: baseLon), radiusMetres: 50)
+        // 0 m to 600 m in 15 m steps, split so that batch 2 crosses the zone.
+        let points = track(from: 0, count: 41, source: .watch)
+        let batches = [Array(points[0..<15]), Array(points[15..<27]), Array(points[27...])]
+
+        func run(_ order: [Int]) async throws -> (stored: [Point], acks: [Int?]) {
+            let store = try PhoneStore.inMemory()
+            try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+            var acks: [Int?] = []
+            for seq in order {
+                acks.append(try await store.pointSink.commit(batches[seq - 1], origin: watchOrigin(seq), endOfStream: false).ackedSeq)
+            }
+            return (try await store.pendingPoints(), acks)
+        }
+
+        let inOrder = try await run([1, 2, 3])
+        let arrived = try await run(order)
+        #expect(arrived.stored == inOrder.stored)
+        #expect(arrived.stored.filter(\.synthetic).count == 2)
+        #expect(arrived.stored.filter(\.breakBefore).count == 1)
+        #expect(arrived.acks.last == 3)
+        // `acked_seq` never passes a gap.
+        for (index, ack) in arrived.acks.enumerated() {
+            let seen = Set(order[...index])
+            var contiguous = 0
+            while seen.contains(contiguous + 1) { contiguous += 1 }
+            #expect(ack == contiguous)
+        }
+    }
+
+    @Test func aHeldBatchIsFilteredAgainstTombstonesWhenTheGapCloses() async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 3600))
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        _ = try await store.pointSink.commit(track(from: 200, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
+        _ = try await store.deleteLocally(.day(day1))
+        let one = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(1), endOfStream: false)
+        #expect(one.ackedSeq == 2)
+        #expect(one.stored == 0)
+        #expect(one.droppedByTombstone == 3)
+        #expect(try store.rowCount("watch_held") == 0)
+        #expect(try await store.pendingPoints().isEmpty)
     }
 
     @Test func installsAreIndependent() async throws {
