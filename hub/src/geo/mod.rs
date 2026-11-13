@@ -23,12 +23,13 @@ pub const VISIT_RADIUS_M: f64 = 50.0;
 
 /// Display priority rank: phone, watch, health, files (gpx and timeline share a rank), overland.
 pub fn rank(source: Source) -> u8 {
+    use Source as S;
     match source {
-        Source::Phone => 0,
-        Source::Watch => 1,
-        Source::Health => 2,
-        Source::Gpx | Source::Timeline => 3,
-        Source::Overland => 4,
+        S::Phone => 0,
+        S::Watch => 1,
+        S::Health => 2,
+        S::Gpx | S::Timeline => 3,
+        S::Overland => 4,
     }
 }
 
