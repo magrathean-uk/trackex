@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import TrackexCore
 import TrackexDiagnostics
+import TrackexHistory
 import TrackexHubClient
 import TrackexStore
 import TrackexTracking
@@ -46,6 +47,15 @@ struct AppServices {
         return base.appendingPathComponent("Trackex", isDirectory: true)
     }
 
+    /// The history cache directory under the app's support folder, created with complete file protection so
+    /// cached history is unreadable while the device is locked.
+    nonisolated static func historyCacheDirectory(in root: URL) throws -> URL {
+        let directory = root.appendingPathComponent("history-cache", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        return directory
+    }
+
     /// Builds every service; `lastFix` receives each recorded phone position.
     static func make(defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void) throws
         -> AppServices {
@@ -59,6 +69,7 @@ struct AppServices {
         let hub = HubClient(secureStore: keychain)
         let uploader = BackgroundBatchUploader(secureStore: keychain, directory: root.appendingPathComponent("uploads"))
         let outbox = StoreOutbox(store: store, hub: hub, deviceID: installID, uploader: uploader)
+        let history = HistoryStore(hub: hub, store: store, cacheDirectory: try historyCacheDirectory(in: root))
         let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
@@ -70,7 +81,7 @@ struct AppServices {
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults))
         let environment = AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
-            outbox: outbox, deletions: deletions, hub: hub, history: UnavailableHistory(), watchdog: watchdog,
+            outbox: outbox, deletions: deletions, hub: hub, history: history, watchdog: watchdog,
             renderer: NoGlowRenderer(), diagnostics: log)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,

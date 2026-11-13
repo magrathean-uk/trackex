@@ -3,6 +3,8 @@ import Foundation
 import SwiftUI
 import Testing
 import TrackexCore
+import TrackexHistory
+import TrackexStore
 @testable import Trackex
 
 private final class Locked<T>: @unchecked Sendable {
@@ -239,5 +241,31 @@ private enum NotAFeature {}
     @Test func readsBuildAndCommitFromTheBundle() {
         let identity = BuildInfo.identity()
         #expect(identity.device == .phone && !identity.buildNumber.isEmpty && !identity.commit.isEmpty)
+    }
+}
+
+@Suite struct HistoryWiringTests {
+    private func scratch() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("trackex-history-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    @Test func createsTheProtectedCacheDirectory() throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = try AppServices.historyCacheDirectory(in: root)
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+        #expect(directory.path.hasPrefix(root.path))
+    }
+
+    @Test func anUnpairedStoreFailsAsNotPairedWithoutCrashing() async throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try PhoneStore(path: root.appendingPathComponent("t.sqlite").path)
+        let history = HistoryStore(
+            hub: ScriptedHub(state: .unpaired), store: store, cacheDirectory: try AppServices.historyCacheDirectory(in: root))
+        await #expect(throws: HubError.notPaired) { try await history.days(from: LocalDay("2026-01-01")!, to: LocalDay("2026-01-02")!) }
+        #expect(try await history.clipCircles().isEmpty)
     }
 }

@@ -19,16 +19,6 @@ enum InstallIdentity {
     }
 }
 
-/// Stands in for `HistoryStore` until the history module ships it (M05): every read fails as
-/// unreachable, so a feature shows its offline state instead of data.
-struct UnavailableHistory: HistoryReading {
-    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> { throw HubError.unreachable }
-    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> { throw HubError.unreachable }
-    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw HubError.unreachable }
-    func clipCircles() async throws -> [ZoneCircle] { [] }
-    func invalidate(after target: DeletionTarget) async {}
-}
-
 /// Stands in for `GlowRenderCore` until the map module ships it (M05): draws nothing.
 struct NoGlowRenderer: GlowRendering {
     func draw(
