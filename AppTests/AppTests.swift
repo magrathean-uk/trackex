@@ -1,30 +1,9 @@
+import CoreImage
 import Foundation
+import SwiftUI
 import Testing
 import TrackexCore
-import TrackexTracking
-import TrackexWatchSync
-import WatchConnectivity
 @testable import Trackex
-
-private func tempDirectory() -> URL {
-    FileManager.default.temporaryDirectory.appendingPathComponent("trackex-apptests-\(UUID().uuidString)")
-}
-
-private func watchPoint(_ seconds: Int) -> Point {
-    Point(
-        timestamp: Date(timeIntervalSince1970: 1_700_000_000 + Double(seconds)), utcOffsetMinutes: 0,
-        latitude: 51.5, longitude: -0.1, altitude: nil, horizontalAccuracy: 10, speed: 1, course: -1, source: .watch)
-}
-
-private func batch(_ install: UUID, _ seq: Int) -> WatchBatch {
-    WatchBatch(installID: install, seq: seq, points: [watchPoint(seq)])
-}
-
-private final class RecordingLog: DiagnosticsLog {
-    private let events = Locked<[DiagnosticsEvent]>([])
-    func record(_ event: DiagnosticsEvent) { events.mutate { $0.append(event) } }
-    var all: [DiagnosticsEvent] { events.value }
-}
 
 private final class Locked<T>: @unchecked Sendable {
     private let lock = NSLock()
@@ -34,219 +13,161 @@ private final class Locked<T>: @unchecked Sendable {
     func mutate(_ change: (inout T) -> Void) { lock.lock(); change(&stored); lock.unlock() }
 }
 
-private struct MemoryInstallIDs: InstallIDStoring {
-    let box = Locked<UUID?>(nil)
-    func load() -> UUID? { box.value }
-    func save(_ id: UUID) { box.mutate { $0 = id } }
+private func freshDefaults() -> UserDefaults {
+    let name = "trackex-apptests-\(UUID().uuidString)"
+    let d = UserDefaults(suiteName: name)!
+    d.removePersistentDomain(forName: name)
+    return d
 }
 
-private struct Failing: Error {}
-
-private func makeReceiver(
-    sink: any PointSink, ids: MemoryInstallIDs, log: RecordingLog, sent: Locked<[PhoneContext]>,
-    state: ArrivalState = .foreground, failSend: Bool = false, failing: Locked<Bool>? = nil
-) -> PilotWatchReceiver {
-    PilotWatchReceiver(
-        sink: sink,
-        settings: { PhoneContextSettings(zones: [], mode: .a, staleAfterSeconds: 300, configVersion: 1) },
-        installIDs: ids, diagnostics: log, classifier: { state },
-        send: { context in
-            if failSend || failing?.value == true { throw Failing() }
-            sent.mutate { $0.append(context) }
-        })
+/// A hub that only reports a pairing state; every network call fails as not paired.
+private struct ScriptedHub: HubAPI {
+    let state: PairingState
+    func pairingState() async -> PairingState { state }
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
+    func rotate() async throws -> HubCredential { throw HubError.notPaired }
+    func revoke() async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
+    func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage> { throw HubError.notPaired }
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
+        throw HubError.notPaired
+    }
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage> { throw HubError.notPaired }
+    func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
 }
 
-@Suite struct FileQueueTests {
-    @Test func acknowledgesContiguouslyAndHoldsAGap() async throws {
-        let sink = try FileQueuePointSink(directory: tempDirectory())
-        let install = UUID()
-        let r2 = try await sink.commit(batch(install, 2).points, origin: .watch(batch(install, 2).key), endOfStream: false)
-        #expect(r2.ackedSeq == 0)
-        let r1 = try await sink.commit(batch(install, 1).points, origin: .watch(batch(install, 1).key), endOfStream: false)
-        #expect(r1.ackedSeq == 2)
-        let again = try await sink.commit(batch(install, 1).points, origin: .watch(batch(install, 1).key), endOfStream: false)
-        #expect(again.repeatedBatch && again.stored == 0 && again.ackedSeq == 2)
+private let paired = PairingState.paired(HubCredential(
+    hubURL: URL(string: "https://10.8.0.1:8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
+    expiresAt: Date(timeIntervalSince1970: 1_900_000_000)))
+
+@Suite @MainActor struct ShellRouteTests {
+    @Test func showsTheOnboardingRootWhenUnpaired() async {
+        let defaults = freshDefaults()
+        defaults.set(true, forKey: ShellRouter.finishedKey)
+        let router = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
+        #expect(router.route == .loading)
+        await router.refresh()
+        #expect(router.route == .onboarding)
+        #expect(SettingsText.pairing(router.pairing) == "Not paired" && SettingsText.hubAddress(router.pairing) == "Not set")
     }
 
-    @Test func ackSurvivesARestart() async throws {
-        let dir = tempDirectory()
-        let install = UUID()
-        let first = try FileQueuePointSink(directory: dir)
-        _ = try await first.commit(batch(install, 1).points, origin: .watch(batch(install, 1).key), endOfStream: false)
-        let second = try FileQueuePointSink(directory: dir)
-        #expect(try await second.ackedSeq(installID: install) == 1)
+    @Test func staysInOnboardingUntilTheImportStepIsFinished() async {
+        let defaults = freshDefaults()
+        let router = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+        await router.refresh()
+        #expect(router.route == .onboarding)
+        router.finishOnboarding()
+        #expect(router.route == .main)
+        let relaunched = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+        await relaunched.refresh()
+        #expect(relaunched.route == .main)
+        #expect(SettingsText.hubAddress(relaunched.pairing) == "https://10.8.0.1:8443")
+    }
+}
+
+@Suite struct OnboardingStepTests {
+    private let nothing = PermissionFacts(location: .notAsked, motion: .notAsked, notifications: .notAsked)
+
+    @Test func asksLocationMotionNotificationsThenPairsThenImports() {
+        var facts = nothing
+        var step = OnboardingStep.first(facts: facts, paired: false)
+        var order = [step]
+        facts.location = .granted
+        step = step.next(facts: facts, paired: false); order.append(step)
+        facts.motion = .granted
+        step = step.next(facts: facts, paired: false); order.append(step)
+        facts.notifications = .refused
+        step = step.next(facts: facts, paired: false); order.append(step)
+        step = step.next(facts: facts, paired: true); order.append(step)
+        #expect(order == [.location, .motion, .notifications, .pairing, .importHistory])
     }
 
-    @Test func aFailedWriteLeavesTheBatchUnacknowledged() async throws {
-        let dir = tempDirectory()
-        let sink = try FileQueuePointSink(directory: dir)
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path) }
-        let install = UUID()
-        await #expect(throws: (any Error).self) {
-            _ = try await sink.commit(batch(install, 1).points, origin: .watch(batch(install, 1).key), endOfStream: false)
+    @Test func aRefusalMovesOnAndAnsweredStepsAreSkipped() {
+        let answered = PermissionFacts(location: .limited, motion: .refused, notifications: .refused)
+        #expect(OnboardingStep.first(facts: answered, paired: false) == .pairing)
+        #expect(OnboardingStep.first(facts: answered, paired: true) == .importHistory)
+        #expect(OnboardingStep.location.next(facts: nothing, paired: false) == .motion)
+        #expect(OnboardingStep.importHistory.next(facts: answered, paired: true) == .importHistory)
+    }
+}
+
+@Suite struct InvitationInputTests {
+    private let line = #"{"hub_url":"https://10.8.0.1:8443","tls_pin":""#
+        + String(repeating: "9f", count: 32) + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
+    private let before = Date(timeIntervalSince1970: 1_780_000_000) // 2026-05-28
+
+    @Test func parsesAPastedLineWithSurroundingWhitespace() throws {
+        let invitation = try InvitationInput.parse("  \n\(line)\n", now: before)
+        #expect(invitation.hubURL.absoluteString == "https://10.8.0.1:8443" && invitation.code == "Q2hhbmdlTWVJbkFUZXN0MDE")
+    }
+
+    @Test func refusesEmptyMalformedAndExpiredInvitations() {
+        #expect(throws: InvitationInput.Failure.empty) { try InvitationInput.parse("  \n", now: before) }
+        #expect(throws: InvitationInput.Failure.unreadable) { try InvitationInput.parse("trackex", now: before) }
+        let http = line.replacingOccurrences(of: "https://", with: "http://")
+        #expect(throws: InvitationInput.Failure.unreadable) { try InvitationInput.parse(http, now: before) }
+        #expect(throws: InvitationInput.Failure.expired) {
+            try InvitationInput.parse(line, now: Date(timeIntervalSince1970: 1_790_000_000))
         }
-        #expect(try await sink.ackedSeq(installID: install) == 0)
     }
 
-    @Test func phonePointsGoToTheQueueWithoutAnAck() async throws {
-        let dir = tempDirectory()
-        let sink = try FileQueuePointSink(directory: dir)
-        var point = watchPoint(1)
-        point.source = .phone
-        let receipt = try await sink.commit([point], origin: .phone, endOfStream: false)
-        #expect(receipt.stored == 1 && receipt.ackedSeq == nil)
-        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
-        #expect(files.contains { $0.hasPrefix("phone-") && $0.hasSuffix(".jsonl") })
-    }
-}
-
-@Suite struct ReceiverTests {
-    @Test func commitsThenPublishesAckAndPersistsInstallID() async throws {
-        let sink = try FileQueuePointSink(directory: tempDirectory())
-        let ids = MemoryInstallIDs(), log = RecordingLog(), sent = Locked<[PhoneContext]>([])
-        let receiver = makeReceiver(sink: sink, ids: ids, log: log, sent: sent, state: .notRunning)
-        let install = UUID()
-        let ok = await receiver.receive(payload: try WatchPayloadCodec.encode(batch(install, 1)))
-        #expect(ok)
-        #expect(sent.value.last?.ack == WatchAck(installID: install, ackedSeq: 1))
-        #expect(ids.load() == install)
-        let transfer = try #require(log.all.first { $0.kind == .transfer })
-        #expect(transfer.fields["app_state"] == .string("not_running"))
-        #expect(transfer.fields["committed"] == .bool(true))
-        #expect(transfer.fields["seq"] == .int(1))
+    @Test func readsTheInvitationFromAQRCodePicture() throws {
+        let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
+        filter.setValue(Data(line.utf8), forKey: "inputMessage")
+        let code = try #require(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        let png = try #require(CIContext().pngRepresentation(of: code, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
+        #expect(try InvitationInput.qrText(in: png) == line)
     }
 
-    @Test func aLaunchRepublishKeepsTheAckOfThePersistedInstall() async throws {
-        let dir = tempDirectory()
-        let install = UUID()
-        let ids = MemoryInstallIDs(), log = RecordingLog(), first = Locked<[PhoneContext]>([])
-        let one = makeReceiver(sink: try FileQueuePointSink(directory: dir), ids: ids, log: log, sent: first)
-        await one.receive(payload: try WatchPayloadCodec.encode(batch(install, 1)))
-        let relaunched = Locked<[PhoneContext]>([])
-        let two = makeReceiver(sink: try FileQueuePointSink(directory: dir), ids: ids, log: log, sent: relaunched)
-        await two.launch()
-        #expect(relaunched.value.last?.ack == WatchAck(installID: install, ackedSeq: 1))
-    }
-
-    @Test func aLaunchWithNothingCommittedPublishesANullAck() async throws {
-        let sent = Locked<[PhoneContext]>([])
-        let receiver = makeReceiver(
-            sink: try FileQueuePointSink(directory: tempDirectory()), ids: MemoryInstallIDs(), log: RecordingLog(), sent: sent)
-        await receiver.launch()
-        #expect(sent.value.count == 1 && sent.value[0].ack == nil)
-    }
-
-    @Test func aMalformedPayloadIsNotCommittedOrAcknowledged() async throws {
-        let sent = Locked<[PhoneContext]>([]), log = RecordingLog()
-        let receiver = makeReceiver(
-            sink: try FileQueuePointSink(directory: tempDirectory()), ids: MemoryInstallIDs(), log: log, sent: sent)
-        let ok = await receiver.receive(payload: Data("{}".utf8))
-        #expect(!ok && sent.value.isEmpty)
-        let transfer = try #require(log.all.first { $0.kind == .transfer })
-        #expect(transfer.fields["committed"] == .bool(false) && transfer.fields["error"] != nil)
-    }
-
-    @Test func aFailedPublishAfterTheCommitStillLogsCommittedTrueAndTheRepeatRepairsIt() async throws {
-        let dir = tempDirectory()
-        let install = UUID(), ids = MemoryInstallIDs(), log = RecordingLog()
-        let failing = makeReceiver(
-            sink: try FileQueuePointSink(directory: dir), ids: ids, log: log, sent: Locked([]), failSend: true)
-        let body = try WatchPayloadCodec.encode(batch(install, 1))
-        #expect(await failing.receive(payload: body))
-        let first = try #require(log.all.last { $0.kind == .transfer })
-        #expect(first.fields["committed"] == .bool(true) && first.fields["seq"] == .int(1))
-        #expect(first.fields["install_id"] == .string(install.uuidString) && first.fields["timestamps"] != nil)
-        #expect(log.all.contains {
-            $0.kind == .heartbeat && $0.fields["failed"] == .bool(true) && $0.fields["op"] == .string("receive_publish")
-        })
-        #expect(await failing.currentStatus().lastError?.hasPrefix("receive_publish: ") == true)
-        let sent = Locked<[PhoneContext]>([])
-        let healthy = makeReceiver(sink: try FileQueuePointSink(directory: dir), ids: ids, log: log, sent: sent)
-        #expect(await healthy.receive(payload: body))
-        #expect(sent.value.last?.ack == WatchAck(installID: install, ackedSeq: 1))
-        let repeated = try #require(log.all.last { $0.kind == .transfer })
-        #expect(repeated.fields["committed"] == .bool(false))
-    }
-
-    @Test func aFailedPublishLeavesTheLastHeartbeatAndShowsTheError() async throws {
-        let log = RecordingLog(), failing = Locked(false)
-        let receiver = makeReceiver(
-            sink: try FileQueuePointSink(directory: tempDirectory()), ids: MemoryInstallIDs(), log: log, sent: Locked([]),
-            failing: failing)
-        await receiver.publish()
-        let delivered = try #require(await receiver.currentStatus().lastHeartbeat)
-        #expect(await receiver.currentStatus().lastError == nil)
-        failing.mutate { $0 = true }
-        await receiver.publish()
-        let failed = await receiver.currentStatus()
-        #expect(failed.lastHeartbeat == delivered)
-        #expect(failed.lastError?.hasPrefix("publish: ") == true)
-        #expect(log.all.last?.fields["op"] == .string("publish") && log.all.last?.fields["failed"] == .bool(true))
-        await receiver.launch()
-        #expect(await receiver.currentStatus().lastHeartbeat == delivered)
-        #expect(await receiver.currentStatus().lastError?.hasPrefix("launch: ") == true)
-        failing.mutate { $0 = false }
-        await receiver.publish()
-        let healed = await receiver.currentStatus()
-        #expect(healed.lastError == nil && healed.lastHeartbeat.map { $0 >= delivered } == true)
-    }
-
-    @Test func theLaunchRepublishWaitsForSessionActivation() {
-        let link = WatchConnectivityLink(watchLogDirectory: tempDirectory())
-        let calls = Locked<Int>(0)
-        link.setOnActivated { calls.mutate { $0 += 1 } }
-        link.handleActivation(.notActivated)
-        link.handleActivation(.inactive)
-        #expect(calls.value == 0)
-        link.handleActivation(.activated)
-        #expect(calls.value == 1)
-    }
-
-    @Test func watchContextShowsInStatus() async throws {
-        let receiver = makeReceiver(
-            sink: try FileQueuePointSink(directory: tempDirectory()), ids: MemoryInstallIDs(), log: RecordingLog(), sent: Locked([]))
-        let body = try WatchPayloadCodec.encode(WatchContext(installID: UUID(), state: .zoneSleep, lastSeq: 4))
-        await receiver.receive(watchContext: body)
-        let status = await receiver.currentStatus()
-        #expect(status.watchState == .zoneSleep && status.watchLastSeq == 4)
+    @Test func aPictureWithoutACodeIsRefused() throws {
+        let blank = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+        let png = try #require(CIContext().pngRepresentation(of: blank, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
+        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: png) }
+        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: Data("not an image".utf8)) }
     }
 }
 
-@Suite struct ArrivalTests {
-    private let start = Date(timeIntervalSince1970: 1000)
-
-    @Test func aBackgroundLaunchDeliveryBeforeActivationIsNotRunning() {
-        let c = ArrivalClassifier(launchReason: .background, processStart: start, hasBeenActive: false)
-        #expect(c.classify(now: start.addingTimeInterval(2), isActive: false) == .notRunning)
+@Suite struct ZonesExportTests {
+    @Test func writesTheDayCheckZonesFile() throws {
+        let circle = ZoneCircle(centre: Coordinate(latitude: 51.5, longitude: -0.25), radiusMetres: 150)
+        let text = String(bytes: try ZonesExport.data([circle]), encoding: .utf8)
+        #expect(text == #"{"zones":[{"lat":51.5,"lon":-0.25,"radius_m":150}]}"#)
+        #expect(String(bytes: try ZonesExport.data([]), encoding: .utf8) == #"{"zones":[]}"#)
     }
 
-    @Test func aLateDeliveryAfterABackgroundLaunchIsBackground() {
-        let c = ArrivalClassifier(launchReason: .background, processStart: start, hasBeenActive: false)
-        #expect(c.classify(now: start.addingTimeInterval(600), isActive: false) == .background)
+    @Test func refusesMoreZonesThanTheSchemaAllows() {
+        let circle = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
+        #expect(throws: ZonesExport.Failure.tooMany(101)) { try ZonesExport.data(Array(repeating: circle, count: 101)) }
     }
+}
 
-    @Test func aUserLaunchIsNeverNotRunning() {
-        let c = ArrivalClassifier(launchReason: .user, processStart: start, hasBeenActive: false)
-        #expect(c.classify(now: start.addingTimeInterval(1), isActive: true) == .foreground)
+@Suite struct InstallIdentityTests {
+    @Test func persistsOneUUIDAndReplacesAnInvalidOne() {
+        let defaults = freshDefaults()
+        let first = InstallIdentity.load(defaults: defaults)
+        #expect(UUID(uuidString: first) != nil && InstallIdentity.load(defaults: defaults) == first)
+        defaults.set("garbage", forKey: InstallIdentity.key)
+        let replaced = InstallIdentity.load(defaults: defaults)
+        #expect(replaced != "garbage" && UUID(uuidString: replaced) != nil)
     }
+}
 
-    @Test func afterActivationAnEarlyDeliveryIsRunning() {
-        let c = ArrivalClassifier(launchReason: .location, processStart: start, hasBeenActive: true)
-        #expect(c.classify(now: start.addingTimeInterval(1), isActive: false) == .background)
+private enum NotAFeature {}
+
+@Suite @MainActor struct FeatureHostTests {
+    @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
+        #expect(FeatureHost.adopts(ZonesFeature.self))
+        #expect(!FeatureHost.adopts(NotAFeature.self))
+        #expect(FeatureHost.launched.count == 4)
     }
 }
 
 @Suite struct SettingsTests {
-    private func defaults() -> UserDefaults {
-        let name = "trackex-apptests-\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
-        return d
-    }
-
     @Test func clampsTheThresholdAndBumpsTheVersionOnContextChanges() {
-        let store = PilotSettingsStore(defaults: defaults())
+        let store = PilotSettingsStore(defaults: freshDefaults())
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
@@ -255,7 +176,7 @@ private func makeReceiver(
     }
 
     @Test func persistsAcrossInstances() throws {
-        let d = defaults()
+        let d = freshDefaults()
         let zone = try #require(PilotSettings.validZone(latitude: 51.5, longitude: -0.1, radius: 120))
         PilotSettingsStore(defaults: d).update { $0.testZone = zone; $0.mode = .b; $0.staleAfterSeconds = 90 }
         let s = PilotSettingsStore(defaults: d).current

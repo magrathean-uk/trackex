@@ -18,8 +18,9 @@ private struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// The hidden Diagnostics screen (opened by five taps on the build line): build identity, watch settings,
-/// the test zone, the last heartbeat and watch state, "exit in background" and the log export.
+/// The hidden Diagnostics screen (opened by five taps on the Settings build line): build identity, the
+/// pilot watch settings and test zone, "exit in background", "stop relaunch services and exit" for the
+/// device checks, the log export and the zones file for `tools/e2e/day-check.sh`.
 struct DiagnosticsScreen: View {
     let model: AppModel
     @State private var latitude = ""
@@ -28,6 +29,7 @@ struct DiagnosticsScreen: View {
     @State private var zoneError: String?
     @State private var export: ExportItems?
     @State private var exportError: String?
+    @State private var confirmStop = false
 
     var body: some View {
         Form {
@@ -76,15 +78,6 @@ struct DiagnosticsScreen: View {
                     Text("No test zone")
                 }
             }
-            Section("Link") {
-                LabeledContent(
-                    "Last heartbeat",
-                    value: model.linkStatus.lastHeartbeat.map { $0.formatted(date: .omitted, time: .standard) } ?? "none")
-                LabeledContent("Watch state", value: model.linkStatus.watchState?.rawValue ?? "unknown")
-                LabeledContent("Acknowledged", value: model.linkStatus.lastAck.map { "seq \($0.ackedSeq)" } ?? "none")
-                if let error = model.linkStatus.lastError { Text(error) }
-                Button("Refresh") { Task { await model.refreshStatus() } }
-            }
             Section("Tools") {
                 if model.exitArmed {
                     Text("Armed: send the app to the background and it ends itself.")
@@ -92,14 +85,27 @@ struct DiagnosticsScreen: View {
                 } else {
                     Button("Exit in background") { model.armExitInBackground() }
                 }
+                if confirmStop {
+                    Text("Tracking and its relaunch services stop and the app exits. Open the app to start them again.")
+                    Button("Stop and exit", role: .destructive) { model.stopRelaunchServicesAndExit() }
+                    Button("Cancel") { confirmStop = false }
+                } else {
+                    Button("Stop relaunch services and exit") { confirmStop = true }
+                }
                 Button("Export logs") {
-                    do { export = ExportItems(urls: try model.exportItems()); exportError = nil } catch { exportError = "\(error)" }
+                    do { export = ExportItems(urls: try model.exportLogs()); exportError = nil } catch { exportError = "\(error)" }
+                }
+                Button("Export zones") {
+                    Task {
+                        do { export = ExportItems(urls: [try await model.exportZones()]); exportError = nil } catch {
+                            exportError = "\(error)"
+                        }
+                    }
                 }
                 if let exportError { Text(exportError) }
             }
         }
         .navigationTitle("Diagnostics")
-        .task { await model.refreshStatus() }
         .sheet(item: $export) { items in ActivityView(items: items.urls) }
     }
 
