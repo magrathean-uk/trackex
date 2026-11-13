@@ -1,40 +1,77 @@
 import SwiftUI
 import TrackexUI
 
-/// The watch app's only screen: tracking state, phone presence, points waiting for handover, the last
-/// handover and the start or stop control.
+/// The watch app's only screen, laid out to fit the 49 mm Ultra 2 without scrolling: the state glyph over
+/// the state word, one caption carrying phone presence, points waiting and the last handover, and one
+/// full-width control (`docs/design/mockups/watch.html`).
 struct WatchStatusView: View {
     let model: WatchStatusModel
 
     var body: some View {
         let status = model.status
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(status.label)
-                    .font(.headline)
-                    .foregroundStyle(colour(for: status))
-                row("Phone", model.phoneAbsent ? "Absent" : "Present", model.phoneAbsent ? Color.statusPending : Color.textTertiary)
-                row("Waiting", "\(model.pendingPoints) points", Color.textTertiary)
-                row("Last handover", HandoverText.describe(model.lastHandover), Color.textTertiary)
-                Button(status.controlTitle) { model.perform() }
-                    .tint(status.control == .reArm ? Color.statusError : Color.trackexAccent)
-            }
+        VStack(spacing: 0) {
+            Image(systemName: status.glyph)
+                .font(TTType.watchGlyph)
+                .foregroundStyle(colour(for: status.tone))
+                .accessibilityHidden(true)
+            Text(status.label)
+                .font(TTType.watchState)
+                .foregroundStyle(stateColour(for: status.tone))
+                .padding(.top, TTSpace.xs)
+            caption
+                .padding(.top, TTSpace.s)
+            Spacer(minLength: TTSpace.s)
+            control(for: status)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.surfaceBase)
+    }
+
+    private var caption: some View {
+        VStack(spacing: 0) {
+            Text(WatchCaption.phone(absent: model.phoneAbsent))
+            Text(WatchCaption.handover(waiting: model.pendingPoints, last: model.lastHandover))
+        }
+        .font(TTType.watchCaption)
+        .foregroundStyle(Color.textSecondary)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func control(for status: WatchStatus) -> some View {
+        Button { model.perform() } label: {
+            Text(status.controlTitle)
+                .font(TTType.watchControl)
+                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(status.control == .stop ? Color.textPrimary : Color.onFill)
+        .background(fill(for: status.control), in: Capsule())
+        .contentShape(Capsule())
+    }
+
+    private func fill(for control: WatchStatus.Control) -> Color {
+        switch control {
+        case .stop: .surfaceControl
+        case .start, .arm: .trackexAccent
+        case .reArm: .statusError
         }
     }
 
-    private func row(_ title: String, _ value: String, _ colour: Color) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.footnote).foregroundStyle(colour)
+    private func colour(for tone: WatchStatus.Tone) -> Color {
+        switch tone {
+        case .accent: .trackexAccent
+        case .secondary: .textSecondary
+        case .pending: .statusPending
+        case .error: .statusError
         }
     }
 
-    private func colour(for status: WatchStatus) -> Color {
-        switch status.state {
-        case .full, .zoneSleep: .statusOK
-        case .needsReArm: .statusError
-        case .dormant: .trackexAccent
-        case .idle, .stopped: .textTertiary
-        }
+    /// The word takes the state colour, except in the quiet grey states, where it stays primary text as in
+    /// the mockup.
+    private func stateColour(for tone: WatchStatus.Tone) -> Color {
+        tone == .secondary ? .textPrimary : colour(for: tone)
     }
 }
