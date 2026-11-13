@@ -62,7 +62,7 @@ struct NotificationsBanner: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Notifications are off", systemImage: "bell.slash.fill")
                 .font(.headline)
-                .foregroundStyle(Color.cautionAmber)
+                .foregroundStyle(Color.statusPending)
             Text("trackex cannot tell you when tracking has stopped. Turn notifications on in Settings.")
                 .font(.subheadline)
             Button("Open Settings") { PermissionRequester.openSystemSettings() }

@@ -44,7 +44,7 @@ private struct ExplanationPage: View {
             Image(systemName: symbol).font(.largeTitle).foregroundStyle(Color.trackexAccent)
             Text(title).font(.title2.bold())
             Text(text).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            if let note { Text(note).font(.footnote).foregroundStyle(Color.cautionAmber).multilineTextAlignment(.center) }
+            if let note { Text(note).font(.footnote).foregroundStyle(Color.statusPending).multilineTextAlignment(.center) }
             Spacer()
             Button {
                 busy = true

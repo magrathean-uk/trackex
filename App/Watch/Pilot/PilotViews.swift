@@ -18,7 +18,7 @@ struct PilotStatusView: View {
                     .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
                 Text(controller.policy.phoneAbsent ? "Phone absent" : "Phone present")
                     .font(.footnote)
-                    .foregroundStyle(controller.policy.phoneAbsent ? Color.cautionAmber : Color.idleGray)
+                    .foregroundStyle(controller.policy.phoneAbsent ? Color.statusPending : Color.textTertiary)
                 Text("Mechanism \(controller.policy.mode.mechanism)")
                     .font(.footnote)
                 PrimaryControl(controller: controller)
@@ -29,10 +29,10 @@ struct PilotStatusView: View {
 
     private var stateColour: Color {
         switch controller.policy.state {
-        case .full, .zoneSleep: .successGreen
-        case .needsReArm: .errorRed
+        case .full, .zoneSleep: .statusOK
+        case .needsReArm: .statusError
         case .dormant: .trackexAccent
-        case .idle, .stopped: .idleGray
+        case .idle, .stopped: .textTertiary
         }
     }
 }
@@ -47,7 +47,7 @@ struct PrimaryControl: View {
             Button("Stop") { controller.stopPressed() }
         } else if policy.state == .needsReArm {
             Button("Re-arm") { controller.reArmTapped(via: "app") }
-                .tint(.errorRed)
+                .tint(.statusError)
         } else {
             Button(policy.mode == .a ? "Arm" : "Start") { controller.onePress(.app) }
                 .tint(.trackexAccent)
@@ -95,7 +95,7 @@ private struct PhoneSection: View {
     var body: some View {
         Section("Phone") {
             Text(controller.policy.phoneAbsent ? "Absent" : "Present")
-                .foregroundStyle(controller.policy.phoneAbsent ? Color.cautionAmber : Color.successGreen)
+                .foregroundStyle(controller.policy.phoneAbsent ? Color.statusPending : Color.statusOK)
             if let heartbeat = controller.policy.lastHeartbeat {
                 Text("Heartbeat \(heartbeat, style: .relative) ago")
             } else {

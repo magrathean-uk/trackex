@@ -318,29 +318,18 @@ public extension View {
 public enum TTUI {
     public static let compactTileMinHeight: CGFloat = 78
     public static let compactTileHorizontalPadding: CGFloat = 14
-    public static let hairline = Color.primary.opacity(0.08)
+    public static let hairline = Color.hairline
     public static let blue = Color.trackexAccent
 
     /// The one sanctioned material. On watchOS, where `Material` is limited, it
     /// falls back to a solid fill through `barSurfaceStyle`.
     public static let barSurface: Material = .regularMaterial
 
-    #if os(iOS)
-    public static let groupedBackground = Color(.systemGroupedBackground)
-    public static let cardFill = Color(.secondarySystemGroupedBackground)
-    public static let secondaryFill = Color(.tertiarySystemGroupedBackground)
-    public static let systemBackground = Color(.systemBackground)
-    #elseif os(macOS)
-    public static let groupedBackground = Color(nsColor: .windowBackgroundColor)
-    public static let cardFill = Color(nsColor: .controlBackgroundColor)
-    public static let secondaryFill = Color(nsColor: .underPageBackgroundColor)
-    public static let systemBackground = Color(nsColor: .textBackgroundColor)
-    #else
-    public static let groupedBackground = Color.black
-    public static let cardFill = Color.primary.opacity(0.12)
-    public static let secondaryFill = Color.primary.opacity(0.08)
-    public static let systemBackground = Color.black
-    #endif
+    // Dark-only surfaces, the same on every platform.
+    public static let groupedBackground = Color.surfaceBase
+    public static let cardFill = Color.surfaceRaised
+    public static let secondaryFill = Color.surfaceControl
+    public static let systemBackground = Color.surfaceBase
 }
 
 public extension View {

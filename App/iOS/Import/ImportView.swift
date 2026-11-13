@@ -31,7 +31,7 @@ struct ImportView: View {
                 }
             }
             if let error = model.error {
-                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.errorRed) }
+                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.statusError) }
             }
             ForEach(model.report) { line in
                 Section(line.title) { reportRows(line) }

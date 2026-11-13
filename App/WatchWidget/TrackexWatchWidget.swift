@@ -52,10 +52,10 @@ struct ComplicationState: Equatable {
     /// The design-system colour for the state, the same mapping as the app's status screen.
     var colour: Color {
         switch state {
-        case "full", "zone-sleep": .successGreen
-        case "needs-re-arm": .errorRed
+        case "full", "zone-sleep": .statusOK
+        case "needs-re-arm": .statusError
         case "dormant": .trackexAccent
-        default: .idleGray
+        default: .textTertiary
         }
     }
 }

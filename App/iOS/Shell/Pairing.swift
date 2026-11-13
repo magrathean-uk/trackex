@@ -72,7 +72,7 @@ struct PairingView: View {
                 PhotosPicker("Scan a QR code picture", selection: $photo, matching: .images)
             }
             if let error {
-                Section { Text(error).foregroundStyle(Color.errorRed) }
+                Section { Text(error).foregroundStyle(Color.statusError) }
             }
             Section {
                 Button(busy ? "Pairing" : "Pair") { pair() }.disabled(busy || text.isEmpty)

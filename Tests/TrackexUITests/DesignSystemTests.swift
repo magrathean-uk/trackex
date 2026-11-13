@@ -20,18 +20,14 @@ import Testing
     }
 
     @Test func everySeriesRoleHasAColour() {
-        #expect(TTSeriesRole.allCases.count == 4)
-        #expect(TTSeriesRole.motion.color == .drivingBlue)
-        #expect(TTSeriesRole.energy.color != TTSeriesRole.rate.color)
+        #expect(TTSeriesRole.allCases.count == 2)
+        #expect(TTSeriesRole.motion.color == .trackexAccent)
+        #expect(TTSeriesRole.idle.color == .textTertiary)
     }
 
     @Test func colourSetsShipInTheModuleBundle() throws {
-        let names = ["DrivingBlue", "ChargingGreen", "DCChargeRed", "IdleGray", "CautionAmber",
-                     "ErrorRed", "SuccessGreen", "ChartChargingGreen", "ChartDCChargeRed"]
-        let bundle = Bundle.module
-        let catalogue = try #require(bundle.url(forResource: "Assets", withExtension: "car"))
+        let catalogue = try #require(Bundle.module.url(forResource: "Assets", withExtension: "car"))
         #expect(FileManager.default.fileExists(atPath: catalogue.path))
-        #expect(names.count == Set(names).count)
     }
 
     @Test func spacingStaysOnTheFourPointGrid() {
@@ -57,5 +53,133 @@ import Testing
         _ = TTPill(verbatimText: "x")
         _ = TTChartLegendChip(role: .idle, text: "x", symbol: .hollow, dashed: true)
         _ = BackgroundGradient()
+    }
+}
+
+/// The Trackex palette from docs/design/DESIGN.md ("Colour tokens"): every
+/// colour set exists with one dark value, and the text and accent tokens keep
+/// their contrast on the two surfaces they sit on.
+@Suite struct PaletteTests {
+    /// Token, colour set name, sRGB hex and alpha, exactly as the design tables list them.
+    struct Swatch {
+        let token: Color
+        let set: String
+        let hex: UInt32
+        let alpha: Double
+
+        init(_ token: Color, _ set: String, _ hex: UInt32, _ alpha: Double) {
+            self.token = token
+            self.set = set
+            self.hex = hex
+            self.alpha = alpha
+        }
+    }
+
+    static let palette: [Swatch] = [
+        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1),
+        Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1),
+        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1),
+        Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),
+        Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1),
+        Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1),
+        Swatch(.textTertiary, "TextTertiary", 0x6A6F77, 1),
+        Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08),
+        Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),
+        Swatch(.onFill, "OnFill", 0x17100A, 1),
+        Swatch(.routeGlow, "RouteGlow", 0xFF9E33, 1),
+        Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
+        Swatch(.statusError, "StatusError", 0xFF6159, 1),
+        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
+        Swatch(.speedRamp0, "SpeedRamp0", 0x5B2A9E, 1),
+        Swatch(.speedRamp1, "SpeedRamp1", 0xA23593, 1),
+        Swatch(.speedRamp2, "SpeedRamp2", 0xE2486A, 1),
+        Swatch(.speedRamp3, "SpeedRamp3", 0xFA8E3F, 1),
+        Swatch(.speedRamp4, "SpeedRamp4", 0xFCE68E, 1)
+    ]
+
+    static let catalogue = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appending(path: "Sources/TrackexUI/Resources/Colors.xcassets")
+
+    /// Linear sRGB components (red, green, blue) of a hex value.
+    static func linear(_ hex: UInt32) -> [Double] {
+        func channel(_ shift: UInt32) -> Double {
+            let c = Double((hex >> shift) & 0xFF) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        return [channel(16), channel(8), channel(0)]
+    }
+
+    /// WCAG relative luminance of an opaque colour as the catalogue resolves it.
+    static func luminance(_ color: Color) -> Double {
+        let r = color.resolve(in: EnvironmentValues())
+        return 0.2126 * Double(r.linearRed) + 0.7152 * Double(r.linearGreen) + 0.0722 * Double(r.linearBlue)
+    }
+
+    static func contrast(_ a: Color, _ b: Color) -> Double {
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    @Test func everyColourSetIsInTheCatalogueAndNothingElse() throws {
+        let entries = try FileManager.default.contentsOfDirectory(atPath: Self.catalogue.path)
+        let sets = Set(entries.filter { $0.hasSuffix(".colorset") }.map { String($0.dropLast(".colorset".count)) })
+        #expect(sets == Set(Self.palette.map(\.set)))
+    }
+
+    @Test(arguments: palette.map(\.set))
+    func colourSetHoldsOneValueForEveryAppearance(set: String) throws {
+        let url = Self.catalogue.appending(path: "\(set).colorset/Contents.json")
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let colours = try #require(json["colors"] as? [[String: Any]])
+        #expect(colours.count == 1)
+        #expect(colours.first?["appearances"] == nil)
+        #expect(colours.first?["idiom"] as? String == "universal")
+    }
+
+    @Test func tokensResolveToTheDesignValues() {
+        for entry in Self.palette {
+            let resolved = entry.token.resolve(in: EnvironmentValues())
+            let rgb = Self.linear(entry.hex)
+            let close = abs(Double(resolved.linearRed) - rgb[0]) < 0.002
+                && abs(Double(resolved.linearGreen) - rgb[1]) < 0.002
+                && abs(Double(resolved.linearBlue) - rgb[2]) < 0.002
+                && abs(Double(resolved.opacity) - entry.alpha) < 0.002
+            #expect(close, "\(entry.set) resolves to \(resolved), not #\(String(entry.hex, radix: 16))")
+        }
+    }
+
+    @Test func tokensIgnoreTheColourScheme() {
+        var light = EnvironmentValues()
+        light.colorScheme = .light
+        var dark = EnvironmentValues()
+        dark.colorScheme = .dark
+        for entry in Self.palette {
+            #expect(entry.token.resolve(in: light) == entry.token.resolve(in: dark), "\(entry.set)")
+        }
+    }
+
+    @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])
+    func textAndAccentKeepTheirContrast(surface: Color) {
+        #expect(Self.contrast(.textPrimary, surface) >= 4.5)
+        #expect(Self.contrast(.textSecondary, surface) >= 4.5)
+        #expect(Self.contrast(.trackexAccent, surface) >= 3)
+    }
+
+    @Test func contrastMeasureMatchesWCAG() {
+        // Hand-computed WCAG 2 ratios of the table hex values.
+        #expect(abs(Self.contrast(.textSecondary, .surfaceRaised) - 7.40) < 0.05)
+        #expect(abs(Self.contrast(.trackexAccent, .surfaceBase) - 10.38) < 0.05)
+        #expect(abs(Self.contrast(.surfaceBase, .surfaceBase) - 1) < 0.001)
+        // A grey that fails 4.5:1 on surfaceRaised must measure below it.
+        #expect(Self.contrast(.textTertiary, .surfaceRaised) < 4.5)
+    }
+
+    @Test func backgroundAndSurfacesUseThePalette() {
+        #expect(TTUI.groupedBackground == .surfaceBase)
+        #expect(TTUI.cardFill == .surfaceRaised)
+        #expect(TTUI.secondaryFill == .surfaceControl)
+        #expect(TTUI.systemBackground == .surfaceBase)
+        #expect(TTUI.hairline == .hairline)
     }
 }

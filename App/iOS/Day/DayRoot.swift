@@ -80,7 +80,7 @@ struct DayScreen: View {
                         .foregroundStyle(.secondary)
                 }
                 if let banner = model.deletionBanner, !model.dayIsGone {
-                    Text(banner).font(TTType.caption).foregroundStyle(Color.errorRed)
+                    Text(banner).font(TTType.caption).foregroundStyle(Color.statusError)
                 }
                 DayRouteView(day: model.day, lines: model.lines, clipCircles: model.clipCircles)
                     .frame(height: 260)
@@ -140,7 +140,7 @@ struct DayScreen: View {
             if let banner = model.deletionBanner {
                 Text(banner)
                     .font(TTType.bodyText)
-                    .foregroundStyle(model.deletion == .confirmed ? Color.successGreen : .secondary)
+                    .foregroundStyle(model.deletion == .confirmed ? Color.statusOK : .secondary)
                     .accessibilityIdentifier("day.deletion.status")
             }
             Button("Back to map") { dismiss() }.buttonStyle(.borderedProminent)

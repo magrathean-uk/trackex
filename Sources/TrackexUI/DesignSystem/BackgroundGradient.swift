@@ -2,29 +2,13 @@
 
 import SwiftUI
 
-/// The app background. There is one, and it is the same everywhere.
+/// The app background. There is one, and it is the same everywhere: a flat
+/// `surfaceBase` (the app is dark only, so there is no gradient to pick).
 public struct BackgroundGradient: View {
-    @Environment(\.colorScheme) private var colorScheme
-
     public init() {}
 
     public var body: some View {
-        LinearGradient(
-            colors: gradientColors,
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        .ignoresSafeArea()
-    }
-
-    private var gradientColors: [Color] {
-        if colorScheme == .dark {
-            return [
-                Color(white: 0.045),
-                Color(white: 0.010),
-                TTUI.systemBackground
-            ]
-        }
-        return [TTUI.groupedBackground, TTUI.groupedBackground]
+        Color.surfaceBase
+            .ignoresSafeArea()
     }
 }

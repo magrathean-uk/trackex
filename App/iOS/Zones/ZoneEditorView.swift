@@ -72,7 +72,7 @@ struct ZoneEditorView: View {
     private var panel: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let message = model.errorMessage {
-                Text(message).foregroundStyle(Color.errorRed)
+                Text(message).foregroundStyle(Color.statusError)
             }
             if let offer = model.offer, offer.outcome != .offered {
                 HStack {

@@ -13,11 +13,11 @@ struct WatchStatusView: View {
                 Text(status.label)
                     .font(.headline)
                     .foregroundStyle(colour(for: status))
-                row("Phone", model.phoneAbsent ? "Absent" : "Present", model.phoneAbsent ? Color.cautionAmber : Color.idleGray)
-                row("Waiting", "\(model.pendingPoints) points", Color.idleGray)
-                row("Last handover", HandoverText.describe(model.lastHandover), Color.idleGray)
+                row("Phone", model.phoneAbsent ? "Absent" : "Present", model.phoneAbsent ? Color.statusPending : Color.textTertiary)
+                row("Waiting", "\(model.pendingPoints) points", Color.textTertiary)
+                row("Last handover", HandoverText.describe(model.lastHandover), Color.textTertiary)
                 Button(status.controlTitle) { model.perform() }
-                    .tint(status.control == .reArm ? Color.errorRed : Color.trackexAccent)
+                    .tint(status.control == .reArm ? Color.statusError : Color.trackexAccent)
             }
         }
     }
@@ -31,10 +31,10 @@ struct WatchStatusView: View {
 
     private func colour(for status: WatchStatus) -> Color {
         switch status.state {
-        case .full, .zoneSleep: .successGreen
-        case .needsReArm: .errorRed
+        case .full, .zoneSleep: .statusOK
+        case .needsReArm: .statusError
         case .dormant: .trackexAccent
-        case .idle, .stopped: .idleGray
+        case .idle, .stopped: .textTertiary
         }
     }
 }
