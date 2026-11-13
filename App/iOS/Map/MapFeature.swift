@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexUI
 
 enum MapFeature: FeatureEntry {
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {
@@ -48,4 +49,25 @@ struct MapMenuAction: Sendable {
 extension EnvironmentValues {
     /// Opens a menu item from the map. The default does nothing, so the map works without a shell.
     @Entry var openMapMenuItem = MapMenuAction { _ in }
+}
+
+/// What the shell knows that the map's status dot reads: the outbox status and whether
+/// notifications are allowed.
+struct MapShellStatus: Equatable, Sendable {
+    var outbox: OutboxStatus?
+    var notificationsAllowed = true
+}
+
+/// Tells the shell where the map's history came from, for the Sync sheet.
+struct HistoryFreshnessAction: Sendable {
+    let perform: @MainActor @Sendable (HistoryFreshness?) -> Void
+
+    @MainActor func callAsFunction(_ freshness: HistoryFreshness?) { perform(freshness) }
+}
+
+extension EnvironmentValues {
+    /// Set by the shell on the map entry. The default reports nothing waiting.
+    @Entry var mapShellStatus = MapShellStatus()
+    /// Called whenever the map's history freshness changes. The default does nothing.
+    @Entry var reportHistoryFreshness = HistoryFreshnessAction { _ in }
 }

@@ -4,17 +4,26 @@ import TrackexUI
 
 /// The all-time map screen and the root of the shell's one `NavigationStack`. A tapped route pushes the
 /// `DayFeature` entry for its day; coming back reads the history again, so a day deleted there is gone
-/// from the map. The menu button opens Zones, Import, Sync and Settings through `openMapMenuItem`. The overlay draws with
+/// from the map. The menu button opens Zones, Import, Sync and Settings through `openMapMenuItem`; the
+/// status dot top left opens Sync the same way. The overlay draws with
 /// `GlowRenderCore` itself rather than `environment.renderer`, which the shell still fills with a
 /// stand-in that draws nothing.
 struct MapRoot: View {
     let environment: AppEnvironment
     @State private var model: MapModel
+    @State private var freshness: HistoryFreshnessBox
+    @State private var trackingRuns = true
     @Environment(\.openMapMenuItem) private var openMenuItem
+    @Environment(\.mapShellStatus) private var shellStatus
+    @Environment(\.reportHistoryFreshness) private var reportFreshness
+    @Environment(\.scenePhase) private var scenePhase
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        _model = State(initialValue: MapModel(history: environment.history, zones: environment.zones))
+        let freshness = HistoryFreshnessBox()
+        _freshness = State(initialValue: freshness)
+        let history = HistoryFreshnessRecorder(base: environment.history, box: freshness)
+        _model = State(initialValue: MapModel(history: history, zones: environment.zones))
     }
 
     var body: some View {
@@ -34,6 +43,10 @@ struct MapRoot: View {
             }
             status
         }
+        .overlay(alignment: .topLeading) {
+            MapStatusDot(state: dotState) { openMenuItem(.sync) }
+                .padding(TTLayout.mapEdgeInset)
+        }
         .overlay(alignment: .bottomTrailing) {
             menu.padding(TTLayout.mapEdgeInset)
         }
@@ -47,6 +60,20 @@ struct MapRoot: View {
         }
         .task { await model.load() }
         .task { await model.followZones() }
+        .onAppear { readTracking() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { readTracking() } }
+        .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
+    }
+
+    private var dotState: MapStatusDotState {
+        MapStatusDotState(MapStatusInputs(
+            outbox: shellStatus.outbox, history: freshness.value,
+            notificationsAllowed: shellStatus.notificationsAllowed, trackingRuns: trackingRuns))
+    }
+
+    /// Tracking runs only with Location set to Always and precise, the causes the stop banner names.
+    private func readTracking() {
+        trackingRuns = environment.location.authorization() == .always
     }
 
     private var menu: some View {
