@@ -1,5 +1,120 @@
 import XCTest
 
+/// Drives the real app against a scratch hub that `tools/e2e/ui-test.sh` seeded with six days: one in
+/// 2024 and five in 2025, of which three are in June 2025, the latest on 2025-06-16. Every day follows
+/// one straight route, so a tap at the centre of the fitted map lands on it. The script passes the hub's
+/// invitation line in `TRACKEX_INVITE` and the day counts it expects in `TRACKEX_E2E_*`.
+@MainActor
 final class TrackexAppUITests: XCTestCase {
-    func testLaunch() { XCUIApplication().launch() }
+    private let latestDay = "2025-06-16"
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testMapPeriodsSpeedDayAndDeletion() throws {
+        let env = ProcessInfo.processInfo.environment
+        let invite = try XCTUnwrap(env["TRACKEX_INVITE"], "TRACKEX_INVITE is not set; run tools/e2e/ui-test.sh")
+        let counts = ["All time": 6, "Year": 5, "Month": 3, "Day": 1]
+
+        let app = XCUIApplication()
+        app.launch()
+        pairAndFinishOnboarding(app, invite: invite)
+
+        // The map shows routes: the all-time count appears and the map view exists.
+        XCTAssertTrue(app.descendants(matching: .any)["map.view"].waitForExistence(timeout: 30), "map view")
+        waitForDayCount(app, "6 days", "all time shows every seeded day")
+
+        // Each period filter changes the visible day count.
+        let period = app.segmentedControls["map.period"]
+        XCTAssertTrue(period.waitForExistence(timeout: 5))
+        var seen: [String: String] = [:]
+        for title in ["Year", "Month", "Day", "All time"] {
+            period.buttons[title].tap()
+            let expected = counts[title] == 1 ? "1 day" : "\(counts[title]!) days"
+            waitForDayCount(app, expected, "\(title) shows \(expected)")
+            seen[title] = dayCountText(app)
+        }
+        XCTAssertEqual(Set(seen.values).count, 4, "each period gives a different count: \(seen)")
+
+        // The speed switch shows the legend.
+        let legend = app.descendants(matching: .any)["map.speedLegend"]
+        XCTAssertFalse(legend.exists, "legend hidden while speed colours are off")
+        // The identifier sits on the whole row; the switch itself is at its trailing edge.
+        let speedSwitch = app.switches["map.speed"]
+        XCTAssertTrue(speedSwitch.waitForExistence(timeout: 5))
+        speedSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        XCTAssertTrue(legend.waitForExistence(timeout: 5), "speed switch shows the legend")
+
+        // A tapped route opens its day.
+        period.buttons["Day"].tap()
+        waitForDayCount(app, "1 day", "day period")
+        let map = app.descendants(matching: .any)["map.view"]
+        let frame = map.frame
+        // The map fits the route into the area between a 120 pt top and 160 pt bottom inset.
+        let dy = (120 + (frame.height - 160)) / 2 / frame.height
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+        XCTAssertTrue(app.navigationBars[latestDay].waitForExistence(timeout: 15), "tapping the route opens \(latestDay)")
+
+        // Delete-this-day removes it. The day view dismisses itself once the hub confirms, so the pass
+        // condition is the map without the day; ui-test.sh then asks the hub whether the day is gone.
+        app.buttons["day.delete"].tap()
+        let alert = app.alerts["Delete this day?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Delete"].tap()
+        XCTAssertTrue(
+            app.staticTexts["map.dayCount"].waitForExistence(timeout: 45), "the day view closes after the hub confirms")
+        XCTAssertFalse(app.navigationBars[latestDay].exists, "the deleted day is no longer open")
+
+        app.segmentedControls["map.period"].buttons["All time"].tap()
+        waitForDayCount(app, "5 days", "the deleted day is gone from the map")
+    }
+
+    // MARK: Helpers
+
+    private func dayCountText(_ app: XCUIApplication) -> String {
+        app.staticTexts["map.dayCount"].label
+    }
+
+    private func waitForDayCount(_ app: XCUIApplication, _ text: String, _ message: String) {
+        let label = app.staticTexts["map.dayCount"]
+        XCTAssertTrue(label.waitForExistence(timeout: 30), "day count label: \(message)")
+        let match = NSPredicate(format: "label == %@", text)
+        let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 30)
+        XCTAssertEqual(result, .completed, "\(message) (saw \(label.label))")
+    }
+
+    /// Walks the first-run flow: the notifications explanation and its system alert, pairing by pasting the
+    /// invitation, then Finish. Motion is granted by the script before launch; Location is refused (see below).
+    private func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let field = app.textFields["Invitation"]
+        let finish = app.buttons["Finish"]
+        let deadline = Date().addingTimeInterval(90)
+        var typed = false
+        while Date() < deadline {
+            if finish.exists { break }
+            if field.exists, !typed {
+                field.tap()
+                field.typeText(invite)
+                typed = true
+                let pair = app.buttons["Pair"]
+                XCTAssertTrue(pair.waitForExistence(timeout: 5))
+                pair.tap()
+            } else if !typed, let step = ["Continue", "Continue anyway"].map({ app.buttons[$0] }).first(where: \.exists) {
+                step.tap()
+            }
+            let alert = springboard.alerts.firstMatch
+            if alert.exists {
+                // Location is refused so the tracking engine stays idle during the test; everything else is allowed.
+                let aboutLocation = alert.label.localizedCaseInsensitiveContains("location")
+                let button = alert.buttons[aboutLocation ? "Don\u{2019}t Allow" : "Allow"]
+                let fallback = alert.buttons.element(boundBy: 0)
+                (button.exists ? button : fallback).tap()
+            }
+            usleep(500_000)
+        }
+        XCTAssertTrue(finish.exists, "onboarding reaches Finish after pairing")
+        finish.tap()
+    }
 }
