@@ -1,0 +1,115 @@
+import SwiftUI
+import TrackexCore
+import TrackexWatchSync
+import UIKit
+
+private struct ExportItems: Identifiable {
+    let id = UUID()
+    let urls: [URL]
+}
+
+private struct ActivityView: UIViewControllerRepresentable {
+    let items: [URL]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// The hidden Diagnostics screen (opened by five taps on the build line): build identity, watch settings,
+/// the test zone, the last heartbeat and watch state, "exit in background" and the log export.
+struct DiagnosticsScreen: View {
+    let model: AppModel
+    @State private var latitude = ""
+    @State private var longitude = ""
+    @State private var radius = ""
+    @State private var zoneError: String?
+    @State private var export: ExportItems?
+    @State private var exportError: String?
+
+    var body: some View {
+        Form {
+            Section("Build") {
+                LabeledContent("Build", value: model.identity.buildNumber)
+                LabeledContent("Commit", value: model.identity.commit)
+            }
+            Section("Watch") {
+                Picker("Mechanism", selection: Binding(get: { model.settings.mode }, set: { mode in model.update { $0.mode = mode } })) {
+                    Text("A zero touch").tag(WatchMode.a)
+                    Text("B one press").tag(WatchMode.b)
+                }
+                Stepper(
+                    "Stale after \(model.settings.staleAfterSeconds) s",
+                    value: Binding(
+                        get: { model.settings.staleAfterSeconds },
+                        set: { value in model.update { $0.staleAfterSeconds = value } }),
+                    in: PilotSettings.staleRange, step: 30)
+                Stepper(
+                    model.settings.phase.map { "Phase \($0)" } ?? "Phase not set",
+                    value: Binding(get: { model.settings.phase ?? 1 }, set: { model.announcePhase($0) }), in: 1...8)
+            }
+            Section("Test zone") {
+                TextField("Latitude", text: $latitude).keyboardType(.numbersAndPunctuation)
+                TextField("Longitude", text: $longitude).keyboardType(.numbersAndPunctuation)
+                TextField("Radius in metres", text: $radius).keyboardType(.decimalPad)
+                Button("Use last fix") {
+                    guard let fix = model.lastFix else { zoneError = "No fix yet"; return }
+                    latitude = String(fix.latitude)
+                    longitude = String(fix.longitude)
+                    if radius.isEmpty { radius = "100" }
+                    zoneError = nil
+                }
+                Button("Set zone") { setZone() }
+                Button("Clear zone") {
+                    model.update { $0.testZone = nil }
+                    latitude = ""
+                    longitude = ""
+                    radius = ""
+                    zoneError = nil
+                }
+                if let zoneError { Text(zoneError) }
+                if let zone = model.settings.testZone {
+                    Text("Set: radius \(Int(zone.radiusMetres)) m, version \(model.settings.configVersion)")
+                } else {
+                    Text("No test zone")
+                }
+            }
+            Section("Link") {
+                LabeledContent(
+                    "Last heartbeat",
+                    value: model.linkStatus.lastHeartbeat.map { $0.formatted(date: .omitted, time: .standard) } ?? "none")
+                LabeledContent("Watch state", value: model.linkStatus.watchState?.rawValue ?? "unknown")
+                LabeledContent("Acknowledged", value: model.linkStatus.lastAck.map { "seq \($0.ackedSeq)" } ?? "none")
+                if let error = model.linkStatus.lastError { Text(error) }
+                Button("Refresh") { Task { await model.refreshStatus() } }
+            }
+            Section("Tools") {
+                if model.exitArmed {
+                    Text("Armed: send the app to the background and it ends itself.")
+                    Button("Disarm") { model.disarmExitInBackground() }
+                } else {
+                    Button("Exit in background") { model.armExitInBackground() }
+                }
+                Button("Export logs") {
+                    do { export = ExportItems(urls: try model.exportItems()); exportError = nil } catch { exportError = "\(error)" }
+                }
+                if let exportError { Text(exportError) }
+            }
+        }
+        .navigationTitle("Diagnostics")
+        .task { await model.refreshStatus() }
+        .sheet(item: $export) { items in ActivityView(items: items.urls) }
+    }
+
+    private func setZone() {
+        guard let lat = Double(latitude), let lon = Double(longitude), let metres = Double(radius),
+              let zone = PilotSettings.validZone(latitude: lat, longitude: lon, radius: metres) else {
+            zoneError = "Needs a valid latitude, longitude and a radius of 10 to 5000 m"
+            return
+        }
+        model.update { $0.testZone = zone }
+        zoneError = nil
+    }
+}
