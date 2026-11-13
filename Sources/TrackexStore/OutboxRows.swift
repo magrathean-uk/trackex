@@ -23,6 +23,10 @@ public struct OutboxOperation: Sendable, Hashable {
     public var pointCount: Int
     /// Points removed from the phone store by a delete; nil for a batch.
     public var localDeleted: Int?
+    /// `n` of the hub's `{"deleted": n}` for an acknowledged delete; nil otherwise.
+    public var hubDeleted: Int?
+    /// The hub's error code for a quarantined operation; nil otherwise.
+    public var errorCode: String?
 }
 
 /// Pending-upload rows and outbox operations. Sending, retry and quarantine policy belong to the
@@ -83,10 +87,14 @@ extension PhoneStore {
 
     /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state.
     public func acknowledgeBatch(_ id: Int64) async throws {
+        let nowMs = clock().storeMilliseconds
         try await writer.write { db in
             try db.execute(
-                sql: "UPDATE outbox_operation SET state = 'acknowledged' WHERE id = ? AND kind = 'batch' AND state = 'in_flight'",
-                arguments: [id])
+                sql: """
+                    UPDATE outbox_operation SET state = 'acknowledged', acked_ms = ?
+                    WHERE id = ? AND kind = 'batch' AND state = 'in_flight'
+                    """,
+                arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
             try db.execute(sql: "DELETE FROM pending_upload WHERE batch_id = ?", arguments: [id])
         }
@@ -94,11 +102,17 @@ extension PhoneStore {
 
     static func fetchOperations(_ db: Database, includeAcknowledged: Bool) throws -> [OutboxOperation] {
         let filter = includeAcknowledged ? "" : "WHERE state != 'acknowledged'"
-        return try Row.fetchAll(db, sql: """
+        return try fetchOperations(db, where: filter, arguments: [])
+    }
+
+    static func fetchOperations(_ db: Database, where filter: String, arguments: StatementArguments) throws
+        -> [OutboxOperation] {
+        try Row.fetchAll(db, sql: """
             SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
+                   o.hub_deleted, o.error_code,
                    (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
             FROM outbox_operation o \(filter) ORDER BY o.id
-            """).map { row in
+            """, arguments: arguments).map { row in
             let kindText: String = row["kind"]
             let stateText: String = row["state"]
             var kind = OutboxOperationKind.batch
@@ -113,7 +127,8 @@ extension PhoneStore {
             }
             return OutboxOperation(
                 id: row["id"], kind: kind, state: OutboxOperationState(rawValue: stateText) ?? .queued,
-                pointCount: row["point_count"], localDeleted: row["local_deleted"])
+                pointCount: row["point_count"], localDeleted: row["local_deleted"], hubDeleted: row["hub_deleted"],
+                errorCode: row["error_code"])
         }
     }
 }

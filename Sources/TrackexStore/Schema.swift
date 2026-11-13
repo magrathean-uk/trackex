@@ -5,7 +5,7 @@ import GRDB
 enum Schema {
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
-        "0006-watch-ack", "0007-filter-state", "0008-imports"
+        "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -131,6 +131,10 @@ enum Schema {
                     imported_ms INTEGER NOT NULL
                 );
                 """)
+        }
+        m.registerMigration("0009-outbox-acks") { db in
+            // When the hub acknowledged an operation; nil for a batch acknowledged locally (no upload).
+            try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN acked_ms INTEGER")
         }
         return m
     }

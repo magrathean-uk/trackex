@@ -1,0 +1,227 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+import TrackexStore
+
+/// 2026-03-01T12:00:00Z.
+let outboxNoon: TimeInterval = 1_772_366_400
+let outboxDay1 = LocalDay("2026-03-01")!
+let outboxDay2 = LocalDay("2026-03-02")!
+let outboxDeviceID = "7A1E4C2B-0D9F-4B3A-8E61-5C2D3B4A1F00"
+
+/// Synthetic positions in open ocean, far from any real place.
+private let baseLat = 10.0
+private let baseLon = -30.0
+
+func outboxNorth(_ metres: Double) -> Double { baseLat + metres / Contract.earthRadiusMetres * 180 / .pi }
+
+/// A track walking north from `start` seconds after noon on day 1, one point every 10 s and 15 m.
+func outboxTrack(from start: TimeInterval, count: Int, startMetres: Double = 0) -> [Point] {
+    (0..<count).map { index in
+        Point(
+            timestamp: Date(timeIntervalSince1970: outboxNoon + start + Double(index) * 10), utcOffsetMinutes: 0,
+            latitude: outboxNorth(startMetres + Double(index) * 15), longitude: baseLon, altitude: 100,
+            horizontalAccuracy: 5, speed: 1.5, course: 0, source: .phone, event: nil)
+    }
+}
+
+/// The idempotency key of interface 2.
+struct HubKey: Hashable, Sendable {
+    let device: String
+    let timestamp: Date
+    let source: PointSource
+
+    init(_ point: Point, device: String = outboxDeviceID) {
+        self.device = device
+        timestamp = point.timestamp
+        source = point.source
+    }
+}
+
+struct SimulatedCrash: Error {}
+
+/// A scripted `HubAPI` that stores ingested points idempotently by key and deletes them by day or
+/// area, as the hub does. Replies are scripted per call, oldest first; an empty script replies with
+/// success. `hold()` makes the next call wait for `release()` after it was received.
+actor ScriptedHub: HubAPI {
+    enum Reply: Sendable {
+        case success
+        case fail(HubError)
+        /// The hub applies the request, then the reply never reaches the phone.
+        case applyThenLose
+    }
+
+    enum Call: Sendable, Hashable {
+        case ingest(Int)
+        case deleteDay(LocalDay)
+        case deleteArea(ZoneCircle)
+    }
+
+    private var replies: [Reply] = []
+    private(set) var calls: [Call] = []
+    private(set) var stored: [HubKey: Point] = [:]
+    /// Features received that the hub already held (a resent batch).
+    private(set) var repeatedFeatures = 0
+    private var holdNext = false
+    private var held: CheckedContinuation<Void, Never>?
+    private var holdWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func script(_ replies: Reply...) {
+        self.replies += replies
+    }
+
+    func hold() {
+        holdNext = true
+    }
+
+    func waitUntilHeld() async {
+        if held != nil { return }
+        await withCheckedContinuation { holdWaiters.append($0) }
+    }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+
+    private func receive(_ call: Call) async -> Reply {
+        calls.append(call)
+        if holdNext {
+            holdNext = false
+            await withCheckedContinuation { continuation in
+                held = continuation
+                for waiter in holdWaiters { waiter.resume() }
+                holdWaiters = []
+            }
+        }
+        return replies.isEmpty ? .success : replies.removeFirst()
+    }
+
+    func ingest(_ points: [Point], deviceID: String) async throws {
+        let reply = await receive(.ingest(points.count))
+        if case .fail(let error) = reply { throw error }
+        for point in points {
+            let key = HubKey(point, device: deviceID)
+            if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
+        }
+        if case .applyThenLose = reply { throw SimulatedCrash() }
+    }
+
+    func deleteDay(_ date: LocalDay) async throws -> Int {
+        try await delete(.deleteDay(date)) { $0.day == date }
+    }
+
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int {
+        let set = ZoneSet(circles: [circle])
+        return try await delete(.deleteArea(circle)) { set.contains($0) }
+    }
+
+    private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {
+        let reply = await receive(call)
+        if case .fail(let error) = reply { throw error }
+        let keys = stored.filter { matching($0.value) }.map(\.key)
+        for key in keys { stored[key] = nil }
+        if case .applyThenLose = reply { throw SimulatedCrash() }
+        return keys.count
+    }
+
+    var ingestCalls: Int { calls.count { if case .ingest = $0 { true } else { false } } }
+
+    // Not used by the outbox.
+    func pairingState() async -> PairingState { .unpaired }
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
+    func rotate() async throws -> HubCredential { throw HubError.notPaired }
+    func revoke() async throws { throw HubError.notPaired }
+    func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage> { throw HubError.notPaired }
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
+        throw HubError.notPaired
+    }
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage> { throw HubError.notPaired }
+}
+
+final class OutboxClock: Sendable {
+    private let value = Mutex(Date(timeIntervalSince1970: outboxNoon + 3 * 86_400))
+
+    var now: Date { value.withLock { $0 } }
+
+    func advance(_ seconds: TimeInterval) { value.withLock { $0 = $0.addingTimeInterval(seconds) } }
+
+    var function: @Sendable () -> Date { { [self] in now } }
+}
+
+/// Records the automatic-retry delays the outbox asked for and never fires them, so a test drives
+/// every flush itself.
+final class RetryRecorder: Sendable {
+    private let delays = Mutex<[TimeInterval]>([])
+
+    var requested: [TimeInterval] { delays.withLock { $0 } }
+
+    var sleep: @Sendable (TimeInterval) async throws -> Void {
+        { [self] delay in
+            delays.withLock { $0.append(delay) }
+            throw CancellationError()
+        }
+    }
+}
+
+/// A database file in its own temporary directory, removed when the value is released.
+final class OutboxDatabase {
+    let directory: URL
+    var path: String { directory.appendingPathComponent("trackex.sqlite").path }
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("trackex-outbox-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    func open() throws -> PhoneStore { try PhoneStore(path: path) }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
+/// One store, hub and outbox wired as in the app, with a test clock and no automatic retry.
+struct OutboxRig {
+    let store: PhoneStore
+    let hub: ScriptedHub
+    let clock: OutboxClock
+    let retries: RetryRecorder
+    let outbox: StoreOutbox
+
+    init(
+        store: PhoneStore? = nil, hub: ScriptedHub = ScriptedHub(), clock: OutboxClock = OutboxClock(),
+        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil
+    ) throws {
+        let store = try store ?? PhoneStore.inMemory(clock: clock.function)
+        let retries = RetryRecorder()
+        self.store = store
+        self.hub = hub
+        self.clock = clock
+        self.retries = retries
+        outbox = StoreOutbox(
+            store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
+            now: clock.function, sleep: retries.sleep, fault: fault)
+    }
+
+    func commit(_ points: [Point]) async throws {
+        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        #expect(receipt.stored == points.count)
+    }
+
+    func coordinator(flushOnDelete: Bool = false) -> OutboxDeletionCoordinator {
+        OutboxDeletionCoordinator(store: store, outbox: outbox, flushOnDelete: flushOnDelete)
+    }
+}
+
+/// Polls `condition` until it holds, failing the test after about five seconds.
+func eventually(_ what: Comment, _ condition: () async throws -> Bool) async throws {
+    for _ in 0..<500 {
+        if try await condition() { return }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    Issue.record("timed out waiting: \(what)")
+}

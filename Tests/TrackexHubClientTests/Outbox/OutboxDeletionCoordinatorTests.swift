@@ -1,0 +1,146 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+import TrackexStore
+
+/// `OutboxDeletionCoordinator`: local deletion first, the hub delete behind every earlier operation,
+/// and `.pending` until the hub replied `{"deleted": n}`. Every test checks that nothing reports
+/// success before that reply.
+@Suite struct OutboxDeletionCoordinatorTests {
+    private let day1Points = outboxTrack(from: 0, count: 3)
+    private let day2Points = outboxTrack(from: 86_400, count: 2, startMetres: 3000)
+
+    @Test func aQueuedBatchLosesTheDeletedPointsAndTheHubDeleteFollowsIt() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points + day2Points)
+        let batch = try #require(try await rig.store.formBatch())
+        let deletions = rig.coordinator()
+        let ticket = try await deletions.delete(.day(outboxDay1))
+        #expect(ticket.localDeleted == 3)
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
+        #expect(try await deletions.pending() == [ticket])
+        #expect(try await rig.store.batchPoints(batch.id) == day2Points)
+
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(2), .deleteDay(outboxDay1)])
+        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 0))
+        #expect(try await deletions.pending().isEmpty)
+    }
+
+    @Test func anInFlightBatchFinishesBeforeTheHubDeleteAndTheStateWaitsForTheReply() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points + day2Points)
+        await rig.hub.hold()
+        let flush = Task { await rig.outbox.flush() }
+        await rig.hub.waitUntilHeld()
+
+        // The default coordinator flushes after the local deletion; that flush coalesces.
+        let deletions = rig.coordinator(flushOnDelete: true)
+        let ticket = try await deletions.delete(.area(
+            ZoneCircle(centre: Coordinate(latitude: outboxNorth(15), longitude: -30), radiusMetres: 20)))
+        var updates = deletions.updates(for: ticket.id).makeAsyncIterator()
+        #expect(await updates.next() == .pending(localDeleted: 3))
+        #expect(ticket.localDeleted == 3)
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
+        #expect(await rig.hub.calls == [.ingest(5)], "the hub delete waits for the batch in flight")
+
+        await rig.hub.release()
+        await flush.value
+        try await eventually("the hub delete") { try await deletions.pending().isEmpty }
+        #expect(await rig.hub.calls.count == 2)
+        #expect(await rig.hub.calls.last.map { if case .deleteArea = $0 { true } else { false } } == true)
+        // The hub had all five points from the batch; the area held three of them.
+        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
+        #expect(await rig.hub.stored.count == 2)
+        #expect(await updates.next() == .confirmed(localDeleted: 3, hubDeleted: 3))
+        #expect(await updates.next() == nil)
+    }
+
+    @Test func aRetriedBatchIsResentBeforeTheHubDeleteAndNothingConfirmsEarly() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points + day2Points)
+        await rig.hub.script(.fail(.unreachable))
+        await rig.outbox.flush()
+        let deletions = rig.coordinator()
+        let ticket = try await deletions.delete(.day(outboxDay2))
+        #expect(ticket.localDeleted == 2)
+
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(5)], "backing off")
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 2))
+
+        rig.clock.advance(5)
+        await rig.hub.script(.fail(.server(status: 500, code: "internal")))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(5), .ingest(3)], "the retry carries only the remaining points")
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 2))
+
+        rig.clock.advance(10)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(5), .ingest(3), .ingest(3), .deleteDay(outboxDay2)])
+        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 2, hubDeleted: 0))
+        #expect(await rig.hub.stored.count == 3)
+    }
+
+    @Test func anUnreachableHubLeavesTheDeletionPending() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points)
+        await rig.outbox.flush()
+        let deletions = rig.coordinator()
+        let ticket = try await deletions.delete(.day(outboxDay1))
+        await rig.hub.script(.fail(.unreachable), .fail(.unreachable))
+        await rig.outbox.flush()
+        rig.clock.advance(5)
+        await rig.outbox.flush()
+
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
+        #expect(try await deletions.pending() == [ticket])
+        #expect(try await rig.outbox.status().pendingDeletions == 1)
+        #expect(await rig.hub.stored.count == 3, "the hub still holds the day")
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
+        #expect(await rig.hub.stored.isEmpty)
+    }
+
+    @Test func aHubErrorLeavesItPendingAndARefusalQuarantinesIt() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points)
+        let deletions = rig.coordinator()
+        let ticket = try await deletions.delete(.day(outboxDay1))
+        var updates = deletions.updates(for: ticket.id).makeAsyncIterator()
+        #expect(await updates.next() == .pending(localDeleted: 3))
+        await rig.hub.script(
+            .fail(.server(status: 500, code: "internal")),
+            .fail(.malformedReply),
+            .fail(.rejected(status: 400, code: "invalid_date", message: "bad day")))
+        await rig.outbox.flush()
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
+        rig.clock.advance(5)
+        await rig.outbox.flush()
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3), "a malformed reply is no reply")
+        rig.clock.advance(10)
+        await rig.outbox.flush()
+
+        let quarantined = DeletionState.quarantined(localDeleted: 3, errorCode: "invalid_date")
+        #expect(try await deletions.state(of: ticket.id) == quarantined)
+        #expect(try await deletions.pending().isEmpty)
+        #expect(try await rig.outbox.status().quarantinedOperations == 1)
+        #expect(await updates.next() == quarantined)
+        #expect(await updates.next() == nil, "the stream finishes, never confirmed")
+        #expect(try await rig.store.tombstones().map(\.target) == [.day(outboxDay1)], "the tombstone stays")
+    }
+
+    @Test func stateOfAnUnknownOrBatchOperationThrows() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points)
+        let batch = try #require(try await rig.store.formBatch())
+        let deletions = rig.coordinator()
+        await #expect(throws: StoreError.operationNotAvailable(batch.id)) {
+            try await deletions.state(of: DeletionID(rawValue: batch.id))
+        }
+        await #expect(throws: StoreError.operationNotAvailable(42)) { try await deletions.state(of: DeletionID(rawValue: 42)) }
+    }
+}

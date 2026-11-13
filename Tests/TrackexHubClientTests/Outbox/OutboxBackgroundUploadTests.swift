@@ -1,0 +1,242 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+import TrackexStore
+
+private let uploadIdentifier = "com.magrathean.trackex.outbox.tests"
+private let stubBearer = "stub-bearer-for-outbox-upload-tests"
+
+/// A store, an outbox and a `BackgroundBatchUploader` paired with a local TLS stub. The uploader runs
+/// on a foreground session configuration; its delegate path is the one the background session uses.
+private struct UploadRig {
+    let database: OutboxDatabase
+    let store: PhoneStore
+    let hub = ScriptedHub()
+    let clock = OutboxClock()
+    let retries = RetryRecorder()
+    let secureStore = InMemorySecureItemStore()
+    let uploader: BackgroundBatchUploader
+    let outbox: StoreOutbox
+
+    var bodies: URL { database.directory.appendingPathComponent("uploads", isDirectory: true) }
+
+    init(_ stub: TLSStub, pin: String) throws {
+        database = try OutboxDatabase()
+        store = try PhoneStore.inMemory(clock: clock.function)
+        try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
+            hubURL: stub.url, tlsPin: pin, deviceID: UUID(), bearer: stubBearer,
+            expiresAt: Date().addingTimeInterval(86_400)))
+        uploader = BackgroundBatchUploader(
+            identifier: uploadIdentifier, configuration: .ephemeral, secureStore: secureStore,
+            directory: database.directory.appendingPathComponent("uploads", isDirectory: true))
+        outbox = StoreOutbox(
+            store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
+            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader)
+    }
+
+    func commit(_ points: [Point]) async throws {
+        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        #expect(receipt.stored == points.count)
+    }
+
+    var leftoverBodies: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: bodies.path)) ?? []).sorted()
+    }
+}
+
+private let okReply = #"{"result":"ok"}"#
+
+@Suite("Outbox background URLSession uploads against a local TLS stub", .serialized)
+struct OutboxBackgroundUploadTests {
+    @Test func batchesUploadFromAFileAndCompletionAcknowledgesAndContinuesTheFlush() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let points = outboxTrack(from: 0, count: Contract.maxOverlandFeatures + 1)
+        try await rig.commit(points)
+
+        await rig.outbox.flush()
+        try await eventually("both batches acknowledged") { try await rig.store.pendingPoints().isEmpty }
+
+        let requests = stub.requests
+        #expect(requests.count == 2, "the completion of the first upload flushed the second batch")
+        #expect(requests.allSatisfy { $0.method == "POST" && $0.path == "/v1/ingest/overland" })
+        #expect(requests.allSatisfy { $0.header("Authorization") == "Bearer \(stubBearer)" })
+        let first = Array(points.prefix(Contract.maxOverlandFeatures))
+        #expect(requests.first?.body == (try OverlandCodec.encode(first, deviceID: outboxDeviceID)))
+        #expect(await rig.hub.calls.isEmpty, "batches go through the uploader, not HubAPI.ingest")
+        #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
+        try await eventually("request bodies removed") { rig.leftoverBodies.isEmpty }
+    }
+
+    @Test func aRefusedUploadIsQuarantinedWithItsPointsKept() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            .json(422, #"{"error":{"code":"invalid_feature","message":"bad"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 3))
+
+        await rig.outbox.flush()
+        try await eventually("quarantined") { try await rig.outbox.status().quarantinedOperations == 1 }
+
+        #expect(try await rig.store.operations().first?.errorCode == "invalid_feature")
+        #expect(try await rig.store.pendingPoints().count == 3, "quarantined points are kept")
+        #expect(await rig.outbox.nextRetry == nil)
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(stub.requests.count == 1, "a refused batch is never sent again")
+    }
+
+    @Test func aFailedUploadBacksOffAndIsSentAgainOnTheNextChance() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            .json(500, #"{"error":{"code":"internal","message":"later"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+
+        await rig.outbox.flush()
+        try await eventually("backing off") { await rig.outbox.nextRetry != nil }
+        #expect(rig.retries.requested == [5])
+        #expect(try await rig.store.operations().first?.state == .inFlight)
+        #expect(try await rig.store.pendingPoints().count == 2)
+
+        stub.respond { _ in .json(200, okReply) }
+        await rig.outbox.flush(trigger: .backgroundSession)
+        try await eventually("acknowledged after the retry") { try await rig.store.pendingPoints().isEmpty }
+        #expect(stub.requests.count == 2)
+    }
+
+    @Test func aMalformedSuccessReplyIsNotAnAcknowledgement() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, #"{"result":"maybe"}"#) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+
+        await rig.outbox.flush()
+        try await eventually("backing off") { await rig.outbox.nextRetry != nil }
+        #expect(try await rig.store.pendingPoints().count == 2)
+    }
+
+    @Test func aCertificateOtherThanThePinnedOneGetsNoRequestAndNoAcknowledgement() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let other = try StubCertificate.other.get()
+        let stub = try await TLSStub(certificate: other) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+
+        await rig.outbox.flush()
+        try await eventually("backing off") { await rig.outbox.nextRetry != nil }
+        #expect(stub.requests.isEmpty, "nothing was sent over the unpinned connection")
+        #expect(try await rig.store.pendingPoints().count == 2)
+        #expect(try await rig.store.operations().first?.state == .inFlight)
+    }
+
+    @Test func a401MarksTheRePairAndStopsFurtherUploads() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            .json(401, #"{"error":{"code":"unauthorized","message":"revoked"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+
+        await rig.outbox.flush()
+        try await eventually("backing off") { await rig.outbox.nextRetry != nil }
+        #expect(try HubCredentialStore(secureStore: rig.secureStore).load()?.rePairRequired == true)
+        #expect(try await rig.outbox.status().quarantinedOperations == 0, "a 401 is not a refusal of the batch")
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(stub.requests.count == 1, "no bearer request after the 401")
+        #expect(try await rig.store.pendingPoints().count == 2)
+    }
+
+    @Test func aBatchWhoseUploadIsStillRunningIsNotSentTwice() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .json(200, okReply)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+
+        await rig.outbox.flush()
+        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
+        await rig.outbox.flush(trigger: .relaunch)
+        await rig.outbox.flush(trigger: .backgroundSession)
+        #expect(stub.requests.count == 1)
+        #expect(try await rig.store.operations().first?.state == .inFlight)
+
+        gate.signal()
+        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        #expect(stub.requests.count == 1)
+    }
+
+    @Test func aDeletionThatEmptiesTheBatchInUploadWaitsForThatUploadBeforeTheHubDelete() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .json(200, okReply)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 3))
+
+        await rig.outbox.flush()
+        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
+        let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: true)
+        let ticket = try await deletions.delete(.day(outboxDay1))
+        #expect(ticket.localDeleted == 3)
+        #expect(try await rig.store.batchPoints(1).isEmpty, "the deletion emptied the batch in upload")
+
+        await rig.outbox.flush(trigger: .relaunch)
+        await rig.outbox.flush(trigger: .backgroundSession)
+        #expect(await rig.hub.calls.isEmpty, "no hub delete while the upload that holds the points runs")
+        #expect(try await rig.store.operation(1)?.state == .inFlight)
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
+
+        gate.signal()
+        try await eventually("the hub delete followed the upload") { try await deletions.pending().isEmpty }
+        #expect(await rig.hub.calls == [.deleteDay(outboxDay1)])
+        #expect(try await rig.store.operation(1)?.state == .acknowledged)
+        #expect(stub.requests.count == 1, "the emptied batch was not sent again")
+    }
+
+    @Test func theSystemCompletionHandlerRunsAfterTheEventsAndTheirBatchesSettled() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        let called = Mutex(0)
+
+        #expect(await rig.outbox.handleBackgroundSessionEvents(identifier: "another.session") {
+            called.withLock { $0 += 1 }
+        } == false)
+        #expect(stub.requests.isEmpty)
+
+        #expect(await rig.outbox.handleBackgroundSessionEvents(identifier: uploadIdentifier) {
+            called.withLock { $0 += 1 }
+        })
+        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        #expect(called.withLock { $0 } == 0, "the session has not reported its events finished yet")
+
+        rig.uploader.urlSessionDidFinishEvents(forBackgroundURLSession: URLSession.shared)
+        try await eventually("the system completion handler ran") { called.withLock { $0 } == 1 }
+    }
+
+    @Test func aCompletionForABatchNoLongerInFlightChangesNothing() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        await rig.outbox.flush()
+        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        let operation = try #require(try await rig.store.operation(1))
+
+        await rig.outbox.finishBackgroundUpload(operation.id, .rejected(code: "late_duplicate"))
+        #expect(try await rig.store.operation(operation.id)?.state == .acknowledged)
+        #expect(try await rig.outbox.status().quarantinedOperations == 0)
+    }
+}
