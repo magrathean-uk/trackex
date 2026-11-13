@@ -1,0 +1,106 @@
+{
+ "locations": [
+  {
+   "latitudeE7": 100000000,
+   "longitudeE7": -300000000,
+   "accuracy": 10,
+   "velocity": 1,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:00.250Z"
+  },
+  {
+   "latitudeE7": 100001350,
+   "longitudeE7": -300000000,
+   "accuracy": 11,
+   "velocity": 2,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:05.000Z"
+  },
+  {
+   "latitudeE7": 100002700,
+   "longitudeE7": -300000000,
+   "accuracy": 12,
+   "velocity": 3,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:10.000Z"
+  },
+  {
+   "timestamp": "2026-03-01T12:00:17Z",
+   "source": "CELL"
+  },
+  {
+   "latitudeE7": 100004050,
+   "longitudeE7": -300000000,
+   "accuracy": 13,
+   "velocity": 4,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:15.000Z"
+  },
+  {
+   "latitudeE7": 100005400,
+   "longitudeE7": -300000000,
+   "accuracy": 14,
+   "velocity": 5,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:20.000Z"
+  },
+  {
+   "latitudeE7": 999999999,
+   "longitudeE7": 0,
+   "timestamp": "2026-03-01T12:00:27Z"
+  },
+  {
+   "latitudeE7": 100006750,
+   "longitudeE7": -300000000,
+   "accuracy": 15,
+   "velocity": 6,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:25.000Z"
+  },
+  {
+   "latitudeE7": 100008100,
+   "longitudeE7": -300000000,
+   "accuracy": 16,
+   "velocity": 7,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:30.000Z"
+  },
+  {
+   "latitudeE7": 100009450,
+   "longitudeE7": -300000000,
+   "accuracy": 17,
+   "velocity": 8,
+   "heading": 90,
+   "altitude": 5,
+   "source": "WIFI",
+   "deviceTag": -1,
+   "timestamp": "2026-03-01T12:00:35.000Z"
+  },
+  {
+   "latitudeE7": 100001200,
+   "longitudeE7": -300000000,
+   "timestampMs": "1772366500000"
+  }
+ ]
+}
