@@ -54,20 +54,32 @@ final class TrackexAppUITests: XCTestCase {
         // The map fits the route into the area between a 120 pt top and 160 pt bottom inset.
         let dy = (120 + (frame.height - 160)) / 2 / frame.height
         map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
-        XCTAssertTrue(app.navigationBars[latestDay].waitForExistence(timeout: 15), "tapping the route opens \(latestDay)")
+        // SwiftUI hands the pill's identifier down to its children, so the date is checked on its own.
+        let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 15), "tapping the route opens its day")
+        XCTAssertTrue(app.staticTexts[latestDay].waitForExistence(timeout: 5), "the day pill shows \(latestDay)")
 
-        // Delete-this-day removes it. The day view dismisses itself once the hub confirms, so the pass
-        // condition is the map without the day; ui-test.sh then asks the hub whether the day is gone.
-        app.buttons["day.delete"].tap()
+        // Delete-this-day removes it: expand the strip, delete and confirm. The day view dismisses itself
+        // once the hub confirms, so the pass condition is the map without the day; ui-test.sh then asks
+        // the hub whether the day is gone.
+        let strip = app.descendants(matching: .any).matching(identifier: "day.strip")
+        XCTAssertTrue(strip.firstMatch.waitForExistence(timeout: 5), "the day strip shows")
+        print("ui-test: day.strip matches \(strip.count) element(s)")
+        strip.firstMatch.tap()
+        let delete = app.buttons["day.delete"]
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "the expanded strip shows Delete")
+        delete.tap()
         let alert = app.alerts["Delete this day?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["Delete"].tap()
         XCTAssertTrue(
             app.staticTexts["map.dayCount"].waitForExistence(timeout: 45), "the day view closes after the hub confirms")
-        XCTAssertFalse(app.navigationBars[latestDay].exists, "the deleted day is no longer open")
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "the deleted day is no longer open")
 
         app.segmentedControls["map.period"].buttons["All time"].tap()
         waitForDayCount(app, "5 days", "the deleted day is gone from the map")
+
+        checkMenuNavigation(app)
     }
 
     /// The app is dark only: with the simulator in light mode the launched app still draws a dark surface.
@@ -88,6 +100,54 @@ final class TrackexAppUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// The map is the root of one stack with no tab bar; its menu reaches Zones, Import, Sync and
+    /// Settings, and Settings keeps its rows and the hidden Diagnostics entry.
+    private func checkMenuNavigation(_ app: XCUIApplication) {
+        XCTAssertEqual(app.tabBars.count, 0, "no tab bar")
+        let menu = app.buttons["map.menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "menu button on the map")
+
+        for (title, item) in [("Zones", "zones"), ("Import", "importData")] {
+            openMenuItem(app, title, item)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "menu opens \(title)")
+            XCTAssertEqual(app.tabBars.count, 0, "no tab bar on \(title)")
+            goBackToMap(app, from: title)
+        }
+
+        openMenuItem(app, "Sync", "sync")
+        let sync = app.navigationBars["Sync"]
+        XCTAssertTrue(sync.waitForExistence(timeout: 10), "menu opens Sync")
+        XCTAssertTrue(app.staticTexts["Pending deletions"].exists, "Sync shows the deletion count")
+        app.swipeDown(velocity: .fast)
+        XCTAssertTrue(sync.waitForNonExistence(timeout: 10), "the Sync sheet closes")
+
+        openMenuItem(app, "Settings", "settings")
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "menu opens Settings")
+        for row in ["Address", "Pairing", "Last upload", "Queue", "Quarantined points", "Pending deletions", "Watch"] {
+            XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Settings keeps the \(row) row")
+        }
+        let build = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "build ")).firstMatch
+        if !build.isHittable { app.swipeUp() }
+        XCTAssertTrue(build.waitForExistence(timeout: 5), "Settings shows the build line")
+        for _ in 0..<5 { build.tap() }
+        XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 10), "five taps open Diagnostics")
+        goBackToMap(app, from: "Diagnostics")
+        goBackToMap(app, from: "Settings")
+    }
+
+    private func openMenuItem(_ app: XCUIApplication, _ title: String, _ item: String) {
+        app.buttons["map.menu"].tap()
+        let entry = app.buttons["map.menu.\(item)"]
+        XCTAssertTrue(entry.waitForExistence(timeout: 5), "menu lists \(title)")
+        entry.tap()
+    }
+
+    private func goBackToMap(_ app: XCUIApplication, from title: String) {
+        let bar = app.navigationBars[title]
+        bar.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "back from \(title)")
+    }
 
     private func dayCountText(_ app: XCUIApplication) -> String {
         app.staticTexts["map.dayCount"].label

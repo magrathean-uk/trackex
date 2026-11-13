@@ -12,19 +12,17 @@ struct ZoneEditorView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ZStack(alignment: .bottom) {
-                Color.surfaceBase.ignoresSafeArea()
-                VStack(spacing: 0) {
-                    mapView
-                        .frame(minHeight: 280)
-                        .overlay(alignment: .bottom) { hintChip }
-                    panel
-                }
+        ZStack(alignment: .bottom) {
+            Color.surfaceBase.ignoresSafeArea()
+            VStack(spacing: 0) {
+                mapView
+                    .frame(minHeight: 280)
+                    .overlay(alignment: .bottom) { hintChip }
+                panel
             }
-            .navigationTitle(model.draft == nil ? "Zones" : "Zone")
-            .navigationBarTitleDisplayMode(.inline)
         }
+        .navigationTitle(model.draft == nil ? "Zones" : "Zone")
+        .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .tint(Color.trackexAccent)
         .task {

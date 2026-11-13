@@ -12,3 +12,40 @@ extension EnvironmentValues {
     /// view; the day screen reads it with `@Environment(\.openedDay)`.
     @Entry var openedDay: LocalDay?
 }
+
+/// Where the map's menu button leads. The shell decides how each one opens.
+enum MapMenuItem: String, CaseIterable, Identifiable, Hashable, Sendable {
+    case zones, importData, sync, settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .zones: "Zones"
+        case .importData: "Import"
+        case .sync: "Sync"
+        case .settings: "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .zones: "circle.dashed"
+        case .importData: "square.and.arrow.down"
+        case .sync: "arrow.triangle.2.circlepath"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+/// The action the map's menu calls; the shell sets it on the map entry view.
+struct MapMenuAction: Sendable {
+    let perform: @MainActor @Sendable (MapMenuItem) -> Void
+
+    @MainActor func callAsFunction(_ item: MapMenuItem) { perform(item) }
+}
+
+extension EnvironmentValues {
+    /// Opens a menu item from the map. The default does nothing, so the map works without a shell.
+    @Entry var openMapMenuItem = MapMenuAction { _ in }
+}
