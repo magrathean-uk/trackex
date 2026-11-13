@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
 # UI tests of the iPhone app against a scratch hub on loopback.
 #   tools/e2e/ui-test.sh
-# Builds trackex-hub and the app with its UI test bundle under $CLEAN_DEV_BUILDS/trackex, starts a scratch hub,
-# loads six fixture days into it through the hub API, pairs a dedicated simulator by pasting the hub's
-# invitation in the test, and runs AppUITests: the map shows routes, each period filter changes the visible
-# day count, the speed switch shows the legend, a tapped route opens its day and delete-this-day removes it.
-# Afterwards it asks the hub whether that day is gone. The scratch directory is kept on failure; the
-# simulator it booted is shut down on exit. TRACKEX_UI_SIM_NAME names the simulator (default trackex-ui-test).
+# Builds trackex-hub and the app with its UI test bundle under $CLEAN_DEV_BUILDS/trackex, boots a dedicated
+# simulator once, starts a scratch hub, loads six fixture days into it through the hub API, pairs the app
+# by pasting the hub's invitation in the test, and runs AppUITests: the map shows routes, each period
+# filter changes the visible day count, the speed switch shows the legend, a tapped route opens its day and
+# delete-this-day removes it. Afterwards it asks the hub whether that day is gone.
+#
+# Load safety (DEC-021): the script refuses to start (exit 75) when another simulator is booted or the
+# 1-minute load is above TRACKEX_UI_START_LOAD (default 12). It builds for testing first, then boots the
+# prepared device once and waits for `simctl bootstatus -b`; the device is erased only when
+# TRACKEX_UI_FRESH=1 or the script just created it (otherwise the app is uninstalled and the simulator
+# Keychain reset, so pairing starts empty). Parallel testing is off and the test call has per-test
+# timeouts. TRACKEX_UI_TIMEOUT (default 900 s) bounds the whole run and kills the xcodebuild child. A
+# sampler records the 1-minute load every 5 s; on exit the script prints `ui-test: peak load N` and fails
+# when the peak exceeds TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM and HUP and
+# shuts the device down on every path. The scratch directory (logs, load.txt) is kept on failure.
+# TRACKEX_UI_SIM_NAME names the simulator (default trackex-ui-test); TRACKEX_UI_UDID picks one by UDID.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -16,21 +26,107 @@ if [ -z "${CLEAN_DEV_BUILDS:-}" ]; then
   exit 2
 fi
 BUILD="$CLEAN_DEV_BUILDS/trackex"
-mkdir -p "$BUILD/e2e"
 BUNDLE_ID="com.magrathean.trackex"
 SIM_NAME="${TRACKEX_UI_SIM_NAME:-trackex-ui-test}"
+TIMEOUT="${TRACKEX_UI_TIMEOUT:-900}"
+MAX_LOAD="${TRACKEX_UI_MAX_LOAD:-30}"
+START_LOAD="${TRACKEX_UI_START_LOAD:-12}"
+FRESH="${TRACKEX_UI_FRESH:-0}"
+[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
+for v in "$MAX_LOAD" "$START_LOAD"; do
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "error: load limits must be numbers, got '$v'" >&2; exit 2; }
+done
 fail() { echo "ui-test: FAIL: $*" >&2; exit 1; }
+load1() { sysctl -n vm.loadavg | awk '{print $2}'; }
+above() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
+find_device() {
+  xcrun simctl list devices available | grep -F "    $SIM_NAME (" | head -n 1 \
+    | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true
+}
+booted_udids() { xcrun simctl list devices booted | sed -nE 's/.*\(([0-9A-F-]{36})\) \(Booted\).*/\1/p'; }
 
+# 0. Start gate: no other simulator booted, and the host is calm.
+udid="${TRACKEX_UI_UDID:-$(find_device)}"
+others="$(booted_udids | grep -vxF "${udid:-none}" || true)"
+if [ -n "$others" ]; then
+  echo "ui-test: refused: another simulator is booted ($(printf '%s' "$others" | tr '\n' ' '| sed 's/ $//'))" >&2
+  exit 75
+fi
+start_load="$(load1)"
+if above "$start_load" "$START_LOAD"; then
+  echo "ui-test: refused: 1-minute load $start_load is above TRACKEX_UI_START_LOAD $START_LOAD" >&2
+  exit 75
+fi
+
+mkdir -p "$BUILD/e2e"
 work="$(mktemp -d "$BUILD/e2e/ui.XXXXXX")"
 hub_pid=""
-udid=""
+xcb_pid=""
+sampler_pid=""
+watchdog_pid=""
+shut_udid=""
 ok=0
 cleanup() {
-  [ -z "$hub_pid" ] || { kill "$hub_pid" 2>/dev/null || true; wait "$hub_pid" 2>/dev/null || true; }
-  [ -z "$udid" ] || xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-  if [ "$ok" = 1 ]; then rm -rf "$work"; else echo "ui-test: failed; scratch kept at $work" >&2; fi
+  local status=$?
+  set +e
+  trap '' INT TERM HUP USR1
+  [ -z "$watchdog_pid" ] || kill "$watchdog_pid" 2>/dev/null
+  if [ -n "$xcb_pid" ] && kill -0 "$xcb_pid" 2>/dev/null; then
+    echo "ui-test: stopping xcodebuild (pid $xcb_pid)" >&2
+    pkill -TERM -P "$xcb_pid" 2>/dev/null
+    kill -TERM "$xcb_pid" 2>/dev/null
+    for _ in $(seq 1 20); do kill -0 "$xcb_pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$xcb_pid" 2>/dev/null && { pkill -KILL -P "$xcb_pid" 2>/dev/null; kill -KILL "$xcb_pid" 2>/dev/null; }
+    wait "$xcb_pid" 2>/dev/null
+  fi
+  [ -z "$hub_pid" ] || { kill "$hub_pid" 2>/dev/null; wait "$hub_pid" 2>/dev/null; }
+  [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
+  if [ -n "$sampler_pid" ]; then
+    kill "$sampler_pid" 2>/dev/null
+    wait "$sampler_pid" 2>/dev/null
+    load1 >>"$work/load.txt" 2>/dev/null
+    local peak
+    peak="$(sort -n "$work/load.txt" | tail -n 1)"
+    echo "ui-test: peak load ${peak:-unknown}"
+    if [ -z "$peak" ] || above "$peak" "$MAX_LOAD"; then
+      echo "ui-test: FAIL: peak load ${peak:-unknown} exceeds TRACKEX_UI_MAX_LOAD $MAX_LOAD" >&2
+      [ "$status" -ne 0 ] || status=1
+    fi
+  fi
+  if [ "$status" -eq 0 ] && [ "$ok" = 1 ]; then
+    rm -rf "$work"
+    echo "ui-test: pass"
+  else
+    echo "ui-test: failed; scratch kept at $work" >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
+  exit "$status"
 }
+on_signal() { echo "ui-test: FAIL: $2" >&2; exit "$1"; }
 trap cleanup EXIT
+trap 'on_signal 130 "interrupted (INT)"' INT
+trap 'on_signal 143 "terminated (TERM)"' TERM
+trap 'on_signal 129 "hangup (HUP)"' HUP
+trap 'on_signal 124 "overall timeout of ${TIMEOUT} s (TRACKEX_UI_TIMEOUT) reached"' USR1
+
+# Load sampler: the 1-minute load every 5 s into load.txt.
+(while :; do load1 >>"$work/load.txt"; sleep 5; done) &
+sampler_pid=$!
+# Watchdog: after TIMEOUT seconds it signals the script, then stops whatever child it is waiting on.
+perl -e 'sleep $ARGV[0]; kill "USR1", $ARGV[1]; sleep 1; exec "pkill", "-TERM", "-P", $ARGV[1]' "$TIMEOUT" "$$" &
+watchdog_pid=$!
+
+# xcodebuild runs as a tracked background child so the traps and the watchdog can stop it.
+# run_logged <log> <command...>
+run_logged() {
+  local log="$1" rc=0
+  shift
+  (cd "$ROOT" && exec "$@") >"$log" 2>&1 &
+  xcb_pid=$!
+  wait "$xcb_pid" || rc=$?
+  xcb_pid=""
+  return "$rc"
+}
 
 # 1. Hub binary.
 hub_bin="${TRACKEX_HUB_BIN:-}"
@@ -39,34 +135,44 @@ if [ -z "$hub_bin" ]; then
   hub_bin="$BUILD/hub-target/debug/trackex-hub"
 fi
 
-# 2. Simulator: a dedicated device, erased so the Keychain and defaults start empty.
-if [ -n "${TRACKEX_UI_UDID:-}" ]; then
-  udid="$TRACKEX_UI_UDID"
-else
-  udid="$(xcrun simctl list devices available | grep -F "    $SIM_NAME (" | head -n 1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)"
-  if [ -z "$udid" ]; then
-    runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys
+# 2. Simulator: the prepared device, created (not booted) only when it is missing.
+created=0
+if [ -z "$udid" ]; then
+  runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys
 r=[x["identifier"] for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith("iOS-") and "iPhone19" not in x["identifier"]]
 print(sorted(r)[-1] if r else "")')"
-    [ -n "$runtime" ] || fail "no iOS simulator runtime is installed"
-    udid="$(xcrun simctl create "$SIM_NAME" "iPhone 17" "$runtime")" || fail "could not create simulator $SIM_NAME"
-  fi
+  [ -n "$runtime" ] || fail "no iOS simulator runtime is installed"
+  udid="$(xcrun simctl create "$SIM_NAME" "iPhone 17" "$runtime")" || fail "could not create simulator $SIM_NAME"
+  created=1
 fi
-xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-xcrun simctl erase "$udid"
-xcrun simctl boot "$udid"
-xcrun simctl bootstatus "$udid" -b >/dev/null
+shut_udid="$udid"
 
-# 3. Build the app and the UI test bundle.
+# 3. Build the app and the UI test bundle before the device boots.
 (cd "$ROOT" && xcodegen generate --quiet)
 build_log="$work/xcodebuild-build.log"
-(cd "$ROOT" && xcodebuild build-for-testing \
+run_logged "$build_log" xcodebuild build-for-testing \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
   -derivedDataPath "$BUILD/xcode" -clonedSourcePackagesDirPath "$BUILD/xcode-packages" \
-  -only-testing:TrackexAppUITests -quiet) >"$build_log" 2>&1 \
+  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+  -only-testing:TrackexAppUITests -quiet \
   || { tail -n 40 "$build_log" >&2; fail "xcodebuild build-for-testing"; }
 
-# 4. Scratch hub.
+# 4. Boot once and wait for it. Erase only on request or for a device created just now; otherwise clear
+#    the app and the simulator Keychain so pairing starts empty without first-boot work.
+if [ "$FRESH" = 1 ] || [ "$created" = 1 ]; then
+  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+  xcrun simctl erase "$udid"
+fi
+if ! booted_udids | grep -qxF "$udid"; then
+  xcrun simctl boot "$udid"
+fi
+xcrun simctl bootstatus "$udid" -b >/dev/null
+if [ "$FRESH" != 1 ] && [ "$created" != 1 ]; then
+  xcrun simctl uninstall "$udid" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  xcrun simctl keychain "$udid" reset
+fi
+
+# 5. Scratch hub.
 port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 mkdir -p "$work/hub/data"
 printf 'bind = "127.0.0.1:%s"\ndatabase = "%s/hub/data/trackex.sqlite"\n' "$port" "$work" >"$work/hub/hub.toml"
@@ -80,7 +186,7 @@ done
 grep -q "listening on" "$work/hub.log" || fail "hub did not report listening"
 HUB_CFG="$work/hub/hub.toml"
 
-# 5. Fixture days through the hub API: one in 2024 and five in 2025 (three in June, latest 2025-06-16).
+# 6. Fixture days through the hub API: one in 2024 and five in 2025 (three in June, latest 2025-06-16).
 seed_invite="$("$hub_bin" --config "$HUB_CFG" invite)"
 SEED_INVITE="$seed_invite" python3 -I - "$work" <<'PY'
 import json, math, os, ssl, sys, urllib.request
@@ -119,26 +225,28 @@ with open(os.path.join(sys.argv[1], "token"), "w") as f:
     f.write(token)
 PY
 
-# 6. Pair the app: a second, single-use invitation that the test pastes in.
+# 7. Pair the app: a second, single-use invitation that the test pastes in.
 app_invite="$("$hub_bin" --config "$HUB_CFG" invite)"
 printf '%s' "$app_invite" | python3 -c 'import json,sys;json.load(sys.stdin)' || fail "unexpected invite output"
 
-# 7. Motion is granted up front; the test answers the other system alerts. Then the tests.
+# 8. Motion is granted up front; the test answers the other system alerts. Then the tests, one at a time
+#    with per-test time allowances.
 xcrun simctl privacy "$udid" grant motion "$BUNDLE_ID" || true
 test_log="$work/xcodebuild-test.log"
-set +e
-(cd "$ROOT" && TEST_RUNNER_TRACKEX_INVITE="$app_invite" xcodebuild test-without-building \
+status=0
+run_logged "$test_log" env TEST_RUNNER_TRACKEX_INVITE="$app_invite" xcodebuild test-without-building \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
-  -derivedDataPath "$BUILD/xcode" -only-testing:TrackexAppUITests) >"$test_log" 2>&1
-status=$?
-set -e
+  -derivedDataPath "$BUILD/xcode" -only-testing:TrackexAppUITests \
+  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+  -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+  -maximum-test-execution-time-allowance 300 || status=$?
 if [ "$status" -ne 0 ]; then
   grep -E "error:|failed|Test Case" "$test_log" | tail -n 30 >&2 || tail -n 30 "$test_log" >&2
   fail "AppUITests (log $test_log)"
 fi
 grep -E "Test Case .* (passed|failed)" "$test_log" | tail -n 5
 
-# 8. The hub confirms the deleted day.
+# 9. The hub confirms the deleted day.
 TOKEN="$(cat "$work/token")" HUB_URL="$(printf '%s' "$app_invite" | python3 -c 'import json,sys;print(json.load(sys.stdin)["hub_url"])')" python3 -I - <<'PY' || fail "hub still holds the deleted day"
 import json, os, ssl, urllib.request
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
@@ -149,4 +257,3 @@ assert "2025-06-16" not in days and len(days) == 5, days
 print("ui-test: hub holds", len(days), "days; 2025-06-16 is gone")
 PY
 ok=1
-echo "ui-test: pass"
