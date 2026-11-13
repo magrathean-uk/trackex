@@ -27,6 +27,8 @@ public enum TTRadius {
     public static let card: CGFloat = 10
     /// Genuinely different: chart bars are tighter than cards.
     public static let chartBar: CGFloat = 5
+    /// Time strip, legend, day strip and banner.
+    public static let floating: CGFloat = 16
 }
 
 public enum TTOpacity {
@@ -65,6 +67,16 @@ public enum TTLayout {
     public static let ctaHorizontalPadding: CGFloat = 16
     public static let ctaVerticalPadding: CGFloat = 8
     public static let minimumTapTarget: CGFloat = 44
+    /// Round map buttons and the back button.
+    public static let floatingButton: CGFloat = 44
+    /// Distance from the safe area to floating map chrome.
+    public static let mapEdgeInset: CGFloat = TTSpace.m
+    public static let pillHeight: CGFloat = 40
+    public static let statusDot: CGFloat = 10
+    public static let stripBarMaxHeight: CGFloat = 22
+    public static let legendWidth: CGFloat = 200
+    public static let zoneStroke: CGFloat = 1.5
+    public static let zoneStrokeSelected: CGFloat = 3
 }
 
 public enum TTTabScrollClearance {
@@ -112,8 +124,8 @@ public enum TTType {
     public static let settingsTileGlyph = Font.system(.callout, weight: .semibold)
     /// Settings and modal sheet page title. 28 bold.
     public static let sheetTitle = Font.system(.title, weight: .bold)
-    /// Large rounded number used in progress and dashboard hero values. 30 bold rounded.
-    public static let heroMetric = Font.system(.title, design: .rounded, weight: .bold)
+    /// Hero values. title semibold, tabular figures.
+    public static let heroMetric = Font.system(.title, weight: .semibold).monospacedDigit()
     /// Large standalone icon used in blocking flows. 44 semibold.
     public static let heroSymbol = Font.system(.largeTitle, weight: .semibold)
     /// Compact symbol used in status rows.
@@ -124,10 +136,10 @@ public enum TTType {
     public static let code = Font.system(.caption, design: .monospaced, weight: .regular)
     /// Subtitle under card title or page title. 13 medium.
     public static let cardSubtitle = Font.system(.subheadline, weight: .medium)
-    /// Big metric values in TTMetricCard. 26 semibold rounded.
-    public static let metricValue = Font.system(.title2, design: .rounded, weight: .semibold)
-    /// Secondary big values (e.g. AC/DC energy, drive SOC summary). 22 semibold rounded.
-    public static let metricSecondaryValue = Font.system(.title3, design: .rounded, weight: .semibold)
+    /// Big metric values. title2 semibold, tabular figures.
+    public static let metricValue = Font.system(.title2, weight: .semibold).monospacedDigit()
+    /// Secondary big values. title3 semibold, tabular figures.
+    public static let metricSecondaryValue = Font.system(.title3, weight: .semibold).monospacedDigit()
     /// Tile/chip labels and metric titles. 13 medium.
     public static let label = Font.system(.subheadline, weight: .medium)
     /// Emphasized body (e.g. drive location names). 15 semibold.
@@ -137,9 +149,28 @@ public enum TTType {
     /// Settings row title and value, regular weight like iOS Settings rows.
     public static let rowTitle = Font.system(.body)
     /// Caption-size meta rows ("date · distance · time"). 12 medium.
-    public static let caption = Font.system(.caption, weight: .medium)
+    public static let caption = Font.system(.caption, weight: .medium).monospacedDigit()
     /// Smallest readable label, used for confidence/footer text. 11 medium.
     public static let footnote = Font.system(.footnote, weight: .medium)
+
+    /// Period pill title. subheadline semibold, tabular.
+    public static let mapPill = Font.system(.subheadline, weight: .semibold).monospacedDigit()
+    /// Day count beside the pill title. caption medium, tabular.
+    public static let mapPillDetail = Font.system(.caption, weight: .medium).monospacedDigit()
+    /// Time strip chips, legend ticks, chart axes. caption2 semibold, tabular.
+    public static let stripLabel = Font.system(.caption2, weight: .semibold).monospacedDigit()
+    /// Stop banner and Sync sheet header. subheadline semibold.
+    public static let bannerTitle = Font.system(.subheadline, weight: .semibold)
+    /// Stop banner cause line. footnote.
+    public static let bannerBody = Font.system(.footnote)
+    /// Watch state glyph. title2 semibold.
+    public static let watchGlyph = Font.system(.title2, weight: .semibold)
+    /// Watch state word. title3 semibold.
+    public static let watchState = Font.system(.title3, weight: .semibold)
+    /// Watch caption line. footnote, tabular.
+    public static let watchCaption = Font.system(.footnote).monospacedDigit()
+    /// Watch control label. body semibold.
+    public static let watchControl = Font.system(.body, weight: .semibold)
 
     /// Onboarding step title. Dynamic-Type-aware .title2 (22pt) rather than
     /// .largeTitle (34pt): step titles sit above grouped rows and a step indicator,

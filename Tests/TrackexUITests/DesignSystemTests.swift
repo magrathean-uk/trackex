@@ -36,6 +36,47 @@ import Testing
         }
     }
 
+    @Test func typeTokensMatchTheDesignTable() {
+        let tabular: [(Font, Font)] = [
+            (TTType.heroMetric, .system(.title, weight: .semibold)),
+            (TTType.metricValue, .system(.title2, weight: .semibold)),
+            (TTType.metricSecondaryValue, .system(.title3, weight: .semibold)),
+            (TTType.caption, .system(.caption, weight: .medium)),
+            (TTType.mapPill, .system(.subheadline, weight: .semibold)),
+            (TTType.mapPillDetail, .system(.caption, weight: .medium)),
+            (TTType.stripLabel, .system(.caption2, weight: .semibold)),
+            (TTType.watchCaption, .system(.footnote))
+        ]
+        for (token, base) in tabular {
+            #expect(token == base.monospacedDigit())
+            #expect(token != base)
+        }
+        let plain: [(Font, Font)] = [
+            (TTType.bannerTitle, .system(.subheadline, weight: .semibold)),
+            (TTType.bannerBody, .system(.footnote)),
+            (TTType.watchGlyph, .system(.title2, weight: .semibold)),
+            (TTType.watchState, .system(.title3, weight: .semibold)),
+            (TTType.watchControl, .system(.body, weight: .semibold)),
+            (TTType.footnote, .system(.footnote, weight: .medium))
+        ]
+        for (token, expected) in plain { #expect(token == expected) }
+        #expect(TTType.heroMetric != .system(.title, design: .rounded, weight: .bold))
+    }
+
+    @Test func layoutAndRadiusTokensMatchTheDesignTable() {
+        #expect(TTLayout.floatingButton == 44)
+        #expect(TTLayout.mapEdgeInset == TTSpace.m)
+        #expect(TTLayout.mapEdgeInset == 12)
+        #expect(TTLayout.pillHeight == 40)
+        #expect(TTLayout.statusDot == 10)
+        #expect(TTLayout.stripBarMaxHeight == 22)
+        #expect(TTLayout.legendWidth == 200)
+        #expect(TTLayout.zoneStroke == 1.5)
+        #expect(TTLayout.zoneStrokeSelected == 3)
+        #expect(TTRadius.floating == 16)
+        #expect(TTRadius.card == 10)
+    }
+
     @Test func seriesModelEmptinessIgnoresEmptyRuns() {
         let empty = TTSeriesCanvas.Model(
             series: [.init(id: "a", runs: [], role: .motion)],
