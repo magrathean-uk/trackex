@@ -1,5 +1,5 @@
 #!/bin/bash
-# Stub for `codesign -dvv` used by testflight-test.sh: reports $STUB_TEAM (default the configured team).
+# Stub for `codesign -dvv` used by testflight-test.sh and install-device-test.sh: reports $STUB_TEAM (default the configured team).
 printf 'codesign %s\n' "$*" >> "$STUB_LOG"
 echo "Identifier=com.magrathean.trackex" >&2
 echo "TeamIdentifier=${STUB_TEAM:-NPSQV9WYS5}" >&2

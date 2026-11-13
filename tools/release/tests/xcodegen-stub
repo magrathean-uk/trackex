@@ -1,3 +1,3 @@
 #!/bin/bash
-# Stub for `xcodegen` used by testflight-test.sh.
+# Stub for `xcodegen` used by testflight-test.sh and install-device-test.sh.
 printf 'xcodegen %s\n' "$*" >> "$STUB_LOG"

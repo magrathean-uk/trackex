@@ -1,0 +1,70 @@
+#!/bin/bash
+# Stub for `xcrun devicectl` used by install-device-test.sh. It logs each call
+# to $STUB_LOG as `devicectl <args>` and answers from STUB_* variables:
+#   STUB_PHONE   connected (default), unavailable, unpaired, devmode-off or none
+#   STUB_PHONES  2 adds a second connected iPhone, "Spare iPhone"
+#   STUB_LOCKED  1: lockState reports that a passcode is required
+#   STUB_WATCH   connected (default), unavailable, unpaired or none
+#   STUB_INSTALL_FAIL  phone or watch: that install fails
+# The list always has a simulator iPhone and a connected physical iPad, which
+# must never be chosen. The phone uses the `properties` dictionary; the watch
+# uses only the deprecated top-level keys, so both shapes are read.
+set -u
+[ "${1:-}" = devicectl ] || { echo "xcrun-stub: unexpected call: $*" >&2; exit 3; }
+shift
+printf 'devicectl %s\n' "$*" >> "$STUB_LOG"
+
+json_out() { # the value after --json-output
+  while [ $# -gt 0 ]; do [ "$1" = --json-output ] && { echo "$2"; return; }; shift; done
+}
+device_arg() {
+  while [ $# -gt 0 ]; do [ "$1" = --device ] && { echo "$2"; return; }; shift; done
+}
+
+# phone <name> <udid> <state> <pairing> <devmode>
+phone() {
+  printf '{"identifier":"CD-%s","properties":{"connection":{"pairingState":"%s","state":"%s"},' "$2" "$4" "$3"
+  printf '"hardware":{"deviceType":"iPhone","platform":"iOS","reality":"physical","udid":"%s","ecid":1234,"serialNumber":"SER%s"},' "$2" "$2"
+  printf '"state":{"name":"%s","developerModeStatus":{"%s":{"mode":1}}}},"visibilityClass":"default"}' "$1" "$5"
+}
+
+devices() {
+  local items=() p="${STUB_PHONE:-connected}" w="${STUB_WATCH:-connected}"
+  items+=('{"identifier":"SIM-1","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPhone","platform":"iOS","reality":"simulated","udid":"SIM-1"},"state":{"name":"iPhone 17","bootState":"booted"}},"visibilityClass":"simulators"}')
+  items+=('{"identifier":"CD-IPAD","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPad","platform":"iOS","reality":"physical","udid":"IPAD-UDID"},"state":{"name":"bolyki-iPad","developerModeStatus":{"enabled":{"mode":1}}}},"visibilityClass":"default"}')
+  case "$p" in
+    connected) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired enabled)") ;;
+    unavailable) items+=("$(phone bolyki-iPhone PHONE-UDID unavailable paired enabled)") ;;
+    unpaired) items+=("$(phone bolyki-iPhone PHONE-UDID connected unpaired enabled)") ;;
+    devmode-off) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired disabled)") ;;
+    none) ;;
+  esac
+  [ "${STUB_PHONES:-1}" = 2 ] && items+=("$(phone "Spare iPhone" SPARE-UDID connected paired enabled)")
+  local wstate=connected wpair=paired
+  case "$w" in
+    unavailable) wstate=unavailable ;;
+    unpaired) wpair=unpaired ;;
+  esac
+  if [ "$w" != none ]; then
+    items+=("{\"identifier\":\"CD-WATCH\",\"connectionProperties\":{\"pairingState\":\"$wpair\",\"tunnelState\":\"$wstate\"},\"hardwareProperties\":{\"deviceType\":\"appleWatch\",\"platform\":\"watchOS\",\"reality\":\"physical\",\"udid\":\"WATCH-UDID\"},\"deviceProperties\":{\"name\":\"Ultra 2\",\"developerModeStatus\":\"enabled\"},\"visibilityClass\":\"default\"}")
+  fi
+  local IFS=,
+  printf '{"info":{"outcome":"success"},"result":{"devices":[%s]}}\n' "${items[*]}"
+}
+
+case "$*" in
+  "list devices "*)
+    devices > "$(json_out "$@")" ;;
+  "device info lockState "*)
+    [ "${STUB_LOCKED:-0}" = 1 ] && locked=true || locked=false
+    printf '{"result":{"passcodeRequired":%s,"unlockedSinceBoot":true}}\n' "$locked" > "$(json_out "$@")" ;;
+  "device install app "*)
+    dev="$(device_arg "$@")"
+    case "$dev" in
+      WATCH-UDID) [ "${STUB_INSTALL_FAIL:-}" = watch ] && { echo "ERROR: the device is locked" >&2; exit 1; } ;;
+      *) [ "${STUB_INSTALL_FAIL:-}" = phone ] && { echo "ERROR: the device is locked" >&2; exit 1; } ;;
+    esac
+    app="${*: -2:1}"
+    [ -f "$app/Info.plist" ] || { echo "xcrun-stub: no app at $app" >&2; exit 1; } ;;
+  *) echo "xcrun-stub: unexpected call: devicectl $*" >&2; exit 3 ;;
+esac

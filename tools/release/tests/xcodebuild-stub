@@ -1,11 +1,15 @@
 #!/bin/bash
-# Stub for `xcodebuild` used by testflight-test.sh. It logs each call to
-# $STUB_LOG. `archive` writes an archive whose iPhone app and embedded Watch
+# Stub for `xcodebuild` used by testflight-test.sh and install-device-test.sh.
+# It logs each call to $STUB_LOG. `build` writes the iPhone app with its
+# embedded Watch app under <derivedDataPath>/Build/Products/<config>-iphoneos.
+# `archive` writes an archive whose iPhone app and embedded Watch
 # app carry the CURRENT_PROJECT_VERSION and TRACKEX_COMMIT overrides it was
 # given; `-exportArchive` zips that app into Trackex.ipa. Export runs with a
 # system-only PATH, so this stub uses absolute tool paths.
 #   STUB_NO_WATCH=1   the archive lacks the embedded Watch app
 #   STUB_EXPORT_BUILD the exported package carries this build number instead
+#   STUB_BUILD_FAIL   signin: `build` fails as Xcode does without an account
+#                     for the team; compile: `build` fails with a compile error
 set -u
 printf 'xcodebuild %s\n' "$*" >> "$STUB_LOG"
 
@@ -17,10 +21,13 @@ plist() { # plist <file> <bundle id> <build> <commit>
   /usr/bin/plutil -insert TrackexCommit -string "$4" "$1"
 }
 
-mode="" archive="" export_path="" build="" commit=""
+mode="" archive="" export_path="" build="" commit="" derived="" config=Debug
 while [ $# -gt 0 ]; do
   case "$1" in
+    build) mode="build" ;;
     archive) mode="archive" ;;
+    -derivedDataPath) derived="$2"; shift ;;
+    -configuration) config="$2"; shift ;;
     -exportArchive) mode="export" ;;
     -archivePath) archive="$2"; shift ;;
     -exportPath) export_path="$2"; shift ;;
@@ -31,6 +38,19 @@ while [ $# -gt 0 ]; do
 done
 
 case "$mode" in
+  build)
+    case "${STUB_BUILD_FAIL:-}" in
+      signin)
+        echo "error: No Accounts: Add a new account in Accounts settings. (in target 'Trackex' from project 'Trackex')" >&2
+        exit 65 ;;
+      compile) echo "error: cannot find 'Foo' in scope" >&2; exit 65 ;;
+    esac
+    app="$derived/Build/Products/$config-iphoneos/Trackex.app"
+    /bin/rm -rf "$app"
+    plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
+    [ "${STUB_NO_WATCH:-0}" = 1 ] || \
+      plist "$app/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$build" "$commit"
+    ;;
   archive)
     app="$archive/Products/Applications/Trackex.app"
     plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
