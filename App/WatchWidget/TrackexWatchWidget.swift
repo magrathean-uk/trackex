@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexUI
 import WidgetKit
 
-/// The complication: it shows the state ("Re-arm" after a restart under A) and opens the app through
+/// The complication leads with the state glyph (the watch screen's glyph and colour) and opens the app through
 /// `trackex://press`. The app takes that as one press, so under B a single tap starts tracking and under A
 /// it arms or re-arms. A location session has to begin in the foreground, so the tap opens the app.
 enum TrackexComplicationLink {
@@ -27,8 +27,6 @@ struct ComplicationState: Equatable {
             mode: defaults.string(forKey: "complication.mode") ?? "a")
     }
 
-    var isTracking: Bool { state == "full" || state == "zone-sleep" }
-
     var text: String {
         switch state {
         case "full": "Tracking"
@@ -40,22 +38,33 @@ struct ComplicationState: Equatable {
         }
     }
 
-    var symbol: String {
+    /// The corner label, short enough to follow the bezel ("Zone" rather than "In a zone").
+    var cornerText: String { state == "zone-sleep" ? "Zone" : text }
+
+    /// The rectangular family's second line; only the re-arm state has something to add without data.
+    var hint: String? { state == "needs-re-arm" ? "Tap to restore tracking" : nil }
+
+    /// The same SF Symbol as `WatchStatus.glyph` on the watch screen: its shape carries the state, so the
+    /// complication still reads in Wayfinder's red night mode or a tinted face.
+    var glyph: String {
         switch state {
-        case "needs-re-arm": "arrow.clockwise"
-        case "full", "zone-sleep": "location.fill"
-        case "dormant": "location.circle"
-        default: "location"
+        case "full": "location.fill"
+        case "zone-sleep": "moon.fill"
+        case "dormant": "location"
+        case "needs-re-arm": "exclamationmark.circle.fill"
+        case "stopped": "location.slash"
+        default: mode == "a" ? "location.slash" : "location"
         }
     }
 
-    /// The design-system colour for the state, the same mapping as the app's status screen.
+    /// The design-system colour for the state, the same mapping as `WatchStatus.tone` and the watch
+    /// screen's `colour(for:)`.
     var colour: Color {
         switch state {
-        case "full", "zone-sleep": .statusOK
+        case "full", "zone-sleep": .trackexAccent
+        case "dormant", "stopped": .textSecondary
         case "needs-re-arm": .statusError
-        case "dormant": .trackexAccent
-        default: .textTertiary
+        default: mode == "a" ? .statusPending : .textSecondary
         }
     }
 }
@@ -91,26 +100,45 @@ struct TrackexComplicationView: View {
     @ViewBuilder private var content: some View {
         switch family {
         case .accessoryRectangular:
-            Label(state.text, systemImage: state.symbol)
-                .font(.headline)
-                .foregroundStyle(state.colour)
-                .widgetAccentable()
+            VStack(alignment: .leading, spacing: TTSpace.xs) {
+                Label {
+                    Text(state.text)
+                        .foregroundStyle(Color.textPrimary)
+                } icon: {
+                    glyph
+                }
+                .font(TTType.cardTitle)
+                if let hint = state.hint {
+                    Text(hint)
+                        .font(TTType.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .accessoryInline:
-            Text("Trackex: \(state.text)")
-                .foregroundStyle(state.colour)
+            Label {
+                Text("Trackex · \(state.text)")
+            } icon: {
+                glyph
+            }
         case .accessoryCorner:
-            Image(systemName: state.symbol)
-                .foregroundStyle(state.colour)
-                .widgetAccentable()
-                .widgetLabel(state.text)
+            glyph
+                .widgetLabel(state.cornerText)
         default:
             ZStack {
                 AccessoryWidgetBackground()
-                Image(systemName: state.symbol)
-                    .foregroundStyle(state.colour)
-                    .widgetAccentable()
+                glyph
+                    .font(TTType.section)
             }
         }
+    }
+
+    /// The state glyph in the state colour, accentable so a tinted face keeps it as the accent.
+    private var glyph: some View {
+        Image(systemName: state.glyph)
+            .foregroundStyle(state.colour)
+            .widgetAccentable()
+            .accessibilityLabel(state.text)
     }
 }
 
