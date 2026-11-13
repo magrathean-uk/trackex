@@ -1,0 +1,90 @@
+import Foundation
+import TrackexCore
+import TrackexStore
+@testable import TrackexImport
+
+/// A fake Health store: routes saved over time, an anchor that is the count of routes seen, and a lock switch.
+final class FakeHealth: HealthRouteSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var saved: [(id: UUID, points: [HealthRoutePoint])] = []
+    private var locked = false
+    private(set) var pointReads: [UUID] = []
+    private(set) var deliveryHandler: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
+    private(set) var registrations = 0
+
+    func save(_ id: UUID, _ points: [HealthRoutePoint]) { lock.withLock { saved.append((id, points)) } }
+    func setLocked(_ value: Bool) { lock.withLock { locked = value } }
+
+    func routes(since anchor: Data?) async throws -> HealthRouteBatch {
+        try lock.withLock {
+            if locked { throw HealthImportError.storeInaccessible }
+            let seen = anchor.flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int.init) ?? 0
+            return HealthRouteBatch(
+                routeIDs: saved.dropFirst(seen).map(\.id), newAnchor: Data(String(saved.count).utf8))
+        }
+    }
+
+    func points(ofRoute id: UUID) async throws -> [HealthRoutePoint] {
+        try lock.withLock {
+            if locked { throw HealthImportError.storeInaccessible }
+            pointReads.append(id)
+            return saved.first { $0.id == id }?.points ?? []
+        }
+    }
+
+    func startBackgroundDelivery(
+        onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
+    ) async throws {
+        lock.withLock {
+            registrations += 1
+            deliveryHandler = onChange
+        }
+    }
+}
+
+/// A sink that fails a set number of commits first (a crash between reading and committing).
+final class FlakySink: PointSink, @unchecked Sendable {
+    private let inner: any PointSink
+    private let lock = NSLock()
+    private var failures: Int
+
+    init(_ inner: any PointSink, failFirst: Int) {
+        self.inner = inner
+        failures = failFirst
+    }
+
+    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
+        let fail = lock.withLock { () -> Bool in
+            defer { failures = max(0, failures - 1) }
+            return failures > 0
+        }
+        if fail { throw HealthImportError.readFailed("simulated crash") }
+        return try await inner.commit(points, origin: origin, endOfStream: endOfStream)
+    }
+
+    func ackedSeq(installID: UUID) async throws -> Int { try await inner.ackedSeq(installID: installID) }
+}
+
+final class RecordingLog: DiagnosticsLog, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [DiagnosticsEvent] = []
+    var events: [DiagnosticsEvent] { lock.withLock { stored } }
+    func record(_ event: DiagnosticsEvent) { lock.withLock { stored.append(event) } }
+}
+
+let healthStart = Date(timeIntervalSince1970: 1_800_000_000)
+
+/// A walk of `count` points, 10 s apart, heading east from `lat`, `lon`.
+func healthRoute(count: Int = 6, lat: Double = 20, lon: Double = 40, start: Date = healthStart) -> [HealthRoutePoint] {
+    (0..<count).map { i in
+        HealthRoutePoint(
+            timestamp: start.addingTimeInterval(Double(i) * 10), latitude: lat, longitude: lon + Double(i) * 0.0001,
+            altitude: 12, horizontalAccuracy: 5, speed: 2, course: 90)
+    }
+}
+
+func makeImporter(
+    _ health: FakeHealth, _ store: PhoneStore, sink: (any PointSink)? = nil
+) -> HealthRouteImporter {
+    HealthRouteImporter(source: health, state: store, sink: sink ?? store.pointSink, utcOffsetMinutes: { _ in 60 })
+}

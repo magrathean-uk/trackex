@@ -1,0 +1,166 @@
+import Foundation
+import Testing
+import TrackexCore
+import TrackexStore
+@testable import TrackexImport
+
+@Suite struct HealthImportTests {
+    @Test func firstRunImportsEveryPointAsHealthAndAdvancesTheAnchor() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        let report = try await makeImporter(health, store).run()
+        let points = try await store.pendingPoints()
+        #expect(report.routesImported == 1 && report.stored == 6 && report.anchorAdvanced)
+        #expect(points.count == 6 && points.allSatisfy { $0.source == .health })
+        let p = try #require(points.min { $0.timestamp < $1.timestamp })
+        #expect(p.speed == 2 && p.course == 90 && p.horizontalAccuracy == 5 && p.altitude == 12)
+        #expect(p.utcOffsetMinutes == 60 && p.breakBefore)
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+    }
+
+    @Test func secondRunWithNothingNewReadsNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        _ = try await makeImporter(health, store).run()
+        let second = try await makeImporter(health, store).run()
+        #expect(second.routesSeen == 0 && second.stored == 0 && !second.anchorAdvanced)
+        #expect(health.pointReads.count == 1)
+        #expect(try await store.pendingPoints().count == 6)
+    }
+
+    @Test func aRouteAlreadyImportedIsSkippedEvenWithoutAnAnchor() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        _ = try await makeImporter(health, store).run()
+        // The anchor is lost (reinstall of the state, restore): the route is offered again.
+        try await store.setHealthAnchor(Data("0".utf8))
+        let report = try await makeImporter(health, store).run()
+        #expect(report.routesSeen == 1 && report.routesAlreadyImported == 1 && report.routesImported == 0)
+        #expect(health.pointReads.count == 1)
+        #expect(try await store.pendingPoints().count == 6)
+    }
+
+    @Test func aRouteSavedAfterItsWorkoutWasSeenIsImportedAsNew() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        _ = try await makeImporter(health, store).run()
+        health.save(UUID(), healthRoute(lat: 21, start: healthStart.addingTimeInterval(86_400)))
+        let report = try await makeImporter(health, store).run()
+        #expect(report.routesImported == 1 && report.stored == 6 && report.anchorAdvanced)
+        #expect(try await store.pendingPoints().count == 12)
+        #expect(try await store.healthAnchor() == Data("2".utf8))
+    }
+
+    @Test func anInaccessibleStoreKeepsTheAnchorAndLosesNothingWhenItOpens() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        _ = try await makeImporter(health, store).run()
+        health.save(UUID(), healthRoute(lat: 21, start: healthStart.addingTimeInterval(86_400)))
+        health.setLocked(true)
+        await #expect(throws: HealthImportError.storeInaccessible) { try await makeImporter(health, store).run() }
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+        #expect(try await store.pendingPoints().count == 6)
+        health.setLocked(false)
+        let report = try await makeImporter(health, store).run()
+        #expect(report.routesImported == 1)
+        #expect(try await store.healthAnchor() == Data("2".utf8))
+        #expect(try await store.pendingPoints().count == 12)
+    }
+
+    @Test func aCrashBetweenReadingAndCommittingImportsTheRouteAgain() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let id = UUID()
+        health.save(id, healthRoute())
+        let flaky = FlakySink(store.pointSink, failFirst: 1)
+        await #expect(throws: HealthImportError.self) { try await makeImporter(health, store, sink: flaky).run() }
+        #expect(try await store.healthAnchor() == nil)
+        #expect(try await !store.isRouteImported(id))
+        #expect(try await store.pendingPoints().isEmpty)
+        let report = try await makeImporter(health, store, sink: flaky).run()
+        #expect(report.routesImported == 1 && report.stored == 6)
+        #expect(try await store.pendingPoints().count == 6)
+    }
+
+    @Test func aCrashAfterCommitBeforeTheAnchorLeavesNoSecondCopy() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        // Points committed but the route was never recorded and the anchor never stored.
+        let points = HealthRouteImporter.mapped(healthRoute(), offset: { _ in 60 })
+        _ = try await store.pointSink.commit(points, origin: .health(routeID: "x"), endOfStream: true)
+        let report = try await makeImporter(health, store).run()
+        #expect(report.stored == 0 && report.duplicates == 6)
+        #expect(try await store.pendingPoints().count == 6)
+    }
+
+    @Test func unknownValuesStayUnknown() {
+        let raw = [HealthRoutePoint(timestamp: healthStart, latitude: 1, longitude: 2, speed: -1.0, course: -1)]
+        let p = HealthRouteImporter.mapped(raw, offset: { _ in 0 })[0]
+        #expect(p.speed < 0 && p.course < 0 && p.horizontalAccuracy < 0 && p.altitude == nil)
+    }
+}
+
+@Suite struct HealthRepeatTests {
+    @Test func importingTwiceAddsNoCopyAndNothingInsideTheZone() async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = ZoneCircle(centre: Coordinate(latitude: 20, longitude: 40), radiusMetres: 50)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Test", circle: zone))
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute(count: 40))
+        let first = try await makeImporter(health, store).run()
+        let afterFirst = try await store.pendingPoints()
+        try await store.setHealthAnchor(Data("0".utf8))
+        let second = try await makeImporter(health, store).run()
+        #expect(first.droppedInZone > 0)
+        #expect(second.stored == 0)
+        #expect(try await store.pendingPoints() == afterFirst)
+        #expect(afterFirst.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+    }
+}
+
+@Suite struct HealthCoordinatorTests {
+    @Test func launchRegistersDeliveryAndRetriesWhenProtectedDataReturns() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        health.setLocked(true)
+        let log = RecordingLog()
+        let center = NotificationCenter()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), diagnostics: log, center: center)
+        let first = await coordinator.launch()
+        #expect(first == .deferred && health.registrations == 1)
+        #expect(try await store.healthAnchor() == nil)
+        #expect(log.events.contains { $0.fields["error"] != nil && $0.fields["result"] == .string("deferred") })
+
+        health.setLocked(false)
+        center.post(name: HealthImportCoordinator.protectedDataName, object: nil)
+        for _ in 0..<200 where try await store.pendingPoints().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try await store.pendingPoints().count == 6)
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+    }
+
+    @Test func aBackgroundDeliveryImportsAndThenCompletes() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let log = RecordingLog()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), diagnostics: log, center: NotificationCenter())
+        await coordinator.launch()
+        health.save(UUID(), healthRoute())
+        let handler = try #require(health.deliveryHandler)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            handler { done.resume() }
+        }
+        #expect(try await store.pendingPoints().count == 6)
+        #expect(log.events.contains {
+            $0.kind == .launch && $0.fields["reason"] == .string("health-background-delivery")
+        })
+    }
+}
