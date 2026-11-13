@@ -4,6 +4,7 @@
 //! 401 `unauthorized` before the route sees the request; an unknown `/v1/` path is 404
 //! `not_found` only for a valid bearer.
 
+pub mod delete;
 pub mod history;
 pub mod ingest;
 
@@ -181,7 +182,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/device/revoke", post(auth::revoke))
         .route("/v1/ingest/overland", post(ingest::overland))
         .route("/v1/days", get(history::days))
-        .route("/v1/days/{date}", get(history::day_detail))
+        .route(
+            "/v1/days/{date}",
+            get(history::day_detail).delete(delete::day),
+        )
+        .route("/v1/points/delete-area", post(delete::area))
         .route("/v1/tracks", get(history::tracks))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(

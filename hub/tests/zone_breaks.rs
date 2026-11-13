@@ -4,6 +4,8 @@
 //! track that starts inside a zone and the detour around the deleted circle), also after new
 //! points rebuild the day; the day totals and tracks match the hand-computed fixtures; an
 //! unchanged request is 304; overlapping phone and health points draw only the phone line.
+//! Delete-area cases: raw tracks through, across, around and out of a circle deleted on the hub
+//! never draw a line into it at any level, also after a later ingest rebuilds the day.
 
 #[path = "support/synth.rs"]
 mod synth;
@@ -415,4 +417,169 @@ async fn unchanged_requests_return_304_and_changed_ones_200() {
         assert_eq!(reply.status, 200, "{path}");
         assert_ne!(reply.etag.as_ref(), Some(tag));
     }
+}
+
+// ------------------------------------------------------------------ delete-area cases
+
+/// `POST /v1/points/delete-area` for `c`; returns the reply body.
+async fn delete_area(hub: &Hub, c: &Circle) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = format!(
+        r#"{{"lat":{},"lon":{},"radius_m":{}}}"#,
+        c.lat, c.lon, c.radius_m
+    );
+    let mut stream = tokio::net::TcpStream::connect(hub.addr).await.unwrap();
+    let head = format!(
+        "POST /v1/points/delete-area HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: {}\r\nContent-Type: application/json\r\n\
+         Authorization: Bearer {}\r\n\r\n",
+        body.len(),
+        hub.bearer
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+    raw.split_once("\r\n\r\n").unwrap().1.to_owned()
+}
+
+/// Local metres east and north of a circle's centre.
+type Track = Vec<(f64, f64)>;
+
+/// A raw phone track (no flags) through the local metres `xy` around `c`, one point every 20 s.
+fn raw_track(c: &Circle, t0: i64, xy: &[(f64, f64)]) -> Vec<Point> {
+    xy.iter()
+        .enumerate()
+        .map(|(i, &(x, y))| {
+            let (lat, lon) = unproject(c.lat, c.lon, x, y);
+            phone_point(t0 + i as i64 * 20_000, lat, lon)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn deleted_circles_are_never_entered_also_after_a_rebuild() {
+    let hub = Hub::start("delete-area").await;
+    let z = zone_z();
+    let circle = |dy: f64, radius_m: f64| Circle {
+        radius_m,
+        ..zone_z_north(dy)
+    };
+    let base = T0 - 3 * 3_600_000;
+    let steps = |from: f64, to: f64, step: f64, y: f64| -> Vec<(f64, f64)> {
+        let n = ((to - from) / step).round() as i64;
+        (0..=n).map(|i| (from + i as f64 * step, y)).collect()
+    };
+    // A detour that bends round the circle at 20 m from its rim: its raw edges stay outside,
+    // but a level 3 chord from either end to the apex would cut through it without keep.
+    let detour: Vec<(f64, f64)> = steps(-600.0, -150.0, 50.0, 0.0)
+        .into_iter()
+        .chain((-6..=6).map(|i| {
+            let a = std::f64::consts::PI * (1.0 - (f64::from(i) + 6.0) / 12.0);
+            (120.0 * a.cos(), 120.0 * a.sin())
+        }))
+        .chain(steps(150.0, 600.0, 50.0, 0.0))
+        .collect();
+    let scenarios: Vec<(&str, Circle, Track)> = vec![
+        (
+            "through the circle",
+            circle(10_000.0, 150.0),
+            steps(-1000.0, 1000.0, 50.0, 10.0),
+        ),
+        (
+            "raw edge across, no point inside",
+            circle(12_000.0, 150.0),
+            steps(-675.0, 675.0, 450.0, -30.0),
+        ),
+        ("detour round the circle", circle(14_000.0, 100.0), detour),
+        (
+            "starts inside the circle",
+            circle(16_000.0, 150.0),
+            steps(-100.0, 1400.0, 50.0, 0.0),
+        ),
+    ];
+    // Every track is drawn first; the deletions follow, one per circle.
+    for (k, (_, c, xy)) in scenarios.iter().enumerate() {
+        let raw = raw_track(c, base + k as i64 * 1_800_000, xy);
+        let features: Vec<String> = raw.iter().map(|p| feature(p, "phone-1")).collect();
+        hub.ingest(&features).await;
+    }
+    let mut deleted: Vec<Circle> = Vec::new();
+    let mut previous_tag: Option<String> = None;
+    for (what, c, _) in &scenarios {
+        let reply = delete_area(&hub, c).await;
+        assert!(reply.starts_with(r#"{"deleted":"#), "{what}: {reply}");
+        deleted.push(*c);
+        let points = detail(&hub, DAY).await;
+        assert!(
+            points.iter().all(|p| edge_circle_gap(
+                (p.lat, p.lon),
+                (p.lat, p.lon),
+                (c.lat, c.lon),
+                c.radius_m
+            ) >= 0.0),
+            "{what}: a point is still inside"
+        );
+        assert!(points.iter().any(|p| p.break_before), "{what}: no break");
+        assert_guarantees(&hub, DAY, &deleted, what).await;
+        let tag = hub
+            .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
+            .await
+            .etag
+            .unwrap();
+        assert_ne!(Some(&tag), previous_tag.as_ref(), "{what}: not rebuilt");
+        previous_tag = Some(tag);
+    }
+    // The detour kept its shape through keep points; without them level 3 would enter.
+    let d = scenarios[2].1;
+    let stored: Vec<NewPoint> = detail(&hub, DAY)
+        .await
+        .iter()
+        .filter(|p| {
+            let (lat0, lon0) = unproject(d.lat, d.lon, 0.0, 0.0);
+            (p.lat - lat0).abs() < 0.01 && (p.lon - lon0).abs() < 0.02
+        })
+        .map(|p| NewPoint {
+            device_id: "d".into(),
+            ts_ms: ts_ms(p),
+            utc_offset_min: p.utc_offset_min,
+            lat: p.lat,
+            lon: p.lon,
+            altitude: p.altitude,
+            horizontal_accuracy: p.horizontal_accuracy,
+            speed: p.speed,
+            course: p.course,
+            source: Source::Phone,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+        })
+        .collect();
+    let idx: Vec<usize> = (0..stored.len()).collect();
+    let enters = simplify(&stored, &idx, TOLERANCES_M[3])
+        .windows(2)
+        .any(|w| {
+            let (a, b) = (&stored[w[0]], &stored[w[1]]);
+            edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (d.lat, d.lon), d.radius_m) < -0.1
+        });
+    assert!(enters, "the detour case does not exercise keep");
+
+    // A later trip elsewhere on the same day rebuilds it; no level enters any deleted circle.
+    let trip: Vec<String> = (0..10)
+        .map(|i| {
+            let (lat, lon) = unproject(z.lat, z.lon, i as f64 * 70.0, 20_000.0);
+            feature(
+                &phone_point(T0 + 7 * 3_600_000 + i * 20_000, lat, lon),
+                "phone-1",
+            )
+        })
+        .collect();
+    hub.ingest(&trip).await;
+    let rebuilt = hub
+        .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
+        .await;
+    assert_ne!(rebuilt.etag, previous_tag, "the day was not rebuilt");
+    assert_guarantees(&hub, DAY, &deleted, "after a later ingest").await;
 }
