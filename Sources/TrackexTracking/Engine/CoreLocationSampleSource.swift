@@ -226,7 +226,7 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
 /// first use; creating it removes the conditions left by a process that ended during a zone sleep.
 /// A single task reads its events for the life of the process and hands them to the current waiter.
 actor ZoneExitMonitor {
-    static let name = "trackex-zone-sleep"
+    static let name = MonitorNames.zoneExit
 
     private var creation: Task<CLMonitor, Never>?
     /// The conditions of the current wait and their last reported state.
