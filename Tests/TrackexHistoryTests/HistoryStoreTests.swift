@@ -1,0 +1,168 @@
+import Foundation
+import Testing
+import TrackexCore
+import TrackexStore
+@testable import TrackexHistory
+
+@Suite struct HistoryStoreTests {
+    @Test func notModifiedReusesTheCache() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "d-1")])
+        let first = try await rig.history.days(from: day1, to: day10)
+        #expect(first.origin == .hub)
+        #expect(first.value.map(\.date) == [day1, day2])
+
+        rig.clock.advance()
+        let second = try await rig.history.days(from: day1, to: day10)
+        #expect(second.origin == .hub)
+        #expect(second.value == first.value)
+        #expect(second.fetchedAt == rig.clock.now)
+
+        // A relaunch reads the cache from disk and still sends the tag.
+        let third = try await rig.relaunched().days(from: day1, to: day10)
+        #expect(third.value == first.value)
+        let requests = await rig.hub.requests
+        #expect(requests.map(\.ifNoneMatch) == [nil, "d-1", "d-1"])
+    }
+
+    @Test func aChangedReplyReplacesTheCache() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        _ = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "d-2")])
+        let second = try await rig.history.days(from: day1, to: day10)
+        #expect(second.value.map(\.date) == [day1, day2])
+        await rig.hub.setFailure(.unreachable)
+        #expect(try await rig.history.days(from: day1, to: day10).value.map(\.date) == [day1, day2])
+    }
+
+    @Test func anUnreachableHubReturnsCachedDataMarkedStale() async throws {
+        let rig = try Rig()
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day10)], nil, "t-1")])
+        await rig.hub.setDay(day10, [.init(nil, walk(on: day10), nil, "p-1")])
+        let tracks = try await rig.history.tracks(period: .all, level: 3)
+        let detail = try await rig.history.day(day10)
+        let fetchedAt = rig.clock.now
+
+        rig.clock.advance(60)
+        await rig.hub.setFailure(.unreachable)
+        let staleTracks = try await rig.history.tracks(period: .all, level: 3)
+        #expect(staleTracks.origin == .cache)
+        #expect(staleTracks.value == tracks.value)
+        #expect(staleTracks.fetchedAt == fetchedAt)
+        let staleDetail = try await rig.relaunched().day(day10)
+        #expect(staleDetail.origin == .cache)
+        #expect(staleDetail.value == detail.value)
+
+        await rig.hub.setFailure(.server)
+        #expect(try await rig.history.tracks(period: .all, level: 3).origin == .cache)
+    }
+
+    @Test func anUnreachableHubWithoutACacheThrows() async throws {
+        let rig = try Rig()
+        await rig.hub.setFailure(.unreachable)
+        await #expect(throws: HubError.unreachable) { try await rig.history.days(from: day1, to: day10) }
+    }
+
+    @Test func aRefusalIsNotServedFromTheCache() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2)], nil, "d-2")])
+        _ = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.rejectCursor("c1", always: true)
+        await #expect(throws: HubError.rejected(status: 400, code: "invalid_cursor", message: "cursor not issued for this query")) {
+            try await rig.history.days(from: day1, to: day10)
+        }
+    }
+
+    @Test func aMultiPageResponseIsAssembledWhole() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([
+            .init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2)], "c2", "d-2"), .init("c2", [summary(day10)], nil, "d-3")
+        ])
+        let points = walk(on: day2)
+        await rig.hub.setDay(day2, [.init(nil, Array(points[..<10]), "p1", "p-1"), .init("p1", Array(points[10...]), nil, "p-2")])
+        await rig.hub.setTracks(.year(2026), level: 0, [
+            .init(nil, [straightTrack(day1)], "t1", "t-1"), .init("t1", [straightTrack(day10)], nil, "t-2")
+        ])
+
+        #expect(try await rig.history.days(from: day1, to: day10).value.map(\.date) == [day1, day2, day10])
+        #expect(try await rig.history.day(day2).value.points == points)
+        #expect(try await rig.history.tracks(period: .year(2026), level: 0).value.days.map(\.date) == [day1, day10])
+
+        // Only the middle page changed: the others answer 304 and the whole is still assembled.
+        await rig.hub.clearRequests()
+        await rig.hub.setDays([
+            .init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2, distance: 900)], "c2", "d-2b"),
+            .init("c2", [summary(day10)], nil, "d-3")
+        ])
+        let again = try await rig.history.days(from: day1, to: day10)
+        #expect(again.value.map(\.date) == [day1, day2, day10])
+        #expect(again.value[1].distanceMetres == 900)
+        let requests = await rig.hub.requests
+        #expect(requests.map(\.cursor) == [nil, "c1", "c2"])
+        #expect(requests.map(\.ifNoneMatch) == ["d-1", "d-2", "d-3"])
+    }
+
+    @Test func anInvalidCursorRestartsFromTheFirstPageOnce() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2)], nil, "d-2")])
+        _ = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.clearRequests()
+        await rig.hub.rejectCursor("c1")
+        let value = try await rig.history.days(from: day1, to: day10)
+        #expect(value.value.map(\.date) == [day1, day2])
+        let requests = await rig.hub.requests
+        #expect(requests.map(\.cursor) == [nil, "c1", nil, "c1"])
+        #expect(requests.map(\.ifNoneMatch) == ["d-1", "d-2", nil, nil])
+    }
+
+    @Test func aNotModifiedReplyToAnUntaggedRequestIsMalformed() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        await rig.hub.answerNotModifiedAlways()
+        await #expect(throws: HubError.malformedReply) { try await rig.history.days(from: day1, to: day10) }
+    }
+
+    @Test func pendingPointsMergeIntoTheirDay() async throws {
+        let clock = TestClock(noon(day2) + 3600)
+        let rig = try Rig(clock: clock)
+        let uploaded = walk(on: day2, count: 5)
+        await rig.hub.setDay(day2, [.init(nil, uploaded, nil, "p-1")])
+        let later = (0..<3).map { makePoint(noon(day2) + 600 + Double($0) * 30, metresNorth: 1000 + Double($0) * 30) }
+        // One pending point repeats an uploaded key; one belongs to another day.
+        let pending = [uploaded[4]] + later + [makePoint(noon(day10), metresNorth: 0)]
+        _ = try await rig.store.pointSink.commit(pending, origin: .phone, endOfStream: true)
+
+        let detail = try await rig.history.day(day2)
+        #expect(detail.value.points == uploaded + later)
+
+        await rig.hub.setFailure(.unreachable)
+        let offline = try await rig.history.day(day2)
+        #expect(offline.origin == .cache)
+        #expect(offline.value.points == uploaded + later)
+    }
+
+    @Test func clipCirclesAreTheZonesAndTheDeletedAreas() async throws {
+        let rig = try Rig()
+        let zone = ZoneCircle(centre: coordinate(north: 5000), radiusMetres: 150)
+        try await rig.store.zoneStore.save(Zone(id: UUID(), name: "Z", circle: zone))
+        _ = try await rig.store.deleteLocally(.day(day1))
+        _ = try await rig.store.deleteLocally(.area(deletedCircle))
+        #expect(try await rig.history.clipCircles() == [zone, deletedCircle])
+    }
+
+    @Test func circleClipCutsAtTheRimAndKeepsTheOutsideParts() {
+        let line = [coordinate(north: 0), coordinate(north: 600)]
+        let pieces = CircleClip.outside(line, circle: deletedCircle)
+        #expect(pieces.count == 2)
+        #expect(abs(pieces[0][1].latitude - north(200)) < 1e-9)
+        #expect(abs(pieces[1][0].latitude - north(400)) < 1e-9)
+        #expect(CircleClip.outside(pieces[0], circle: deletedCircle) == [pieces[0]], "clipping again changes nothing")
+        // A line that starts inside keeps only its outside tail; one wholly inside vanishes.
+        #expect(CircleClip.outside([coordinate(north: 300), coordinate(north: 600)], circle: deletedCircle).count == 1)
+        #expect(CircleClip.outside([coordinate(north: 250), coordinate(north: 350)], circle: deletedCircle).isEmpty)
+        // A line that misses the circle is unchanged.
+        let away = [coordinate(north: 1000), coordinate(north: 1600)]
+        #expect(CircleClip.outside(away, circle: deletedCircle) == [away])
+    }
+}
