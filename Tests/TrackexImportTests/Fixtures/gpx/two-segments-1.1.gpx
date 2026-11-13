@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="fixture" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1">
+  <trk><name>Fixture</name>
+    <trkseg>
+      <trkpt lat="10.000000" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:00Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+      <trkpt lat="10.000270" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:10Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+      <trkpt lat="10.000540" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:20Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+      <trkpt lat="10.000809" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:30Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+      <trkpt lat="10.001079" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:40Z</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:speed>2.5</gpxtpx:speed></gpxtpx:TrackPointExtension></extensions></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="10.005396" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:05:00Z</time></trkpt>
+      <trkpt lat="10.005666" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:05:10Z</time></trkpt>
+      <trkpt lat="10.005936" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:05:20Z</time></trkpt>
+      <trkpt lat="10.006205" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:05:30Z</time></trkpt>
+      <trkpt lat="10.006475" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:05:40Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.0" creator="fixture" xmlns="http://www.topografix.com/GPX/1/0">
+  <trk><name>Legacy</name>
+    <trkseg>
+      <trkpt lat="10.000000" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:00Z</time><speed>4.0</speed><course>0</course></trkpt>
+      <trkpt lat="10.000270" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:10Z</time><speed>4.0</speed><course>0</course></trkpt>
+      <trkpt lat="10.000540" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:20Z</time><speed>4.0</speed><course>0</course></trkpt>
+      <trkpt lat="10.000809" lon="-30.000000"><ele>100</ele><time>2026-03-01T12:00:30Z</time><speed>4.0</speed><course>0</course></trkpt>
+    </trkseg>
+  </trk>
+</gpx>
