@@ -1,0 +1,112 @@
+import CoreGraphics
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexUI
+
+@Suite("Map period filter")
+struct MapPeriodFilterTests {
+    private let days = ["2024-12-31", "2025-01-01", "2025-01-31", "2025-02-01", "2026-11-13"].map(MapFixture.day)
+
+    @Test("Each period contains exactly the days of its year, month or day")
+    func contains() {
+        let anchor = MapFixture.day("2025-01-31")
+        #expect(days.filter(MapPeriodFilter(period: .allTime).contains).count == days.count)
+        #expect(days.filter(MapPeriodFilter(period: .year, anchor: anchor).contains).map(\.description)
+            == ["2025-01-01", "2025-01-31", "2025-02-01"])
+        #expect(days.filter(MapPeriodFilter(period: .month, anchor: anchor).contains).map(\.description)
+            == ["2025-01-01", "2025-01-31"])
+        #expect(days.filter(MapPeriodFilter(period: .day, anchor: anchor).contains).map(\.description)
+            == ["2025-01-31"])
+        #expect(days.filter(MapPeriodFilter(period: .month, anchor: nil).contains).isEmpty)
+    }
+
+    @Test("Stepping skips periods without data and returns nil past either end")
+    func stepping() {
+        let month = MapPeriodFilter(period: .month, anchor: MapFixture.day("2025-02-01"))
+        #expect(month.stepped(-1, through: days) == MapFixture.day("2025-01-31"))
+        #expect(month.stepped(1, through: days) == MapFixture.day("2026-11-13"))
+        let year = MapPeriodFilter(period: .year, anchor: MapFixture.day("2024-12-31"))
+        #expect(year.stepped(-1, through: days) == nil)
+        #expect(year.stepped(1, through: days) == MapFixture.day("2025-01-01"))
+        #expect(MapPeriodFilter(period: .allTime, anchor: days[0]).stepped(1, through: days) == nil)
+        #expect(MapPeriodFilter(period: .day, anchor: nil).stepped(1, through: days) == nil)
+    }
+
+    @Test("Titles name the selected period")
+    func titles() {
+        let anchor = MapFixture.day("2026-11-13")
+        #expect(MapPeriodFilter(period: .allTime, anchor: anchor).title == "All time")
+        #expect(MapPeriodFilter(period: .year, anchor: anchor).title == "2026")
+        #expect(MapPeriodFilter(period: .month, anchor: anchor).title.contains("2026"))
+        #expect(MapPeriodFilter(period: .day, anchor: anchor).title.contains("13"))
+        #expect(MapPeriodFilter(period: .day, anchor: nil).title == "Day")
+    }
+}
+
+@Suite("Map simplification level")
+struct MapSimplificationTests {
+    @Test("The coarsest level whose tolerance fits one screen point", arguments: [
+        (0.5, 0), (1.99, 0), (2, 0), (7.9, 0), (8, 1), (24.9, 1), (25, 2), (59, 2), (60, 3), (5000, 3)
+    ])
+    func level(metresPerPoint: Double, expected: Int) {
+        #expect(MapSimplification.level(metresPerPoint: metresPerPoint) == expected)
+    }
+
+    @Test("Unusable zoom values fall back to full detail")
+    func invalid() {
+        #expect(MapSimplification.level(metresPerPoint: 0) == 0)
+        #expect(MapSimplification.level(metresPerPoint: -3) == 0)
+        #expect(MapSimplification.level(metresPerPoint: .nan) == 0)
+        #expect(MapSimplification.coarsest == 3)
+    }
+}
+
+@Suite("Map hit test")
+struct MapHitTestTests {
+    private let days = [
+        DayTrack(date: MapFixture.day("2026-01-01"), lines: [MapFixture.line([(-500, 0), (500, 0)])]),
+        DayTrack(date: MapFixture.day("2026-01-02"), lines: [
+            MapFixture.line([(-500, 100), (500, 100)]), MapFixture.line([(2000, 2000), (2100, 2000)])
+        ])
+    ]
+
+    @Test("The nearest line wins, measured to the segment between vertices")
+    func nearest() {
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, 30), toleranceMetres: 60, in: days, clipCircles: [])
+            == MapFixture.day("2026-01-01"))
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, 70), toleranceMetres: 60, in: days, clipCircles: [])
+            == MapFixture.day("2026-01-02"))
+        #expect(MapHitTest.day(at: MapFixture.coordinate(2050, 2010), toleranceMetres: 20, in: days, clipCircles: [])
+            == MapFixture.day("2026-01-02"))
+    }
+
+    @Test("Beyond the tolerance, inside a clip circle or with no tolerance nothing is hit")
+    func misses() {
+        let zone = ZoneCircle(centre: MapFixture.coordinate(0, 0), radiusMetres: 50)
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, -40), toleranceMetres: 30, in: days, clipCircles: []) == nil)
+        #expect(MapHitTest.day(at: MapFixture.coordinate(10, 5), toleranceMetres: 60, in: days, clipCircles: [zone]) == nil)
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, 0), toleranceMetres: 0, in: days, clipCircles: []) == nil)
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, 0), toleranceMetres: 60, in: [], clipCircles: []) == nil)
+    }
+}
+
+@Suite("Map speed legend")
+struct MapSpeedLegendTests {
+    @Test("The legend samples the renderer's own speed colours from end to end")
+    func matchesRenderer() {
+        let stops = MapSpeedLegend.stops
+        let scale = GlowRenderCore.speedScale
+        #expect(stops.first?.location == 0)
+        #expect(stops.last?.location == 1)
+        #expect(stops.first?.colour == GlowRenderCore.speedColour(scale.lowerBound))
+        #expect(stops.last?.colour == GlowRenderCore.speedColour(scale.upperBound))
+        #expect(MapSpeedLegend.labelSpeeds == [scale.lowerBound, 17.5, scale.upperBound])
+    }
+
+    @Test("Labels use the locale's road speed unit")
+    func labels() {
+        #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "de_DE")) == "126 km/h")
+        #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "en_US")) == "78 mph")
+    }
+}

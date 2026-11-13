@@ -1,0 +1,88 @@
+import Foundation
+import TrackexCore
+
+/// Local metres around (51, 0) to coordinates and back, for fixtures.
+enum MapFixture {
+    static let origin = Coordinate(latitude: 51, longitude: 0)
+    static let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
+
+    static func coordinate(_ east: Double, _ north: Double) -> Coordinate {
+        Coordinate(
+            latitude: origin.latitude + north / metresPerDegree,
+            longitude: origin.longitude + east / (metresPerDegree * cos(origin.latitude * .pi / 180)))
+    }
+
+    static func line(_ metres: [(Double, Double)], speed: Double? = nil) -> TrackLine {
+        TrackLine(coordinates: metres.map { coordinate($0.0, $0.1) }, source: .phone, meanSpeed: speed, visits: 1)
+    }
+
+    static func day(_ text: String) -> LocalDay { LocalDay(text)! }
+
+    /// One east-west line per day, `north` metres apart, so each day is tappable on its own.
+    static func days(_ dates: [String], spacing: Double = 500) -> [DayTrack] {
+        dates.enumerated().map { index, date in
+            let north = Double(index) * spacing
+            return DayTrack(date: day(date), lines: [line([(-1000, north), (1000, north)])])
+        }
+    }
+}
+
+struct MapStubError: Error {}
+
+/// `HistoryReading` over fixed track sets, counting every call.
+actor MapStubHistory: HistoryReading {
+    private(set) var trackCalls: [(period: TrackPeriod, level: Int)] = []
+    private(set) var clipCalls = 0
+    private var sets: [Int: [DayTrack]]
+    private var circles: [ZoneCircle]
+    private var origin: HistoryOrigin = .hub
+    private var failing = false
+
+    init(levels: [Int: [DayTrack]], circles: [ZoneCircle] = []) {
+        sets = levels
+        self.circles = circles
+    }
+
+    func setDays(_ days: [DayTrack], level: Int) { sets[level] = days }
+    func setOrigin(_ origin: HistoryOrigin) { self.origin = origin }
+    func setFailing(_ failing: Bool) { self.failing = failing }
+    var callCount: Int { trackCalls.count + clipCalls }
+
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
+        throw MapStubError()
+    }
+
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
+        throw MapStubError()
+    }
+
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
+        trackCalls.append((period, level))
+        if failing { throw MapStubError() }
+        return HistoryValue(
+            value: TrackSet(period: period, level: level, days: sets[level] ?? []), origin: origin, fetchedAt: Date())
+    }
+
+    func clipCircles() async throws -> [ZoneCircle] {
+        clipCalls += 1
+        return circles
+    }
+
+    func invalidate(after target: DeletionTarget) async {}
+}
+
+/// `ZoneStoring` whose updates stream emits the given zone lists, then finishes.
+struct MapStubZones: ZoneStoring {
+    let emissions: [[Zone]]
+
+    func zones() async throws -> [Zone] { emissions.last ?? [] }
+    func save(_ zone: Zone) async throws {}
+    func remove(id: UUID) async throws {}
+
+    func updates() -> AsyncStream<[Zone]> {
+        AsyncStream { continuation in
+            for zones in emissions { continuation.yield(zones) }
+            continuation.finish()
+        }
+    }
+}

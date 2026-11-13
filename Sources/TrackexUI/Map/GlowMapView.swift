@@ -1,0 +1,159 @@
+// Source: teslatlas-service (app/Teslatlas/UI/Views/DriveReplayMapView.swift), AGPL-3.0-only.
+// The MKMapView wrapper pattern, without replay, camera follow or flyover.
+#if os(iOS)
+import MapKit
+import SwiftUI
+import TrackexCore
+import UIKit
+
+/// The all-time map: a muted dark `MKMapView` with one `GlowOverlay`, drawn by `GlowOverlayRenderer`
+/// from the model's visible days and clip circles. Zoom changes pick the simplification level; a
+/// tap opens the day of the line under it.
+public struct GlowMapView: UIViewRepresentable {
+    let model: MapModel
+    let renderer: any GlowRendering
+    /// The model's `contentRevision`, read here so SwiftUI updates the view when it changes.
+    let revision: Int
+
+    /// Finger-sized hit radius, in points.
+    static let tapTolerancePoints: CGFloat = 22
+
+    public init(model: MapModel, renderer: any GlowRendering) {
+        self.model = model
+        self.renderer = renderer
+        revision = model.contentRevision
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(model: model, renderer: renderer)
+    }
+
+    public func makeUIView(context: Context) -> MKMapView {
+        let mapView = MKMapView(frame: .zero)
+        Self.applyMapDefaults(to: mapView)
+        mapView.accessibilityIdentifier = "map.view"
+        context.coordinator.attach(to: mapView)
+        return mapView
+    }
+
+    public func updateUIView(_ mapView: MKMapView, context: Context) {
+        context.coordinator.model = model
+        context.coordinator.refresh(mapView)
+    }
+
+    public static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
+        mapView.delegate = nil
+    }
+
+    /// Muted dark standard map without points of interest, traffic, buildings or pitch.
+    static func applyMapDefaults(to mapView: MKMapView) {
+        let configuration = MKStandardMapConfiguration(elevationStyle: .flat, emphasisStyle: .muted)
+        configuration.pointOfInterestFilter = .excludingAll
+        configuration.showsTraffic = false
+        mapView.preferredConfiguration = configuration
+        mapView.overrideUserInterfaceStyle = .dark
+        mapView.showsBuildings = false
+        mapView.showsCompass = false
+        mapView.showsScale = false
+        mapView.showsUserLocation = false
+        mapView.isPitchEnabled = false
+        mapView.isRotateEnabled = true
+        mapView.isScrollEnabled = true
+        mapView.isZoomEnabled = true
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, MKMapViewDelegate, UIGestureRecognizerDelegate {
+        var model: MapModel
+        private let overlay = GlowOverlay()
+        private let glowRenderer: GlowOverlayRenderer
+        private var didFitRoutes = false
+        private var routeBounds = MKMapRect.null
+
+        init(model: MapModel, renderer: any GlowRendering) {
+            self.model = model
+            glowRenderer = GlowOverlayRenderer(overlay: overlay, renderer: renderer)
+        }
+
+        func attach(to mapView: MKMapView) {
+            // The renderer delegate must be in place before the overlay is added, or MapKit caches
+            // an empty renderer.
+            mapView.delegate = self
+            mapView.addOverlay(overlay, level: .aboveRoads)
+
+            // A single tap waits for a double tap to fail, so double-tap zoom never opens a day.
+            let doubleTap = UITapGestureRecognizer(target: nil, action: nil)
+            doubleTap.numberOfTapsRequired = 2
+            doubleTap.cancelsTouchesInView = false
+            doubleTap.delegate = self
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
+            tap.require(toFail: doubleTap)
+            tap.delegate = self
+            mapView.addGestureRecognizer(doubleTap)
+            mapView.addGestureRecognizer(tap)
+            refresh(mapView)
+        }
+
+        /// Swaps the drawn content when the model's revision changed, then fits the routes once.
+        func refresh(_ mapView: MKMapView) {
+            if glowRenderer.revision != model.contentRevision || model.contentRevision == 0 {
+                let content = GlowOverlayContent(
+                    days: model.visibleDays, clipCircles: model.clipCircles,
+                    colourBySpeed: model.colourBySpeed, revision: model.contentRevision)
+                glowRenderer.show(content)
+                routeBounds = content.bounds
+            }
+            fitRoutesOnce(on: mapView)
+        }
+
+        /// The first time there are routes and the view has a size, shows all of them.
+        private func fitRoutesOnce(on mapView: MKMapView) {
+            guard !didFitRoutes, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
+            didFitRoutes = true
+            fit(routeBounds, on: mapView)
+        }
+
+        private func fit(_ rect: MKMapRect, on mapView: MKMapView) {
+            // A single point or a short route still gets a readable neighbourhood around it.
+            let minimum = MKMapPointsPerMeterAtLatitude(rect.origin.coordinate.latitude) * 1_000
+            let width = max(rect.width, minimum)
+            let height = max(rect.height, minimum)
+            let padded = MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
+            mapView.setVisibleMapRect(
+                padded, edgePadding: UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32), animated: false)
+        }
+
+        /// Metres of ground per screen point at the centre of the view.
+        private func metresPerPoint(_ mapView: MKMapView) -> Double {
+            guard mapView.bounds.width > 0 else { return 0 }
+            let rect = mapView.visibleMapRect
+            let metres = rect.width / MKMapPointsPerMeterAtLatitude(mapView.centerCoordinate.latitude)
+            return metres / Double(mapView.bounds.width)
+        }
+
+        @objc private func tapped(_ recogniser: UITapGestureRecognizer) {
+            guard recogniser.state == .ended, let mapView = recogniser.view as? MKMapView else { return }
+            let coordinate = mapView.convert(recogniser.location(in: mapView), toCoordinateFrom: mapView)
+            model.open(
+                at: Coordinate(latitude: coordinate.latitude, longitude: coordinate.longitude),
+                toleranceMetres: metresPerPoint(mapView) * Double(GlowMapView.tapTolerancePoints))
+        }
+
+        public func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool { true }
+
+        public func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            overlay === self.overlay ? glowRenderer : MKOverlayRenderer(overlay: overlay)
+        }
+
+        public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            fitRoutesOnce(on: mapView)
+            let metresPerPoint = metresPerPoint(mapView)
+            let model = model
+            Task { await model.zoomChanged(metresPerPoint: metresPerPoint) }
+        }
+    }
+}
+#endif
