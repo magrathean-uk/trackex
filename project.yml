@@ -50,11 +50,12 @@ targets:
       Release: Config/Signing.xcconfig
     sources:
       - path: App/Watch
-        excludes: [Info.plist]
+        excludes: [Info.plist, TrackexWatch.entitlements]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp
         INFOPLIST_FILE: App/Watch/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Watch/TrackexWatch.entitlements
     dependencies:
       - package: Trackex
         products: [TrackexCore, TrackexDiagnostics, TrackexWatchSync, TrackexUI]
@@ -67,13 +68,17 @@ targets:
       Release: Config/Signing.xcconfig
     sources:
       - path: App/WatchWidget
-        excludes: [Info.plist]
+        excludes: [Info.plist, TrackexWatchWidget.entitlements]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp.widget
         INFOPLIST_FILE: App/WatchWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/WatchWidget/TrackexWatchWidget.entitlements
         ENABLE_APP_INTENTS_METADATA_GENERATION: YES
         SKIP_INSTALL: YES
+    dependencies:
+      - package: Trackex
+        products: [TrackexUI]
   TrackexTests:
     type: bundle.unit-test
     platform: iOS
