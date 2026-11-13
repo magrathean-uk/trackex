@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Checks one day on the live hub over WireGuard against G's zones; reads only, writes nothing.
+#   tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>
+# Fails when the day has no points, a point lies inside a zone, or a line at any level (0 to 3) of
+# GET /v1/tracks enters a zone. The zones file is a JSON array of {"lat","lon","radius_m"}; keep it
+# outside the repository. The hub URL, certificate pin and tool bearer come from op-cached (1Password
+# item TRACKEX_DAYCHECK_ITEM, default op://Personal/trackex-hub-tool, fields hub_url, tls_pin and
+# bearer); they reach the checker in its environment and are never printed.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+usage() { echo "usage: tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>" >&2; exit 2; }
+[ "$#" -eq 3 ] && [ "$2" = "--zones" ] || usage
+day="$1"
+zones="$3"
+[[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
+[ -r "$zones" ] || { echo "day-check: cannot read zones file $zones" >&2; exit 2; }
+
+e2e_bin="${TRACKEX_E2E_BIN:-}"
+if [ -z "$e2e_bin" ]; then
+  if [ -z "${CLEAN_DEV_BUILDS:-}" ]; then
+    echo "error: CLEAN_DEV_BUILDS is not set; build output must go under \$CLEAN_DEV_BUILDS/trackex" >&2
+    exit 2
+  fi
+  spm="$CLEAN_DEV_BUILDS/trackex/spm"
+  swift build --package-path "$ROOT" --scratch-path "$spm" --product TrackexE2E >/dev/null 2>&1 \
+    || { echo "day-check: building TrackexE2E failed" >&2; exit 1; }
+  e2e_bin="$(swift build --package-path "$ROOT" --scratch-path "$spm" --show-bin-path)/TrackexE2E"
+fi
+
+item="${TRACKEX_DAYCHECK_ITEM:-op://Personal/trackex-hub-tool}"
+url="$(op-cached "$item/hub_url")" || { echo "day-check: op-cached could not read $item/hub_url" >&2; exit 1; }
+pin="$(op-cached "$item/tls_pin")" || { echo "day-check: op-cached could not read $item/tls_pin" >&2; exit 1; }
+bearer="$(op-cached "$item/bearer")" || { echo "day-check: op-cached could not read $item/bearer" >&2; exit 1; }
+
+TRACKEX_HUB_URL="$url" TRACKEX_HUB_PIN="$pin" TRACKEX_HUB_BEARER="$bearer" \
+  exec "$e2e_bin" day-check "$day" --zones "$zones"
