@@ -4,6 +4,8 @@
 //! 401 `unauthorized` before the route sees the request; an unknown `/v1/` path is 404
 //! `not_found` only for a valid bearer.
 
+pub mod ingest;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -168,6 +170,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/pair", post(auth::pair))
         .route("/v1/device/rotate", post(auth::rotate))
         .route("/v1/device/revoke", post(auth::revoke))
+        .route("/v1/ingest/overland", post(ingest::overland))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),

@@ -1,0 +1,398 @@
+//! `POST /v1/ingest/overland` (interface 2): validates a whole Overland batch, then stores its
+//! points in one transaction, skipping keys already stored or deleted (interface 5).
+
+use std::collections::{BTreeSet, HashSet};
+use std::fmt;
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::StatusCode;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Serialize};
+
+use crate::api::{ApiError, ApiState};
+use crate::store::points::{self, Event, NewPoint, Source};
+use crate::store::{StoreError, geometry};
+
+/// Largest request body (`payload_too_large` above it).
+pub const BODY_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Most features in one batch (`too_many_features` above it).
+pub const MAX_FEATURES: usize = 1000;
+
+/// Longest accepted `device_id`.
+pub const MAX_DEVICE_ID_LEN: usize = 128;
+
+/// The only success reply.
+#[derive(Serialize)]
+pub struct IngestOk {
+    result: &'static str,
+}
+
+/// The handler: all or nothing, then `{"result":"ok"}`.
+pub async fn overland(
+    State(state): State<ApiState>,
+    body: Body,
+) -> Result<Json<IngestOk>, ApiError> {
+    let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("body above {BODY_LIMIT} bytes"),
+        )
+    })?;
+    let batch = parse_batch(&bytes)?;
+    state
+        .with_store(move |store| store_batch(store.conn_mut(), &batch).map(|_| ()))
+        .await?;
+    Ok(Json(IngestOk { result: "ok" }))
+}
+
+/// Parses and validates a request body into points in batch order. Any failure rejects the
+/// whole batch: 400 `too_many_features` above [`MAX_FEATURES`], otherwise 400 `invalid_body`.
+pub fn parse_batch(bytes: &[u8]) -> Result<Vec<NewPoint>, ApiError> {
+    // Pass 1: well-formed JSON without duplicate member names at any depth.
+    let Json(NoDuplicates) = Json::<NoDuplicates>::from_bytes(bytes)
+        .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    // Pass 2: the feature count, before any feature is looked at.
+    let shape =
+        Json::<Shape>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    match shape.0.locations {
+        None => return Err(ApiError::invalid_body("missing locations")),
+        Some(list) if list.is_empty() => return Err(ApiError::invalid_body("empty locations")),
+        Some(list) if list.len() > MAX_FEATURES => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "too_many_features",
+                format!("{} features; at most {MAX_FEATURES}", list.len()),
+            ));
+        }
+        Some(_) => {}
+    }
+    // Pass 3: types, then the value rules.
+    let batch =
+        Json::<Batch>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    batch
+        .0
+        .locations
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            feature_point(f).map_err(|m| ApiError::invalid_body(format!("locations[{i}]: {m}")))
+        })
+        .collect()
+}
+
+/// Whether the idempotency key belongs to a deleted point (interface 5).
+pub fn is_deleted(
+    conn: &Connection,
+    device_id: &str,
+    ts_ms: i64,
+    source: Source,
+) -> Result<bool, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM deleted_keys WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
+            params![device_id, ts_ms, source.as_str()],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// Stores a validated batch in one transaction: a point whose key is deleted is dropped, one
+/// whose key is stored (earlier or in this batch) is ignored. The cached geometry of every day
+/// that gained a point is cleared so it is rebuilt. Returns the number of points added.
+pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, StoreError> {
+    let tx = conn.transaction()?;
+    let mut days = BTreeSet::new();
+    let mut added = 0;
+    for p in batch {
+        if is_deleted(&tx, &p.device_id, p.ts_ms, p.source)? {
+            continue;
+        }
+        if points::insert_point(&tx, p)? {
+            added += 1;
+            days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+        }
+    }
+    for day in &days {
+        geometry::clear_day(&tx, day)?;
+    }
+    tx.commit()?;
+    Ok(added)
+}
+
+#[derive(Deserialize)]
+struct Shape {
+    locations: Option<Vec<IgnoredAny>>,
+}
+
+#[derive(Deserialize)]
+struct Batch {
+    locations: Vec<Feature>,
+}
+
+#[derive(Deserialize)]
+struct Feature {
+    #[serde(rename = "type")]
+    kind: String,
+    geometry: Geometry,
+    properties: Properties,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Geometry {
+    #[serde(rename = "type")]
+    kind: String,
+    coordinates: Vec<f64>,
+}
+
+/// Overland properties; a present member must have its type (null is not a number or flag).
+#[derive(Deserialize)]
+struct Properties {
+    timestamp: String,
+    #[serde(default, deserialize_with = "present")]
+    speed: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    horizontal_accuracy: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    altitude: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    course: Option<f64>,
+    #[serde(default, deserialize_with = "present")]
+    device_id: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_source: Option<String>,
+    #[serde(default)]
+    trackex_event: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_synthetic: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_break: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_keep: Option<bool>,
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// Negative means unknown and is stored as -1.
+fn unknown_as_minus_one(v: Option<f64>) -> f64 {
+    match v {
+        Some(x) if x >= 0.0 => x,
+        _ => -1.0,
+    }
+}
+
+fn feature_point(f: Feature) -> Result<NewPoint, String> {
+    if f.kind != "Feature" {
+        return Err(format!("type {:?} is not Feature", f.kind));
+    }
+    if f.geometry.kind != "Point" {
+        return Err(format!("geometry type {:?} is not Point", f.geometry.kind));
+    }
+    let c = &f.geometry.coordinates;
+    if !(2..=3).contains(&c.len()) {
+        return Err(format!("{} coordinates; expected 2 or 3", c.len()));
+    }
+    let (lon, lat) = (c[0], c[1]);
+    if !(-180.0..=180.0).contains(&lon) {
+        return Err(format!("longitude {lon} out of range"));
+    }
+    if !(-90.0..=90.0).contains(&lat) {
+        return Err(format!("latitude {lat} out of range"));
+    }
+    let p = f.properties;
+    let (ts_ms, utc_offset_min) = parse_timestamp(&p.timestamp)?;
+    if p.course.is_some_and(|c| c >= 360.0) {
+        return Err("course must be below 360".into());
+    }
+    let device_id = p.device_id.unwrap_or_default();
+    if device_id.chars().count() > MAX_DEVICE_ID_LEN {
+        return Err(format!("device_id longer than {MAX_DEVICE_ID_LEN}"));
+    }
+    let source = match p.trackex_source.as_deref() {
+        None | Some("overland") => Source::Overland,
+        Some("phone") => Source::Phone,
+        Some("watch") => Source::Watch,
+        Some("health") => Source::Health,
+        Some("gpx") => Source::Gpx,
+        Some("timeline") => Source::Timeline,
+        Some(other) => return Err(format!("unknown trackex_source {other:?}")),
+    };
+    let event = match p.trackex_event.as_deref() {
+        None => None,
+        Some("arrived") => Some(Event::Arrived),
+        Some("left") => Some(Event::Left),
+        Some(other) => return Err(format!("unknown trackex_event {other:?}")),
+    };
+    Ok(NewPoint {
+        device_id,
+        ts_ms,
+        utc_offset_min,
+        lat,
+        lon,
+        altitude: p.altitude,
+        horizontal_accuracy: unknown_as_minus_one(p.horizontal_accuracy),
+        speed: unknown_as_minus_one(p.speed),
+        course: unknown_as_minus_one(p.course),
+        source,
+        event,
+        synthetic: p.trackex_synthetic.unwrap_or(false),
+        break_before: p.trackex_break.unwrap_or(false),
+        keep: p.trackex_keep.unwrap_or(false),
+    })
+}
+
+/// Parses an ISO 8601 date-time with an offset into (UTC milliseconds, offset minutes).
+///
+/// Accepted: `YYYY-MM-DD` `T` `hh:mm:ss`, an optional fraction (`.` and one or more digits,
+/// truncated to milliseconds), then `Z`, `+hh:mm`, `+hhmm` or `+hh` (or `-`). `T` and `Z` may
+/// be lower case. The date must exist, hours 00-23, minutes and seconds 00-59, and the offset
+/// at most 14:00 either way.
+pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
+    let bad = || format!("timestamp {s:?} is not an ISO 8601 date-time with an offset");
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return Err(bad());
+    }
+    let num = |from: usize, to: usize| -> Result<i64, String> {
+        let part = &b[from..to];
+        if part.iter().all(u8::is_ascii_digit) {
+            Ok(part.iter().fold(0, |n, d| n * 10 + i64::from(d - b'0')))
+        } else {
+            Err(bad())
+        }
+    };
+    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (hour, minute, second) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let mut i = 19;
+    let mut millis = 0;
+    if b[i] == b'.' {
+        let start = i + 1;
+        let mut end = start;
+        while end < b.len() && b[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start {
+            return Err(bad());
+        }
+        let digits = &b[start..end.min(start + 3)];
+        millis = digits.iter().fold(0, |n, d| n * 10 + i64::from(d - b'0'))
+            * 10_i64.pow(3 - digits.len() as u32);
+        i = end;
+    }
+    let offset_min = match &b[i..] {
+        [b'Z' | b'z'] => 0,
+        [sign @ (b'+' | b'-'), rest @ ..] => {
+            let (h, m) = match rest {
+                [_, _] => (num(i + 1, i + 3)?, 0),
+                [_, _, _, _] => (num(i + 1, i + 3)?, num(i + 3, i + 5)?),
+                [_, _, b':', _, _] => (num(i + 1, i + 3)?, num(i + 4, i + 6)?),
+                _ => return Err(bad()),
+            };
+            if m > 59 || h * 60 + m > 840 {
+                return Err(bad());
+            }
+            let total = i32::try_from(h * 60 + m).map_err(|_| bad())?;
+            if *sign == b'-' { -total } else { total }
+        }
+        _ => return Err(bad()),
+    };
+    if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
+        return Err(format!("timestamp {s:?} names an impossible date"));
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return Err(format!("timestamp {s:?} names an impossible time"));
+    }
+    let local_ms = days_from_civil(year, month, day) * 86_400_000
+        + (hour * 3600 + minute * 60 + second) * 1000
+        + millis;
+    Ok((local_ms - i64::from(offset_min) * 60_000, offset_min))
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Accepts any JSON value and fails on a duplicate member name in any object.
+struct NoDuplicates;
+
+impl<'de> Deserialize<'de> for NoDuplicates {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(NoDuplicatesVisitor)
+    }
+}
+
+struct NoDuplicatesVisitor;
+
+impl<'de> Visitor<'de> for NoDuplicatesVisitor {
+    type Value = NoDuplicates;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+    fn visit_unit<E>(self) -> Result<NoDuplicates, E> {
+        Ok(NoDuplicates)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<NoDuplicates, A::Error> {
+        while seq.next_element::<NoDuplicates>()?.is_some() {}
+        Ok(NoDuplicates)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<NoDuplicates, A::Error> {
+        let mut seen = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if seen.contains(&key) {
+                return Err(de::Error::custom(format!("duplicate member name {key:?}")));
+            }
+            seen.insert(key);
+            map.next_value::<NoDuplicates>()?;
+        }
+        Ok(NoDuplicates)
+    }
+}

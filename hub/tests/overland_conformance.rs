@@ -1,0 +1,555 @@
+//! Interface 2 conformance: every valid file in `fixtures/overland/valid/` is replayed twice
+//! (the second replay adds no row) and every invalid file once (nothing is stored), plus the
+//! deleted-key, mixed-batch, size and timestamp rules.
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use hub::api::ApiState;
+use hub::api::ingest::parse_timestamp;
+use hub::auth::token;
+use hub::store::{Store, invitations};
+use rusqlite::Connection;
+use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+/// 2026-06-14T11:00:00Z.
+const T0: i64 = 1_781_434_800_000;
+const OK: &str = r#"{"result":"ok"}"#;
+const PATH: &str = "/v1/ingest/overland";
+
+struct Hub {
+    dir: PathBuf,
+    addr: SocketAddr,
+    bearer: String,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Hub {
+    /// A hub on a fresh database with one paired device.
+    async fn start(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("trackex-ingest-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.sqlite");
+        drop(Store::open(&db).unwrap());
+        let state = ApiState::with_clock(db.clone(), std::sync::Arc::new(|| T0));
+        let app = hub::cli::app_with(state, db);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut hub = Self {
+            dir,
+            addr,
+            bearer: String::new(),
+            server,
+        };
+        let code = token::new_secret();
+        invitations::insert_invitation(
+            &hub.db(),
+            &token::sha256(code.as_bytes()),
+            T0,
+            T0 + 3_600_000,
+        )
+        .unwrap();
+        let body = format!(r#"{{"code":"{code}","device_name":"conformance"}}"#);
+        let reply = hub.post("/v1/pair", None, body.as_bytes()).await;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let key = "\"token\":\"";
+        let start = reply.body.find(key).unwrap() + key.len();
+        let end = reply.body[start..].find('"').unwrap() + start;
+        hub.bearer = reply.body[start..end].to_owned();
+        hub
+    }
+
+    fn db(&self) -> Connection {
+        Connection::open(self.dir.join("hub.sqlite")).unwrap()
+    }
+
+    async fn ingest(&self, body: &[u8]) -> Reply {
+        self.post(PATH, Some(&self.bearer), body).await
+    }
+
+    async fn post(&self, path: &str, bearer: Option<&str>, body: &[u8]) -> Reply {
+        let mut stream = TcpStream::connect(self.addr).await.unwrap();
+        let mut head = format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if let Some(t) = bearer {
+            head.push_str(&format!("Authorization: Bearer {t}\r\n"));
+        }
+        head.push_str("\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        // The hub may answer and close before reading an oversized body.
+        let _ = stream.write_all(body).await;
+        let mut raw = Vec::new();
+        let _ = stream.read_to_end(&mut raw).await;
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        let status = raw[9..12].parse().unwrap();
+        let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+        Reply {
+            status,
+            content_type: headers
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-type: ")
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default(),
+            body: body.to_owned(),
+        }
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        self.db().query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
+    fn points(&self) -> i64 {
+        self.count("SELECT count(*) FROM points")
+    }
+
+    /// Every stored column of every point, in key order.
+    fn dump(&self) -> String {
+        self.db()
+            .query_row(
+                "SELECT coalesce(group_concat(row, char(10)), '') FROM (SELECT device_id || '|' ||
+                 ts_ms || '|' || utc_offset_min || '|' || day || '|' || lat || '|' || lon || '|' ||
+                 quote(altitude) || '|' || horizontal_accuracy || '|' || speed || '|' || course ||
+                 '|' || source || '|' || quote(event) || '|' || synthetic || '|' || break_before ||
+                 '|' || keep AS row FROM points ORDER BY device_id, ts_ms, source)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.server.abort();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+struct Reply {
+    status: u16,
+    content_type: String,
+    body: String,
+}
+
+impl Reply {
+    fn assert_ok(&self) {
+        assert_eq!(self.status, 200, "{}", self.body);
+        assert_eq!(self.body, OK);
+        assert!(self.content_type.starts_with("application/json"));
+    }
+
+    fn assert_error(&self, status: u16, code: &str) {
+        assert_eq!(self.status, status, "{}", self.body);
+        assert!(
+            self.body
+                .starts_with(&format!(r#"{{"error":{{"code":"{code}","message":""#)),
+            "{}",
+            self.body
+        );
+        assert!(self.body.ends_with("\"}}"), "{}", self.body);
+    }
+}
+
+/// The fixture fields this test reads, independently of the hub's parser.
+#[derive(Deserialize)]
+struct Batch {
+    locations: Vec<Feature>,
+}
+
+#[derive(Deserialize)]
+struct Feature {
+    properties: Props,
+}
+
+#[derive(Deserialize)]
+struct Props {
+    timestamp: String,
+    device_id: Option<String>,
+    trackex_source: Option<String>,
+    trackex_event: Option<String>,
+    #[serde(default)]
+    trackex_synthetic: bool,
+    #[serde(default)]
+    trackex_break: bool,
+    #[serde(default)]
+    trackex_keep: bool,
+}
+
+/// Expected counts of a valid fixture.
+#[derive(Debug, PartialEq, Eq)]
+struct Expected {
+    rows: i64,
+    synthetic: i64,
+    break_before: i64,
+    keep: i64,
+    arrived: i64,
+    left: i64,
+    overland: i64,
+}
+
+fn expected(bytes: &[u8]) -> Expected {
+    let batch = axum::Json::<Batch>::from_bytes(bytes).unwrap().0.locations;
+    let keys: HashSet<_> = batch
+        .iter()
+        .map(|f| {
+            let p = &f.properties;
+            (
+                p.device_id.clone(),
+                p.timestamp.clone(),
+                p.trackex_source.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(keys.len(), batch.len(), "fixture repeats a key");
+    let n =
+        |pred: &dyn Fn(&Props) -> bool| batch.iter().filter(|f| pred(&f.properties)).count() as i64;
+    Expected {
+        rows: batch.len() as i64,
+        synthetic: n(&|p| p.trackex_synthetic),
+        break_before: n(&|p| p.trackex_break),
+        keep: n(&|p| p.trackex_keep),
+        arrived: n(&|p| p.trackex_event.as_deref() == Some("arrived")),
+        left: n(&|p| p.trackex_event.as_deref() == Some("left")),
+        overland: n(&|p| p.trackex_source.as_deref().is_none_or(|s| s == "overland")),
+    }
+}
+
+fn stored(hub: &Hub) -> Expected {
+    Expected {
+        rows: hub.points(),
+        synthetic: hub.count("SELECT count(*) FROM points WHERE synthetic = 1"),
+        break_before: hub.count("SELECT count(*) FROM points WHERE break_before = 1"),
+        keep: hub.count("SELECT count(*) FROM points WHERE keep = 1"),
+        arrived: hub.count("SELECT count(*) FROM points WHERE event = 'arrived'"),
+        left: hub.count("SELECT count(*) FROM points WHERE event = 'left'"),
+        overland: hub.count("SELECT count(*) FROM points WHERE source = 'overland'"),
+    }
+}
+
+fn fixtures(kind: &str) -> Vec<PathBuf> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/overland")
+        .join(kind);
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "no fixtures in {}", dir.display());
+    files
+}
+
+fn name(path: &Path) -> String {
+    path.file_stem().unwrap().to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn overland_valid_fixtures_store_once_and_replay_adds_nothing() {
+    for path in fixtures("valid") {
+        let name = name(&path);
+        let bytes = std::fs::read(&path).unwrap();
+        let want = expected(&bytes);
+        let hub = Hub::start(&name).await;
+
+        hub.ingest(&bytes).await.assert_ok();
+        assert_eq!(stored(&hub), want, "{name}: first replay");
+        let first = hub.dump();
+
+        hub.ingest(&bytes).await.assert_ok();
+        assert_eq!(stored(&hub), want, "{name}: second replay");
+        assert_eq!(hub.dump(), first, "{name}: second replay changed a row");
+    }
+}
+
+#[tokio::test]
+async fn overland_invalid_fixtures_reject_and_store_nothing() {
+    for path in fixtures("invalid") {
+        let name = name(&path);
+        let hub = Hub::start(&name).await;
+        let reply = hub.ingest(&std::fs::read(&path).unwrap()).await;
+        let code = if name.ends_with("--1001-features") {
+            "too_many_features"
+        } else {
+            "invalid_body"
+        };
+        reply.assert_error(400, code);
+        assert_eq!(hub.points(), 0, "{name} stored a point");
+    }
+}
+
+fn feature(ts: &str, lon: f64, lat: f64, extra: &str) -> String {
+    format!(
+        r#"{{"type":"Feature","geometry":{{"type":"Point","coordinates":[{lon},{lat}]}},"properties":{{"timestamp":"{ts}","device_id":"d1","trackex_source":"phone"{extra}}}}}"#
+    )
+}
+
+fn batch(features: &[String]) -> Vec<u8> {
+    format!(r#"{{"locations":[{}]}}"#, features.join(",")).into_bytes()
+}
+
+#[tokio::test]
+async fn overland_duplicate_member_names_reject_the_batch_at_any_depth() {
+    let hub = Hub::start("duplicates").await;
+    let good = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
+    for body in [
+        // An ignored property named twice.
+        batch(&[feature(
+            "2026-06-15T09:00:00+01:00",
+            10.0,
+            50.0,
+            r#","wifi":"a","wifi":"b""#,
+        )]),
+        // An ignored top-level member named twice.
+        format!(r#"{{"trip":1,"locations":[{good}],"trip":2}}"#).into_bytes(),
+        // A duplicate inside a nested ignored object.
+        batch(&[feature(
+            "2026-06-15T09:00:00+01:00",
+            10.0,
+            50.0,
+            r#","x":{"y":1,"y":2}"#,
+        )]),
+    ] {
+        hub.ingest(&body).await.assert_error(400, "invalid_body");
+    }
+    assert_eq!(hub.points(), 0);
+}
+
+#[tokio::test]
+async fn overland_one_invalid_feature_rejects_the_whole_batch() {
+    let hub = Hub::start("mixed").await;
+    let good = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
+    for bad in [
+        feature("2026-06-15T09:00:10+01:00", 10.0, 90.5, ""),
+        feature("2026-06-15T09:00:10+01:00", -180.1, 50.0, ""),
+        feature("2026-06-15T25:00:10+01:00", 10.0, 50.0, ""),
+        feature("2026-06-15T09:00:10+15:00", 10.0, 50.0, ""),
+        feature("2026-06-15T09:00:10+01:00", 10.0, 50.0, r#","speed":null"#),
+        feature(
+            "2026-06-15T09:00:10+01:00",
+            10.0,
+            50.0,
+            r#","trackex_keep":1"#,
+        ),
+    ] {
+        hub.ingest(&batch(&[good.clone(), bad.clone()]))
+            .await
+            .assert_error(400, "invalid_body");
+        assert_eq!(hub.points(), 0, "stored part of a batch with {bad}");
+    }
+    hub.ingest(&batch(&[good])).await.assert_ok();
+    assert_eq!(hub.points(), 1);
+}
+
+#[tokio::test]
+async fn overland_deleted_keys_are_dropped_and_the_rest_stored() {
+    let hub = Hub::start("deleted").await;
+    // 2026-06-15T08:00:10Z, the key of the second feature below.
+    hub.db()
+        .execute(
+            "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('d1', ?1, 'phone')",
+            [1_781_510_410_000_i64],
+        )
+        .unwrap();
+    let body = batch(&[
+        feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, ""),
+        feature(
+            "2026-06-15T09:00:10+01:00",
+            10.001,
+            50.0,
+            r#","trackex_break":true"#,
+        ),
+        feature(
+            "2026-06-15T08:00:20Z",
+            10.002,
+            50.0,
+            r#","trackex_keep":true"#,
+        ),
+    ]);
+    for _ in 0..2 {
+        hub.ingest(&body).await.assert_ok();
+        assert_eq!(hub.points(), 2);
+        assert_eq!(
+            hub.count("SELECT count(*) FROM points WHERE ts_ms = 1781510410000"),
+            0,
+            "a deleted point was recreated"
+        );
+        assert_eq!(hub.count("SELECT sum(keep) FROM points"), 1);
+        assert_eq!(hub.count("SELECT sum(break_before) FROM points"), 0);
+    }
+}
+
+#[tokio::test]
+async fn overland_first_feature_with_a_key_wins_and_nothing_is_updated() {
+    let hub = Hub::start("first-wins").await;
+    hub.ingest(&batch(&[
+        feature(
+            "2026-06-15T09:00:00+01:00",
+            10.0,
+            50.0,
+            r#","trackex_keep":true"#,
+        ),
+        // The same instant written with another offset is the same key.
+        feature(
+            "2026-06-15T08:00:00Z",
+            11.0,
+            51.0,
+            r#","trackex_break":true"#,
+        ),
+    ]))
+    .await
+    .assert_ok();
+    hub.ingest(&batch(&[feature(
+        "2026-06-15T09:00:00+01:00",
+        12.0,
+        52.0,
+        "",
+    )]))
+    .await
+    .assert_ok();
+    assert_eq!(
+        hub.dump(),
+        "d1|1781510400000|60|2026-06-15|50.0|10.0|NULL|-1.0|-1.0|-1.0|phone|NULL|0|0|1"
+    );
+}
+
+#[tokio::test]
+async fn overland_maps_defaults_offsets_and_unknown_values() {
+    let hub = Hub::start("mapping").await;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/overland/valid/overland-batch--minimal-and-unknown-properties.json");
+    hub.ingest(&std::fs::read(path).unwrap()).await.assert_ok();
+    hub.ingest(&batch(&[feature(
+        "2026-06-15T08:00:00-0230",
+        10.0,
+        50.0,
+        r#","speed":-3.5,"horizontal_accuracy":-0.5,"course":-2,"altitude":-12.5,"trackex_synthetic":true,"trackex_event":"arrived""#,
+    )]))
+    .await
+    .assert_ok();
+    assert_eq!(
+        hub.dump(),
+        [
+            "|1781567999000|0|2026-06-15|51.5072|-0.1276|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0",
+            "|1781568001250|0|2026-06-16|51.5073|-0.1277|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0",
+            "d1|1781519400000|-150|2026-06-15|50.0|10.0|-12.5|-1.0|-1.0|-1.0|phone|'arrived'|1|0|0",
+        ]
+        .join("\n")
+    );
+}
+
+#[tokio::test]
+async fn overland_ingest_clears_the_cached_geometry_of_affected_days() {
+    let hub = Hub::start("geometry").await;
+    for day in ["2026-06-15", "2026-06-16"] {
+        hub.db()
+            .execute(
+                "INSERT INTO day_geometry (day, level, geojson, vertex_count) VALUES (?1, 0, '{}', 0)",
+                [day],
+            )
+            .unwrap();
+    }
+    hub.ingest(&batch(&[feature(
+        "2026-06-15T09:00:00+01:00",
+        10.0,
+        50.0,
+        "",
+    )]))
+    .await
+    .assert_ok();
+    assert_eq!(
+        hub.count("SELECT count(*) FROM day_geometry WHERE day = '2026-06-15'"),
+        0
+    );
+    assert_eq!(
+        hub.count("SELECT count(*) FROM day_geometry WHERE day = '2026-06-16'"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn overland_refuses_more_than_1000_features_and_bodies_above_4_mib() {
+    let hub = Hub::start("limits").await;
+    let one = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
+    let many: Vec<String> = (0..1001).map(|_| one.clone()).collect();
+    hub.ingest(&batch(&many))
+        .await
+        .assert_error(400, "too_many_features");
+    let mut huge = batch(&[one]);
+    huge.splice(1..1, std::iter::repeat_n(b' ', 4 * 1024 * 1024));
+    hub.ingest(&huge)
+        .await
+        .assert_error(413, "payload_too_large");
+    assert_eq!(hub.points(), 0);
+}
+
+#[tokio::test]
+async fn overland_needs_a_bearer() {
+    let hub = Hub::start("bearer").await;
+    let body = batch(&[feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "")]);
+    hub.post(PATH, None, &body)
+        .await
+        .assert_error(401, "unauthorized");
+    assert_eq!(hub.points(), 0);
+}
+
+#[test]
+fn overland_timestamp_forms_and_edge_cases() {
+    let base = 1_781_510_400_000; // 2026-06-15T08:00:00Z
+    for (s, want) in [
+        ("2026-06-15T08:00:00Z", (base, 0)),
+        ("2026-06-15t08:00:00z", (base, 0)),
+        ("2026-06-15T09:00:00+01:00", (base, 60)),
+        ("2026-06-15T09:00:00+0100", (base, 60)),
+        ("2026-06-15T09:00:00+01", (base, 60)),
+        ("2026-06-15T05:30:00-02:30", (base, -150)),
+        ("2026-06-15T08:00:00.9Z", (base + 900, 0)),
+        ("2026-06-15T08:00:00.123999Z", (base + 123, 0)),
+        ("2026-06-15T22:00:00+14:00", (base, 840)),
+        ("2026-06-14T18:00:00-14:00", (base, -840)),
+        ("2024-02-29T00:00:00Z", (1_709_164_800_000, 0)),
+        ("2000-02-29T00:00:00Z", (951_782_400_000, 0)),
+        ("1970-01-01T00:00:00Z", (0, 0)),
+    ] {
+        assert_eq!(parse_timestamp(s), Ok(want), "{s}");
+    }
+    for s in [
+        "",
+        "2026-06-15T08:00:00",
+        "2026-06-15 08:00:00Z",
+        "2026-06-15T08:00Z",
+        "2026-06-15T08:00:00.Z",
+        "2026-06-15T08:00:00+1:00",
+        "2026-06-15T08:00:00+01:0",
+        "2026-06-15T08:00:00+01:60",
+        "2026-06-15T08:00:00+14:01",
+        "2026-06-15T08:00:00Z ",
+        "2026-6-15T08:00:00Z",
+        "2026-06-15T08:00:60Z",
+        "2026-06-15T24:00:00Z",
+        "2026-06-15T08:60:00Z",
+        "2026-02-29T00:00:00Z",
+        "1900-02-29T00:00:00Z",
+        "2026-13-01T00:00:00Z",
+        "2026-00-01T00:00:00Z",
+        "2026-04-31T00:00:00Z",
+        "2026-06-00T00:00:00Z",
+        "+026-06-15T08:00:00Z",
+        "2026-06-15T08:00:00+01:00:00",
+    ] {
+        assert!(parse_timestamp(s).is_err(), "{s:?} accepted");
+    }
+}
