@@ -18,6 +18,7 @@
 	<key>UIApplicationSceneManifest</key>
 	<dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 	<key>UILaunchScreen</key><dict/>
+	<key>UIUserInterfaceStyle</key><string>Dark</string>
 	<key>UIBackgroundModes</key>
 	<array><string>location</string></array>
 </dict>

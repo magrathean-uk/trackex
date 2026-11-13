@@ -70,6 +70,23 @@ final class TrackexAppUITests: XCTestCase {
         waitForDayCount(app, "5 days", "the deleted day is gone from the map")
     }
 
+    /// The app is dark only: with the simulator in light mode the launched app still draws a dark surface.
+    func testAppStaysDarkWhenSystemIsLight() throws {
+        XCUIDevice.shared.appearance = .light
+        defer { XCUIDevice.shared.appearance = .dark }
+        let app = XCUIApplication()
+        app.launch()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        sleep(2)
+        let image = try XCTUnwrap(app.screenshot().image.cgImage)
+        let data = try XCTUnwrap(image.dataProvider?.data as Data?)
+        // A pixel near the left edge, mid-height: the app surface.
+        let bytes = image.bitsPerPixel / 8
+        let offset = (image.height / 2) * image.bytesPerRow + 4 * bytes
+        let luminance = (Int(data[offset]) + Int(data[offset + 1]) + Int(data[offset + 2])) / 3
+        XCTAssertLessThan(luminance, 80, "surface is dark in a light system (luminance \(luminance))")
+    }
+
     // MARK: Helpers
 
     private func dayCountText(_ app: XCUIApplication) -> String {
