@@ -1,0 +1,100 @@
+import Foundation
+import TrackexCore
+
+/// Owns every field of the interface 7 phone context and publishes it whole whenever any field
+/// changes and on every launch, so no update drops another field: a zone edit keeps the latest
+/// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones, mode or
+/// threshold change. A publish that throws leaves the state as set; `publish()` sends it again.
+public actor PhoneContextPublisher {
+    public typealias Send = @Sendable (PhoneContext) async throws -> Void
+
+    private var zones: [ZoneCircle]
+    private var mode: WatchMode
+    private var staleAfterSeconds: Int
+    private var configVersion: Int
+    private var ack: WatchAck?
+    private let now: @Sendable () -> Date
+    private let send: Send
+
+    public init(
+        zones: [ZoneCircle] = [], mode: WatchMode = .a, staleAfterSeconds: Int = 300, configVersion: Int = 1,
+        ack: WatchAck? = nil, now: @escaping @Sendable () -> Date = { Date() }, send: @escaping Send
+    ) {
+        self.zones = zones
+        self.mode = mode
+        self.staleAfterSeconds = Self.clamp(staleAfterSeconds)
+        self.configVersion = max(1, configVersion)
+        self.ack = ack
+        self.now = now
+        self.send = send
+    }
+
+    /// The context as it would be sent now.
+    public func current() -> PhoneContext {
+        PhoneContext(
+            heartbeatAt: now(), zones: zones, mode: mode, staleAfterSeconds: staleAfterSeconds,
+            configVersion: configVersion, ack: ack)
+    }
+
+    /// Every launch: sends the stored settings and acknowledgement (`ack` nil keeps the one held).
+    @discardableResult
+    public func launch(zones: [ZoneCircle]? = nil, ack: WatchAck? = nil) async throws -> PhoneContext {
+        if let zones { replaceZones(zones) }
+        if let ack { self.ack = Self.newer(ack, than: self.ack) }
+        return try await publish()
+    }
+
+    @discardableResult
+    public func setZones(_ zones: [ZoneCircle]) async throws -> PhoneContext {
+        replaceZones(zones)
+        return try await publish()
+    }
+
+    @discardableResult
+    public func setMode(_ mode: WatchMode) async throws -> PhoneContext {
+        if mode != self.mode {
+            self.mode = mode
+            configVersion += 1
+        }
+        return try await publish()
+    }
+
+    @discardableResult
+    public func setStaleAfter(seconds: Int) async throws -> PhoneContext {
+        let value = Self.clamp(seconds)
+        if value != staleAfterSeconds {
+            staleAfterSeconds = value
+            configVersion += 1
+        }
+        return try await publish()
+    }
+
+    /// A committed batch moved the acknowledgement; it only grows within an install.
+    @discardableResult
+    public func setAck(_ ack: WatchAck) async throws -> PhoneContext {
+        self.ack = Self.newer(ack, than: self.ack)
+        return try await publish()
+    }
+
+    /// Heartbeat timer or retry: the whole context with a fresh heartbeat.
+    @discardableResult
+    public func publish() async throws -> PhoneContext {
+        let context = current()
+        try await send(context)
+        return context
+    }
+
+    private func replaceZones(_ new: [ZoneCircle]) {
+        guard new != zones else { return }
+        zones = new
+        configVersion += 1
+    }
+
+    private static func clamp(_ seconds: Int) -> Int { min(max(seconds, 30), 3600) }
+
+    /// A later acknowledgement of the same install replaces the held one only when it is higher.
+    private static func newer(_ new: WatchAck, than held: WatchAck?) -> WatchAck {
+        guard let held, held.installID == new.installID else { return new }
+        return new.ackedSeq >= held.ackedSeq ? new : held
+    }
+}
