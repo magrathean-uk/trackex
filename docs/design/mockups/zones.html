@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trackex zones</title>
+<link rel="stylesheet" href="tokens.css">
+<script src="mock.js"></script>
+<style>
+  .zmap { position: absolute; left: 0; right: 0; top: 0; height: 470px; overflow: hidden; }
+  .zmap canvas.map { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .znav { position: absolute; top: 54px; left: 0; right: 0; height: 44px; display: flex; align-items: center; justify-content: center; z-index: 25; background: linear-gradient(rgba(8,9,11,.85), rgba(8,9,11,0)); }
+  .znav .back { position: absolute; left: 8px; display: flex; align-items: center; color: var(--trackexAccent); font-size: 17px; }
+  .hint { position: absolute; left: 50%; transform: translateX(-50%); top: 412px; border-radius: 16px; height: 32px; padding: 0 14px; display: flex; align-items: center; gap: 6px; z-index: 22; white-space: nowrap; }
+  .zpanel { position: absolute; left: 0; right: 0; top: 470px; bottom: 0; background: var(--surfaceRaised); border-top: 0.5px solid var(--hairline); padding: 14px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .zrow { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+  .zrow + .zrow { border-top: 0.5px solid var(--hairline); }
+  .zrow .ring { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--trackexAccent); background: rgba(255,168,69,.12); flex: none; }
+  .zrow .name { flex: 1; font-size: 17px; }
+  .field { height: 44px; border-radius: 10px; background: var(--surfaceControl); display: flex; align-items: center; padding: 0 12px; font-size: 17px; }
+  .slider { position: relative; height: 28px; }
+  .slider .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--surfaceControl); }
+  .slider .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--trackexAccent); }
+  .slider .knob { position: absolute; top: 0; width: 28px; height: 28px; border-radius: 50%; background: #F2F3F5; box-shadow: 0 2px 6px rgba(0,0,0,.5); transform: translateX(-50%); }
+  .acts { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+  .acts .plain { color: var(--trackexAccent); font-size: 17px; }
+  .acts .del { color: var(--statusError); font-size: 17px; }
+  .result { display: flex; gap: 10px; align-items: flex-start; background: var(--surfaceControl); border-radius: 10px; padding: 10px 12px; }
+  .result .dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; flex: none; }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <h1>Zones</h1>
+    <p>The only screen where zones are drawn. The same muted dark map as the main screen (without routes), amber rings, and the existing long-press flow with the list and editor in a panel below the map.</p>
+  </header>
+  <nav class="top"><a href="index.html">Overview and tokens</a><a href="map.html">Map</a><a href="day.html">Day view</a><a class="here" href="zones.html">Zones</a><a href="sync.html">Sync sheet</a><a href="screens.html">Import, Settings, onboarding</a><a href="watch.html">Watch</a></nav>
+
+  <div class="row">
+    <figure class="shot">
+      <div class="phone"><div class="screen">
+        <div class="zmap"><canvas class="map" data-view="zones"></canvas></div>
+        <div class="znav"><span class="back"><svg class="i lg"><use href="#i-chev-l"/></svg>Map</span><span class="t-cardTitle">Zones</span></div>
+        <div class="hint floating t-footnote"><svg class="i sm c-accent"><use href="#i-plus"/></svg>Long-press to add a zone</div>
+        <div class="zpanel">
+          <div class="t-caption c-secondary" style="text-transform:uppercase;letter-spacing:.3px">2 zones</div>
+          <div>
+            <div class="zrow"><span class="ring"></span><span class="name">Home</span><span class="t-caption c-secondary tabular">220 m</span><svg class="i sm c-tertiary"><use href="#i-chev-r"/></svg></div>
+            <div class="zrow"><span class="ring"></span><span class="name">Office</span><span class="t-caption c-secondary tabular">150 m</span><svg class="i sm c-tertiary"><use href="#i-chev-r"/></svg></div>
+          </div>
+          <div class="t-footnote c-secondary">Nothing is recorded or drawn inside a zone, and GPS sleeps there. Zones stay on your phone and watch.</div>
+        </div>
+      </div></div>
+      <figcaption><b>List.</b> Rings in the accent, a hint chip while no draft is open. Tapping a row centres the map on it and opens it for editing.</figcaption>
+    </figure>
+
+    <figure class="shot">
+      <div class="phone"><div class="screen">
+        <div class="zmap"><canvas class="map" data-view="zones" data-draft="1"></canvas></div>
+        <div class="znav"><span class="back"><svg class="i lg"><use href="#i-chev-l"/></svg>Map</span><span class="t-cardTitle">New zone</span></div>
+        <div class="zpanel">
+          <div class="field">Gym</div>
+          <div class="t-label tabular">Radius 170 m</div>
+          <div class="slider"><div class="track"></div><div class="fill" style="width:22%"></div><div class="knob" style="left:22%"></div></div>
+          <div class="t-caption c-tertiary tabular" style="display:flex;justify-content:space-between;margin-top:-6px"><span>10 m</span><span>5 km</span></div>
+          <div class="acts"><span class="plain">Cancel</span><span class="capsule accent">Save</span></div>
+        </div>
+      </div></div>
+      <figcaption><b>Draft.</b> After a long press the new ring is drawn heavier with its centre marked; name, radius slider (10 m to 5 km), Cancel and Save. Existing zones also show Delete in red.</figcaption>
+    </figure>
+
+    <figure class="shot">
+      <div class="phone"><div class="screen">
+        <div class="zmap"><canvas class="map" data-view="zones" data-draft="1"></canvas></div>
+        <div class="znav"><span class="back"><svg class="i lg"><use href="#i-chev-l"/></svg>Map</span><span class="t-cardTitle">New zone</span></div>
+        <div class="zpanel">
+          <div class="field">Gym</div>
+          <div class="t-label tabular">Radius 170 m</div>
+          <div class="slider"><div class="track"></div><div class="fill" style="width:22%"></div><div class="knob" style="left:22%"></div></div>
+          <div class="acts"><span class="plain">Cancel</span><span class="capsule accent">Save</span></div>
+        </div>
+        <div class="scrim"></div>
+        <div class="alert">
+          <div class="body"><b>Remove points inside this zone?</b><p>312 points on this phone and the hub lie inside Gym. The map hides them either way.</p></div>
+          <div class="acts"><span>Keep</span><span class="destr">Remove</span></div>
+        </div>
+      </div></div>
+      <figcaption><b>Purge offer.</b> The existing alert on Save, unchanged in behaviour.</figcaption>
+    </figure>
+
+    <figure class="shot">
+      <div class="phone"><div class="screen">
+        <div class="zmap"><canvas class="map" data-view="zones" data-draft="1"></canvas></div>
+        <div class="znav"><span class="back"><svg class="i lg"><use href="#i-chev-l"/></svg>Map</span><span class="t-cardTitle">Zones</span></div>
+        <div class="zpanel">
+          <div class="result"><span class="dot" style="background:var(--statusPending)"></span><div><div class="t-label">312 points removed on this phone</div><div class="t-footnote c-secondary">Hub pending. It confirms when the tunnel is up.</div></div><span class="plain c-accent" style="margin-left:auto;font-size:15px">Done</span></div>
+          <div class="result"><span class="dot" style="background:var(--statusOK)"></span><div><div class="t-label">312 removed on the phone, 309 on the hub</div><div class="t-footnote c-secondary">Deletion complete.</div></div></div>
+          <div class="t-footnote c-secondary">Shown one at a time: amber while the hub has not answered, green once it has.</div>
+        </div>
+      </div></div>
+      <figcaption><b>Purge result.</b> One line in the panel, pending until the hub confirms the delete-area call, then complete.</figcaption>
+    </figure>
+  </div>
+</div>
+</body>
+</html>
