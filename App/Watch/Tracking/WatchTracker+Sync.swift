@@ -131,19 +131,17 @@ extension WatchTracker {
 
     func sendPendingLogs() {
         guard link.isActivated else { logExportStatus = "Waiting for phone connection"; return }
-        for id in Array(pendingLogExports) {
-            do {
-                // Each transfer owns an immutable snapshot while later exports can keep logging.
+        var pending = pendingLogExports
+        defer { pendingLogExports = pending }
+        do {
+            try PilotLogTransfer.sendPending(&pending, snapshot: {
                 let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
-                let url = try log.exportFile(into: directory)
-                if link.sendLog(url, requestID: id) {
-                    pendingLogExports.remove(id)
-                    logExportStatus = "Sending logs to phone"
-                }
-            } catch {
-                logExportStatus = "Export failed. Retry Export logs."
-                record(.alert, ["type": .string("export_failed"), "error": .string("\(error)")])
-            }
+                return try log.exportFile(into: directory)
+            }, send: { url, id in link.sendLog(url, requestID: id) })
+            logExportStatus = pending.isEmpty ? "Sending logs to phone" : "Waiting for phone connection"
+        } catch {
+            logExportStatus = "Export failed. Retry Export logs."
+            record(.alert, ["type": .string("export_failed"), "error": .string("\(error)")])
         }
     }
 

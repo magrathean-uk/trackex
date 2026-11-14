@@ -212,12 +212,12 @@ final class AppModel {
     }
 
     /// The phone's log, then every log file received from the watch, for the share sheet.
-    func exportLogs() async throws -> [URL] {
-        try await WatchFeature.requestLogs()
+    func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = services.supportDirectory.deletingLastPathComponent()
             .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
-        let received = (try? FileManager.default.contentsOfDirectory(at: watchLogs, includingPropertiesForKeys: nil)) ?? []
-        return [try services.log.exportFile()] + received.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return try await PilotLogExport.collect(
+            request: { try await WatchFeature.requestLogs() },
+            phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
     /// Writes the zones file `tools/e2e/day-check.sh` reads and returns its URL for the share sheet.

@@ -65,6 +65,42 @@ import Testing
         input.finish()
     }
 
+    @Test func unreachableWatchStillExportsPhoneAndReceivedLogs() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let watch = directory.appendingPathComponent("watch.jsonl")
+        try Data().write(to: watch)
+        let phone = directory.appendingPathComponent("phone.jsonl")
+        let result = try await PilotLogExport.collect(
+            request: { throw PilotLogRequests.Failure.unavailable }, phone: { phone }, watchDirectory: directory)
+        #expect(result.watchIncomplete)
+        #expect(result.urls.map { $0.resolvingSymlinksInPath() } == [phone, watch].map { $0.resolvingSymlinksInPath() })
+    }
+
+    @Test func watchRequestRetriesFailedTransferAndCleansSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = UUID().uuidString
+        let parsed = try #require(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: id]))
+        var pending: Set<String> = [parsed]
+        var snapshotURL: URL?
+        func snapshot() throws -> URL {
+            let directory = root.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("log.jsonl")
+            try Data().write(to: file)
+            snapshotURL = file
+            return file
+        }
+        try PilotLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, _ in false })
+        #expect(pending == [id])
+        #expect(!FileManager.default.fileExists(atPath: try #require(snapshotURL).deletingLastPathComponent().path))
+        try PilotLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, sentID in sentID == id })
+        #expect(pending.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: try #require(snapshotURL).path))
+    }
+
     @Test func rejectsMalformedRequestsWithoutTreatingBatchesAsLogRequests() {
         #expect(PilotLogMessage.requestID(in: [:]) == nil)
         #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: "not-a-uuid"]) == nil)

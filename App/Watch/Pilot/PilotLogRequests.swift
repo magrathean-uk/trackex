@@ -57,3 +57,31 @@ actor PilotLogRequests {
         request.continuation.resume(with: result)
     }
 }
+
+/// Collects the phone snapshot and all previously received watch snapshots even if the request fails.
+enum PilotLogExport {
+    @MainActor static func collect(
+        request: () async throws -> Void, phone: () throws -> URL, watchDirectory: URL
+    ) async throws -> (urls: [URL], watchIncomplete: Bool) {
+        let incomplete: Bool
+        do { try await request(); incomplete = false } catch { incomplete = true }
+        let received = (try? FileManager.default.contentsOfDirectory(at: watchDirectory, includingPropertiesForKeys: nil)) ?? []
+        return ([try phone()] + received.sorted { $0.lastPathComponent < $1.lastPathComponent }, incomplete)
+    }
+}
+
+/// Retains failed requests and removes the immutable snapshot when it was not queued.
+enum PilotLogTransfer {
+    static func sendPending(
+        _ pending: inout Set<String>, snapshot: () throws -> URL, send: (URL, String) -> Bool
+    ) throws {
+        for id in Array(pending) {
+            let url = try snapshot()
+            if send(url, id) {
+                pending.remove(id)
+            } else {
+                try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            }
+        }
+    }
+}

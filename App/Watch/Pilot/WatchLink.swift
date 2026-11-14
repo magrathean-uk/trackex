@@ -85,7 +85,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
         guard let id = fileTransfer.file.metadata?[PilotLogMessage.requestKey] as? String else { return }
         let message = error.map { "\($0)" }
         // The transfer is over; the log itself stays in the diagnostics directory for a later retry.
-        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL.deletingLastPathComponent())
         Task { @MainActor in self.onLogTransferFinished?(id, message) }
     }
 

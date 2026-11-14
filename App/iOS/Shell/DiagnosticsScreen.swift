@@ -29,6 +29,7 @@ struct DiagnosticsScreen: View {
     @State private var zoneError: String?
     @State private var export: ExportItems?
     @State private var exportError: String?
+    @State private var exportWarning: String?
     @State private var confirmStop = false
     @State private var exporting = false
 
@@ -96,9 +97,14 @@ struct DiagnosticsScreen: View {
                 Button(exporting ? "Waiting for watch logs" : "Export logs") {
                     exporting = true
                     exportError = nil
+                    exportWarning = nil
                     Task {
                         defer { exporting = false }
-                        do { export = ExportItems(urls: try await model.exportLogs()) } catch {
+                        do {
+                            let result = try await model.exportLogs()
+                            exportWarning = result.watchIncomplete ? "Watch logs are missing or partial." : nil
+                            export = ExportItems(urls: result.urls)
+                        } catch {
                             exportError = error.localizedDescription
                         }
                     }
@@ -111,6 +117,7 @@ struct DiagnosticsScreen: View {
                         }
                     }
                 }
+                if let exportWarning { Text(exportWarning) }
                 if let exportError { Text(exportError) }
             }
         }
