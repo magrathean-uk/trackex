@@ -7,25 +7,32 @@
 # filter changes the visible day count, the speed switch shows the legend, a tapped route opens its day and
 # delete-this-day removes it. Afterwards it asks the hub whether that day is gone.
 #
-# Load safety (DEC-021): the script refuses to start (exit 75) when another simulator is booted or the
-# 1-minute load is above TRACKEX_UI_START_LOAD (default 12). It builds for testing first, then boots the
-# prepared device once and waits for `simctl bootstatus -b`; the device is erased only when
-# TRACKEX_UI_FRESH=1 or the script just created it (otherwise the app is uninstalled and the simulator
-# Keychain reset, so pairing starts empty). Parallel testing is off and the test call has per-test
-# timeouts. TRACKEX_UI_TIMEOUT (default 900 s) bounds the whole run and kills the xcodebuild child. A
-# sampler records the 1-minute load every 5 s; on exit the script prints `ui-test: peak load N` and fails
-# when the peak after settle exceeds TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM
-# and HUP and shuts the device down on every path. The scratch directory (logs, load.txt, procs.txt) is
-# kept on failure.
+# Load safety (DEC-021): the script builds for testing first, then boots the prepared device once and
+# waits for `simctl bootstatus -b`; the device is erased only when TRACKEX_UI_FRESH=1 or the script just
+# created it (otherwise the app is uninstalled and the simulator Keychain reset, so pairing starts empty).
+# Parallel testing is off and the test call has per-test timeouts. TRACKEX_UI_TIMEOUT (default 900 s)
+# bounds the whole run and kills the xcodebuild child. A sampler records the 1-minute load every 5 s; on
+# exit the script prints `ui-test: peak load N` and fails when the peak after settle exceeds
+# TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM and HUP and shuts the device down on
+# every path. The scratch directory (logs, load.txt, procs.txt) is kept on failure.
 #
 # Warm-up (DEC-022): after `simctl bootstatus -b` the script waits until the 1-minute load is at most
 # TRACKEX_UI_SETTLE_LOAD (default 12), checking every 10 s for at most TRACKEX_UI_SETTLE_TIMEOUT (default
 # 600 s); on timeout it shuts the device down and exits 75. Uninstall, install and tests start only after
 # it settles. It prints `ui-test: boot peak N` (boot to settle), `ui-test: settled at <UTC time> after N s`
 # and `ui-test: peak load N` (settle to the end); TRACKEX_UI_MAX_LOAD applies only from settle to the end.
-# load.txt lines are `<UTC time> <phase> <load>` with phase build, boot or run. A process sampler writes
-# `<UTC time> <pid> <%cpu> <name>` of processes matching simruntime or CoreSimulator every 5 s to procs.txt.
+# load.txt lines are `<UTC time> <phase> <load>` with phase build, wait, boot or run. A process sampler
+# writes `<UTC time> <pid> <%cpu> <name>` of processes matching simruntime or CoreSimulator every 5 s to
+# procs.txt.
 # TRACKEX_UI_SIM_NAME names the simulator (default trackex-ui-test); TRACKEX_UI_UDID picks one by UDID.
+#
+# Shared simulator (DEC-023): immediately before `simctl boot` the script waits until no simulator other
+# than its own device is booted and the 1-minute load is at most TRACKEX_UI_START_LOAD (default 12),
+# printing `ui-test: waiting for the simulator (<reason>)` and checking every 60 s, for at most
+# TRACKEX_UI_GATE_TIMEOUT (default 3600 s); on timeout it exits 75 without booting. Right after the boot it
+# checks again; if another simulator came up it shuts its own device down and goes back to waiting, within
+# the same gate timeout. Waiting does not count against TRACKEX_UI_TIMEOUT: the watchdog is paused while
+# the script waits. load.txt samples taken while waiting carry phase wait.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -42,9 +49,11 @@ MAX_LOAD="${TRACKEX_UI_MAX_LOAD:-30}"
 START_LOAD="${TRACKEX_UI_START_LOAD:-12}"
 SETTLE_LOAD="${TRACKEX_UI_SETTLE_LOAD:-12}"
 SETTLE_TIMEOUT="${TRACKEX_UI_SETTLE_TIMEOUT:-600}"
+GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
+[[ "$GATE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_GATE_TIMEOUT must be whole seconds" >&2; exit 2; }
 for v in "$MAX_LOAD" "$START_LOAD" "$SETTLE_LOAD"; do
   [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "error: load limits must be numbers, got '$v'" >&2; exit 2; }
 done
@@ -57,18 +66,9 @@ find_device() {
 }
 booted_udids() { xcrun simctl list devices booted | sed -nE 's/.*\(([0-9A-F-]{36})\) \(Booted\).*/\1/p'; }
 
-# 0. Start gate: no other simulator booted, and the host is calm.
+other_booted() { booted_udids | grep -vxF "${udid:-none}" | tr '\n' ' ' | sed 's/ $//' || true; }
+
 udid="${TRACKEX_UI_UDID:-$(find_device)}"
-others="$(booted_udids | grep -vxF "${udid:-none}" || true)"
-if [ -n "$others" ]; then
-  echo "ui-test: refused: another simulator is booted ($(printf '%s' "$others" | tr '\n' ' '| sed 's/ $//'))" >&2
-  exit 75
-fi
-start_load="$(load1)"
-if above "$start_load" "$START_LOAD"; then
-  echo "ui-test: refused: 1-minute load $start_load is above TRACKEX_UI_START_LOAD $START_LOAD" >&2
-  exit 75
-fi
 
 mkdir -p "$BUILD/e2e"
 work="$(mktemp -d "$BUILD/e2e/ui.XXXXXX")"
@@ -76,7 +76,10 @@ hub_pid=""
 xcb_pid=""
 sampler_pid=""
 watchdog_pid=""
+gate_sleep_pid=""
 shut_udid=""
+run_started=$SECONDS
+paused=0
 ok=0
 phase=build
 set_phase() { phase="$1"; echo "$1" >"$work/phase"; }
@@ -90,6 +93,7 @@ cleanup() {
   set +e
   trap '' INT TERM HUP USR1
   [ -z "$watchdog_pid" ] || kill "$watchdog_pid" 2>/dev/null
+  [ -z "$gate_sleep_pid" ] || kill "$gate_sleep_pid" 2>/dev/null
   if [ -n "$xcb_pid" ] && kill -0 "$xcb_pid" 2>/dev/null; then
     echo "ui-test: stopping xcodebuild (pid $xcb_pid)" >&2
     pkill -TERM -P "$xcb_pid" 2>/dev/null
@@ -144,9 +148,21 @@ trap 'on_signal 124 "overall timeout of ${TIMEOUT} s (TRACKEX_UI_TIMEOUT) reache
   sleep 5
 done) &
 sampler_pid=$!
-# Watchdog: after TIMEOUT seconds it signals the script, then stops whatever child it is waiting on.
-perl -e 'sleep $ARGV[0]; kill "USR1", $ARGV[1]; sleep 1; exec "pkill", "-TERM", "-P", $ARGV[1]' "$TIMEOUT" "$$" &
-watchdog_pid=$!
+# Watchdog: after TIMEOUT seconds of run time it signals the script, then stops whatever child it is
+# waiting on. Time spent waiting for the simulator (paused) does not count.
+start_watchdog() {
+  local left=$((TIMEOUT - (SECONDS - run_started - paused)))
+  [ "$left" -ge 1 ] || left=1
+  perl -e 'sleep $ARGV[0]; kill "USR1", $ARGV[1]; sleep 1; exec "pkill", "-TERM", "-P", $ARGV[1]' "$left" "$$" &
+  watchdog_pid=$!
+}
+stop_watchdog() {
+  [ -n "$watchdog_pid" ] || return 0
+  kill "$watchdog_pid" 2>/dev/null || true
+  wait "$watchdog_pid" 2>/dev/null || true
+  watchdog_pid=""
+}
+start_watchdog
 
 # xcodebuild runs as a tracked background child so the traps and the watchdog can stop it.
 # run_logged <log> <command...>
@@ -195,11 +211,50 @@ if [ "$FRESH" = 1 ] || [ "$created" = 1 ]; then
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
   xcrun simctl erase "$udid"
 fi
-set_phase boot
-boot_started=$SECONDS
-if ! booted_udids | grep -qxF "$udid"; then
-  xcrun simctl boot "$udid"
-fi
+# 4a. Simulator gate (DEC-023): wait, checking every 60 s, until no other simulator is booted and the
+#     1-minute load is at most TRACKEX_UI_START_LOAD; the watchdog is paused meanwhile. After the boot,
+#     check again and go back to waiting if another simulator came up.
+gate_waited=0
+wait_for_simulator() {
+  local now others reason pause_from=$SECONDS
+  stop_watchdog
+  set_phase wait
+  while :; do
+    now="$(load1)"
+    echo "$(date -u +%H:%M:%S) wait $now" >>"$work/load.txt"
+    others="$(other_booted)"
+    if [ -n "$others" ]; then
+      reason="another simulator is booted ($others)"
+    elif above "$now" "$START_LOAD"; then
+      reason="1-minute load $now is above TRACKEX_UI_START_LOAD $START_LOAD"
+    else
+      break
+    fi
+    if [ "$gate_waited" -ge "$GATE_TIMEOUT" ]; then
+      echo "ui-test: refused: $reason after $gate_waited s (TRACKEX_UI_GATE_TIMEOUT $GATE_TIMEOUT)" >&2
+      exit 75
+    fi
+    echo "ui-test: waiting for the simulator ($reason)"
+    sleep 60 &
+    gate_sleep_pid=$!
+    wait "$gate_sleep_pid"
+    gate_sleep_pid=""
+    gate_waited=$((gate_waited + 60))
+  done
+  paused=$((paused + SECONDS - pause_from))
+  start_watchdog
+}
+while :; do
+  wait_for_simulator
+  set_phase boot
+  boot_started=$SECONDS
+  if ! booted_udids | grep -qxF "$udid"; then
+    xcrun simctl boot "$udid"
+  fi
+  [ -n "$(other_booted)" ] || break
+  echo "ui-test: another simulator came up; shutting down and waiting"
+  xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+done
 xcrun simctl bootstatus "$udid" -b >/dev/null
 
 # 4b. Warm-up: wait until the boot load settles, checking every 10 s, before anything touches the device.

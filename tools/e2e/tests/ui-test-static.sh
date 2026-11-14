@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Checks tools/e2e/ui-test.sh without booting a simulator (DEC-021): static checks of the xcodebuild flags,
 # defaults and traps, then runs of the script against stand-ins for xcrun, xcodebuild, xcodegen, sysctl
-# and the hub that record every call. Covers the start gate (exit 75), build before boot, erase only on
-# request or after creation, the overall timeout, INT, TERM and HUP, and the peak-load cap. DEC-022: the
-# warm-up after boot (settle limit, 10 s checks, settle timeout with exit 75, nothing touches the device
-# before it settles), the boot peak and settle lines, the cap from settle only, and the process sampler.
-# A `sleep` stand-in shortens the 10 s warm-up checks, logs them and steps the load through $STUB/seq.
+# and the hub that record every call. Covers build before boot, erase only on request or after creation,
+# the overall timeout, INT, TERM and HUP, and the peak-load cap. DEC-022: the warm-up after boot (settle
+# limit, 10 s checks, settle timeout with exit 75, nothing touches the device before it settles), the boot
+# peak and settle lines, the cap from settle only, and the process sampler. DEC-023: the simulator gate
+# right before the boot (no start refusal, 60 s checks, gate timeout with exit 75 and no boot, the recheck
+# after the boot, waiting outside the overall timeout, phase wait in load.txt).
+# A `sleep` stand-in shortens the 10 s warm-up checks, logs them and steps the load through $STUB/seq; it
+# shortens the 60 s gate checks to $STUB_WAIT_SLEEP (default 0.02 s), logs them and applies the next
+# action from $STUB/wseq (`load:N` sets the load, `clear` shuts every other simulator down, `-` nothing).
 # shellcheck disable=SC2034  # variables set here are read inside the eval'd expect strings
 set -uo pipefail
 
@@ -51,6 +55,17 @@ expect "the process sampler matches simruntime or CoreSimulator into procs.txt" 
 for name in "ui-test: boot peak" "ui-test: settled at" "ui-test: peak load"; do
   expect "prints '$name'" "grep -qF \"$name\" \"\$SCRIPT\""
 done
+expect "default gate timeout 3600 s, validated as whole seconds" \
+  '[[ "$src" == *'"'"'TRACKEX_UI_GATE_TIMEOUT:-3600}'"'"'* ]] && grep -qF "[[ \"\$GATE_TIMEOUT\" =~ ^[0-9]+\$ ]]" "$SCRIPT"'
+for name in "ui-test: waiting for the simulator (" "ui-test: another simulator came up; shutting down and waiting"; do
+  expect "prints '$name'" "grep -qF \"$name\" \"\$SCRIPT\""
+done
+expect "the simulator gate checks every 60 s" \
+  "awk '/^wait_for_simulator\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qxF '    sleep 60 &'"
+expect "no exit 75 before the build step" \
+  "! awk '/^# 3\\. Build/ { exit } { print }' \"\$SCRIPT\" | grep -qF 'exit 75'"
+expect "the gate comes after the build and before simctl boot" \
+  '[ "$(grep -n "^# 3\. Build" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "^wait_for_simulator() {" "$SCRIPT" | cut -d: -f1)" ] && [ "$(grep -n "^wait_for_simulator() {" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "simctl boot \"\$udid\"" "$SCRIPT" | cut -d: -f1)" ]'
 
 # Stand-ins. Each run gets its own directory: calls.log records every call in order.
 UDID=11111111-2222-3333-4444-555555555555
@@ -73,7 +88,13 @@ case "$2 $3" in
     fi ;;
   "list runtimes") echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2"}]}' ;;
   create*) touch "$STUB/has-device"; echo "$STUB_UDID" ;;
-  boot*) echo "$3" >>"$STUB/booted" ;;
+  bootstatus*) [ "${STUB_BOOTSTATUS:-ok}" != hang ] || exec sleep 300 ;;
+  boot*)
+    echo "$3" >>"$STUB/booted"
+    # STUB_LOAD_BOOT: the load the boot causes.
+    [ -z "${STUB_LOAD_BOOT:-}" ] || { echo "$STUB_LOAD_BOOT" >"$STUB/load.new"; mv "$STUB/load.new" "$STUB/load"; }
+    # boot-also: another simulator comes up during this boot (once).
+    [ ! -f "$STUB/boot-also" ] || { cat "$STUB/boot-also" >>"$STUB/booted"; rm "$STUB/boot-also"; } ;;
   shutdown*) grep -vxF "$3" "$STUB/booted" >"$STUB/booted.new"; mv "$STUB/booted.new" "$STUB/booted" ;;
 esac
 exit 0
@@ -82,7 +103,6 @@ cat >"$base/bin/xcodebuild" <<'SH'
 #!/usr/bin/env bash
 echo "xcodebuild $*" >>"$STUB/calls.log"
 echo $$ >"$STUB/xcodebuild.pid"
-[ -z "${STUB_LOAD_AFTER:-}" ] || { echo "$STUB_LOAD_AFTER" >"$STUB/load.new"; mv "$STUB/load.new" "$STUB/load"; }
 case "${STUB_XCB:-ok}" in
   hang) exec sleep 300 ;;
   fail) exit 65 ;;
@@ -106,8 +126,22 @@ echo "hub $*" >>"$STUB/calls.log"
 exit 1
 SH
 # sleep 10 is the warm-up check: logged, shortened, and the next load from $STUB/seq (if any) applies.
+# sleep 60 is the simulator gate check: logged, shortened, and the next action from $STUB/wseq applies.
 cat >"$base/bin/sleep" <<'SH'
 #!/usr/bin/env bash
+if [ "$*" = 60 ]; then
+  echo "sleep 60" >>"$STUB/calls.log"
+  if [ -s "$STUB/wseq" ]; then
+    action="$(head -n 1 "$STUB/wseq")"
+    tail -n +2 "$STUB/wseq" >"$STUB/wseq.new"
+    mv "$STUB/wseq.new" "$STUB/wseq"
+    case "$action" in
+      load:*) echo "${action#load:}" >"$STUB/load.new"; mv "$STUB/load.new" "$STUB/load" ;;
+      clear) grep -xF "$STUB_UDID" "$STUB/booted" >"$STUB/booted.new"; mv "$STUB/booted.new" "$STUB/booted" ;;
+    esac
+  fi
+  exec /bin/sleep "${STUB_WAIT_SLEEP:-0.02}"
+fi
 [ "$*" = 10 ] || exec /bin/sleep "$@"
 echo "sleep 10" >>"$STUB/calls.log"
 if [ -s "$STUB/seq" ]; then
@@ -140,6 +174,7 @@ setup() {
   for u in "$@"; do echo "$u" >>"$STUB/booted"; done
   : >"$STUB/calls.log"
   : >"$STUB/seq"
+  : >"$STUB/wseq"
 }
 # The script runs with default signal dispositions (a background job would otherwise ignore INT).
 launch() {
@@ -152,27 +187,84 @@ line_of() { grep -nF -- "$1" "$STUB/calls.log" | head -n 1 | cut -d: -f1; }
 has() { grep -qF -- "$1" "$STUB/calls.log"; }
 said() { [[ "$out" == *"$1"* ]]; }
 sleeps() { grep -cxF "sleep 10" "$STUB/calls.log"; }
+waits() { grep -cxF "sleep 60" "$STUB/calls.log"; }
+boots() { grep -c "simctl boot $UDID" "$STUB/calls.log"; }
 last_line_of() { grep -nF -- "$1" "$STUB/calls.log" | tail -n 1 | cut -d: -f1; }
 kept() { printf '%s\n' "$out" | sed -n 's/^ui-test: failed; scratch kept at //p'; }
 xcb_dead() { ! kill -0 "$(cat "$STUB/xcodebuild.pid")" 2>/dev/null; }
 shut_down() { has "simctl shutdown $UDID" && ! grep -qxF "$UDID" "$STUB/booted"; }
 
-# Start gate.
+# Simulator gate (DEC-023): no refusal at start; the wait happens after the build, right before the boot.
 setup 1.00 1 "$OTHER"
+printf -- '-\nclear\n' >"$STUB/wseq"
 run
-expect "refuses with exit 75 when another simulator is booted" \
-  '[ "$status" -eq 75 ] && said "another simulator is booted ($OTHER)" && ! has xcodebuild && ! has "simctl boot "'
+w1="$(line_of "sleep 60")"
+expect "another booted simulator does not refuse the start; the build runs first" \
+  '[ "$status" -ne 75 ] && [ -n "$w1" ] && [ "$(line_of build-for-testing)" -lt "$w1" ]'
+expect "it waits every 60 s while another simulator is booted, then boots once" \
+  '[ "$(waits)" -eq 2 ] && [ "$(printf "%s\n" "$out" | grep -cxF "ui-test: waiting for the simulator (another simulator is booted ($OTHER))")" -eq 2 ] && [ "$(boots)" -eq 1 ] && [ "$(line_of "simctl boot $UDID")" -gt "$(last_line_of "sleep 60")" ]'
+expect "after the wait the run goes on and shuts its device down" \
+  '[ "$status" -eq 1 ] && said "hub exited at start" && said "ui-test: settled at" && shut_down'
+k="$(kept)"
+expect "samples taken while waiting go to load.txt with phase wait" \
+  '[ -n "$k" ] && awk "\$2 == \"wait\"" "$k/load.txt" | grep -q .'
+
 setup 13.50 1
+printf 'load:11.00\n' >"$STUB/wseq"
 run
-expect "refuses with exit 75 when the 1-minute load is above 12" \
-  '[ "$status" -eq 75 ] && said "load 13.50 is above TRACKEX_UI_START_LOAD 12" && ! has xcodebuild'
+expect "a 1-minute load above 12 waits instead of refusing, then boots" \
+  '[ "$status" -ne 75 ] && has xcodebuild && [ "$(waits)" -eq 1 ] && said "ui-test: waiting for the simulator (1-minute load 13.50 is above TRACKEX_UI_START_LOAD 12)" && [ "$(boots)" -eq 1 ]'
 setup 5.00 1
+printf 'load:3.00\n' >"$STUB/wseq"
 run TRACKEX_UI_START_LOAD=4
-expect "TRACKEX_UI_START_LOAD lowers the start limit" '[ "$status" -eq 75 ]'
+expect "TRACKEX_UI_START_LOAD lowers the gate limit" \
+  '[ "$(waits)" -eq 1 ] && said "load 5.00 is above TRACKEX_UI_START_LOAD 4" && [ "$(boots)" -eq 1 ]'
 setup 1.00 1 "$UDID"
 run
-expect "the script's own booted device does not block the start, and is reused without a second boot" \
-  '[ "$status" -ne 75 ] && has "build-for-testing" && ! has "simctl boot " && has "simctl bootstatus $UDID -b" && shut_down'
+expect "the script's own booted device does not block the gate, and is reused without a second boot" \
+  '[ "$status" -ne 75 ] && [ "$(waits)" -eq 0 ] && has "build-for-testing" && ! has "simctl boot " && has "simctl bootstatus $UDID -b" && shut_down'
+
+# Gate timeout: the other simulator never goes away.
+setup 1.00 1 "$OTHER"
+run TRACKEX_UI_GATE_TIMEOUT=120
+expect "the gate times out with exit 75 after TRACKEX_UI_GATE_TIMEOUT without booting" \
+  '[ "$status" -eq 75 ] && [ "$(waits)" -eq 2 ] && said "another simulator is booted ($OTHER) after 120 s (TRACKEX_UI_GATE_TIMEOUT 120)" && has build-for-testing && ! has "simctl boot " && ! has "simctl bootstatus" && has "simctl shutdown $UDID"'
+setup 1.00 1 "$OTHER"
+run
+expect "the default gate timeout is 3600 s of 60 s checks" \
+  '[ "$status" -eq 75 ] && [ "$(waits)" -eq 60 ] && said "after 3600 s (TRACKEX_UI_GATE_TIMEOUT 3600)" && ! has "simctl boot "'
+setup 1.00 1
+run TRACKEX_UI_GATE_TIMEOUT=1h
+expect "a malformed TRACKEX_UI_GATE_TIMEOUT exits 2" '[ "$status" -eq 2 ] && said "TRACKEX_UI_GATE_TIMEOUT must be whole seconds" && ! has xcodebuild'
+
+# Recheck after the boot: another simulator comes up during this run's boot.
+setup 1.00 1
+echo "$OTHER" >"$STUB/boot-also"
+printf 'clear\n' >"$STUB/wseq"
+run
+first_boot="$(line_of "simctl boot $UDID")"; shut="$(line_of "simctl shutdown $UDID")"
+expect "another simulator after the boot: shut down, wait, boot again" \
+  'said "ui-test: another simulator came up; shutting down and waiting" && [ -n "$shut" ] && [ "$shut" -gt "$first_boot" ] && [ "$(line_of "sleep 60")" -gt "$shut" ] && [ "$(boots)" -eq 2 ] && [ "$(last_line_of "simctl boot $UDID")" -gt "$(line_of "sleep 60")" ]'
+expect "bootstatus waits only for the boot that stayed alone" \
+  '[ "$(line_of "simctl bootstatus $UDID -b")" -gt "$(last_line_of "simctl boot $UDID")" ] && [ "$status" -eq 1 ] && said "hub exited at start" && shut_down'
+setup 1.00 1
+echo "$OTHER" >"$STUB/boot-also"
+run TRACKEX_UI_GATE_TIMEOUT=60
+expect "the wait after a recheck counts against the same gate timeout" \
+  '[ "$status" -eq 75 ] && [ "$(waits)" -eq 1 ] && [ "$(boots)" -eq 1 ] && said "after 60 s (TRACKEX_UI_GATE_TIMEOUT 60)" && ! has "simctl bootstatus" && shut_down'
+
+# Waiting does not count against TRACKEX_UI_TIMEOUT: 4 s of waiting with a 3 s overall timeout.
+setup 1.00 1 "$OTHER"
+printf -- '-\nclear\n' >"$STUB/wseq"
+run TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2
+expect "time spent waiting for the simulator is outside the overall timeout" \
+  '[ "$(waits)" -eq 2 ] && [ "$status" -eq 1 ] && said "hub exited at start" && ! said "overall timeout"'
+setup 1.00 1 "$OTHER"
+printf -- '-\nclear\n' >"$STUB/wseq"
+started=$SECONDS
+run TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2 STUB_BOOTSTATUS=hang
+expect "the watchdog runs again after the gate and still bounds the run" \
+  '[ "$status" -eq 124 ] && said "overall timeout of 3 s" && [ $((SECONDS - started)) -ge 4 ] && [ $((SECONDS - started)) -lt 30 ] && shut_down'
 
 # A prepared device: build first, one boot, bootstatus, no erase, shut down on the failure path.
 setup 1.00 1
@@ -236,7 +328,7 @@ done
 # Warm-up: a boot spike of 40 falls to 20, then 11; nothing touches the device before it settles.
 setup 1.00 1
 printf '20.00\n11.00\n' >"$STUB/seq"
-run STUB_LOAD_AFTER=40.00
+run STUB_LOAD_BOOT=40.00
 st="$(line_of "simctl bootstatus $UDID -b")"; last_sleep="$(last_line_of "sleep 10")"
 expect "the warm-up checks after bootstatus until the load is at most 12, every 10 s" \
   '[ "$(sleeps)" -eq 2 ] && [ "$(line_of "sleep 10")" -gt "$st" ]'
@@ -254,7 +346,7 @@ expect "the process sampler keeps time, pid, %cpu and name of simulator processe
 
 # Settle timeout: the load stays at 40.
 setup 1.00 1
-run STUB_LOAD_AFTER=40.00 TRACKEX_UI_SETTLE_TIMEOUT=30
+run STUB_LOAD_BOOT=40.00 TRACKEX_UI_SETTLE_TIMEOUT=30
 expect "a load that never settles exits 75 after TRACKEX_UI_SETTLE_TIMEOUT and shuts the device down" \
   '[ "$status" -eq 75 ] && said "load 40.00 still above TRACKEX_UI_SETTLE_LOAD 12 after 30 s" && [ "$(sleeps)" -eq 3 ] && shut_down'
 expect "nothing is uninstalled, reset or started after a settle timeout" \
@@ -262,11 +354,11 @@ expect "nothing is uninstalled, reset or started after a settle timeout" \
 expect "a settle timeout prints the boot peak and no capped peak" \
   'said "ui-test: boot peak 40.00" && said "ui-test: peak load none" && ! said "exceeds"'
 setup 1.00 1
-run STUB_LOAD_AFTER=40.00
+run STUB_LOAD_BOOT=40.00
 expect "the default settle timeout is 600 s of 10 s checks" \
   '[ "$status" -eq 75 ] && [ "$(sleeps)" -eq 60 ] && said "after 600 s (TRACKEX_UI_SETTLE_TIMEOUT 600)"'
 setup 1.00 1
-run STUB_LOAD_AFTER=13.00 TRACKEX_UI_SETTLE_LOAD=14 TRACKEX_UI_MAX_LOAD=40
+run STUB_LOAD_BOOT=13.00 TRACKEX_UI_SETTLE_LOAD=14 TRACKEX_UI_MAX_LOAD=40
 expect "TRACKEX_UI_SETTLE_LOAD raises the settle limit" \
   '[ "$(sleeps)" -eq 0 ] && said "ui-test: settled at" && [ "$status" -eq 1 ]'
 setup 1.00 1
