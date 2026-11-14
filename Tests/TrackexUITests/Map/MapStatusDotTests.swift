@@ -30,6 +30,7 @@ struct MapStatusDotTests {
         #expect(state(OutboxStatus(pendingPoints: 4, queuedOperations: 1)).level == .pending)
         #expect(state(OutboxStatus(queuedOperations: 1)).level == .pending)
         #expect(state(OutboxStatus(queuedOperations: 1, pendingDeletions: 1)).level == .pending)
+        #expect(state(OutboxStatus(pendingDeletions: 1)).level == .pending)
         #expect(state(history: saved).level == .pending)
         #expect(state(notifications: false).level == .pending)
     }
@@ -62,5 +63,6 @@ struct MapStatusDotTests {
         #expect(state(OutboxStatus(queuedOperations: 1)).accessibilityLabel == "Upload waiting")
         #expect(state(notifications: false, tracking: false).accessibilityLabel
             == "Tracking stopped, notifications off")
+        #expect(state(OutboxStatus(pendingDeletions: 2)).accessibilityLabel == "2 deletions pending")
     }
 }
