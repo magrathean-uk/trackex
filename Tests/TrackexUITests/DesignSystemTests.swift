@@ -36,6 +36,20 @@ import Testing
         }
     }
 
+    @Test func pilotTypeTokensKeepThePlainTextStyles() {
+        #expect(TTType.pilotState == Font.headline)
+        #expect(TTType.pilotDetail == Font.footnote)
+    }
+
+    @Test func capsuleButtonStyleDefaultsToTheAccentCapsule() {
+        let style = CapsuleButtonStyle()
+        #expect(style.kind == .accent)
+        #expect(style.height == TTLayout.buttonHeight)
+        let control = CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget)
+        #expect(control.kind == .control)
+        #expect(control.height == TTLayout.minimumTapTarget)
+    }
+
     @Test func typeTokensMatchTheDesignTable() {
         let tabular: [(Font, Font)] = [
             (TTType.heroMetric, .system(.title, weight: .semibold)),

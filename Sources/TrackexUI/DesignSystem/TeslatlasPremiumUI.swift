@@ -171,6 +171,10 @@ public enum TTType {
     public static let watchCaption = Font.system(.footnote).monospacedDigit()
     /// Watch control label. body semibold.
     public static let watchControl = Font.system(.body, weight: .semibold)
+    /// Watch pilot state line. The plain headline text style.
+    public static let pilotState = Font.headline
+    /// Watch pilot detail line. The plain footnote text style.
+    public static let pilotDetail = Font.footnote
 
     /// Onboarding step title. Dynamic-Type-aware .title2 (22pt) rather than
     /// .largeTitle (34pt): step titles sit above grouped rows and a step indicator,

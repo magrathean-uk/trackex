@@ -13,14 +13,14 @@ struct PilotStatusView: View {
         NavigationStack {
             VStack(spacing: 8) {
                 Text(controller.policy.state.rawValue)
-                    .font(.headline)
+                    .font(TTType.pilotState)
                     .foregroundStyle(stateColour)
                     .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
                 Text(controller.policy.phoneAbsent ? "Phone absent" : "Phone present")
-                    .font(.footnote)
+                    .font(TTType.pilotDetail)
                     .foregroundStyle(controller.policy.phoneAbsent ? Color.statusPending : Color.textTertiary)
                 Text("Mechanism \(controller.policy.mode.mechanism)")
-                    .font(.footnote)
+                    .font(TTType.pilotDetail)
                 PrimaryControl(controller: controller)
             }
             .navigationDestination(isPresented: $showDiagnostics) { DiagnosticsView(controller: controller) }
@@ -65,7 +65,7 @@ struct DiagnosticsView: View {
         List {
             Section("Build") {
                 Text("Build \(controller.identity.buildNumber)")
-                Text("Commit \(controller.identity.commit)").font(.footnote)
+                Text("Commit \(controller.identity.commit)").font(TTType.pilotDetail)
             }
             Section("Mechanism") {
                 Picker("Mode", selection: Binding(get: { controller.policy.mode }, set: { controller.setMode($0) })) {
