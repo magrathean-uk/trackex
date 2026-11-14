@@ -93,7 +93,81 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertLessThan(luminance, 80, "surface is dark in a light system (luminance \(luminance))")
     }
 
+    /// The stop banner names the Location cause with one Fix button, and the status dot reads Tracking
+    /// stopped meanwhile; with Location set to Always and precise the banner is gone. Each launch sets the
+    /// Location setting through the app's UI-test launch argument, so the test never drives iOS Settings; with
+    /// Location off it also opens the time strip and checks that Fix brings Settings to the front.
+    func testStopBannerForWhileUsingAndOff() throws {
+        let app = XCUIApplication()
+        for (state, cause) in [
+            ("whileUsing", "Location is set to While Using"), ("off", "Location is off"),
+            ("preciseOff", "Precise location is off")
+        ] {
+            try launchOnMap(app, location: state)
+            expectStopBanner(app, cause: cause)
+            if state == "off" {
+                expectBannerWithStrip(app)
+                expectFixOpensSettings(app)
+            }
+        }
+        try launchOnMap(app, location: "always")
+        let banner = app.descendants(matching: .any).matching(identifier: "map.stopBanner").firstMatch
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 10), "no stop banner while tracking runs")
+        XCTAssertFalse(app.buttons["map.stopBanner.fix"].exists, "no Fix button while tracking runs")
+    }
+
     // MARK: Helpers
+
+    /// The banner shows "Tracking stopped", the cause and exactly one Fix button; the dot is red.
+    private func expectStopBanner(_ app: XCUIApplication, cause: String) {
+        let label = app.staticTexts["map.stopBanner.cause"]
+        XCTAssertTrue(label.waitForExistence(timeout: 15), "the stop banner shows (\(cause))")
+        let match = NSPredicate(format: "label == %@", cause)
+        let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 15)
+        XCTAssertEqual(result, .completed, "the banner names \(cause) (saw \(label.label))")
+        XCTAssertTrue(app.staticTexts["Tracking stopped"].firstMatch.exists, "the banner title")
+        XCTAssertEqual(app.buttons.matching(identifier: "map.stopBanner.fix").count, 1, "one Fix button")
+        let dot = app.descendants(matching: .any).matching(identifier: "map.statusDot").firstMatch
+        XCTAssertTrue(dot.waitForExistence(timeout: 5), "the status dot shows")
+        XCTAssertTrue(dot.label.hasPrefix("Tracking stopped"), "the status dot is red (\(dot.label))")
+    }
+
+    /// The banner stays while the time strip is open (it moves above the bottom right buttons); a
+    /// keep-always screenshot records that state.
+    private func expectBannerWithStrip(_ app: XCUIApplication) {
+        chooseInStrip(app, [])
+        let banner = app.descendants(matching: .any).matching(identifier: "map.stopBanner").firstMatch
+        XCTAssertTrue(banner.waitForExistence(timeout: 5), "the stop banner stays while the strip is open")
+        XCTAssertTrue(app.buttons["map.stopBanner.fix"].isHittable, "Fix stays tappable while the strip is open")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "stop-banner-with-strip"
+        shot.lifetime = .keepAlways
+        add(shot)
+        closeStrip(app)
+    }
+
+    /// Fix brings iOS Settings to the foreground; the test takes no step inside Settings and returns.
+    private func expectFixOpensSettings(_ app: XCUIApplication) {
+        app.buttons["map.stopBanner.fix"].tap()
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 15), "Fix opens iOS Settings")
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "trackex is back in front")
+    }
+
+    /// Launches the app with Location set to `location` (the app's UI-test launch argument) and waits for
+    /// the map, pairing first when an earlier test has not.
+    private func launchOnMap(_ app: XCUIApplication, location: String) throws {
+        app.launchArguments = ["-trackexUITestLocation", location]
+        app.launch()
+        let menu = app.buttons["map.menu"]
+        if !menu.waitForExistence(timeout: 15) {
+            let invite = try XCTUnwrap(
+                ProcessInfo.processInfo.environment["TRACKEX_INVITE"], "TRACKEX_INVITE is not set; run tools/e2e/ui-test.sh")
+            pairAndFinishOnboarding(app, invite: invite)
+        }
+        XCTAssertTrue(menu.waitForExistence(timeout: 30), "the map shows (Location \(location))")
+    }
 
     /// The map is the root of one stack with no tab bar; its menu reaches Zones, Import, Sync and
     /// Settings, and Settings keeps its rows and the hidden Diagnostics entry.

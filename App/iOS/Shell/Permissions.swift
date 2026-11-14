@@ -20,6 +20,46 @@ struct PermissionFacts: Sendable, Equatable {
     var notifications: PermissionAnswer
 }
 
+/// The Location setting as iOS reports it now: the authorisation and the accuracy. The map's stop
+/// banner reads it whenever the app becomes active.
+struct LocationSetting: Sendable, Equatable {
+    var authorisation: CLAuthorizationStatus
+    var accuracy: CLAccuracyAuthorization
+
+    /// Tracking runs only with Location set to Always and Precise Location on.
+    var allowsTracking: Bool { authorisation == .authorizedAlways && accuracy == .fullAccuracy }
+
+    /// The launch argument the UI tests pass, followed by one of `always`, `whileUsing`, `off` or
+    /// `preciseOff`, so they set the Location setting without driving the iOS Settings app.
+    static let uiTestArgument = "-trackexUITestLocation"
+
+    /// The setting the UI tests passed at launch; Debug builds only, so a release build always reads iOS.
+    static func uiTestOverride(_ arguments: [String] = ProcessInfo.processInfo.arguments) -> LocationSetting? {
+        #if DEBUG
+        guard let index = arguments.firstIndex(of: uiTestArgument), arguments.indices.contains(index + 1) else {
+            return nil
+        }
+        return LocationSetting(uiTestValue: arguments[index + 1])
+        #else
+        return nil
+        #endif
+    }
+}
+
+// In an extension so the struct keeps its memberwise initialiser.
+extension LocationSetting {
+    /// The setting a UI-test value names, or nil for any other value.
+    init?(uiTestValue value: String) {
+        switch value {
+        case "always": self.init(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
+        case "whileUsing": self.init(authorisation: .authorizedWhenInUse, accuracy: .fullAccuracy)
+        case "off": self.init(authorisation: .denied, accuracy: .fullAccuracy)
+        case "preciseOff": self.init(authorisation: .authorizedAlways, accuracy: .reducedAccuracy)
+        default: return nil
+        }
+    }
+}
+
 /// Asks iOS for Location (Always), Motion and notifications and reports the answers.
 @MainActor
 final class PermissionRequester: NSObject, CLLocationManagerDelegate {
@@ -90,6 +130,13 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
     func requestNotifications() async -> PermissionAnswer {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
         return await notificationAnswer()
+    }
+
+    /// The current Location authorisation and accuracy, read from a fresh manager, or the UI tests' setting.
+    static func currentLocationSetting() -> LocationSetting {
+        if let override = LocationSetting.uiTestOverride() { return override }
+        let manager = CLLocationManager()
+        return LocationSetting(authorisation: manager.authorizationStatus, accuracy: manager.accuracyAuthorization)
     }
 
     static func openSystemSettings() {

@@ -5,14 +5,18 @@ import TrackexUI
 /// The all-time map screen and the root of the shell's one `NavigationStack`. A tapped route pushes the
 /// `DayFeature` entry for its day; coming back reads the history again, so a day deleted there is gone
 /// from the map. The menu button opens Zones, Import, Sync and Settings through `openMapMenuItem`; the
-/// status dot top left opens Sync the same way. The overlay draws with
+/// status dot top left opens Sync the same way. While Location is not Always and precise, the stop banner
+/// sits under the top row (above the bottom right buttons while the time strip is open) and the status
+/// dot is red. The overlay draws with
 /// `GlowRenderCore` itself rather than `environment.renderer`, which the shell still fills with a
 /// stand-in that draws nothing.
 struct MapRoot: View {
     let environment: AppEnvironment
     @State private var model: MapModel
     @State private var freshness: HistoryFreshnessBox
-    @State private var trackingRuns = true
+    @State private var location: LocationSetting?
+    /// How far the banner moves down while the offline note shows under the pill.
+    @ScaledMetric(relativeTo: .caption) private var staleClearance = TTSpace.l * 2
     @Environment(\.openMapMenuItem) private var openMenuItem
     @Environment(\.mapShellStatus) private var shellStatus
     @Environment(\.reportHistoryFreshness) private var reportFreshness
@@ -42,6 +46,12 @@ struct MapRoot: View {
                 }
             }
             status
+            if let cause = stopCause {
+                MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
+                    .padding(.horizontal, TTLayout.mapEdgeInset)
+                    .padding(model.isStripOpen ? .bottom : .top, bannerInset)
+                    .frame(maxHeight: .infinity, alignment: model.isStripOpen ? .bottom : .top)
+            }
         }
         .overlay(alignment: .topLeading) {
             MapStatusDot(state: dotState) { openMenuItem(.sync) }
@@ -71,9 +81,22 @@ struct MapRoot: View {
             notificationsAllowed: shellStatus.notificationsAllowed, trackingRuns: trackingRuns))
     }
 
-    /// Tracking runs only with Location set to Always and precise, the causes the stop banner names.
+    /// Tracking runs only with Location set to Always and precise; the stop banner names the cause.
     private func readTracking() {
-        trackingRuns = environment.location.authorization() == .always
+        location = PermissionRequester.currentLocationSetting()
+    }
+
+    private var trackingRuns: Bool { location?.allowsTracking ?? true }
+
+    private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
+
+    /// Under the status dot and the pill, and under the offline note when it shows. While the time strip
+    /// is open it takes the top, so the banner stays and moves above the speed and menu buttons instead.
+    private var bannerInset: CGFloat {
+        if model.isStripOpen {
+            return TTLayout.mapEdgeInset + (TTLayout.floatingButton + TTSpace.s) * 2
+        }
+        return TTLayout.mapEdgeInset + TTLayout.floatingButton + TTSpace.s + (model.isStale ? staleClearance : 0)
     }
 
     private var menu: some View {
