@@ -113,6 +113,6 @@ schemes:
     build:
       targets:
         Trackex: all
-        TrackexTests: [run, test]
+        TrackexTests: [test]
     test:
       targets: [TrackexTests, TrackexAppUITests]
