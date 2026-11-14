@@ -33,6 +33,9 @@ struct MapStubError: Error {}
 actor MapStubHistory: HistoryReading {
     private(set) var trackCalls: [(period: TrackPeriod, level: Int)] = []
     private(set) var clipCalls = 0
+    private(set) var dayCalls: [(from: LocalDay, to: LocalDay)] = []
+    private var summaries: [DaySummary] = []
+    private var daysFailing = false
     private var sets: [Int: [DayTrack]]
     private var circles: [ZoneCircle]
     private var origin: HistoryOrigin = .hub
@@ -46,10 +49,15 @@ actor MapStubHistory: HistoryReading {
     func setDays(_ days: [DayTrack], level: Int) { sets[level] = days }
     func setOrigin(_ origin: HistoryOrigin) { self.origin = origin }
     func setFailing(_ failing: Bool) { self.failing = failing }
-    var callCount: Int { trackCalls.count + clipCalls }
+    func setSummaries(_ summaries: [DaySummary]) { self.summaries = summaries }
+    func setDaysFailing(_ failing: Bool) { daysFailing = failing }
+    var callCount: Int { trackCalls.count + clipCalls + dayCalls.count }
 
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
-        throw MapStubError()
+        dayCalls.append((start, end))
+        if failing || daysFailing { throw MapStubError() }
+        let value = summaries.filter { $0.date >= start && $0.date <= end }
+        return HistoryValue(value: value, origin: origin, fetchedAt: Date())
     }
 
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {

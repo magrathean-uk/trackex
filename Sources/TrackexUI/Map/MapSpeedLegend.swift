@@ -2,30 +2,33 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 
-/// The legend of the speed colours: the renderer's fixed scale as a gradient, with speeds below it.
+/// The legend of the speed colours on a floating surface: "Speed, km/h" (or mph), the renderer's fixed
+/// scale as a 6 pt ramp, and the tick speeds as bare numbers at their ramp positions.
 public struct MapSpeedLegend: View {
     public init() {}
 
+    /// Height of the ramp capsule.
+    private static let rampHeight: CGFloat = 6
+
     public var body: some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text("Speed")
-                .font(TTType.caption)
-                .foregroundStyle(.secondary)
+            Text(Self.title())
+                .foregroundStyle(Color.textSecondary)
             LinearGradient(
                 stops: Self.stops.map { Gradient.Stop(color: Color(cgColor: $0.colour), location: $0.location) },
                 startPoint: .leading, endPoint: .trailing)
-                .frame(height: TTSpace.s)
+                .frame(height: Self.rampHeight)
                 .clipShape(Capsule())
             Color.clear
-                .frame(height: TTSpace.l)
+                .frame(height: TTSpace.m)
                 .overlay { tickLabels }
-                .font(TTType.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+                .foregroundStyle(Color.textSecondary)
         }
-        .padding(TTSpace.m)
-        .frame(maxWidth: 240)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TTRadius.card))
+        .font(TTType.stripLabel)
+        .padding(.horizontal, TTSpace.m)
+        .padding(.vertical, TTSpace.s)
+        .frame(width: TTLayout.legendWidth)
+        .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityText)
         .accessibilityIdentifier("map.speedLegend")
@@ -35,7 +38,7 @@ public struct MapSpeedLegend: View {
     private var tickLabels: some View {
         GeometryReader { proxy in
             ForEach(Self.tickSpeeds(), id: \.self) { speed in
-                Text(Self.label(speed))
+                Text(Self.tickText(speed))
                     .fixedSize()
                     .position(x: Self.labelCentre(for: speed, width: proxy.size.width), y: proxy.size.height / 2)
             }
@@ -75,6 +78,19 @@ public struct MapSpeedLegend: View {
 
     private nonisolated static func usesMiles(_ locale: Locale) -> Bool {
         locale.measurementSystem == .us || locale.measurementSystem == .uk
+    }
+
+    /// The heading: "Speed, km/h", or "Speed, mph" in a miles locale.
+    nonisolated static func title(locale: Locale = .autoupdatingCurrent) -> String {
+        // Fixed road-sign symbols: MeasurementFormatter spells them "km/hr" or "mi/hr" in some locales.
+        usesMiles(locale) ? "Speed, mph" : "Speed, km/h"
+    }
+
+    /// A tick's number in the locale's road unit, whole, without the unit.
+    nonisolated static func tickText(_ metresPerSecond: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        let unit: UnitSpeed = usesMiles(locale) ? .milesPerHour : .kilometersPerHour
+        let value = Measurement(value: metresPerSecond, unit: UnitSpeed.metersPerSecond).converted(to: unit).value
+        return value.formatted(.number.precision(.fractionLength(0)).locale(locale))
     }
 
     /// A speed in the locale's road unit, whole numbers.

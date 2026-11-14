@@ -2,72 +2,85 @@
 import SwiftUI
 import TrackexCore
 
-/// The controls over the map: period picker with previous and next, day count, offline note and
-/// the speed switch with its legend.
+/// The floating chrome over the map: the period pill at the top centre with the time strip that drops
+/// from it, the loading line and offline note under them, and the speed button at the bottom right,
+/// above the menu button the map screen places in the corner.
+///
+/// The map screen insets this view by `TTSpace.screenPadding` at the sides; the chrome sits
+/// `TTLayout.mapEdgeInset` from the safe area, so the sides are widened back by the difference.
 public struct MapControls: View {
     @Bindable var model: MapModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(model: MapModel) {
         self.model = model
     }
 
     public var body: some View {
-        VStack(spacing: TTSpace.s) {
-            Picker("Period", selection: periodBinding) {
-                ForEach(MapPeriod.allCases) { period in
-                    Text(period.title).tag(period)
+        ZStack(alignment: .top) {
+            VStack(spacing: TTSpace.s) {
+                MapPeriodPill(model: model)
+                if model.isStripOpen {
+                    MapTimeStrip(model: model)
+                        .transition(stripTransition)
+                } else if model.isFetching || model.phase == .loading {
+                    MapLoadingLine()
                 }
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("map.period")
-
-            HStack(spacing: TTSpace.s) {
-                if model.filter.period != .allTime {
-                    Button { model.step(-1) } label: { Image(systemName: "chevron.left") }
-                        .disabled(!model.canStepBack)
-                        .accessibilityLabel("Previous \(model.filter.period.title.lowercased())")
-                        .accessibilityIdentifier("map.previous")
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(model.filter.title)
-                        .font(TTType.cardTitle)
-                    Text(dayCountText)
+                if model.isStale {
+                    Label("Offline: showing cached history", systemImage: "wifi.slash")
                         .font(TTType.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("map.dayCount")
+                        .foregroundStyle(Color.textSecondary)
+                        .padding(.horizontal, TTSpace.m)
+                        .padding(.vertical, TTSpace.xs)
+                        .mapFloatingSurface(Capsule())
+                        .accessibilityIdentifier("map.stale")
                 }
-                if model.filter.period != .allTime {
-                    Button { model.step(1) } label: { Image(systemName: "chevron.right") }
-                        .disabled(!model.canStepForward)
-                        .accessibilityLabel("Next \(model.filter.period.title.lowercased())")
-                        .accessibilityIdentifier("map.next")
-                }
-                Spacer(minLength: TTSpace.s)
-                Toggle("Speed", isOn: $model.colourBySpeed)
-                    .fixedSize()
-                    .font(TTType.label)
-                    .accessibilityIdentifier("map.speed")
             }
+            .animation(TTMotion.animation(TTMotion.swapCurve, reduceMotion: reduceMotion), value: model.isStripOpen)
 
-            if model.isStale {
-                Label("Offline: showing cached history", systemImage: "wifi.slash")
-                    .font(TTType.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityIdentifier("map.stale")
+            MapSpeedButton(isOn: $model.colourBySpeed)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .padding(.bottom, TTLayout.mapEdgeInset + TTLayout.floatingButton + TTSpace.s)
+        }
+        .padding(.horizontal, TTLayout.mapEdgeInset - TTSpace.screenPadding)
+    }
+
+    private var stripTransition: AnyTransition {
+        reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+    }
+}
+
+/// The 2 pt indeterminate accent line under the pill while history loads. Under Reduce Motion it is a
+/// still, partly filled line.
+struct MapLoadingLine: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let width: CGFloat = 120
+    private static let height: CGFloat = 2
+    private static let segment: Double = 0.4
+    private static let period: Double = 1.2
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                Capsule().fill(Color.trackexAccent.opacity(TTOpacity.reducedMotionFill))
+            } else {
+                TimelineView(.animation) { context in
+                    let phase = context.date.timeIntervalSinceReferenceDate
+                        .truncatingRemainder(dividingBy: Self.period) / Self.period
+                    Capsule()
+                        .fill(Color.trackexAccent)
+                        .frame(width: Self.width * Self.segment)
+                        .offset(x: Self.width * (phase * (1 + Self.segment) - Self.segment))
+                        .frame(width: Self.width, alignment: .leading)
+                        .clipped()
+                }
             }
         }
-        .padding(TTSpace.m)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: TTRadius.card))
-    }
-
-    private var periodBinding: Binding<MapPeriod> {
-        Binding(get: { model.filter.period }, set: { model.selectPeriod($0) })
-    }
-
-    private var dayCountText: String {
-        let count = model.visibleDays.count
-        return count == 1 ? "1 day" : "\(count) days"
+        .frame(width: Self.width, height: Self.height)
+        .background(Color.trackexAccent.opacity(TTOpacity.medium), in: Capsule())
+        .accessibilityLabel("Loading history")
+        .accessibilityIdentifier("map.loading")
     }
 }
 #endif

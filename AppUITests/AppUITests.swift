@@ -15,7 +15,6 @@ final class TrackexAppUITests: XCTestCase {
     func testMapPeriodsSpeedDayAndDeletion() throws {
         let env = ProcessInfo.processInfo.environment
         let invite = try XCTUnwrap(env["TRACKEX_INVITE"], "TRACKEX_INVITE is not set; run tools/e2e/ui-test.sh")
-        let counts = ["All time": 6, "Year": 5, "Month": 3, "Day": 1]
 
         let app = XCUIApplication()
         app.launch()
@@ -25,31 +24,25 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["map.view"].waitForExistence(timeout: 30), "map view")
         waitForDayCount(app, "6 days", "all time shows every seeded day")
 
-        // Each period filter changes the visible day count.
-        let period = app.segmentedControls["map.period"]
-        XCTAssertTrue(period.waitForExistence(timeout: 5))
-        var seen: [String: String] = [:]
-        for title in ["Year", "Month", "Day", "All time"] {
-            period.buttons[title].tap()
-            let expected = counts[title] == 1 ? "1 day" : "\(counts[title]!) days"
-            waitForDayCount(app, expected, "\(title) shows \(expected)")
-            seen[title] = dayCountText(app)
-        }
-        XCTAssertEqual(Set(seen.values).count, 4, "each period gives a different count: \(seen)")
+        checkStripChoices(app)
 
-        // The speed switch shows the legend.
+        // The round speed button shows the legend.
         let legend = app.descendants(matching: .any)["map.speedLegend"]
         XCTAssertFalse(legend.exists, "legend hidden while speed colours are off")
-        // The identifier sits on the whole row; the switch itself is at its trailing edge.
-        let speedSwitch = app.switches["map.speed"]
-        XCTAssertTrue(speedSwitch.waitForExistence(timeout: 5))
-        speedSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
-        XCTAssertTrue(legend.waitForExistence(timeout: 5), "speed switch shows the legend")
+        let speedButton = app.buttons["map.speed"]
+        XCTAssertTrue(speedButton.waitForExistence(timeout: 5))
+        speedButton.tap()
+        XCTAssertTrue(legend.waitForExistence(timeout: 5), "speed button shows the legend")
 
-        // A tapped route opens its day.
-        period.buttons["Day"].tap()
+        // A tap on the map while the strip is open only closes it.
+        chooseInStrip(app, ["map.strip.year.2025", "map.strip.month.6", "map.strip.day.2025-06-16"])
         waitForDayCount(app, "1 day", "day period")
         let map = app.descendants(matching: .any)["map.view"]
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75)).tap()
+        XCTAssertTrue(strip(app).waitForNonExistence(timeout: 5), "a map tap closes the strip")
+        XCTAssertFalse(app.descendants(matching: .any)["day.pill"].exists, "the closing tap opens no day")
+
+        // A tapped route opens its day.
         let frame = map.frame
         // The map fits the route into the area between a 120 pt top and 160 pt bottom inset.
         let dy = (120 + (frame.height - 160)) / 2 / frame.height
@@ -76,8 +69,9 @@ final class TrackexAppUITests: XCTestCase {
             app.staticTexts["map.dayCount"].waitForExistence(timeout: 45), "the day view closes after the hub confirms")
         XCTAssertTrue(pill.waitForNonExistence(timeout: 5), "the deleted day is no longer open")
 
-        app.segmentedControls["map.period"].buttons["All time"].tap()
+        chooseInStrip(app, ["map.strip.all"])
         waitForDayCount(app, "5 days", "the deleted day is gone from the map")
+        closeStrip(app)
 
         checkMenuNavigation(app)
     }
@@ -147,6 +141,47 @@ final class TrackexAppUITests: XCTestCase {
         let bar = app.navigationBars[title]
         bar.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "back from \(title)")
+    }
+
+    /// The pill opens the time strip; each choice in it changes the visible day count at once.
+    private func checkStripChoices(_ app: XCUIApplication) {
+        var seen: [String: String] = [:]
+        for (chip, expected) in [
+            ("map.strip.year.2025", "5 days"), ("map.strip.month.6", "3 days"),
+            ("map.strip.day.2025-06-16", "1 day"), ("map.strip.all", "6 days")
+        ] {
+            chooseInStrip(app, [chip])
+            waitForDayCount(app, expected, "\(chip) shows \(expected)")
+            seen[chip] = dayCountText(app)
+        }
+        XCTAssertEqual(Set(seen.values).count, 4, "each choice gives a different count: \(seen)")
+        closeStrip(app)
+    }
+
+    /// The time strip under the period pill.
+    private func strip(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: "map.strip").firstMatch
+    }
+
+    /// Opens the time strip from the pill if it is closed, then taps each chip in turn.
+    private func chooseInStrip(_ app: XCUIApplication, _ chips: [String]) {
+        if !strip(app).exists {
+            let pill = app.descendants(matching: .any).matching(identifier: "map.period").firstMatch
+            XCTAssertTrue(pill.waitForExistence(timeout: 5), "period pill")
+            pill.tap()
+            XCTAssertTrue(strip(app).waitForExistence(timeout: 5), "the pill opens the time strip")
+        }
+        for chip in chips {
+            let button = app.buttons[chip]
+            XCTAssertTrue(button.waitForExistence(timeout: 5), "strip shows \(chip)")
+            button.tap()
+        }
+    }
+
+    /// Closes the time strip by tapping the pill again.
+    private func closeStrip(_ app: XCUIApplication) {
+        app.descendants(matching: .any).matching(identifier: "map.period").firstMatch.tap()
+        XCTAssertTrue(strip(app).waitForNonExistence(timeout: 5), "the pill closes the time strip")
     }
 
     private func dayCountText(_ app: XCUIApplication) -> String {

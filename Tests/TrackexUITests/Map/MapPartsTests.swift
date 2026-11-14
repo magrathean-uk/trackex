@@ -117,4 +117,15 @@ struct MapSpeedLegendTests {
         #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "de_DE")) == "126 km/h")
         #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "en_US")) == "78 mph")
     }
+
+    @Test("The heading names the unit and the ticks are bare numbers, as in the mockup")
+    func headingAndTicks() {
+        let metric = Locale(identifier: "en_IE")
+        #expect(MapSpeedLegend.title(locale: metric) == "Speed, km/h")
+        #expect(MapSpeedLegend.title(locale: Locale(identifier: "en_US")) == "Speed, mph")
+        #expect(MapSpeedLegend.tickSpeeds(locale: metric).map { MapSpeedLegend.tickText($0, locale: metric) }
+            == ["5", "20", "50", "100"])
+        let us = Locale(identifier: "en_US")
+        #expect(MapSpeedLegend.tickSpeeds(locale: us).map { MapSpeedLegend.tickText($0, locale: us) } == ["5", "10", "30", "60"])
+    }
 }
