@@ -4,23 +4,26 @@ import XCTest
 /// 2024 and five in 2025, of which three are in June 2025, the latest on 2025-06-16. Every day follows
 /// one straight route, so a tap at the centre of the fitted map lands on it. The script passes the hub's
 /// invitation line in `TRACKEX_INVITE` and the day counts it expects in `TRACKEX_E2E_*`. The main test also
-/// attaches the design review screenshots `design-map`, `design-day`, `design-zones`, `design-sync` and
-/// `design-settings` (DEC-027).
+/// attaches the design review screenshots `design-onboarding`, `design-pairing`, `design-map`, `design-day`,
+/// `design-zones`, `design-import`, `design-sync` and `design-settings` (DEC-027).
 @MainActor
 final class TrackexAppUITests: XCTestCase {
-    private let latestDay = "2025-06-16"
+    /// The latest seeded day, 2025-06-16, as the day pill reads it.
+    private let latestDayTitle = "Mon 16 Jun 2025"
 
     override func setUp() {
         continueAfterFailure = false
     }
 
     func testMapPeriodsSpeedDayAndDeletion() throws {
+        // The design captures push this test past the 120 s default; ui-test.sh allows up to 300 s.
+        executionTimeAllowance = 240
         let env = ProcessInfo.processInfo.environment
         let invite = try XCTUnwrap(env["TRACKEX_INVITE"], "TRACKEX_INVITE is not set; run tools/e2e/ui-test.sh")
 
         let app = XCUIApplication()
         app.launch()
-        pairAndFinishOnboarding(app, invite: invite)
+        pairAndFinishOnboarding(app, invite: invite, shots: true)
 
         // The map shows routes: the all-time count appears and the map view exists.
         XCTAssertTrue(app.descendants(matching: .any)["map.view"].waitForExistence(timeout: 30), "map view")
@@ -53,7 +56,8 @@ final class TrackexAppUITests: XCTestCase {
         // SwiftUI hands the pill's identifier down to its children, so the date is checked on its own.
         let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 15), "tapping the route opens its day")
-        XCTAssertTrue(app.staticTexts[latestDay].waitForExistence(timeout: 5), "the day pill shows \(latestDay)")
+        XCTAssertTrue(
+            app.staticTexts[latestDayTitle].waitForExistence(timeout: 5), "the day pill shows \(latestDayTitle)")
         designShot(app, "design-day")
 
         // Delete-this-day removes it: expand the strip, delete and confirm. The day view dismisses itself
@@ -194,7 +198,7 @@ final class TrackexAppUITests: XCTestCase {
             openMenuItem(app, title, item)
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "menu opens \(title)")
             XCTAssertEqual(app.tabBars.count, 0, "no tab bar on \(title)")
-            if item == "zones" { designShot(app, "design-zones") }
+            designShot(app, item == "zones" ? "design-zones" : "design-import")
             goBackToMap(app, from: title)
         }
 
@@ -286,18 +290,25 @@ final class TrackexAppUITests: XCTestCase {
         let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 30)
         XCTAssertEqual(result, .completed, "\(message) (saw \(label.label))")
     }
+}
 
+// MARK: First run
+
+extension TrackexAppUITests {
     /// Walks the first-run flow: the notifications explanation and its system alert, pairing by pasting the
     /// invitation, then Finish. Motion is granted by the script before launch; Location is refused (see below).
-    private func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String) {
+    /// With `shots`, the first onboarding screen and the pairing screen are attached as design screenshots.
+    fileprivate func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let field = app.textFields["Invitation"]
         let finish = app.buttons["Finish"]
         let deadline = Date().addingTimeInterval(90)
         var typed = false
+        var onboardingShot = !shots
         while Date() < deadline {
             if finish.exists { break }
             if field.exists, !typed {
+                if shots { designShot(app, "design-pairing") }
                 field.tap()
                 field.typeText(invite)
                 typed = true
@@ -305,6 +316,10 @@ final class TrackexAppUITests: XCTestCase {
                 XCTAssertTrue(pair.waitForExistence(timeout: 5))
                 pair.tap()
             } else if !typed, let step = ["Continue", "Continue anyway"].map({ app.buttons[$0] }).first(where: \.exists) {
+                if !onboardingShot {
+                    designShot(app, "design-onboarding")
+                    onboardingShot = true
+                }
                 step.tap()
             }
             let alert = springboard.alerts.firstMatch

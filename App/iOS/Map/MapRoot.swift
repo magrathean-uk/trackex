@@ -107,6 +107,7 @@ struct MapRoot: View {
             }
         } label: {
             Image(systemName: "ellipsis")
+                .foregroundStyle(Color.textPrimary)
                 .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
                 .background(TTUI.barSurface, in: Circle())
                 .overlay { Circle().stroke(TTUI.hairline, lineWidth: 0.5) }

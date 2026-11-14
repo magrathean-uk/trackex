@@ -69,7 +69,7 @@ struct ZoneEditorView: View {
                 }
                 if let draft = model.draft { circle(draft, emphasised: true) }
             }
-            .mapStyle(.standard(emphasis: .muted))
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
             .gesture(
                 LongPressGesture(minimumDuration: 0.5)
                     .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))

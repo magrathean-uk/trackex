@@ -77,6 +77,10 @@ public enum TTLayout {
     public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5
     public static let zoneStrokeSelected: CGFloat = 3
+    /// The day strip floats this far from the screen's sides (tokens.css `.daystrip`).
+    public static let dayStripSideInset: CGFloat = TTSpace.s
+    /// The day strip's distance from the screen's bottom edge, inside the home indicator's safe area.
+    public static let dayStripBottomInset: CGFloat = 26
 }
 
 public enum TTTabScrollClearance {

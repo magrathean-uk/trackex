@@ -62,7 +62,9 @@ struct MapTimeStrip: View {
                 }
             }
         }
-        .defaultScrollAnchor(.trailing)
+        // Chips that fit start at the left; a row that overflows opens at its latest year.
+        .defaultScrollAnchor(.leading, for: .alignment)
+        .defaultScrollAnchor(.trailing, for: .initialOffset)
     }
 
     private func monthRow(_ year: Int) -> some View {

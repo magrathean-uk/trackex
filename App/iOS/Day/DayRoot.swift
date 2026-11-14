@@ -48,6 +48,12 @@ struct DayMapScreen: View {
     var body: some View {
         ZStack {
             Color.mapBackdrop.ignoresSafeArea()
+            if model.phase == .ready, !model.dayIsGone {
+                DayMapView(day: model.day, lines: model.lines, clipCircles: model.clipCircles, chromeInsets: chromeInsets)
+                    .ignoresSafeArea()
+                    .accessibilityLabel("Route of the day")
+                    .accessibilityIdentifier("day.route")
+            }
             switch model.phase {
             case .loading:
                 ProgressView()
@@ -60,14 +66,7 @@ struct DayMapScreen: View {
                     Button("Try again") { Task { await model.load() } }
                 }
             case .ready:
-                if model.dayIsGone {
-                    deletedPanel
-                } else {
-                    DayRouteView(day: model.day, lines: model.lines, clipCircles: model.clipCircles)
-                        .padding(.bottom, expanded ? DayLayout.expandedClearance : DayLayout.collapsedClearance)
-                        .ignoresSafeArea()
-                        .accessibilityIdentifier("day.route")
-                }
+                if model.dayIsGone { deletedPanel }
             }
         }
         .overlay(alignment: .top) { topChrome }
@@ -93,10 +92,19 @@ struct DayMapScreen: View {
         }
     }
 
+    /// The map's fitting insets: below the top chrome and above the strip at its current size.
+    private var chromeInsets: UIEdgeInsets {
+        UIEdgeInsets(
+            top: DayLayout.topClearance, left: DayLayout.sideClearance,
+            bottom: expanded ? DayLayout.expandedClearance : DayLayout.collapsedClearance, right: DayLayout.sideClearance)
+    }
+
     private var topChrome: some View {
         HStack {
             Button { dismiss() } label: {
-                Image(systemName: "chevron.left").frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
+                Image(systemName: "chevron.left")
+                    .foregroundStyle(Color.textPrimary)
+                    .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
             }
             .ttFloatingSurface(in: Circle())
             .accessibilityLabel("Back to map")
@@ -112,7 +120,7 @@ struct DayMapScreen: View {
     private var pill: some View {
         HStack(spacing: TTSpace.s) {
             stepButton("chevron.left", label: "Previous day", target: model.previousDay, id: "day.previous")
-            Text(model.day.description).font(TTType.mapPill)
+            Text(TTDateText.dayTitle(model.day)).font(TTType.mapPill)
             stepButton("chevron.right", label: "Next day", target: model.nextDay, id: "day.next")
         }
         .padding(.horizontal, TTSpace.s)
@@ -141,9 +149,11 @@ struct DayMapScreen: View {
         }
         .padding(.horizontal, TTSpace.screenPadding)
         .padding(.top, TTSpace.s)
-        .padding(.bottom, TTSpace.sheetBottomPadding)
+        .padding(.bottom, TTSpace.l)
         .frame(maxWidth: .infinity)
-        .ttFloatingSurface(in: UnevenRoundedRectangle(topLeadingRadius: TTRadius.floating, topTrailingRadius: TTRadius.floating))
+        .ttFloatingSurface(in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .padding(.horizontal, TTLayout.dayStripSideInset)
+        .padding(.bottom, TTLayout.dayStripBottomInset)
         .ignoresSafeArea(edges: .bottom)
         .accessibilityElement(children: .contain)
     }
@@ -237,32 +247,12 @@ struct DayMapScreen: View {
     }
 }
 
-/// The day's route, drawn by `GlowRenderCore` with every clip circle cut out.
-struct DayRouteView: View {
-    let day: LocalDay
-    let lines: [TrackLine]
-    let clipCircles: [ZoneCircle]
-    private let renderer = GlowRenderCore()
-
-    var body: some View {
-        Canvas { context, size in
-            let coordinates = lines.flatMap(\.coordinates)
-            guard let projection = DayRouteProjection(fitting: coordinates, in: size) else { return }
-            context.withCGContext { cg in
-                renderer.draw(
-                    [DayTrack(date: day, lines: lines)],
-                    in: cg, projection: projection, clipCircles: clipCircles,
-                    style: GlowStyle(lineWidth: TTRoute.dayLineWidth, baseAlpha: TTRoute.dayBaseAlpha, colourBySpeed: true))
-            }
-        }
-        .accessibilityLabel("Route of the day")
-    }
-}
-
-/// Space the floating strip takes at the bottom, so the route is fitted above it.
+/// Space the floating chrome takes, measured from the screen edges, so the route is fitted clear of it.
 private enum DayLayout {
-    static let collapsedClearance: CGFloat = 150
-    static let expandedClearance: CGFloat = 420
+    static let topClearance: CGFloat = 120
+    static let sideClearance: CGFloat = 32
+    static let collapsedClearance: CGFloat = 170
+    static let expandedClearance: CGFloat = 440
 }
 
 private extension View {
