@@ -7,18 +7,23 @@ import TrackexWatchSync
 final class ContextPublisher: @unchecked Sendable {
     let publisher: PhoneContextPublisher
     private let zoneStore: any ZoneStoring
+    private let settings: PilotSettingsStore
     private let lock = NSLock()
     private var tasks: [Task<Void, Never>] = []
+    private var heartbeat: Task<Void, Never>?
 
-    init(zoneStore: any ZoneStoring, link: WatchConnectivityLink, mode: WatchMode, staleAfterSeconds: Int, configVersion: Int) {
+    init(zoneStore: any ZoneStoring, settings: PilotSettingsStore, send: @escaping PhoneContextPublisher.Send) {
         self.zoneStore = zoneStore
+        self.settings = settings
+        let live = LivePilotContext(store: settings)
+        let initial = settings.current
         publisher = PhoneContextPublisher(
-            mode: mode, staleAfterSeconds: staleAfterSeconds, configVersion: configVersion,
-            send: { try link.send($0) })
+            mode: initial.mode, staleAfterSeconds: initial.staleAfterSeconds, configVersion: initial.configVersion,
+            send: { try await send(live.rebuild($0)) })
     }
 
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits.
-    func launch(ack: WatchAck?, heartbeatEvery interval: Duration = .seconds(60)) {
+    func launch(ack: WatchAck?) {
         let publisher = publisher, store = zoneStore
         let zoneTask = Task {
             // The first value from `updates()` is the stored set, so launch publishes it with the ack in one context.
@@ -33,14 +38,32 @@ final class ContextPublisher: @unchecked Sendable {
                 }
             }
         }
-        let beat = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: interval)
-                _ = try? await publisher.publish()
-            }
-        }
-        lock.withLock { tasks += [zoneTask, beat] }
+        lock.withLock { tasks.append(zoneTask) }
+        restartHeartbeat()
     }
 
-    func stop() { lock.withLock { tasks.forEach { $0.cancel() }; tasks = [] } }
+    /// A Diagnostics edit publishes immediately; every send also reads the live controls to keep retries current.
+    func settingsChanged() {
+        let publisher = publisher
+        Task { _ = try? await publisher.publish() }
+        restartHeartbeat()
+    }
+
+    private func restartHeartbeat() {
+        let publisher = publisher
+        let interval = Duration.seconds(settings.current.heartbeatSeconds)
+        lock.withLock {
+            heartbeat?.cancel()
+            heartbeat = Task {
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: interval) } catch { return }
+                    _ = try? await publisher.publish()
+                }
+            }
+        }
+    }
+
+    func stop() {
+        lock.withLock { tasks.forEach { $0.cancel() }; tasks = []; heartbeat?.cancel(); heartbeat = nil }
+    }
 }

@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+
+@Suite(.timeLimit(.minutes(1))) struct PilotLogRequestsTests {
+    @Test func queuedRequestCompletesOnlyAfterTheMatchingWatchFileIsSaved() async throws {
+        let requests = PilotLogRequests()
+        let file = URL(fileURLWithPath: "/watch-logs/export.jsonl")
+        let received = try await requests.request { id in
+            // The stub crosses the same request parser as the watch's WCSession delegate.
+            let requestID = PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: id])
+            #expect(requestID == id)
+            Task {
+                await requests.complete(id: UUID().uuidString, result: .success(file))
+                await requests.complete(id: id, result: .success(file))
+            }
+        }
+        #expect(received == file)
+    }
+
+    @Test func timeoutFailsThenANewRequestCanSucceed() async throws {
+        let requests = PilotLogRequests()
+        let (sent, input) = AsyncStream<String>.makeStream()
+        var ids = sent.makeAsyncIterator()
+        await #expect(throws: PilotLogRequests.Failure.timedOut) {
+            _ = try await requests.request(timeout: .milliseconds(1)) { input.yield($0) }
+        }
+        let expired = try #require(await ids.next())
+        let file = URL(fileURLWithPath: "/watch-logs/retry.jsonl")
+        let retry = try await requests.request { id in
+            #expect(id != expired)
+            Task {
+                await requests.complete(id: expired, result: .success(URL(fileURLWithPath: "/old.jsonl")))
+                await requests.complete(id: id, result: .success(file))
+            }
+        }
+        #expect(retry == file)
+        input.finish()
+    }
+
+    @Test func unavailableSendAndFailedSaveFailVisiblyAndAllowRetry() async throws {
+        let requests = PilotLogRequests()
+        await #expect(throws: PilotLogRequests.Failure.unavailable) {
+            _ = try await requests.request { _ in throw PilotLogRequests.Failure.unavailable }
+        }
+        await #expect(throws: ScriptedFailure.self) {
+            _ = try await requests.request { id in
+                Task { await requests.complete(id: id, result: .failure(ScriptedFailure())) }
+            }
+        }
+        let file = URL(fileURLWithPath: "/watch-logs/saved.jsonl")
+        #expect(try await requests.request { id in
+            Task { await requests.complete(id: id, result: .success(file)) }
+        } == file)
+    }
+
+    @Test func cancellationReleasesTheWaitingExport() async throws {
+        let requests = PilotLogRequests()
+        let (sent, input) = AsyncStream<String>.makeStream()
+        var ids = sent.makeAsyncIterator()
+        let export = Task { try await requests.request { input.yield($0) } }
+        let id = try #require(await ids.next())
+        export.cancel()
+        await #expect(throws: CancellationError.self) { try await export.value }
+        await requests.complete(id: id, result: .success(URL(fileURLWithPath: "/late.jsonl")))
+        input.finish()
+    }
+
+    @Test func rejectsMalformedRequestsWithoutTreatingBatchesAsLogRequests() {
+        #expect(PilotLogMessage.requestID(in: [:]) == nil)
+        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: "not-a-uuid"]) == nil)
+        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: 4]) == nil)
+        #expect(PilotLogMessage.requestID(in: ["body": Data()]) == nil)
+        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: UUID().uuidString, "body": Data()]) == nil)
+    }
+}

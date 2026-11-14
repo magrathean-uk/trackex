@@ -10,7 +10,7 @@ import WatchKit
 /// `WatchLocation` (no workout session); kept points pass `PointSpacing`, then `ZoneFilter`, and are persisted
 /// in `WatchBatchQueue` until the phone acknowledges their batch, with no in-memory cap. Inside a zone the
 /// GPS sleeps and it wakes on leaving; when the heartbeat returns, tracking stops by itself and flushes.
-/// The app entry starts it (M04-T04); until then the pilot controller runs.
+/// The app entry starts this tracker on every launch.
 @MainActor
 @Observable
 final class WatchTracker {
@@ -39,6 +39,9 @@ final class WatchTracker {
     /// the points already in the queue.
     @ObservationIgnored var chain: Task<Void, Never>?
     @ObservationIgnored var postingReArm = false
+    @ObservationIgnored var pendingLogExports: Set<String> = []
+
+    var logExportStatus: String?
 
     var snapshot: TrackerSnapshot
     var pendingPoints = 0
@@ -118,6 +121,17 @@ final class WatchTracker {
         link.onContext = { [weak self] body, atLaunch in self?.receivedContext(body, atLaunch: atLaunch) }
         link.onActivated = { [weak self] in self?.connectivityActivated() }
         link.onTransferFinished = { [weak self] seq, error in self?.transferFinished(seq: seq, error: error) }
+        link.onLogRequest = { [weak self] id in self?.exportLogs(requestID: id) }
+        link.onLogTransferFinished = { [weak self] id, error in
+            guard let self else { return }
+            if let error {
+                self.pendingLogExports.insert(id)
+                self.logExportStatus = "Transfer failed. Retry Export logs."
+                self.record(.transfer, ["direction": .string("log_failed"), "error": .string(error)])
+            } else {
+                self.logExportStatus = "Logs sent to phone"
+            }
+        }
     }
 
     private func startTicker() {

@@ -174,7 +174,11 @@ final class AppModel {
 
     // MARK: Diagnostics
 
-    func update(_ change: (inout PilotSettings) -> Void) { settings = settingsStore.update(change) }
+    func update(_ change: (inout PilotSettings) -> Void) {
+        let before = settings.contextSettings
+        settings = settingsStore.update(change)
+        if settings.contextSettings != before { WatchFeature.settingsChanged() }
+    }
 
     func announcePhase(_ phase: Int) {
         update { $0.phase = phase }
@@ -208,7 +212,8 @@ final class AppModel {
     }
 
     /// The phone's log, then every log file received from the watch, for the share sheet.
-    func exportLogs() throws -> [URL] {
+    func exportLogs() async throws -> [URL] {
+        try await WatchFeature.requestLogs()
         let watchLogs = services.supportDirectory.deletingLastPathComponent()
             .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
         let received = (try? FileManager.default.contentsOfDirectory(at: watchLogs, includingPropertiesForKeys: nil)) ?? []

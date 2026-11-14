@@ -1,11 +1,12 @@
 import SwiftUI
 import TrackexUI
 
-/// The watch app's only screen, laid out to fit the 49 mm Ultra 2 without scrolling: the state glyph over
+/// The watch app's status screen, laid out to fit the 49 mm Ultra 2 without scrolling: the state glyph over
 /// the state word, one caption carrying phone presence, points waiting and the last handover, and one
 /// full-width control (`docs/design/mockups/watch.html`).
 struct WatchStatusView: View {
     let model: WatchStatusModel
+    @State private var showDiagnostics = false
 
     var body: some View {
         let status = model.status
@@ -18,6 +19,7 @@ struct WatchStatusView: View {
                 .font(TTType.watchState)
                 .foregroundStyle(stateColour(for: status.tone))
                 .padding(.top, TTSpace.xs)
+                .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
             caption
                 .padding(.top, TTSpace.s)
             Spacer(minLength: TTSpace.s)
@@ -28,6 +30,9 @@ struct WatchStatusView: View {
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.surfaceBase)
+        .sheet(isPresented: $showDiagnostics) {
+            NavigationStack { WatchDiagnosticsView(tracker: model.tracker) }
+        }
     }
 
     private var caption: some View {

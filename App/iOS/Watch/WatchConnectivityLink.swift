@@ -13,6 +13,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private let lock = NSLock()
     private var receiver: PhoneWatchReceiver?
     private var early: [WatchInbound] = []
+    private let logRequests = PilotLogRequests()
+    private var pendingLogRequests: [String] = []
     /// Called once the session is activated: a context can only be sent from then on.
     private var onActivated: (@Sendable () -> Void)?
 
@@ -47,11 +49,29 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         try WCSession.default.updateApplicationContext(WatchPayloadCodec.envelope(body))
     }
 
+    func requestLogs() async throws -> URL {
+        try await logRequests.request { id in
+            guard WCSession.isSupported() else { throw PilotLogRequests.Failure.unavailable }
+            let session = WCSession.default
+            self.lock.withLock {
+                if session.activationState == .activated {
+                    session.transferUserInfo([PilotLogMessage.requestKey: id])
+                } else {
+                    self.pendingLogRequests.append(id)
+                }
+            }
+        }
+    }
+
     // MARK: WCSessionDelegate
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         guard state == .activated else { return }
-        let handler = lock.withLock { onActivated }
+        let handler = lock.withLock {
+            for id in pendingLogRequests { session.transferUserInfo([PilotLogMessage.requestKey: id]) }
+            pendingLogRequests = []
+            return onActivated
+        }
         handler?()
     }
 
@@ -78,9 +98,18 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
         let manager = FileManager.default
-        try? manager.createDirectory(at: watchLogDirectory, withIntermediateDirectories: true)
-        let target = watchLogDirectory.appendingPathComponent(file.fileURL.lastPathComponent)
-        try? manager.removeItem(at: target)
-        try? manager.moveItem(at: file.fileURL, to: target)
+        let id = file.metadata?[PilotLogMessage.requestKey] as? String
+        // Keep a unique copy of each export, even when the build and commit have not changed.
+        let name = "\(UUID().uuidString)-\(file.fileURL.lastPathComponent)"
+        let target = watchLogDirectory.appendingPathComponent(name)
+        let result: Result<URL, any Error>
+        do {
+            try manager.createDirectory(at: watchLogDirectory, withIntermediateDirectories: true)
+            try manager.moveItem(at: file.fileURL, to: target)
+            result = .success(target)
+        } catch {
+            result = .failure(error)
+        }
+        if let id { Task { await logRequests.complete(id: id, result: result) } }
     }
 }

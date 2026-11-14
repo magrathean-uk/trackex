@@ -33,6 +33,40 @@ struct PilotSettings: Sendable, Equatable {
     }
 }
 
+/// Rebuilds every outgoing context from the live pilot controls, including acknowledgement replies.
+/// The version follows the combined configuration, so store edits and pilot edits cannot reuse a version.
+final class LivePilotContext: Sendable {
+    private struct State {
+        var settings: PhoneContextSettings?
+        var version: Int
+    }
+
+    private let store: PilotSettingsStore
+    private let state: Mutex<State>
+
+    init(store: PilotSettingsStore) {
+        self.store = store
+        state = Mutex(State(version: store.current.configVersion))
+    }
+
+    func rebuild(_ context: PhoneContext) -> PhoneContext {
+        state.withLock { held in
+            let pilot = store.current
+            var settings = pilot.contextSettings
+            settings.zones = context.zones
+            if let zone = pilot.testZone, !settings.zones.contains(zone) { settings.zones.append(zone) }
+            // The signature excludes the two independent publishers' counters.
+            settings.configVersion = 0
+            if let previous = held.settings, previous != settings { held.version += 1 }
+            held.version = max(held.version, pilot.configVersion)
+            held.settings = settings
+            return PhoneContext(
+                heartbeatAt: context.heartbeatAt, zones: settings.zones, mode: settings.mode,
+                staleAfterSeconds: settings.staleAfterSeconds, configVersion: held.version, ack: context.ack)
+        }
+    }
+}
+
 /// `PilotSettings` in `UserDefaults`, shared with the context closure; every change bumps `configVersion`.
 final class PilotSettingsStore: Sendable {
     private enum Key {

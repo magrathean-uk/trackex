@@ -12,10 +12,17 @@ enum WatchFeature: FeatureEntry {
 
     @MainActor static func launch(_ environment: AppEnvironment) {
         guard runtime == nil else { return }
-        runtime = WatchRuntime.start(environment)
+        runtime = WatchRuntime.start(environment, settings: AppModel.shared.settingsStore)
     }
 
     @MainActor static func entry(_ environment: AppEnvironment) -> some View { Text("Watch") }
+
+    @MainActor static func settingsChanged() { runtime?.context.settingsChanged() }
+
+    @MainActor static func requestLogs() async throws {
+        guard let runtime else { throw PilotLogRequests.Failure.unavailable }
+        _ = try await runtime.link.requestLogs()
+    }
 }
 
 /// The phone's persisted current watch install, so every launch republishes its stored `acked_seq`.
@@ -35,14 +42,14 @@ struct WatchRuntime {
     let receiver: PhoneWatchReceiver
     let run: Task<Void, Never>
 
-    static func start(_ environment: AppEnvironment, defaults: UserDefaults = .standard) -> WatchRuntime {
-        let settings = PilotSettingsStore(defaults: defaults).current
+    static func start(
+        _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
+    ) -> WatchRuntime {
         let watchLogs = AppServices.supportDirectory().deletingLastPathComponent()
             .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
         let link = WatchConnectivityLink(watchLogDirectory: watchLogs)
         let context = ContextPublisher(
-            zoneStore: environment.zones, link: link, mode: settings.mode,
-            staleAfterSeconds: settings.staleAfterSeconds, configVersion: settings.configVersion)
+            zoneStore: environment.zones, settings: settings, send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics)
@@ -62,7 +69,7 @@ struct WatchRuntime {
             let stored = try? await zones.zones().map(\.circle)
             await receiver.run(zones: stored)
         }
-        context.launch(ack: nil, heartbeatEvery: .seconds(settings.heartbeatSeconds))
+        context.launch(ack: nil)
         return WatchRuntime(link: link, context: context, receiver: receiver, run: run)
     }
 }

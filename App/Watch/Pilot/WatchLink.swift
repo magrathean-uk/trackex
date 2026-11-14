@@ -11,6 +11,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
     var onContext: ((Data, _ atLaunch: Bool) -> Void)?
     var onActivated: (() -> Void)?
     var onTransferFinished: ((_ seq: Int?, _ error: String?) -> Void)?
+    var onLogRequest: ((String) -> Void)?
+    var onLogTransferFinished: ((_ id: String, _ error: String?) -> Void)?
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
@@ -47,6 +49,12 @@ final class WatchLink: NSObject, WCSessionDelegate {
         try? session.updateApplicationContext(WatchPayloadCodec.envelope(body))
     }
 
+    func sendLog(_ url: URL, requestID: String) -> Bool {
+        guard let session, session.activationState == .activated else { return false }
+        session.transferFile(url, metadata: [PilotLogMessage.requestKey: requestID])
+        return true
+    }
+
     nonisolated static func seq(of userInfo: [String: Any]) -> Int? {
         guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return nil }
         return try? WatchPayloadCodec.decodeBatch(body).seq
@@ -66,6 +74,19 @@ final class WatchLink: NSObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
         Task { @MainActor in self.onContext?(body, false) }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        guard let id = PilotLogMessage.requestID(in: userInfo) else { return }
+        Task { @MainActor in self.onLogRequest?(id) }
+    }
+
+    nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
+        guard let id = fileTransfer.file.metadata?[PilotLogMessage.requestKey] as? String else { return }
+        let message = error.map { "\($0)" }
+        // The transfer is over; the log itself stays in the diagnostics directory for a later retry.
+        try? FileManager.default.removeItem(at: fileTransfer.file.fileURL)
+        Task { @MainActor in self.onLogTransferFinished?(id, message) }
     }
 
     nonisolated func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: (any Error)?) {

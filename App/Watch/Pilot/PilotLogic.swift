@@ -105,24 +105,6 @@ struct BootRecord: Codable, Hashable {
     }
 }
 
-/// What starts an action, and the touches it costs (`tracking_start` in tools/pilot/README.md).
-enum PilotTrigger: String, Sendable {
-    /// The policy itself, for example a stale heartbeat under A.
-    case auto
-    case actionButton = "action_button"
-    case complication
-    /// A button in the watch app: opening the app and the tap.
-    case app
-
-    var touches: Int {
-        switch self {
-        case .auto: 0
-        case .actionButton, .complication: 1
-        case .app: 2
-        }
-    }
-}
-
 extension WatchTrackingPolicy {
     var isTracking: Bool { state == .full || state == .zoneSleep }
 

@@ -17,6 +17,9 @@ The questions are the nine on-device questions of M01 (Q1 to Q9):
 ## Before you start
 
 - Both devices run the same build. On the hidden Diagnostics screen of each, confirm the build number and commit match.
+- On the phone, tap the Settings build line five times to open Diagnostics. On the watch, hold the status word for one second to open Diagnostics; ordinary taps keep their usual behaviour.
+- Set the mechanism and test zone on the phone's Diagnostics screen. Changes reach the watch without relaunching either app. Check the mechanism and phone zones in watch Diagnostics before leaving the phone behind.
+- Select the phase on the phone's Diagnostics screen as you begin it. Phase markers are phone-only; the report aligns watch log entries with them by time.
 - Location is set to Always, Motion and notifications are allowed, and the complication is on the watch face.
 - Both apps are logging diagnostics. Logs are exported only in the last phase and are kept outside the repository (see Phase 8).
 - Note on paper, not in the repository, where the phone was left and where the watch's first point appeared. Coordinates never go into this repository.
@@ -93,7 +96,7 @@ Enough: G decides.
 
 ## Phase 8: log export
 
-Condition: when G judges the earlier phases sufficient, export the logs of both devices through the share sheet on the Diagnostics screen.
+Condition: when G judges the earlier phases sufficient, open both apps and choose "Export logs" on the phone's Diagnostics screen. It requests the watch logs and waits for them before opening the share sheet; the received files are kept under `watch-logs`. If the logs do not arrive, keep both apps open and retry. "Export logs to phone" in watch Diagnostics also sends the watch logs.
 
 Keep the exported files in `~/dev/machine/records/trackex/pilot/`, never in the repository. Do not paste coordinates into any repository file.
 

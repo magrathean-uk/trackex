@@ -42,12 +42,15 @@ extension WatchTracker {
     /// The staleness threshold always follows the phone; its mode only when `config_version` changed, so a
     /// replayed context does not undo a mode set on the watch.
     private func configure(from context: PhoneContext) {
-        let changed = context.configVersion != snapshot.appliedConfigVersion
-        let mode = changed ? context.mode : policy.mode
-        let staleAfter = TimeInterval(context.staleAfterSeconds)
-        guard mode != policy.mode || staleAfter != policy.staleAfter || changed else { return }
-        snapshot.appliedConfigVersion = context.configVersion
-        dispatch(.configure(mode: mode, staleAfter: staleAfter), reason: "mode_change")
+        guard context.configVersion != snapshot.appliedConfigVersion || TimeInterval(context.staleAfterSeconds) != policy.staleAfter else {
+            return
+        }
+        let before = snapshot.policy
+        var updatedSnapshot = snapshot
+        let actions = WatchPilotConfiguration.apply(
+            context, policy: &updatedSnapshot.policy, appliedVersion: &updatedSnapshot.appliedConfigVersion)
+        snapshot = updatedSnapshot
+        settle(from: before, actions: actions, reason: "mode_change")
         save()
     }
 
@@ -111,10 +114,36 @@ extension WatchTracker {
     }
 
     func connectivityActivated() {
+        sendPendingLogs()
         enqueue { tracker in
             await tracker.resend()
             await tracker.publishWatchContext()
             tracker.completeConnectivityTasksIfIdle()
+        }
+    }
+
+    /// Both the hidden watch control and the phone's queued request use this export path.
+    func exportLogs(requestID: String = UUID().uuidString) {
+        start()
+        pendingLogExports.insert(requestID)
+        sendPendingLogs()
+    }
+
+    func sendPendingLogs() {
+        guard link.isActivated else { logExportStatus = "Waiting for phone connection"; return }
+        for id in Array(pendingLogExports) {
+            do {
+                // Each transfer owns an immutable snapshot while later exports can keep logging.
+                let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
+                let url = try log.exportFile(into: directory)
+                if link.sendLog(url, requestID: id) {
+                    pendingLogExports.remove(id)
+                    logExportStatus = "Sending logs to phone"
+                }
+            } catch {
+                logExportStatus = "Export failed. Retry Export logs."
+                record(.alert, ["type": .string("export_failed"), "error": .string("\(error)")])
+            }
         }
     }
 

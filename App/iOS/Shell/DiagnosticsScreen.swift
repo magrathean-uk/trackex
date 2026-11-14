@@ -30,6 +30,7 @@ struct DiagnosticsScreen: View {
     @State private var export: ExportItems?
     @State private var exportError: String?
     @State private var confirmStop = false
+    @State private var exporting = false
 
     var body: some View {
         Form {
@@ -92,9 +93,17 @@ struct DiagnosticsScreen: View {
                 } else {
                     Button("Stop relaunch services and exit") { confirmStop = true }
                 }
-                Button("Export logs") {
-                    do { export = ExportItems(urls: try model.exportLogs()); exportError = nil } catch { exportError = "\(error)" }
+                Button(exporting ? "Waiting for watch logs" : "Export logs") {
+                    exporting = true
+                    exportError = nil
+                    Task {
+                        defer { exporting = false }
+                        do { export = ExportItems(urls: try await model.exportLogs()) } catch {
+                            exportError = error.localizedDescription
+                        }
+                    }
                 }
+                .disabled(exporting)
                 Button("Export zones") {
                     Task {
                         do { export = ExportItems(urls: [try await model.exportZones()]); exportError = nil } catch {
