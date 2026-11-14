@@ -14,8 +14,17 @@
 # Keychain reset, so pairing starts empty). Parallel testing is off and the test call has per-test
 # timeouts. TRACKEX_UI_TIMEOUT (default 900 s) bounds the whole run and kills the xcodebuild child. A
 # sampler records the 1-minute load every 5 s; on exit the script prints `ui-test: peak load N` and fails
-# when the peak exceeds TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM and HUP and
-# shuts the device down on every path. The scratch directory (logs, load.txt) is kept on failure.
+# when the peak after settle exceeds TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM
+# and HUP and shuts the device down on every path. The scratch directory (logs, load.txt, procs.txt) is
+# kept on failure.
+#
+# Warm-up (DEC-022): after `simctl bootstatus -b` the script waits until the 1-minute load is at most
+# TRACKEX_UI_SETTLE_LOAD (default 12), checking every 10 s for at most TRACKEX_UI_SETTLE_TIMEOUT (default
+# 600 s); on timeout it shuts the device down and exits 75. Uninstall, install and tests start only after
+# it settles. It prints `ui-test: boot peak N` (boot to settle), `ui-test: settled at <UTC time> after N s`
+# and `ui-test: peak load N` (settle to the end); TRACKEX_UI_MAX_LOAD applies only from settle to the end.
+# load.txt lines are `<UTC time> <phase> <load>` with phase build, boot or run. A process sampler writes
+# `<UTC time> <pid> <%cpu> <name>` of processes matching simruntime or CoreSimulator every 5 s to procs.txt.
 # TRACKEX_UI_SIM_NAME names the simulator (default trackex-ui-test); TRACKEX_UI_UDID picks one by UDID.
 set -euo pipefail
 
@@ -31,9 +40,12 @@ SIM_NAME="${TRACKEX_UI_SIM_NAME:-trackex-ui-test}"
 TIMEOUT="${TRACKEX_UI_TIMEOUT:-900}"
 MAX_LOAD="${TRACKEX_UI_MAX_LOAD:-30}"
 START_LOAD="${TRACKEX_UI_START_LOAD:-12}"
+SETTLE_LOAD="${TRACKEX_UI_SETTLE_LOAD:-12}"
+SETTLE_TIMEOUT="${TRACKEX_UI_SETTLE_TIMEOUT:-600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
-for v in "$MAX_LOAD" "$START_LOAD"; do
+[[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
+for v in "$MAX_LOAD" "$START_LOAD" "$SETTLE_LOAD"; do
   [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "error: load limits must be numbers, got '$v'" >&2; exit 2; }
 done
 fail() { echo "ui-test: FAIL: $*" >&2; exit 1; }
@@ -66,6 +78,13 @@ sampler_pid=""
 watchdog_pid=""
 shut_udid=""
 ok=0
+phase=build
+set_phase() { phase="$1"; echo "$1" >"$work/phase"; }
+set_phase build
+# sample_load: one `<UTC time> <phase> <load>` line for load.txt.
+sample_load() { echo "$(date -u +%H:%M:%S) $(cat "$work/phase" 2>/dev/null || echo "$phase") $(load1)"; }
+# peak_of <phase>: the highest load sampled in that phase, empty when there is none.
+peak_of() { awk -v p="$1" '$2 == p { print $3 }' "$work/load.txt" 2>/dev/null | sort -n | tail -n 1; }
 cleanup() {
   local status=$?
   set +e
@@ -84,13 +103,18 @@ cleanup() {
   if [ -n "$sampler_pid" ]; then
     kill "$sampler_pid" 2>/dev/null
     wait "$sampler_pid" 2>/dev/null
-    load1 >>"$work/load.txt" 2>/dev/null
-    local peak
-    peak="$(sort -n "$work/load.txt" | tail -n 1)"
-    echo "ui-test: peak load ${peak:-unknown}"
-    if [ -z "$peak" ] || above "$peak" "$MAX_LOAD"; then
-      echo "ui-test: FAIL: peak load ${peak:-unknown} exceeds TRACKEX_UI_MAX_LOAD $MAX_LOAD" >&2
-      [ "$status" -ne 0 ] || status=1
+    sample_load >>"$work/load.txt" 2>/dev/null
+    [ "$phase" != boot ] || echo "ui-test: boot peak $(peak_of boot)"
+    if [ "$phase" = run ]; then
+      local peak
+      peak="$(peak_of run)"
+      echo "ui-test: peak load ${peak:-unknown}"
+      if [ -z "$peak" ] || above "$peak" "$MAX_LOAD"; then
+        echo "ui-test: FAIL: peak load ${peak:-unknown} exceeds TRACKEX_UI_MAX_LOAD $MAX_LOAD" >&2
+        [ "$status" -ne 0 ] || status=1
+      fi
+    else
+      echo "ui-test: peak load none (the load never settled; TRACKEX_UI_MAX_LOAD applies from settle)"
     fi
   fi
   if [ "$status" -eq 0 ] && [ "$ok" = 1 ]; then
@@ -98,6 +122,7 @@ cleanup() {
     echo "ui-test: pass"
   else
     echo "ui-test: failed; scratch kept at $work" >&2
+    echo "ui-test: process samples at $work/procs.txt" >&2
     [ "$status" -ne 0 ] || status=1
   fi
   exit "$status"
@@ -109,8 +134,15 @@ trap 'on_signal 143 "terminated (TERM)"' TERM
 trap 'on_signal 129 "hangup (HUP)"' HUP
 trap 'on_signal 124 "overall timeout of ${TIMEOUT} s (TRACKEX_UI_TIMEOUT) reached"' USR1
 
-# Load sampler: the 1-minute load every 5 s into load.txt.
-(while :; do load1 >>"$work/load.txt"; sleep 5; done) &
+# Sampler, every 5 s: the 1-minute load with the phase into load.txt, and the simulator processes
+# (time, pid, %cpu, name of those matching simruntime or CoreSimulator) into procs.txt.
+: >"$work/procs.txt"
+(while :; do
+  sample_load >>"$work/load.txt"
+  ps -Ao pid=,pcpu=,comm= | awk -v t="$(date -u +%H:%M:%S)" '/simruntime|CoreSimulator/ {
+    pid = $1; cpu = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); print t, pid, cpu, $0 }' >>"$work/procs.txt"
+  sleep 5
+done) &
 sampler_pid=$!
 # Watchdog: after TIMEOUT seconds it signals the script, then stops whatever child it is waiting on.
 perl -e 'sleep $ARGV[0]; kill "USR1", $ARGV[1]; sleep 1; exec "pkill", "-TERM", "-P", $ARGV[1]' "$TIMEOUT" "$$" &
@@ -163,10 +195,31 @@ if [ "$FRESH" = 1 ] || [ "$created" = 1 ]; then
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
   xcrun simctl erase "$udid"
 fi
+set_phase boot
+boot_started=$SECONDS
 if ! booted_udids | grep -qxF "$udid"; then
   xcrun simctl boot "$udid"
 fi
 xcrun simctl bootstatus "$udid" -b >/dev/null
+
+# 4b. Warm-up: wait until the boot load settles, checking every 10 s, before anything touches the device.
+waited=0
+while :; do
+  now="$(load1)"
+  echo "$(date -u +%H:%M:%S) boot $now" >>"$work/load.txt"
+  above "$now" "$SETTLE_LOAD" || break
+  if [ "$waited" -ge "$SETTLE_TIMEOUT" ]; then
+    echo "ui-test: refused: 1-minute load $now still above TRACKEX_UI_SETTLE_LOAD $SETTLE_LOAD" \
+      "after $waited s (TRACKEX_UI_SETTLE_TIMEOUT $SETTLE_TIMEOUT)" >&2
+    exit 75
+  fi
+  sleep 10
+  waited=$((waited + 10))
+done
+echo "ui-test: boot peak $(peak_of boot)"
+set_phase run
+echo "ui-test: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - boot_started)) s"
+
 if [ "$FRESH" != 1 ] && [ "$created" != 1 ]; then
   xcrun simctl uninstall "$udid" "$BUNDLE_ID" >/dev/null 2>&1 || true
   xcrun simctl keychain "$udid" reset
