@@ -191,7 +191,7 @@ setup() {
 # The script runs with default signal dispositions (a background job would otherwise ignore INT).
 warmup_env=(TRACKEX_UI_WARMUP_MIN=0)
 launch() {
-  exec env -u TRACKEX_UI_WARMUP_MIN PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" \
+  exec env -u TRACKEX_UI_WARMUP_MIN -u TRACKEX_UI_SHOTS PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" \
     CLEAN_DEV_BUILDS="$STUB/builds" TRACKEX_HUB_BIN="$base/bin/hub" ${warmup_env[@]+"${warmup_env[@]}"} "$@" \
     perl -e '$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV' bash "$SCRIPT"
 }
@@ -432,6 +432,84 @@ expect "TRACKEX_UI_MAX_LOAD raises the cap" 'said "ui-test: peak load 31.00" && 
 setup 1.00 1
 run
 expect "a calm run settles at once and reports no peak failure" '[ "$(sleeps)" -eq 0 ] && ! said "exceeds"'
+
+# Design screenshots (DEC-027): TRACKEX_UI_SHOTS adds a result bundle to the test call and exports its
+# attachments after the tests; without it nothing changes.
+expect "-resultBundlePath appears once, only in the TRACKEX_UI_SHOTS branch" \
+  '[ "$(count "-resultBundlePath")" -eq 1 ] && grep -qxF "[ -z \"\$SHOTS\" ] || shots_args=(-resultBundlePath \"\$work/run.xcresult\")" "$SCRIPT"'
+expect "the test call passes the shots arguments and the build call does not" \
+  "awk '/test-without-building/,/\\|\\| status=/' \"\$SCRIPT\" | grep -qF 'shots_args[@]' && ! awk '/build-for-testing \\\\/,/-quiet/' \"\$SCRIPT\" | grep -qF 'shots_args'"
+expect "the export runs after the tests, only with TRACKEX_UI_SHOTS, via xcresulttool export attachments" \
+  '[ "$(grep -n "maximum-test-execution-time-allowance 300 || status=" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "  export_shots \"\$work/run.xcresult\" \"\$SHOTS\"" "$SCRIPT" | cut -d: -f1)" ] && grep -B1 "  export_shots \"\$work/run.xcresult\"" "$SCRIPT" | grep -qxF "if [ -n \"\$SHOTS\" ]; then" && grep -qF "xcrun xcresulttool export attachments --path \"\$1\" --output-path" "$SCRIPT"'
+expect "a failed export fails the run after the test result" \
+  '[ "$(grep -n "Test Case .* (passed|failed)" "$SCRIPT" | tail -n 1 | cut -d: -f1)" -lt "$(grep -n "could not export the screenshots" "$SCRIPT" | cut -d: -f1)" ]'
+setup 1.00 1
+touch "$STUB/not-a-dir"
+run TRACKEX_UI_SHOTS="$STUB/not-a-dir"
+expect "a TRACKEX_UI_SHOTS that is not a directory exits 2 before the build" \
+  '[ "$status" -eq 2 ] && said "TRACKEX_UI_SHOTS must name a directory" && ! has xcodebuild'
+setup 1.00 1
+run TRACKEX_UI_SHOTS="$STUB/shots/new"
+expect "TRACKEX_UI_SHOTS creates the directory and the run goes on" \
+  '[ -d "$STUB/shots/new" ] && [ "$status" -eq 1 ] && said "hub exited at start" && has build-for-testing && ! has resultBundlePath'
+setup 1.00 1
+run
+expect "without TRACKEX_UI_SHOTS no xcodebuild call names a result bundle and nothing is exported" \
+  'has build-for-testing && ! has resultBundlePath && ! has xcresulttool'
+
+# export_shots on its own, against an xcrun stand-in that exports a fixture manifest and files.
+awk '/^export_shots\(\) \{$/,/^}$/' "$SCRIPT" >"$base/export_shots.sh"
+mkdir -p "$base/xbin"
+cat >"$base/xbin/xcrun" <<'SH'
+#!/usr/bin/env bash
+echo "xcrun $*" >>"$XSTUB/calls.log"
+[ "$1 $2 $3" = "xcresulttool export attachments" ] || exit 1
+[ "${XSTUB_MODE:-ok}" != fail ] || { echo "error: the result bundle is unreadable" >&2; exit 1; }
+out=""
+while [ "$#" -gt 0 ]; do [ "$1" != --output-path ] || out="$2"; shift; done
+cp "$XSTUB/fixture/"* "$out/"
+SH
+chmod +x "$base/xbin/xcrun"
+U1=0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9
+U2=1A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9
+# xsetup <manifest>: a fresh export fixture in $XSTUB.
+xsetup() {
+  n=$((n + 1))
+  XSTUB="$base/x$n"
+  mkdir -p "$XSTUB/fixture" "$XSTUB/work" "$XSTUB/out"
+  printf 'map' >"$XSTUB/fixture/a.png"
+  printf 'day' >"$XSTUB/fixture/b.png"
+  printf 'log' >"$XSTUB/fixture/c.txt"
+  printf 'odd' >"$XSTUB/fixture/d.png"
+  printf '%s' "$1" >"$XSTUB/fixture/manifest.json"
+  : >"$XSTUB/calls.log"
+}
+xrun() {
+  out="$(XSTUB="$XSTUB" PATH="$base/xbin:$PATH" bash -c 'set -euo pipefail; work="$XSTUB/work"; . "$1"; export_shots "$XSTUB/run.xcresult" "$XSTUB/out"' _ "$base/export_shots.sh" 2>&1)"
+  status=$?
+}
+xsetup '[{"testIdentifier":"TrackexAppUITests/testMapPeriodsSpeedDayAndDeletion()","attachments":[
+  {"exportedFileName":"a.png","suggestedHumanReadableName":"design-map_0_'"$U1"'.png","isAssociatedWithFailure":false},
+  {"exportedFileName":"b.png","suggestedHumanReadableName":"design-day_1_'"$U2"'.png","isAssociatedWithFailure":false},
+  {"exportedFileName":"c.txt","suggestedHumanReadableName":"log_2_'"$U1"'.txt","isAssociatedWithFailure":false}]},
+  {"testIdentifier":"TrackexAppUITests/testStopBannerForWhileUsingAndOff()","attachments":[
+  {"exportedFileName":"d.png","suggestedHumanReadableName":"odd name.png","isAssociatedWithFailure":false}]}]'
+xrun
+expect "export_shots asks xcresulttool for the run's attachments" \
+  'grep -qxF "xcrun xcresulttool export attachments --path $XSTUB/run.xcresult --output-path $XSTUB/work/attachments" "$XSTUB/calls.log"'
+expect "each PNG is named after its attachment" \
+  '[ "$status" -eq 0 ] && [ "$(cat "$XSTUB/out/design-map.png")" = map ] && [ "$(cat "$XSTUB/out/design-day.png")" = day ] && said "ui-test: shot design-map.png" && said "ui-test: shot design-day.png"'
+expect "a name without Xcode's index and UUID is kept, made safe for a file name" \
+  '[ "$(cat "$XSTUB/out/odd_name.png")" = odd ]'
+expect "non-PNG attachments are not copied" '[ "$(ls "$XSTUB/out" | wc -l | tr -d " ")" -eq 3 ] && ! ls "$XSTUB/out" | grep -qv "\.png$"'
+xsetup '[]'
+XSTUB_MODE=fail xrun
+expect "a failed xcresulttool export fails export_shots and copies nothing" \
+  '[ "$status" -ne 0 ] && said "the result bundle is unreadable" && [ -z "$(ls "$XSTUB/out")" ]'
+xsetup '[{"testIdentifier":"t","attachments":[{"exportedFileName":"c.txt","suggestedHumanReadableName":"log.txt","isAssociatedWithFailure":false}]}]'
+xrun
+expect "a run without a PNG attachment fails export_shots" \
+  '[ "$status" -ne 0 ] && said "the run holds no PNG attachment" && [ -z "$(ls "$XSTUB/out")" ]'
 
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "all ui-test static checks passed"

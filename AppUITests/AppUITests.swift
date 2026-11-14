@@ -3,7 +3,9 @@ import XCTest
 /// Drives the real app against a scratch hub that `tools/e2e/ui-test.sh` seeded with six days: one in
 /// 2024 and five in 2025, of which three are in June 2025, the latest on 2025-06-16. Every day follows
 /// one straight route, so a tap at the centre of the fitted map lands on it. The script passes the hub's
-/// invitation line in `TRACKEX_INVITE` and the day counts it expects in `TRACKEX_E2E_*`.
+/// invitation line in `TRACKEX_INVITE` and the day counts it expects in `TRACKEX_E2E_*`. The main test also
+/// attaches the design review screenshots `design-map`, `design-day`, `design-zones`, `design-sync` and
+/// `design-settings` (DEC-027).
 @MainActor
 final class TrackexAppUITests: XCTestCase {
     private let latestDay = "2025-06-16"
@@ -25,6 +27,7 @@ final class TrackexAppUITests: XCTestCase {
         waitForDayCount(app, "6 days", "all time shows every seeded day")
 
         checkStripChoices(app)
+        designShot(app, "design-map")
 
         // The round speed button shows the legend.
         let legend = app.descendants(matching: .any)["map.speedLegend"]
@@ -51,6 +54,7 @@ final class TrackexAppUITests: XCTestCase {
         let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 15), "tapping the route opens its day")
         XCTAssertTrue(app.staticTexts[latestDay].waitForExistence(timeout: 5), "the day pill shows \(latestDay)")
+        designShot(app, "design-day")
 
         // Delete-this-day removes it: expand the strip, delete and confirm. The day view dismisses itself
         // once the hub confirms, so the pass condition is the map without the day; ui-test.sh then asks
@@ -118,6 +122,16 @@ final class TrackexAppUITests: XCTestCase {
 
     // MARK: Helpers
 
+    /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second
+    /// to finish its transition; with TRACKEX_UI_SHOTS set, ui-test.sh exports it as `<name>.png`.
+    private func designShot(_ app: XCUIApplication, _ name: String) {
+        sleep(1)
+        let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     /// The banner shows "Tracking stopped", the cause and exactly one Fix button; the dot is red.
     private func expectStopBanner(_ app: XCUIApplication, cause: String) {
         let label = app.staticTexts["map.stopBanner.cause"]
@@ -180,6 +194,7 @@ final class TrackexAppUITests: XCTestCase {
             openMenuItem(app, title, item)
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "menu opens \(title)")
             XCTAssertEqual(app.tabBars.count, 0, "no tab bar on \(title)")
+            if item == "zones" { designShot(app, "design-zones") }
             goBackToMap(app, from: title)
         }
 
@@ -187,6 +202,7 @@ final class TrackexAppUITests: XCTestCase {
         let sync = app.navigationBars["Sync"]
         XCTAssertTrue(sync.waitForExistence(timeout: 10), "menu opens Sync")
         XCTAssertTrue(app.staticTexts["Pending deletions"].exists, "Sync shows the deletion count")
+        designShot(app, "design-sync")
         app.swipeDown(velocity: .fast)
         XCTAssertTrue(sync.waitForNonExistence(timeout: 10), "the Sync sheet closes")
 
@@ -195,6 +211,7 @@ final class TrackexAppUITests: XCTestCase {
         for row in ["Address", "Pairing", "Last upload", "Queue", "Quarantined points", "Pending deletions", "Watch"] {
             XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Settings keeps the \(row) row")
         }
+        designShot(app, "design-settings")
         let build = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "build ")).firstMatch
         if !build.isHittable { app.swipeUp() }
         XCTAssertTrue(build.waitForExistence(timeout: 5), "Settings shows the build line")

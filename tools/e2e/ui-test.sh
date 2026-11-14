@@ -37,6 +37,12 @@
 # and every 30 s during the fixed warm-up wait, it checks again; if another simulator came up it shuts its
 # own device down and goes back to waiting, within the same gate timeout, then boots and warms up afresh. Waiting does not count against TRACKEX_UI_TIMEOUT: the watchdog is paused while
 # the script waits. load.txt samples taken while waiting carry phase wait.
+#
+# Design screenshots (DEC-027): when TRACKEX_UI_SHOTS names a directory (created if missing), the test call
+# writes a result bundle and, after the tests (also when they fail), `xcrun xcresulttool export attachments`
+# exports the run's attachments; each PNG lands in that directory named after its attachment, for example
+# design-map.png, and the script prints `ui-test: shot <file>` for each. A failed export, or a run without a
+# PNG attachment, fails the script. Without TRACKEX_UI_SHOTS nothing changes: no result bundle, no export.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -56,6 +62,7 @@ SETTLE_TIMEOUT="${TRACKEX_UI_SETTLE_TIMEOUT:-600}"
 WARMUP_MIN="${TRACKEX_UI_WARMUP_MIN:-300}"
 GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
+SHOTS="${TRACKEX_UI_SHOTS:-}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$WARMUP_MIN" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_WARMUP_MIN must be whole seconds" >&2; exit 2; }
@@ -63,6 +70,10 @@ FRESH="${TRACKEX_UI_FRESH:-0}"
 for v in "$MAX_LOAD" "$START_LOAD" "$SETTLE_LOAD"; do
   [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "error: load limits must be numbers, got '$v'" >&2; exit 2; }
 done
+if [ -n "$SHOTS" ]; then
+  SHOTS="$(mkdir -p -- "$SHOTS" 2>/dev/null && cd -- "$SHOTS" && pwd)" \
+    || { echo "error: TRACKEX_UI_SHOTS must name a directory, got '$TRACKEX_UI_SHOTS'" >&2; exit 2; }
+fi
 fail() { echo "ui-test: FAIL: $*" >&2; exit 1; }
 load1() { sysctl -n vm.loadavg | awk '{print $2}'; }
 above() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a + 0 > b + 0) }'; }
@@ -361,22 +372,60 @@ PY
 app_invite="$("$hub_bin" --config "$HUB_CFG" invite)"
 printf '%s' "$app_invite" | python3 -c 'import json,sys;json.load(sys.stdin)' || fail "unexpected invite output"
 
+# export_shots <result bundle> <directory>: exports the run's attachments and copies each PNG to
+# <directory>/<attachment name>.png. Fails when the export fails or the run holds no PNG attachment.
+export_shots() {
+  local raw="$work/attachments"
+  rm -rf "$raw"
+  mkdir -p "$raw"
+  xcrun xcresulttool export attachments --path "$1" --output-path "$raw" >"$work/xcresulttool.log" 2>&1 \
+    || { tail -n 20 "$work/xcresulttool.log" >&2; return 1; }
+  python3 -I - "$raw" "$2" <<'PY'
+import json, os, re, shutil, sys
+raw, out = sys.argv[1], sys.argv[2]
+with open(os.path.join(raw, "manifest.json")) as f:
+    manifest = json.load(f)
+count = 0
+for test in manifest:
+    for item in test.get("attachments", []):
+        exported, suggested = item["exportedFileName"], item["suggestedHumanReadableName"]
+        if not exported.lower().endswith(".png"):
+            continue
+        # Xcode suggests <attachment name>_<index>_<UUID>.png; keep the attachment name.
+        match = re.match(r"^(.+?)_[0-9]+_[0-9A-F-]{36}\.png$", suggested, re.IGNORECASE)
+        name = match.group(1) if match else os.path.splitext(suggested)[0]
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".") or "attachment"
+        shutil.copyfile(os.path.join(raw, exported), os.path.join(out, name + ".png"))
+        print("ui-test: shot " + name + ".png")
+        count += 1
+if count == 0:
+    sys.exit("ui-test: the run holds no PNG attachment")
+PY
+}
+
 # 8. Motion is granted up front; the test answers the other system alerts. Then the tests, one at a time
-#    with per-test time allowances.
+#    with per-test time allowances; with TRACKEX_UI_SHOTS the run also writes a result bundle.
 xcrun simctl privacy "$udid" grant motion "$BUNDLE_ID" || true
 test_log="$work/xcodebuild-test.log"
+shots_args=()
+[ -z "$SHOTS" ] || shots_args=(-resultBundlePath "$work/run.xcresult")
 status=0
 run_logged "$test_log" env TEST_RUNNER_TRACKEX_INVITE="$app_invite" xcodebuild test-without-building \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
-  -derivedDataPath "$BUILD/xcode" -only-testing:TrackexAppUITests \
+  -derivedDataPath "$BUILD/xcode" -only-testing:TrackexAppUITests ${shots_args[@]+"${shots_args[@]}"} \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
   -maximum-test-execution-time-allowance 300 || status=$?
+shots_ok=1
+if [ -n "$SHOTS" ]; then
+  export_shots "$work/run.xcresult" "$SHOTS" || shots_ok=0
+fi
 if [ "$status" -ne 0 ]; then
   grep -E "error:|failed|Test Case" "$test_log" | tail -n 30 >&2 || tail -n 30 "$test_log" >&2
   fail "AppUITests (log $test_log)"
 fi
 grep -E "Test Case .* (passed|failed)" "$test_log" | tail -n 5
+[ "$shots_ok" = 1 ] || fail "could not export the screenshots to $SHOTS (TRACKEX_UI_SHOTS)"
 
 # 9. The hub confirms the deleted day.
 TOKEN="$(cat "$work/token")" HUB_URL="$(printf '%s' "$app_invite" | python3 -c 'import json,sys;print(json.load(sys.stdin)["hub_url"])')" python3 -I - <<'PY' || fail "hub still holds the deleted day"
