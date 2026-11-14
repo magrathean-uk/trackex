@@ -16,11 +16,15 @@
 # TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM and HUP and shuts the device down on
 # every path. The scratch directory (logs, load.txt, procs.txt) is kept on failure.
 #
-# Warm-up (DEC-022): after `simctl bootstatus -b` the script waits until the 1-minute load is at most
-# TRACKEX_UI_SETTLE_LOAD (default 12), checking every 10 s for at most TRACKEX_UI_SETTLE_TIMEOUT (default
-# 600 s); on timeout it shuts the device down and exits 75. Uninstall, install and tests start only after
-# it settles. It prints `ui-test: boot peak N` (boot to settle), `ui-test: settled at <UTC time> after N s`
-# and `ui-test: peak load N` (settle to the end); TRACKEX_UI_MAX_LOAD applies only from settle to the end.
+# Warm-up (DEC-022, DEC-025): after `simctl bootstatus -b` the script first waits a fixed
+# TRACKEX_UI_WARMUP_MIN seconds (default 300) without reading the load for the settle decision (the sampler
+# keeps writing load.txt), because the 1-minute load lags the boot spike. Then it waits until the 1-minute
+# load is at most TRACKEX_UI_SETTLE_LOAD (default 12), checking every 30 s for at most
+# TRACKEX_UI_SETTLE_TIMEOUT (default 600 s, counted from the end of the fixed wait); on timeout it shuts the
+# device down and exits 75. Uninstall, install and tests start only after it settles. It prints
+# `ui-test: boot peak N` (boot to settle, the fixed wait included), `ui-test: settled at <UTC time> after
+# N s` (counted from bootstatus) and `ui-test: peak load N` (settle to the end); TRACKEX_UI_MAX_LOAD applies
+# only from settle to the end.
 # load.txt lines are `<UTC time> <phase> <load>` with phase build, wait, boot or run. A process sampler
 # writes `<UTC time> <pid> <%cpu> <name>` of processes matching simruntime or CoreSimulator every 5 s to
 # procs.txt.
@@ -29,9 +33,9 @@
 # Shared simulator (DEC-023): immediately before `simctl boot` the script waits until no simulator other
 # than its own device is booted and the 1-minute load is at most TRACKEX_UI_START_LOAD (default 12),
 # printing `ui-test: waiting for the simulator (<reason>)` and checking every 60 s, for at most
-# TRACKEX_UI_GATE_TIMEOUT (default 3600 s); on timeout it exits 75 without booting. Right after the boot it
-# checks again; if another simulator came up it shuts its own device down and goes back to waiting, within
-# the same gate timeout. Waiting does not count against TRACKEX_UI_TIMEOUT: the watchdog is paused while
+# TRACKEX_UI_GATE_TIMEOUT (default 3600 s); on timeout it exits 75 without booting. Right after the boot,
+# and every 30 s during the fixed warm-up wait, it checks again; if another simulator came up it shuts its
+# own device down and goes back to waiting, within the same gate timeout, then boots and warms up afresh. Waiting does not count against TRACKEX_UI_TIMEOUT: the watchdog is paused while
 # the script waits. load.txt samples taken while waiting carry phase wait.
 set -euo pipefail
 
@@ -49,10 +53,12 @@ MAX_LOAD="${TRACKEX_UI_MAX_LOAD:-30}"
 START_LOAD="${TRACKEX_UI_START_LOAD:-12}"
 SETTLE_LOAD="${TRACKEX_UI_SETTLE_LOAD:-12}"
 SETTLE_TIMEOUT="${TRACKEX_UI_SETTLE_TIMEOUT:-600}"
+WARMUP_MIN="${TRACKEX_UI_WARMUP_MIN:-300}"
 GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
+[[ "$WARMUP_MIN" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_WARMUP_MIN must be whole seconds" >&2; exit 2; }
 [[ "$GATE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_GATE_TIMEOUT must be whole seconds" >&2; exit 2; }
 for v in "$MAX_LOAD" "$START_LOAD" "$SETTLE_LOAD"; do
   [[ "$v" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "error: load limits must be numbers, got '$v'" >&2; exit 2; }
@@ -213,7 +219,7 @@ if [ "$FRESH" = 1 ] || [ "$created" = 1 ]; then
 fi
 # 4a. Simulator gate (DEC-023): wait, checking every 60 s, until no other simulator is booted and the
 #     1-minute load is at most TRACKEX_UI_START_LOAD; the watchdog is paused meanwhile. After the boot,
-#     check again and go back to waiting if another simulator came up.
+#     and during the fixed warm-up wait, check again and go back to waiting if another simulator came up.
 gate_waited=0
 wait_for_simulator() {
   local now others reason pause_from=$SECONDS
@@ -244,20 +250,38 @@ wait_for_simulator() {
   paused=$((paused + SECONDS - pause_from))
   start_watchdog
 }
+# 4b. Fixed warm-up (DEC-025): TRACKEX_UI_WARMUP_MIN seconds after bootstatus without reading the load,
+#     in steps of at most 30 s; fails (status 1) as soon as another simulator is booted.
+fixed_warm_up() {
+  local left=$WARMUP_MIN step
+  while [ "$left" -gt 0 ]; do
+    [ -z "$(other_booted)" ] || return 1
+    step=30
+    [ "$left" -ge "$step" ] || step=$left
+    sleep "$step" &
+    gate_sleep_pid=$!
+    wait "$gate_sleep_pid"
+    gate_sleep_pid=""
+    left=$((left - step))
+  done
+  [ -z "$(other_booted)" ]
+}
 while :; do
   wait_for_simulator
   set_phase boot
-  boot_started=$SECONDS
   if ! booted_udids | grep -qxF "$udid"; then
     xcrun simctl boot "$udid"
   fi
-  [ -n "$(other_booted)" ] || break
+  if [ -z "$(other_booted)" ]; then
+    xcrun simctl bootstatus "$udid" -b >/dev/null
+    booted_at=$SECONDS
+    fixed_warm_up && break
+  fi
   echo "ui-test: another simulator came up; shutting down and waiting"
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 done
-xcrun simctl bootstatus "$udid" -b >/dev/null
 
-# 4b. Warm-up: wait until the boot load settles, checking every 10 s, before anything touches the device.
+# 4c. Settle: wait until the boot load settles, checking every 30 s, before anything touches the device.
 waited=0
 while :; do
   now="$(load1)"
@@ -268,12 +292,12 @@ while :; do
       "after $waited s (TRACKEX_UI_SETTLE_TIMEOUT $SETTLE_TIMEOUT)" >&2
     exit 75
   fi
-  sleep 10
-  waited=$((waited + 10))
+  sleep 30
+  waited=$((waited + 30))
 done
 echo "ui-test: boot peak $(peak_of boot)"
 set_phase run
-echo "ui-test: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - boot_started)) s"
+echo "ui-test: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ) after $((SECONDS - booted_at)) s"
 
 if [ "$FRESH" != 1 ] && [ "$created" != 1 ]; then
   xcrun simctl uninstall "$udid" "$BUNDLE_ID" >/dev/null 2>&1 || true

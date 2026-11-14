@@ -3,13 +3,17 @@
 # defaults and traps, then runs of the script against stand-ins for xcrun, xcodebuild, xcodegen, sysctl
 # and the hub that record every call. Covers build before boot, erase only on request or after creation,
 # the overall timeout, INT, TERM and HUP, and the peak-load cap. DEC-022: the warm-up after boot (settle
-# limit, 10 s checks, settle timeout with exit 75, nothing touches the device before it settles), the boot
+# limit, 30 s checks, settle timeout with exit 75, nothing touches the device before it settles), the boot
 # peak and settle lines, the cap from settle only, and the process sampler. DEC-023: the simulator gate
 # right before the boot (no start refusal, 60 s checks, gate timeout with exit 75 and no boot, the recheck
-# after the boot, waiting outside the overall timeout, phase wait in load.txt).
-# A `sleep` stand-in shortens the 10 s warm-up checks, logs them and steps the load through $STUB/seq; it
-# shortens the 60 s gate checks to $STUB_WAIT_SLEEP (default 0.02 s), logs them and applies the next
-# action from $STUB/wseq (`load:N` sets the load, `clear` shuts every other simulator down, `-` nothing).
+# after the boot, waiting outside the overall timeout, phase wait in load.txt). DEC-025: the fixed
+# TRACKEX_UI_WARMUP_MIN wait after bootstatus (default 300 s in 30 s steps, no load decision during it, the
+# settle timeout counted from its end, the boot peak including it, the recheck for another simulator).
+# A `sleep` stand-in shortens the 30 s warm-up steps to $STUB_STEP_SLEEP (default 0.02 s), logs them, steps
+# the load through $STUB/seq and brings up the simulators in $STUB/warm-also (once); it shortens the 60 s
+# gate checks to $STUB_WAIT_SLEEP (default 0.02 s), logs them and applies the next action from $STUB/wseq
+# (`load:N` sets the load, `clear` shuts every other simulator down, `-` nothing).
+# Runs set TRACKEX_UI_WARMUP_MIN=0 unless they say otherwise; `warmup_env=()` runs with the default.
 # shellcheck disable=SC2034  # variables set here are read inside the eval'd expect strings
 set -uo pipefail
 
@@ -49,7 +53,13 @@ expect "erase appears once, inside the fresh-or-created branch" \
 expect "boot waits with bootstatus -b" 'grep -qF "simctl bootstatus \"\$udid\" -b" "$SCRIPT"'
 expect "defaults: settle load 12, settle timeout 600" \
   '[[ "$src" == *'"'"'TRACKEX_UI_SETTLE_LOAD:-12}'"'"'* && "$src" == *'"'"'TRACKEX_UI_SETTLE_TIMEOUT:-600}'"'"'* ]]'
-expect "the warm-up checks every 10 s" "awk '/^# 4b. Warm-up/,/^done\$/' \"\$SCRIPT\" | grep -qxF '  sleep 10'"
+expect "the settle step checks every 30 s" "awk '/^# 4c. Settle/,/^done\$/' \"\$SCRIPT\" | grep -qxF '  sleep 30'"
+expect "default fixed warm-up TRACKEX_UI_WARMUP_MIN 300 s, validated as whole seconds" \
+  '[[ "$src" == *'"'"'WARMUP_MIN="${TRACKEX_UI_WARMUP_MIN:-300}"'"'"'* ]] && grep -qF "[[ \"\$WARMUP_MIN\" =~ ^[0-9]+\$ ]]" "$SCRIPT"'
+expect "the fixed warm-up steps at most 30 s and reads no load" \
+  "awk '/^fixed_warm_up\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qxF '    step=30' && ! awk '/^fixed_warm_up\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qE 'load1|SETTLE_LOAD'"
+expect "the fixed warm-up follows bootstatus and the settle check follows it" \
+  '[ "$(grep -n "simctl bootstatus \"\$udid\" -b" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "fixed_warm_up && break" "$SCRIPT" | cut -d: -f1)" ] && [ "$(grep -n "fixed_warm_up && break" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "^# 4c. Settle" "$SCRIPT" | cut -d: -f1)" ]'
 expect "the process sampler matches simruntime or CoreSimulator into procs.txt" \
   'grep -qF "/simruntime|CoreSimulator/" "$SCRIPT" && grep -qF "\"\$work/procs.txt\"" "$SCRIPT"'
 for name in "ui-test: boot peak" "ui-test: settled at" "ui-test: peak load"; do
@@ -125,7 +135,8 @@ echo "hub $*" >>"$STUB/calls.log"
 [ -z "${STUB_LOAD_HUB:-}" ] || { echo "$STUB_LOAD_HUB" >"$STUB/load.new"; mv "$STUB/load.new" "$STUB/load"; }
 exit 1
 SH
-# sleep 10 is the warm-up check: logged, shortened, and the next load from $STUB/seq (if any) applies.
+# sleep 30 is a warm-up step (fixed wait or settle check): logged, shortened to $STUB_STEP_SLEEP, the
+# simulators in $STUB/warm-also come up (once) and the next load from $STUB/seq (if any) applies.
 # sleep 60 is the simulator gate check: logged, shortened, and the next action from $STUB/wseq applies.
 cat >"$base/bin/sleep" <<'SH'
 #!/usr/bin/env bash
@@ -142,15 +153,16 @@ if [ "$*" = 60 ]; then
   fi
   exec /bin/sleep "${STUB_WAIT_SLEEP:-0.02}"
 fi
-[ "$*" = 10 ] || exec /bin/sleep "$@"
-echo "sleep 10" >>"$STUB/calls.log"
+[ "$*" = 30 ] || exec /bin/sleep "$@"
+echo "sleep 30" >>"$STUB/calls.log"
+[ ! -f "$STUB/warm-also" ] || { cat "$STUB/warm-also" >>"$STUB/booted"; rm "$STUB/warm-also"; }
 if [ -s "$STUB/seq" ]; then
   head -n 1 "$STUB/seq" >"$STUB/load.new"
   mv "$STUB/load.new" "$STUB/load"
   tail -n +2 "$STUB/seq" >"$STUB/seq.new"
   mv "$STUB/seq.new" "$STUB/seq"
 fi
-exec /bin/sleep 0.02
+exec /bin/sleep "${STUB_STEP_SLEEP:-0.02}"
 SH
 cat >"$base/bin/ps" <<'SH'
 #!/usr/bin/env bash
@@ -177,16 +189,17 @@ setup() {
   : >"$STUB/wseq"
 }
 # The script runs with default signal dispositions (a background job would otherwise ignore INT).
+warmup_env=(TRACKEX_UI_WARMUP_MIN=0)
 launch() {
-  exec env PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" CLEAN_DEV_BUILDS="$STUB/builds" \
-    TRACKEX_HUB_BIN="$base/bin/hub" "$@" \
+  exec env -u TRACKEX_UI_WARMUP_MIN PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" \
+    CLEAN_DEV_BUILDS="$STUB/builds" TRACKEX_HUB_BIN="$base/bin/hub" ${warmup_env[@]+"${warmup_env[@]}"} "$@" \
     perl -e '$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV' bash "$SCRIPT"
 }
 run() { out="$(launch "$@" 2>&1)"; status=$?; }
 line_of() { grep -nF -- "$1" "$STUB/calls.log" | head -n 1 | cut -d: -f1; }
 has() { grep -qF -- "$1" "$STUB/calls.log"; }
 said() { [[ "$out" == *"$1"* ]]; }
-sleeps() { grep -cxF "sleep 10" "$STUB/calls.log"; }
+sleeps() { grep -cxF "sleep 30" "$STUB/calls.log"; }
 waits() { grep -cxF "sleep 60" "$STUB/calls.log"; }
 boots() { grep -c "simctl boot $UDID" "$STUB/calls.log"; }
 last_line_of() { grep -nF -- "$1" "$STUB/calls.log" | tail -n 1 | cut -d: -f1; }
@@ -329,9 +342,9 @@ done
 setup 1.00 1
 printf '20.00\n11.00\n' >"$STUB/seq"
 run STUB_LOAD_BOOT=40.00
-st="$(line_of "simctl bootstatus $UDID -b")"; last_sleep="$(last_line_of "sleep 10")"
-expect "the warm-up checks after bootstatus until the load is at most 12, every 10 s" \
-  '[ "$(sleeps)" -eq 2 ] && [ "$(line_of "sleep 10")" -gt "$st" ]'
+st="$(line_of "simctl bootstatus $UDID -b")"; last_sleep="$(last_line_of "sleep 30")"
+expect "the settle step checks after bootstatus until the load is at most 12, every 30 s" \
+  '[ "$(sleeps)" -eq 2 ] && [ "$(line_of "sleep 30")" -gt "$st" ]'
 expect "uninstall, Keychain reset and the hub start only after settle" \
   '[ "$(line_of "simctl uninstall $UDID")" -gt "$last_sleep" ] && [ "$(line_of "simctl keychain $UDID reset")" -gt "$last_sleep" ] && [ "$(line_of "hub ")" -gt "$last_sleep" ]'
 expect "prints the boot peak and the settle time in UTC" \
@@ -348,15 +361,15 @@ expect "the process sampler keeps time, pid, %cpu and name of simulator processe
 setup 1.00 1
 run STUB_LOAD_BOOT=40.00 TRACKEX_UI_SETTLE_TIMEOUT=30
 expect "a load that never settles exits 75 after TRACKEX_UI_SETTLE_TIMEOUT and shuts the device down" \
-  '[ "$status" -eq 75 ] && said "load 40.00 still above TRACKEX_UI_SETTLE_LOAD 12 after 30 s" && [ "$(sleeps)" -eq 3 ] && shut_down'
+  '[ "$status" -eq 75 ] && said "load 40.00 still above TRACKEX_UI_SETTLE_LOAD 12 after 30 s" && [ "$(sleeps)" -eq 1 ] && shut_down'
 expect "nothing is uninstalled, reset or started after a settle timeout" \
   '! has "simctl uninstall" && ! has "simctl keychain" && ! has "hub " && ! has test-without-building'
 expect "a settle timeout prints the boot peak and no capped peak" \
   'said "ui-test: boot peak 40.00" && said "ui-test: peak load none" && ! said "exceeds"'
 setup 1.00 1
 run STUB_LOAD_BOOT=40.00
-expect "the default settle timeout is 600 s of 10 s checks" \
-  '[ "$status" -eq 75 ] && [ "$(sleeps)" -eq 60 ] && said "after 600 s (TRACKEX_UI_SETTLE_TIMEOUT 600)"'
+expect "the default settle timeout is 600 s of 30 s checks" \
+  '[ "$status" -eq 75 ] && [ "$(sleeps)" -eq 20 ] && said "after 600 s (TRACKEX_UI_SETTLE_TIMEOUT 600)"'
 setup 1.00 1
 run STUB_LOAD_BOOT=13.00 TRACKEX_UI_SETTLE_LOAD=14 TRACKEX_UI_MAX_LOAD=40
 expect "TRACKEX_UI_SETTLE_LOAD raises the settle limit" \
@@ -364,6 +377,49 @@ expect "TRACKEX_UI_SETTLE_LOAD raises the settle limit" \
 setup 1.00 1
 run TRACKEX_UI_SETTLE_TIMEOUT=ten
 expect "a malformed TRACKEX_UI_SETTLE_TIMEOUT exits 2" '[ "$status" -eq 2 ] && ! has xcodebuild'
+
+# Fixed warm-up (DEC-025): a low load right after bootstatus (the lagging reading) does not settle the run.
+warmup_env=()
+setup 1.00 1
+run
+st="$(line_of "simctl bootstatus $UDID -b")"; last_sleep="$(last_line_of "sleep 30")"
+expect "by default it waits 300 s in 30 s steps after bootstatus even when the load is low" \
+  '[ "$(sleeps)" -eq 10 ] && [ "$(line_of "sleep 30")" -gt "$st" ] && [ "$(boots)" -eq 1 ]'
+expect "nothing touches the device before the fixed wait ends" \
+  '[ "$(line_of "simctl uninstall $UDID")" -gt "$last_sleep" ] && [ "$(line_of "simctl keychain $UDID reset")" -gt "$last_sleep" ] && [ "$(line_of "hub ")" -gt "$last_sleep" ] && said "ui-test: settled at" && [ "$status" -eq 1 ]'
+warmup_env=(TRACKEX_UI_WARMUP_MIN=0)
+setup 1.00 1
+run TRACKEX_UI_WARMUP_MIN=5m
+expect "a malformed TRACKEX_UI_WARMUP_MIN exits 2" \
+  '[ "$status" -eq 2 ] && said "TRACKEX_UI_WARMUP_MIN must be whole seconds" && ! has xcodebuild'
+setup 1.00 1
+run TRACKEX_UI_WARMUP_MIN=-1
+expect "a negative TRACKEX_UI_WARMUP_MIN exits 2" '[ "$status" -eq 2 ] && ! has xcodebuild'
+# The load is 40 throughout: the fixed 60 s is not checked against it; the settle timeout of 30 s counts
+# from the end of the fixed wait.
+setup 1.00 1
+run STUB_LOAD_BOOT=40.00 TRACKEX_UI_WARMUP_MIN=60 TRACKEX_UI_SETTLE_TIMEOUT=30
+expect "the settle timeout counts from the end of the fixed wait" \
+  '[ "$status" -eq 75 ] && [ "$(sleeps)" -eq 3 ] && said "load 40.00 still above TRACKEX_UI_SETTLE_LOAD 12 after 30 s" && shut_down && ! has "simctl uninstall"'
+# A spike of 50 during the fixed wait (held long enough for the 5 s sampler) falls to 11 before it ends.
+setup 1.00 1
+printf '50.00\n11.00\n' >"$STUB/seq"
+run STUB_LOAD_BOOT=5.00 TRACKEX_UI_WARMUP_MIN=60 STUB_STEP_SLEEP=6
+k="$(kept)"
+expect "the boot peak covers the fixed wait; the run settles right after it" \
+  '[ "$(sleeps)" -eq 2 ] && said "ui-test: boot peak 50.00" && said "ui-test: peak load 11.00" && [ -n "$k" ] && awk "\$2 == \"boot\" && \$3 == \"50.00\"" "$k/load.txt" | grep -q .'
+expect "the settle time counts from bootstatus" \
+  '[[ "$out" =~ ui-test:\ settled\ at\ [0-9TZ:-]+\ after\ ([0-9]+)\ s ]] && [ "${BASH_REMATCH[1]}" -ge 12 ] && [ "${BASH_REMATCH[1]}" -lt 30 ]'
+# Another simulator comes up during the fixed wait: shut down, wait at the gate, boot and warm up again.
+setup 1.00 1
+echo "$OTHER" >"$STUB/warm-also"
+printf 'clear\n' >"$STUB/wseq"
+run TRACKEX_UI_WARMUP_MIN=60
+shut="$(line_of "simctl shutdown $UDID")"
+expect "another simulator during the fixed wait: shut down and wait" \
+  'said "ui-test: another simulator came up; shutting down and waiting" && [ -n "$shut" ] && [ "$shut" -gt "$(line_of "sleep 30")" ] && [ "$(line_of "sleep 60")" -gt "$shut" ]'
+expect "then it boots again and runs the whole fixed wait afresh before anything touches the device" \
+  '[ "$(boots)" -eq 2 ] && [ "$(grep -c "simctl bootstatus $UDID -b" "$STUB/calls.log")" -eq 2 ] && [ "$(sleeps)" -eq 3 ] && [ "$(line_of "simctl uninstall $UDID")" -gt "$(last_line_of "sleep 30")" ] && [ "$status" -eq 1 ] && said "hub exited at start" && shut_down'
 
 # Peak-load cap from settle to the end: the load rises to 31 once the hub starts.
 setup 1.00 1
