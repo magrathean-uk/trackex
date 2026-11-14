@@ -288,7 +288,7 @@ identity_for_team() {
   for h in $hashes; do
     [ -f "$work/certs/$h.pem" ] || continue
     openssl x509 -noout -subject -nameopt sep_multiline -in "$work/certs/$h.pem" 2>/dev/null \
-      | grep -qE "^[[:space:]]*OU=$1\$" && return 0
+      | grep -E "^[[:space:]]*OU=$1\$" >/dev/null && return 0
   done
   return 1
 }
@@ -521,7 +521,7 @@ main() {
   local app="$derived/Build/Products/Release-iphoneos/Trackex.app"
   check_bundle "$app" "$bundle" "$build" "$commit"
   check_bundle "$app/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
-  codesign -dvv "$app" 2>&1 | grep -q "^TeamIdentifier=$team\$" \
+  codesign -dvv "$app" 2>&1 | grep "^TeamIdentifier=$team\$" >/dev/null \
     || fail "the built app is not signed by team $team"
 
   # The number is used from here on, whatever happens to the install.
