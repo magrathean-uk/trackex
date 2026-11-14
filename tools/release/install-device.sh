@@ -4,6 +4,7 @@
 #
 # Usage:
 #   tools/release/install-device.sh [--device <name|udid>] [--build-number <n>]
+#   tools/release/install-device.sh --preflight
 #
 # Refuses a dirty tree, checks the iPhone and the watch before building, stamps
 # TRACKEX_COMMIT (HEAD) and a build number above every earlier one, builds the
@@ -25,9 +26,25 @@
 # A build number is recorded once its build succeeds and is never reused.
 # Build output goes under $CLEAN_DEV_BUILDS/trackex/device.
 # Exit codes: 0 done, 1 failure, 2 usage, 3 a step needs G.
+#
+# --preflight (DEC-031) needs no device and makes no network call to Apple: it
+# never signs, never installs and never records a build number. It prints one
+# line per check (ok, FAIL, warn or skip) and, on FAIL, who acts (G or lead):
+# xcodegen, xcodebuild, jq and `xcrun devicectl` present; Config/Release.env
+# complete; a valid Apple Development identity whose certificate is for TEAM_ID
+# (`security find-identity -v -p codesigning`, then the certificate's OU);
+# Xcode lists the team (best effort: read-only read of Xcode's preferences,
+# $TRACKEX_XCODE_PREFS, default ~/Library/Preferences/com.apple.dt.Xcode.plist);
+# the working tree clean; at least $TRACKEX_PREFLIGHT_MIN_FREE_GB (default 10)
+# GB free under $CLEAN_DEV_BUILDS; the build counter writable. When the tools,
+# the config and the space pass, it runs the install's Release build with
+# CODE_SIGNING_ALLOWED=NO (no -allowProvisioningUpdates) into the same derived
+# data path, so the install build starts warm. Last line: `preflight: ready,
+# connect the iPhone and the watch`, or what is missing and who fixes it.
+# Preflight exit codes: 0 ready, 1 a lead problem, 2 usage, 3 only G's steps left.
 set -euo pipefail
 
-usage() { echo "usage: $0 [--device <name|udid>] [--build-number <n>]" >&2; exit 2; }
+usage() { echo "usage: $0 [--device <name|udid>] [--build-number <n>] | --preflight" >&2; exit 2; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 say() { echo "==> $*" >&2; }
 # g_step <what is wrong> <step>...: says what is wrong and what G does, exit 3.
@@ -45,10 +62,14 @@ ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
 builds_file="${TRACKEX_BUILDS_FILE:-$HOME/dev/machine/records/trackex/builds.txt}"
 
-# conf <KEY>: the value of KEY in Config/Release.env (the file is never sourced).
+# conf_value <KEY>: the value of KEY in Config/Release.env, empty when absent
+# (the file is never sourced).
+conf_value() { grep -E "^$1=" "$config" 2>/dev/null | head -n 1 | cut -d= -f2- || true; }
+
+# conf <KEY>: the value of KEY in Config/Release.env, or stop.
 conf() {
   local v
-  v="$(grep -E "^$1=" "$config" | head -n 1 | cut -d= -f2-)" || true
+  v="$(conf_value "$1")"
   [ -n "$v" ] || fail "$1 is missing from Config/Release.env"
   printf '%s' "$v"
 }
@@ -70,6 +91,18 @@ highest_build() {
        $1 !~ /^[0-9]+$/ { bad = 1; exit }
        { if ($1 + 0 > max) max = $1 + 0 }
        END { if (bad) exit 1; print max + 0 }' "$builds_file"
+}
+
+# counter_writable: the build counter file can be written or created.
+counter_writable() {
+  local d
+  if [ -e "$builds_file" ]; then
+    [ -f "$builds_file" ] && [ -w "$builds_file" ]
+    return
+  fi
+  d="$(dirname "$builds_file")"
+  while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
+  [ -d "$d" ] && [ -w "$d" ] && [ -x "$d" ]
 }
 
 # plist_value <file> <key>
@@ -203,20 +236,224 @@ signin_failure() {
   grep -qiE "No Accounts?:|No account for team|not signed in|Add a new account in (the )?Accounts|requires a development team|No signing certificate|Your session has expired|There are no accounts registered" "$1"
 }
 
+derived="${CLEAN_DEV_BUILDS:-}/trackex/xcode-device"
+
+# release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
+# the install's Release build of the iPhone app with its embedded Watch app.
+release_build() {
+  local blog="$1" team="$2" build="$3" commit="$4"
+  shift 4
+  xcodebuild build \
+    -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
+    -destination 'generic/platform=iOS' \
+    -derivedDataPath "$derived" \
+    -clonedSourcePackagesDirPath "$CLEAN_DEV_BUILDS/trackex/xcode-packages" \
+    "$@" -quiet \
+    CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
+    CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1
+}
+
+# identity_for_team <team>: the keychain holds a valid Apple Development
+# identity whose certificate is for the team (its OU; the name in brackets is
+# the member ID, not the team). Read-only and local.
+identity_for_team() {
+  local ids hashes h
+  ids="$(security find-identity -v -p codesigning 2>/dev/null)" || return 1
+  hashes="$(printf '%s\n' "$ids" | awk '/"Apple Development: / { print toupper($2) }')"
+  [ -n "$hashes" ] || return 1
+  mkdir -p "$work/certs"
+  security find-certificate -a -Z -c "Apple Development:" -p >"$work/certs.txt" 2>/dev/null || return 1
+  awk -v dir="$work/certs" '
+    /^SHA-1 hash: / { h = toupper($3); next }
+    /-----BEGIN CERTIFICATE-----/ { f = dir "/" h ".pem" }
+    f != "" { print > f }
+    /-----END CERTIFICATE-----/ { if (f != "") close(f); f = "" }' "$work/certs.txt"
+  for h in $hashes; do
+    [ -f "$work/certs/$h.pem" ] || continue
+    openssl x509 -noout -subject -nameopt sep_multiline -in "$work/certs/$h.pem" 2>/dev/null \
+      | grep -qE "^[[:space:]]*OU=$1\$" && return 0
+  done
+  return 1
+}
+
+# xcode_account <team>: prints ok, missing or unknown. Best effort: Xcode keeps
+# its teams in its preferences under a key that has changed between releases.
+xcode_account() {
+  local prefs="${TRACKEX_XCODE_PREFS:-$HOME/Library/Preferences/com.apple.dt.Xcode.plist}" key xml
+  [ -e "$prefs" ] || { echo missing; return; }
+  if ! [ -r "$prefs" ] || ! plutil -lint -s "$prefs" >/dev/null 2>&1; then echo unknown; return; fi
+  for key in IDEProvisioningTeamByIdentifier IDEProvisioningTeams; do
+    xml="$(plutil -extract "$key" xml1 -o - "$prefs" 2>/dev/null)" || continue
+    if grep -qF "<string>$1</string>" <<<"$xml"; then echo ok; return; fi
+  done
+  echo missing
+}
+
+# pf <ok|FAIL|warn|skip> <check> <detail>: one plain line per preflight check.
+pf() { printf '%-4s %s: %s\n' "$1" "$2" "$3"; }
+# pf_fail <lead|G> <check> <detail ending with what that person does>
+pf_fail() {
+  pf FAIL "$2" "$3"
+  if [ "$1" = G ]; then g_missing+=("$2"); else lead_missing+=("$2"); fi
+}
+
+# preflight: every Mac-side check of the install, without a device; returns
+# 0 ready, 1 a lead problem, 3 only G's steps left. Runs without set -e.
+preflight() {
+  lead_missing=()
+  g_missing=()
+  local tools_ok=1 cfg_ok=1 space_ok=1 team="" build=1 highest commit t k v
+  local absent=() keys=()
+  mkdir -p "$CLEAN_DEV_BUILDS/trackex/device" || fail "cannot create $CLEAN_DEV_BUILDS/trackex/device"
+  work="$(mktemp -d "$CLEAN_DEV_BUILDS/trackex/device/preflight.XXXXXX")" || fail "cannot create a work directory"
+
+  for t in xcodegen xcodebuild jq; do command -v "$t" >/dev/null 2>&1 || absent+=("$t"); done
+  xcrun --find devicectl >/dev/null 2>&1 || absent+=("xcrun devicectl")
+  if [ ${#absent[@]} -eq 0 ]; then
+    pf ok tools "xcodegen, xcodebuild, jq and xcrun devicectl present"
+  else
+    tools_ok=0
+    pf_fail lead tools "missing ${absent[*]}. lead: install them (xcodegen and jq from Homebrew; xcodebuild and devicectl come with Xcode)"
+  fi
+
+  if [ ! -f "$config" ]; then
+    cfg_ok=0
+    pf_fail lead config "Config/Release.env is missing. lead: restore it from main"
+  else
+    for k in TEAM_ID BUNDLE_ID WATCH_BUNDLE_ID; do
+      v="$(conf_value "$k")"
+      [ -n "$v" ] || keys+=("$k")
+    done
+    team="$(conf_value TEAM_ID)"
+    if [ -n "$team" ] && ! [[ "$team" =~ ^[A-Z0-9]{10}$ ]]; then
+      keys+=("TEAM_ID (not a 10-character team ID: $team)")
+      team=""
+    fi
+    if [ ${#keys[@]} -eq 0 ]; then
+      pf ok config "Config/Release.env has TEAM_ID $team, BUNDLE_ID and WATCH_BUNDLE_ID"
+    else
+      cfg_ok=0
+      pf_fail lead config "Config/Release.env lacks ${keys[*]}. lead: restore the values from main"
+    fi
+  fi
+
+  if [ -z "$team" ]; then
+    pf skip "signing identity" "needs TEAM_ID from Config/Release.env"
+    pf skip "Xcode account" "needs TEAM_ID from Config/Release.env"
+  else
+    if identity_for_team "$team"; then
+      pf ok "signing identity" "a valid Apple Development identity for team $team is in the keychain"
+    else
+      pf_fail G "signing identity" "no valid Apple Development identity for team $team in the keychain. G: in Xcode > Settings > Accounts select team $team, click Manage Certificates, then + > Apple Development"
+    fi
+    case "$(xcode_account "$team")" in
+      ok) pf ok "Xcode account" "Xcode lists team $team (best effort, read from Xcode's preferences)" ;;
+      missing) pf_fail G "Xcode account" "Xcode's preferences list no account for team $team (best effort). G: open Xcode > Settings > Accounts and sign in with the Apple Account of team $team" ;;
+      *) pf warn "Xcode account" "Xcode's preferences could not be read, so the account for team $team is not checked (best effort); the install stops with a G step if it is missing" ;;
+    esac
+  fi
+
+  local dirty n
+  if ! dirty="$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>&1)"; then
+    pf_fail lead "working tree" "git status failed in $ROOT. lead: check the checkout"
+  elif [ -n "$dirty" ]; then
+    n="$(printf '%s\n' "$dirty" | grep -c .)"
+    pf_fail lead "working tree" "dirty ($n paths, first: $(printf '%s\n' "$dirty" | head -n 1 | cut -c4-)). lead: commit or remove the changes"
+  else
+    pf ok "working tree" "clean"
+  fi
+
+  local min="${TRACKEX_PREFLIGHT_MIN_FREE_GB:-10}" free_kb free_gb
+  [[ "$min" =~ ^[0-9]+$ ]] || fail "TRACKEX_PREFLIGHT_MIN_FREE_GB must be a whole number of GB: $min"
+  free_kb="$(df -Pk "$CLEAN_DEV_BUILDS/trackex" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+  if ! [[ "$free_kb" =~ ^[0-9]+$ ]]; then
+    space_ok=0
+    pf_fail lead "build space" "cannot read the free space under $CLEAN_DEV_BUILDS. lead: check the volume"
+  else
+    free_gb=$((free_kb / 1024 / 1024))
+    if [ "$free_gb" -lt "$min" ]; then
+      space_ok=0
+      pf_fail lead "build space" "$free_gb GB free under $CLEAN_DEV_BUILDS, below $min GB. lead: free space on that volume"
+    else
+      pf ok "build space" "$free_gb GB free under $CLEAN_DEV_BUILDS (at least $min GB)"
+    fi
+  fi
+
+  if highest="$(highest_build)"; then
+    build=$((highest + 1))
+    if counter_writable; then
+      pf ok "build counter" "$builds_file is writable; the install takes build $build"
+    else
+      pf_fail lead "build counter" "$builds_file cannot be written. lead: fix its permissions or its directory"
+    fi
+  else
+    pf_fail lead "build counter" "could not read the earlier build numbers in $builds_file. lead: fix the lines that are not '<build> <commit> <UTC time>'"
+  fi
+
+  if [ "$tools_ok" = 1 ] && [ "$cfg_ok" = 1 ] && [ "$space_ok" = 1 ]; then
+    local blog="$work/xcodebuild.log" app="$derived/Build/Products/Release-iphoneos/Trackex.app" msg after
+    commit="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || commit=none
+    say "unsigned Release build for team $team, build $build, commit $commit"
+    if ! (cd "$ROOT" && xcodegen generate --quiet) >"$work/xcodegen.log" 2>&1; then
+      tail -n 20 "$work/xcodegen.log" >&2
+      pf_fail lead "Release build" "xcodegen generate failed; log: $work/xcodegen.log. lead: fix project.yml"
+    elif ! release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; then
+      tail -n 30 "$blog" >&2
+      pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
+    elif ! msg="$( (check_bundle "$app" "$(conf_value BUNDLE_ID)" "$build" "$commit" \
+      && check_bundle "$app/Watch/TrackexWatch.app" "$(conf_value WATCH_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
+      pf_fail lead "Release build" "the built app is wrong: ${msg#FAIL: }. lead: fix project.yml"
+    elif after="$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>&1)" && [ -n "$after" ] && [ -z "$dirty" ]; then
+      pf_fail lead "Release build" "the build left the working tree dirty (first: $(printf '%s\n' "$after" | head -n 1 | cut -c4-)). lead: ignore or stop tracking the generated files"
+    else
+      pf ok "Release build" "unsigned Release build for generic iOS succeeded; derived data warm in $derived"
+    fi
+  else
+    pf skip "Release build" "not run until the tools, Config/Release.env and the build space pass"
+  fi
+
+  if [ ${#lead_missing[@]} -eq 0 ] && [ ${#g_missing[@]} -eq 0 ]; then
+    echo "preflight: ready, connect the iPhone and the watch"
+    return 0
+  fi
+  local line="preflight: not ready;"
+  [ ${#lead_missing[@]} -eq 0 ] || line="$line lead to fix: $(join_list "${lead_missing[@]}");"
+  [ ${#g_missing[@]} -eq 0 ] || line="$line G to fix: $(join_list "${g_missing[@]}");"
+  echo "$line see the FAIL lines above"
+  [ ${#lead_missing[@]} -eq 0 ] && return 3
+  return 1
+}
+
+# join_list <item>...: the items joined with ", ".
+join_list() {
+  local out="$1"
+  shift
+  local i
+  for i in "$@"; do out="$out, $i"; done
+  printf '%s' "$out"
+}
+
 main() {
   device_arg=""
-  local requested=""
+  local requested="" preflight_mode=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --device) [ $# -ge 2 ] && [ -n "$2" ] || usage; device_arg="$2"; shift 2 ;;
       --build-number) [ $# -ge 2 ] || usage; requested="$2"; shift 2 ;;
+      --preflight) preflight_mode=1; shift ;;
       *) usage ;;
     esac
   done
+  if [ "$preflight_mode" = 1 ] && { [ -n "$device_arg" ] || [ -n "$requested" ]; }; then usage; fi
   if [ -n "$requested" ] && ! [[ "$requested" =~ ^[1-9][0-9]*$ ]]; then
     fail "build number must be a positive integer: $requested"
   fi
   [ -n "${CLEAN_DEV_BUILDS:-}" ] || fail "CLEAN_DEV_BUILDS is not set; build output goes under \$CLEAN_DEV_BUILDS/trackex"
+  if [ "$preflight_mode" = 1 ]; then
+    local rc=0
+    preflight || rc=$?
+    exit "$rc"
+  fi
 
   require_clean_tree
   local commit bundle watch_bundle team highest build
@@ -246,17 +483,10 @@ main() {
   say "iPhone '$phone_name' ($phone_id); watch '$watch_name' ($watch_id, $([ "$watch_direct" = 1 ] && echo direct || echo through the phone))"
   say "build $build (highest earlier $highest), commit $commit"
 
-  local derived="$CLEAN_DEV_BUILDS/trackex/xcode-device" blog="$work/xcodebuild.log"
+  local blog="$work/xcodebuild.log"
   (cd "$ROOT" && xcodegen generate --quiet) || fail "xcodegen generate failed"
   say "building for team $team"
-  if ! xcodebuild build \
-    -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
-    -destination 'generic/platform=iOS' \
-    -derivedDataPath "$derived" \
-    -clonedSourcePackagesDirPath "$CLEAN_DEV_BUILDS/trackex/xcode-packages" \
-    -allowProvisioningUpdates -quiet \
-    CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
-    CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1; then
+  if ! release_build "$blog" "$team" "$build" "$commit" -allowProvisioningUpdates; then
     tail -n 30 "$blog" >&2
     if signin_failure "$blog"; then
       g_step "Xcode is not signed in to the team $team, so it cannot sign the apps." \

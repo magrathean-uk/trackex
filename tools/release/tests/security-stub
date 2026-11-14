@@ -1,0 +1,33 @@
+#!/bin/bash
+# Stub for the read-only `security` calls of install-device.sh --preflight. It
+# logs each call to $STUB_LOG and answers from the certificates the test wrote
+# under $STUB_WORK/certs:
+#   STUB_IDENTITY  ok (default): a valid Apple Development identity for the
+#                  team; none: only an Apple Distribution identity;
+#                  other-team: the Apple Development certificate is for another team
+set -u
+printf 'security %s\n' "$*" >> "$STUB_LOG"
+dev=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+dist=DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD
+mode="${STUB_IDENTITY:-ok}"
+case "${1:-}" in
+  find-identity)
+    echo "  1) $dist \"Apple Distribution: Test Person (NPSQV9WYS5)\""
+    if [ "$mode" = none ]; then
+      echo "     1 valid identities found"
+    else
+      echo "  2) $dev \"Apple Development: Test Person (ABCDE12345)\""
+      echo "     2 valid identities found"
+    fi ;;
+  find-certificate)
+    if [ "$mode" = none ]; then
+      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+      exit 44
+    fi
+    cert=team
+    [ "$mode" = other-team ] && cert=other
+    echo "SHA-256 hash: $dev$dev"
+    echo "SHA-1 hash: $dev"
+    cat "$STUB_WORK/certs/$cert.pem" ;;
+  *) echo "security-stub: unexpected call: $*" >&2; exit 3 ;;
+esac

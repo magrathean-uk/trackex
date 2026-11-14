@@ -2,7 +2,9 @@
 # Tests for tools/release/install-device.sh with stubbed xcrun devicectl,
 # xcodegen, xcodebuild and codesign in a throwaway repository and a throwaway
 # build counter. Covers the install path, a dirty tree, a lower build number, a
-# missing or unready iPhone, a missing watch and Xcode without the team account.
+# missing or unready iPhone, a missing watch and Xcode without the team account,
+# and --preflight (stubbed `security`, Xcode preferences in a throwaway plist):
+# ready, missing identity, dirty tree, build failure and the other checks.
 # Run by tools/release/tests/run.sh.
 set -uo pipefail
 
@@ -14,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/bin"
 cp "$here/xcrun-stub" "$work/bin/xcrun"
-for tool in xcodegen xcodebuild codesign; do
+for tool in xcodegen xcodebuild codesign security; do
   cp "$here/$tool-stub" "$work/bin/$tool"
 done
 chmod +x "$work/bin/"*
@@ -23,6 +25,24 @@ for tool in asc op-cached; do
   printf '#!/bin/sh\necho "%s must not be called" >&2\nexit 9\n' "$tool" >"$work/bin/$tool"
   chmod +x "$work/bin/$tool"
 done
+
+# Apple Development certificates for the security stub: one for the team, one
+# for another team. The name in brackets is a member ID, not the team.
+mkdir -p "$work/certs"
+for c in team:NPSQV9WYS5 other:ZZZZZZZZZZ; do
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+    -keyout "$work/certs/${c%%:*}.key" -out "$work/certs/${c%%:*}.pem" \
+    -subj "/UID=ABCDE12345/CN=Apple Development: Test Person (ABCDE12345)/OU=${c#*:}/O=Test Person/C=GB" \
+    >/dev/null 2>&1 || { echo "FAIL cannot make the test certificate"; exit 1; }
+done
+
+# Xcode preferences: one lists the team, one lists another team only.
+xcode_prefs() { # xcode_prefs <file> <team id>
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>IDEProvisioningTeamByIdentifier</key><dict><key>ACCOUNT-1</key><array><dict><key>teamID</key><string>%s</string><key>teamName</key><string>Test</string></dict></array></dict></dict></plist>\n' "$2" >"$1"
+}
+xcode_prefs "$work/xcode-team.plist" NPSQV9WYS5
+xcode_prefs "$work/xcode-other.plist" ZZZZZZZZZZ
+printf 'not a plist' >"$work/xcode-garbage.plist"
 
 repo="$work/repo"
 git init -q -b main "$repo"
@@ -56,7 +76,8 @@ run_case() {
   (
     cd "$repo" || exit 99
     export PATH="$work/bin:$PATH" STUB_LOG="$log" STUB_WORK="$work" TRACKEX_ROOT="$repo" \
-      CLEAN_DEV_BUILDS="$work/builds" TRACKEX_BUILDS_FILE="$counter"
+      CLEAN_DEV_BUILDS="$work/builds" TRACKEX_BUILDS_FILE="$counter" \
+      TRACKEX_XCODE_PREFS="$work/xcode-team.plist" TRACKEX_PREFLIGHT_MIN_FREE_GB=0
     for e in "${envs[@]+"${envs[@]}"}"; do export "${e?}"; done
     [ -n "${TRACKEX_BUILDS_FILE:-}" ] || unset TRACKEX_BUILDS_FILE
     "$script" "$@"
@@ -189,6 +210,112 @@ run_case "failed iPhone install fails" 1 "installing on the iPhone 'bolyki-iPhon
 counter_last "failed install keeps its number" 13
 run_case "failed watch install fails" 1 "installing on the watch 'Ultra 2' failed" STUB_INSTALL_FAIL=watch --
 run_case "next build after failures is above them" 0 "build: 15 commit: $sha" --
+
+# Preflight: no device, no signing, no Apple; the counter is never written.
+seed_counter
+preflight_never() { # preflight_never <case>: the calls a preflight must not make
+  not_logged "$1 asks no device" "devicectl "
+  not_logged "$1 signs nothing" "codesign -"
+  not_logged "$1 asks Apple for no profiles" "-allowProvisioningUpdates"
+  not_logged "$1 calls no App Store Connect" "asc "
+  counter_last "$1 records no build" 7
+}
+run_case "preflight ready" 0 "preflight: ready, connect the iPhone and the watch" -- --preflight
+said "preflight tools line" "ok   tools: xcodegen, xcodebuild, jq and xcrun devicectl present"
+said "preflight config line" "ok   config: Config/Release.env has TEAM_ID NPSQV9WYS5"
+said "preflight identity line" "ok   signing identity: a valid Apple Development identity for team NPSQV9WYS5"
+said "preflight Xcode account is best effort" "ok   Xcode account: Xcode lists team NPSQV9WYS5 (best effort"
+said "preflight tree line" "ok   working tree: clean"
+said "preflight space line" "ok   build space:"
+said "preflight counter line" "the install takes build 13"
+said "preflight build line" "ok   Release build: unsigned Release build for generic iOS succeeded"
+logged "preflight finds devicectl without a device" "xcrun --find devicectl"
+logged "preflight reads the signing identities" "security find-identity -v -p codesigning"
+logged "preflight builds unsigned" "CODE_SIGNING_ALLOWED=NO"
+logged "preflight builds Release for devices" "-configuration Release -destination generic/platform=iOS "
+logged "preflight warms the install's derived data" "-derivedDataPath $work/builds/trackex/xcode-device "
+logged "preflight builds the next build number" "CURRENT_PROJECT_VERSION=13 TRACKEX_COMMIT=$sha"
+preflight_never "preflight ready"
+if [ -z "$(git -C "$repo" status --porcelain)" ]; then pass "preflight leaves the tree clean"; else flunk "preflight leaves the tree clean"; fi
+
+run_case "preflight missing identity is G's" 3 "FAIL signing identity: no valid Apple Development identity for team NPSQV9WYS5 in the keychain. G: in Xcode > Settings > Accounts" \
+  STUB_IDENTITY=none -- --preflight
+said "missing identity names who fixes it" "preflight: not ready; G to fix: signing identity; see the FAIL lines above"
+logged "missing identity still warms the build" "CODE_SIGNING_ALLOWED=NO"
+preflight_never "missing identity"
+run_case "preflight identity for another team is G's" 3 "FAIL signing identity: no valid Apple Development identity for team NPSQV9WYS5" \
+  STUB_IDENTITY=other-team -- --preflight
+
+touch "$repo/stray.txt"
+run_case "preflight dirty tree is the lead's" 1 "FAIL working tree: dirty (1 paths, first: stray.txt). lead: commit or remove the changes" \
+  -- --preflight
+said "dirty tree names who fixes it" "preflight: not ready; lead to fix: working tree;"
+preflight_never "dirty tree"
+rm "$repo/stray.txt"
+
+run_case "preflight build failure is the lead's" 1 "FAIL Release build: xcodebuild failed; full log: $work/builds/trackex/device/preflight." \
+  STUB_BUILD_FAIL=compile -- --preflight
+said "build failure shows the log tail" "error: cannot find 'Foo' in scope"
+said "build failure names who fixes it" "lead to fix: Release build;"
+preflight_never "build failure"
+run_case "preflight build without the watch app is the lead's" 1 "FAIL Release build: the built app is wrong: missing" \
+  STUB_NO_WATCH=1 -- --preflight
+said "missing watch app names the file" "Watch/TrackexWatch.app/Info.plist"
+
+touch "$repo/stray.txt"
+run_case "preflight lead and G problems: lead first" 1 "preflight: not ready; lead to fix: working tree; G to fix: signing identity, Xcode account;" \
+  STUB_IDENTITY=none TRACKEX_XCODE_PREFS="$work/xcode-other.plist" -- --preflight
+rm "$repo/stray.txt"
+run_case "preflight Xcode without the team is G's" 3 "FAIL Xcode account: Xcode's preferences list no account for team NPSQV9WYS5 (best effort). G: open Xcode > Settings > Accounts" \
+  TRACKEX_XCODE_PREFS="$work/xcode-other.plist" -- --preflight
+run_case "preflight without Xcode preferences is G's" 3 "Xcode's preferences list no account for team NPSQV9WYS5" \
+  TRACKEX_XCODE_PREFS="$work/absent.plist" -- --preflight
+run_case "preflight unreadable Xcode preferences only warns" 0 "warn Xcode account: Xcode's preferences could not be read" \
+  TRACKEX_XCODE_PREFS="$work/xcode-garbage.plist" -- --preflight
+
+mkdir -p "$work/bin-no-xcodegen"
+for f in "$work/bin/"*; do [ "$(basename "$f")" = xcodegen ] || ln -s "$f" "$work/bin-no-xcodegen/"; done
+ln -s "$(command -v jq)" "$work/bin-no-xcodegen/jq"
+run_case "preflight missing xcodegen is the lead's" 1 "FAIL tools: missing xcodegen. lead: install them" \
+  PATH="$work/bin-no-xcodegen:/usr/bin:/bin:/usr/sbin" -- --preflight
+said "missing tool skips the build" "skip Release build: not run until"
+not_logged "missing tool builds nothing" "xcodebuild"
+run_case "preflight missing devicectl is the lead's" 1 "FAIL tools: missing xcrun devicectl." STUB_NO_DEVICECTL=1 -- --preflight
+not_logged "missing devicectl builds nothing" "xcodebuild"
+
+run_case "preflight low space is the lead's" 1 "below 999999999 GB. lead: free space on that volume" \
+  TRACKEX_PREFLIGHT_MIN_FREE_GB=999999999 -- --preflight
+not_logged "low space builds nothing" "xcodebuild"
+
+mkdir -p "$work/ro"
+chmod 555 "$work/ro"
+run_case "preflight counter that cannot be written is the lead's" 1 "FAIL build counter: $work/ro/records/builds.txt cannot be written." \
+  TRACKEX_BUILDS_FILE="$work/ro/records/builds.txt" -- --preflight
+chmod 755 "$work/ro"
+run_case "preflight counter in a new directory is fine" 0 "the install takes build 1" \
+  TRACKEX_BUILDS_FILE="$work/new/records/builds.txt" -- --preflight
+if [ ! -e "$work/new" ]; then pass "preflight creates no counter"; else flunk "preflight creates no counter"; fi
+echo "1.2 ddd 2026-01-04T00:00:00Z" >>"$counter"
+run_case "preflight unreadable counter is the lead's" 1 "FAIL build counter: could not read the earlier build numbers" -- --preflight
+seed_counter
+
+bad="$work/repo-bad"
+git init -q -b main "$bad"
+mkdir -p "$bad/Config"
+grep -v '^WATCH_BUNDLE_ID=' "$src/Config/Release.env" >"$bad/Config/Release.env"
+git -C "$bad" add -A
+git -C "$bad" -c user.name=t -c user.email=t@example.invalid commit -q -m fixture
+run_case "preflight incomplete config is the lead's" 1 "FAIL config: Config/Release.env lacks WATCH_BUNDLE_ID. lead:" \
+  TRACKEX_ROOT="$bad" -- --preflight
+not_logged "incomplete config builds nothing" "xcodebuild"
+sed -i '' 's/^TEAM_ID=.*/TEAM_ID=team/' "$bad/Config/Release.env"
+run_case "preflight malformed team is the lead's" 1 "lacks WATCH_BUNDLE_ID TEAM_ID (not a 10-character team ID: team)" \
+  TRACKEX_ROOT="$bad" -- --preflight
+said "malformed team skips the identity check" "skip signing identity: needs TEAM_ID"
+
+run_case "preflight with --device is usage" 2 "usage:" -- --preflight --device x
+run_case "preflight with --build-number is usage" 2 "usage:" -- --build-number 50 --preflight
+run_case "preflight without CLEAN_DEV_BUILDS refuses" 1 "CLEAN_DEV_BUILDS is not set" CLEAN_DEV_BUILDS= -- --preflight
 
 # Usage.
 run_case "missing CLEAN_DEV_BUILDS refuses" 1 "CLEAN_DEV_BUILDS is not set" CLEAN_DEV_BUILDS= --

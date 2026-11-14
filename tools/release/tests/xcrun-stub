@@ -9,7 +9,15 @@
 # The list always has a simulator iPhone and a connected physical iPad, which
 # must never be chosen. The phone uses the `properties` dictionary; the watch
 # uses only the deprecated top-level keys, so both shapes are read.
+# `xcrun --find devicectl` answers the preflight tool check:
+#   STUB_NO_DEVICECTL  1: devicectl is not found
 set -u
+if [ "${1:-}" = --find ] && [ "${2:-}" = devicectl ]; then
+  printf 'xcrun --find devicectl\n' >> "$STUB_LOG"
+  [ "${STUB_NO_DEVICECTL:-0}" = 1 ] && { echo "xcrun: error: unable to find utility \"devicectl\"" >&2; exit 72; }
+  echo /stub/usr/bin/devicectl
+  exit 0
+fi
 [ "${1:-}" = devicectl ] || { echo "xcrun-stub: unexpected call: $*" >&2; exit 3; }
 shift
 printf 'devicectl %s\n' "$*" >> "$STUB_LOG"
