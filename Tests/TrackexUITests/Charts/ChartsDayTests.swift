@@ -76,6 +76,37 @@ struct ChartsDayStatsTests {
         #expect(lines.count == 1)
         #expect(abs((lines[0].meanSpeed ?? 0) - 10) < 0.01)
     }
+
+    @Test("A segment is cut into stretches by speed, each with its own mean speed, joined end to end")
+    func linesBySpeedStretch() throws {
+        // 1 m/s walk for 60 s, then 30 m/s drive for 60 s, then 1 m/s again: one segment, three stretches.
+        var points: [Point] = []
+        var east = 0.0
+        for second in stride(from: 0.0, through: 180, by: 10) {
+            points.append(ChartsFixture.point(second, east: east))
+            east += (60..<120).contains(second) ? 300 : 10
+        }
+        #expect(DayRoute.segments(of: points).count == 1)
+        let lines = DayRoute.lines(of: points)
+        #expect(lines.count == 3)
+        let speeds = lines.compactMap(\.meanSpeed)
+        #expect(speeds.count == 3)
+        #expect(abs(speeds[0] - 1) < 0.05)
+        #expect(abs(speeds[1] - 30) < 0.5)
+        #expect(abs(speeds[2] - 1) < 0.05)
+        #expect(lines[0].coordinates.last == lines[1].coordinates.first)
+        #expect(lines[1].coordinates.last == lines[2].coordinates.first)
+        #expect(lines.map(\.coordinates.count).reduce(0, +) == points.count + 2)
+        #expect(TTRoute.speedColour(speeds[0]) != TTRoute.speedColour(speeds[1]))
+    }
+
+    @Test("A steady speed stays one line, and unknown speeds form their own stretch")
+    func steadyStaysOneLine() {
+        #expect(DayRoute.lines(of: ChartsFixture.steady).count == 1)
+        let still = [ChartsFixture.point(0, speed: -1), ChartsFixture.point(0, east: 0, speed: -1)]
+        #expect(DayRoute.stretches(of: still).count == 1)
+        #expect(DayRoute.stretches(of: [ChartsFixture.point(0)]).isEmpty)
+    }
 }
 
 @Suite("Charts route projection")

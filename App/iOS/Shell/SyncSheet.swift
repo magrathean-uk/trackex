@@ -26,10 +26,11 @@ struct SyncSheet: View {
             Section {
                 row("Waiting points", SyncText.count(status?.pendingPoints), highlight: pendingColour(status?.pendingPoints))
                 row("Queue", SyncText.queue(status))
+                row("Last upload", SettingsText.lastUpload(status))
                 row("Quarantined points", SyncText.count(status?.quarantinedPoints),
                     highlight: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
             } header: {
-                Text("Upload")
+                TTListSectionHeader("Upload")
             } footer: {
                 if let note = SyncText.uploadNote(status) { Text(note).font(TTType.footnote) }
             }
@@ -39,20 +40,22 @@ struct SyncSheet: View {
                     highlight: pendingColour(status?.pendingDeletions))
                 row("History", SyncText.history(history))
             } header: {
-                Text("Deletions and map")
+                TTListSectionHeader("Deletions and map")
             } footer: {
                 if let note = SyncText.deletionsNote(status, history: history) { Text(note).font(TTType.footnote) }
             }
 
-            Section("Hub") {
+            Section {
                 row("Address", SettingsText.hubAddress(model.router.pairing))
+            } header: {
+                TTListSectionHeader("Hub")
             }
         }
         .scrollContentBackground(.hidden)
         .background(Color.surfaceBase)
-        .navigationTitle("Sync")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        // No title bar and no grouped-list gap: the header line sits right under the grabber (sync.html).
+        .contentMargins(.top, TTSpace.s, for: .scrollContent)
+        .toolbar(.hidden, for: .navigationBar)
         .task { await model.refreshNotificationAnswer() }
     }
 

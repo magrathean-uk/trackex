@@ -72,11 +72,19 @@ public enum TTLayout {
     /// Distance from the safe area to floating map chrome.
     public static let mapEdgeInset: CGFloat = TTSpace.m
     public static let pillHeight: CGFloat = 40
+    /// Distance from the top safe area to the top row of floating map chrome (tokens.css: the
+    /// status dot and the back button at 57 px under a 54 px status bar).
+    public static let mapChromeTop: CGFloat = 3
+    /// Top of the period pill below the safe area: centred on the 44 pt buttons beside it (59 px).
+    public static let mapPillTop: CGFloat = mapChromeTop + (floatingButton - pillHeight) / 2
     public static let statusDot: CGFloat = 10
     public static let stripBarMaxHeight: CGFloat = 22
     public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5
     public static let zoneStrokeSelected: CGFloat = 3
+    /// Height of the Zones map below the navigation bar; the map also runs up behind the bar
+    /// (zones.html: map 470 px tall, navigation bar ending at 98 px).
+    public static let zonesMapHeight: CGFloat = 372
     /// The day strip floats this far from the screen's sides (tokens.css `.daystrip`).
     public static let dayStripSideInset: CGFloat = TTSpace.s
     /// The day strip's distance from the screen's bottom edge, inside the home indicator's safe area.

@@ -17,7 +17,7 @@ struct SettingsScreen: View {
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
-            Section("Hub") {
+            Section {
                 row("Address", SettingsText.hubAddress(model.router.pairing))
                 row("Pairing", SettingsText.pairing(model.router.pairing))
                 if !model.router.isPaired {
@@ -28,20 +28,26 @@ struct SettingsScreen: View {
                     }
                     .listRowBackground(Color.surfaceRaised)
                 }
+            } header: {
+                TTListSectionHeader("Hub")
             }
-            Section("Upload") {
+            Section {
                 row("Last upload", SettingsText.lastUpload(model.outboxStatus))
                 row("Queue", SettingsText.queue(model.outboxStatus))
                 row("Quarantined points", model.outboxStatus.map { "\($0.quarantinedPoints)" } ?? "-")
                 row("Pending deletions", model.outboxStatus.map { "\($0.pendingDeletions)" } ?? "-")
+            } header: {
+                TTListSectionHeader("Upload")
             }
-            Section("Watch") {
+            Section {
                 NavigationLink {
                     FeatureHost.entry(WatchFeature.self, model.environment)
                 } label: {
                     Text("Watch").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
                 }
                 .listRowBackground(Color.surfaceRaised)
+            } header: {
+                TTListSectionHeader("Watch")
             }
             Section {
                 Text("build \(model.identity.buildNumber)")

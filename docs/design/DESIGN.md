@@ -151,13 +151,13 @@ Pushed from a tapped route. Full-bleed dark map fitted to the day's route with p
 
 Pushed from the menu. Long press as now.
 
-- Top: the same muted dark map configuration as the main map (`.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll)`, dark), routes not drawn. Zone rings `trackexAccent` per the colour section; the draft ring selected. A `floatingSurface` hint chip over the map, "Long-press to add a zone", while no draft is open.
+- Top: the same muted dark map configuration as the main map (`.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll)`, dark), routes not drawn. The map runs up behind a transparent navigation bar and ends `TTLayout.zonesMapHeight` (372 pt) below it; the camera pulls back no further than 60 km, past which MapKit shows coloured land cover and city pins instead of the muted map. Zone rings `trackexAccent` per the colour section; the draft ring selected. A `floatingSurface` hint chip over the map, "Long-press to add a zone", while no draft is open.
 - Below: a `surfaceRaised` panel. No draft: the zone list (name, radius in `caption` tabular), tapping a row centres the map and opens it as a draft. Draft: name field, "Radius 150 m" (`label`, tabular), slider 10 m to 5000 m in 10 m steps on a `surfaceControl` track with `trackexAccent` fill, then Cancel (plain), Delete (`statusError`, existing zones only), Save (`trackexAccent` capsule with `onFill`).
 - Purge offer: the alert as now ("Remove points inside this zone?", Remove / Keep). Afterwards a line in the panel: `statusPending` dot, "312 points removed on this phone, hub pending", turning to `statusOK` "312 removed on the phone, 309 on the hub" when the hub answers.
 
 ### Sync sheet (outbox and deletion status)
 
-Opened from the status dot and from the menu. Sheet with medium and large detents on `surfaceBase`.
+Opened from the status dot and from the menu. Sheet with medium and large detents on `surfaceBase`, with no title bar: the header line is the top.
 
 - **Header**: glyph and line in `bannerTitle`: `checkmark.circle.fill` `statusOK` "Everything is on the hub"; `arrow.up.circle` `statusPending` "312 points waiting"; `wifi.slash` `statusPending` "Hub unreachable"; `exclamationmark.triangle.fill` `statusError` "3 points quarantined". Under it a `caption` line with the last upload time.
 - **Upload**: Waiting points, Queue, Last upload, Quarantined points (value in `statusError` when above zero, with the footnote "Kept on this phone and not sent. Diagnostics has the details."). These are the same rows and `SettingsText` formatting Settings already shows.
@@ -214,9 +214,9 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 - **Inline**: "Trackex · Tracking".
 - Tap opens the app as now (and under mechanism B starts tracking).
 
-## Open point for the lead
+## Day route speed colour
 
-- **Day route speed colour.** `GlowRenderCore` colours each line by its mean speed, and `TrackLine` carries only `meanSpeed`. The day mockup colours each edge by its own speed (the motorway stretch yellow, the walk violet within one segment), which needs a per-coordinate speed on the day's lines: a contract change to the `GlowRendering` seam types (DECISIONS.md entry and contract task). Without it the day route is coloured per segment, which still works because a source switch or stop already splits segments. The all-time map stays per line either way.
+`GlowRenderCore` colours each line by its mean speed, and `TrackLine` carries only `meanSpeed` (DEC-017), so the seam types stay as they are. `DayRoute.lines` cuts each segment into stretches whose edges fall on the same stop of the speed ramp, one line per stretch with that stretch's mean speed; neighbouring stretches share their boundary point, so the route stays continuous and changes colour along its way (the walk violet, the motorway stretch yellow). The all-time map stays one line per segment.
 
 ## Accessibility
 

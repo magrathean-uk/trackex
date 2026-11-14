@@ -203,7 +203,8 @@ final class TrackexAppUITests: XCTestCase {
         }
 
         openMenuItem(app, "Sync", "sync")
-        let sync = app.navigationBars["Sync"]
+        // The sheet has no title bar (sync.html); its headline line identifies it.
+        let sync = app.descendants(matching: .any)["sync.headline"]
         XCTAssertTrue(sync.waitForExistence(timeout: 10), "menu opens Sync")
         XCTAssertTrue(app.staticTexts["Pending deletions"].exists, "Sync shows the deletion count")
         designShot(app, "design-sync")

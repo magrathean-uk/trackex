@@ -115,6 +115,7 @@ struct DayMapScreen: View {
             Color.clear.frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
         }
         .padding(.horizontal, TTLayout.mapEdgeInset)
+        .padding(.top, TTLayout.mapChromeTop)
     }
 
     private var pill: some View {

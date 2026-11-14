@@ -57,21 +57,21 @@ struct PairingView: View {
     @State private var busy = false
 
     var body: some View {
-        Form {
-            Section {
+        ScrollView {
+            VStack(spacing: TTSpace.l) {
+                OnboardingGlyph(symbol: "link")
+                    .padding(.bottom, TTSpace.m)
+                Text("Pair with your hub")
+                    .font(TTType.pageTitle)
+                    .foregroundStyle(Color.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
                 Text("Run `trackex-hub invite` on the hub, then paste the line it prints or pick a picture of its QR code.")
                     .font(TTType.bodyText)
                     .foregroundStyle(Color.textSecondary)
-            }
-            .listRowBackground(Color.clear)
-            Section {
-                TextField("Invitation", text: $text, axis: .vertical)
-                    .lineLimit(3...8)
-                    .font(TTType.code)
-                    .foregroundStyle(Color.textPrimary)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .listRowBackground(Color.surfaceRaised)
+                    .multilineTextAlignment(.center)
+                invitationField
+                    .padding(.top, TTSpace.s)
                 HStack(spacing: TTSpace.m) {
                     Button("Paste") { text = UIPasteboard.general.string ?? "" }
                     PhotosPicker(selection: $photo, matching: .images) {
@@ -79,36 +79,55 @@ struct PairingView: View {
                     }
                 }
                 .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: TTSpace.s, leading: 0, bottom: TTSpace.s, trailing: 0))
-            } header: {
-                Text("Invitation")
-            }
-            if let error {
-                Section {
+                if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(TTType.bodyText)
                         .foregroundStyle(Color.statusError)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .listRowBackground(Color.surfaceRaised)
             }
-            Section {
-                Button(busy ? "Pairing" : "Pair") { pair() }
-                    .buttonStyle(CapsuleButtonStyle())
-                    .disabled(busy || text.isEmpty)
-            }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .padding(.horizontal, TTSpace.screenPadding * 2)
+            .padding(.top, TTSpace.xl)
+            .frame(maxWidth: TTLayout.contentMaxWidth)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            Button(busy ? "Pairing" : "Pair") { pair() }
+                .buttonStyle(CapsuleButtonStyle())
+                .disabled(busy || text.isEmpty)
+                .padding(.horizontal, TTSpace.screenPadding * 2)
+                .padding(.vertical, TTSpace.s)
+                .background(Color.surfaceBase)
+        }
         .background(Color.surfaceBase)
-        .navigationTitle("Pair with your hub")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task { await scan(item) }
         }
     }
+
+    /// The invitation in monospace on a fully rounded raised card (screens.html `.codefield`). The
+    /// visible label is gone; the accessibility label keeps `textFields["Invitation"]` for the UI test.
+    private var invitationField: some View {
+        TextField("Paste the invitation", text: $text, axis: .vertical)
+            .lineLimit(3...8)
+            .font(TTType.code)
+            .foregroundStyle(Color.textPrimary)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .textFieldStyle(.plain)
+            .padding(TTSpace.cardPadding)
+            .frame(maxWidth: .infinity, minHeight: Self.fieldMinHeight, alignment: .topLeading)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .accessibilityLabel("Invitation")
+            .accessibilityIdentifier("Invitation")
+    }
+
+    /// The card's minimum height (screens.html `.codefield`: 96 px).
+    private static let fieldMinHeight: CGFloat = 96
 
     private func scan(_ item: PhotosPickerItem) async {
         do {

@@ -36,7 +36,7 @@ struct MapRoot: View {
                 .ignoresSafeArea()
             MapControls(model: model)
                 .padding(.horizontal, TTSpace.screenPadding)
-                .padding(.top, TTSpace.s)
+                .padding(.top, TTLayout.mapPillTop)
             if model.colourBySpeed {
                 VStack {
                     Spacer()
@@ -55,7 +55,8 @@ struct MapRoot: View {
         }
         .overlay(alignment: .topLeading) {
             MapStatusDot(state: dotState) { openMenuItem(.sync) }
-                .padding(TTLayout.mapEdgeInset)
+                .padding(.horizontal, TTLayout.mapEdgeInset)
+                .padding(.top, TTLayout.mapChromeTop)
         }
         .overlay(alignment: .bottomTrailing) {
             menu.padding(TTLayout.mapEdgeInset)
@@ -96,7 +97,7 @@ struct MapRoot: View {
         if model.isStripOpen {
             return TTLayout.mapEdgeInset + (TTLayout.floatingButton + TTSpace.s) * 2
         }
-        return TTLayout.mapEdgeInset + TTLayout.floatingButton + TTSpace.s + (model.isStale ? staleClearance : 0)
+        return TTLayout.mapChromeTop + TTLayout.floatingButton + TTSpace.s + (model.isStale ? staleClearance : 0)
     }
 
     private var menu: some View {

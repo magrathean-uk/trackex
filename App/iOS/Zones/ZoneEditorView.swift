@@ -12,17 +12,23 @@ struct ZoneEditorView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            Color.surfaceBase.ignoresSafeArea()
+        // The map runs up behind the navigation bar to the top of the screen, as in zones.html, and
+        // ends a fixed distance below the bar; the panel takes the rest. On a short screen or with the
+        // keyboard up the map gives way first so the editor stays whole.
+        GeometryReader { geometry in
             VStack(spacing: 0) {
                 mapView
-                    .frame(minHeight: 280)
+                    .frame(height: geometry.safeAreaInsets.top + mapHeight(available: geometry.size.height))
+                    .overlay(alignment: .top) { barScrim(height: geometry.safeAreaInsets.top) }
                     .overlay(alignment: .bottom) { hintChip }
                 panel
             }
+            .ignoresSafeArea(edges: .top)
         }
+        .background(Color.surfaceRaised.ignoresSafeArea())
         .navigationTitle(model.draft == nil ? "Zones" : "Zone")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
         .preferredColorScheme(.dark)
         .tint(Color.trackexAccent)
         .task {
@@ -54,6 +60,29 @@ struct ZoneEditorView: View {
         }
     }
 
+    /// Keeps the title legible over the map (zones.html `.znav`: surfaceBase at 85 % fading out).
+    private func barScrim(height: CGFloat) -> some View {
+        LinearGradient(
+            colors: [Color.surfaceBase.opacity(Self.scrimOpacity), Color.surfaceBase.opacity(0)],
+            startPoint: .top, endPoint: .bottom)
+            .frame(height: height)
+            .allowsHitTesting(false)
+    }
+
+    private static let scrimOpacity = 0.85
+
+    /// Room the panel keeps for the draft editor before the map shrinks.
+    private static let panelMinimumHeight: CGFloat = 240
+
+    private func mapHeight(available: CGFloat) -> CGFloat {
+        min(TTLayout.zonesMapHeight, max(0, available - Self.panelMinimumHeight))
+    }
+
+    /// The farthest the camera may pull back. Further out MapKit swaps the muted street map for
+    /// coloured land cover and city pins (M08 review), and a zone (radius at most 5 km) still
+    /// fits well inside this.
+    private static let maximumCameraDistance: Double = 60000
+
     private var offerBinding: Binding<Bool> {
         Binding(
             get: { model.offer?.outcome == .offered },
@@ -63,13 +92,16 @@ struct ZoneEditorView: View {
 
     private var mapView: some View {
         MapReader { proxy in
-            Map(position: $position) {
+            Map(position: $position, bounds: MapCameraBounds(maximumDistance: Self.maximumCameraDistance)) {
                 ForEach(model.zones) { zone in
                     if zone.id != model.draft?.id { circle(zone, emphasised: false) }
                 }
                 if let draft = model.draft { circle(draft, emphasised: true) }
             }
-            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
+            // The main map's configuration (GlowMapView.applyMapDefaults): flat, muted, no points of
+            // interest, no traffic, dark.
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false))
+            .environment(\.colorScheme, .dark)
             .gesture(
                 LongPressGesture(minimumDuration: 0.5)
                     .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
@@ -108,8 +140,7 @@ struct ZoneEditorView: View {
         .padding(.horizontal, TTSpace.screenPadding)
         .padding(.top, TTSpace.m)
         .padding(.bottom, TTSpace.s)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(maxHeight: 320)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color.surfaceRaised)
         .overlay(alignment: .top) { Rectangle().fill(Color.hairline).frame(height: 0.5) }
     }

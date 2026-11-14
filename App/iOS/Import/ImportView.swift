@@ -41,7 +41,7 @@ struct ImportView: View {
                 .listRowBackground(Color.surfaceRaised)
             }
             ForEach(model.report) { line in
-                Section(line.title) { reportRows(line) }
+                Section { reportRows(line) } header: { TTListSectionHeader(line.title) }
             }
         }
         .scrollContentBackground(.hidden)
@@ -73,7 +73,7 @@ struct ImportView: View {
                 Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
             }
         } header: {
-            Text("Apple Health")
+            TTListSectionHeader("Apple Health")
         } footer: {
             if model.healthAvailable, model.healthAsked {
                 Text("New workout routes are added automatically in the background.").font(TTType.footnote)
@@ -86,7 +86,7 @@ struct ImportView: View {
         Section {
             accentButton("Choose GPX or Timeline files") { picking = true }
         } header: {
-            Text("Files")
+            TTListSectionHeader("Files")
         } footer: {
             Text("GPX tracks and Google Timeline exports (Records.json or the on-device export). Importing a file twice adds nothing.")
                 .font(TTType.footnote)
