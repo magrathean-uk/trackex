@@ -172,6 +172,10 @@ not_logged "missing iPhone builds nothing" "xcodebuild"
 run_case "disconnected iPhone is a G step" 3 "the iPhone 'bolyki-iPhone' is not connected (devicectl state: unavailable)" \
   STUB_PHONE=unavailable --
 not_logged "disconnected iPhone builds nothing" "xcodebuild"
+cp "$counter" "$work/counter.saved"
+run_case "idle iPhone and watch are woken and installed" 0 "watch 'Ultra 2' (WATCH-UDID, direct)" STUB_PHONE=idle STUB_WATCH=idle --
+logged "idle iPhone is woken" "devicectl device info details --device CD-PHONE-UDID"
+cp "$work/counter.saved" "$counter"
 run_case "locked iPhone is a G step" 3 "the iPhone 'bolyki-iPhone' is locked." STUB_LOCKED=1 --
 said "locked iPhone names the step" "Unlock the iPhone"
 not_logged "locked iPhone builds nothing" "xcodebuild"

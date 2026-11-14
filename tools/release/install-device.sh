@@ -145,6 +145,23 @@ devices_of() {
     | row' "$1"
 }
 
+# wake_idle <json>: a paired iPhone or watch whose tunnel is idle
+# ("disconnected" while it is wired or on the network) opens one on demand;
+# ask it for its details so the next list shows it connected. Returns 0 when
+# it woke at least one device. Failures are left to the checks that follow.
+wake_idle() {
+  local id woke=1
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    xcrun devicectl device info details --device "$id" --quiet >/dev/null 2>&1 && woke=0
+  done < <(jq -r "$jq_fields"'
+    .result.devices[]
+    | select(physical and ((hw.platform // "") == "iOS" and (hw.deviceType // "") == "iPhone" or (hw.platform // "") == "watchOS"))
+    | select((conn.state // conn.tunnelState // "") == "disconnected" and (conn.pairingState // "") == "paired")
+    | .identifier' "$1")
+  return $woke
+}
+
 # connected <state>: devicectl reports a usable connection.
 connected() { case "$1" in connected | available) return 0 ;; *) return 1 ;; esac; }
 
@@ -478,6 +495,10 @@ main() {
   local list="$work/devices.json"
   xcrun devicectl list devices --json-output "$list" --quiet >/dev/null 2>"$work/devicectl.err" \
     || fail "xcrun devicectl list devices failed: $(cat "$work/devicectl.err")"
+  if wake_idle "$list"; then
+    xcrun devicectl list devices --json-output "$list" --quiet >/dev/null 2>"$work/devicectl.err" \
+      || fail "xcrun devicectl list devices failed: $(cat "$work/devicectl.err")"
+  fi
   check_phone "$list"
   check_watch "$list"
   say "iPhone '$phone_name' ($phone_id); watch '$watch_name' ($watch_id, $([ "$watch_direct" = 1 ] && echo direct || echo through the phone))"

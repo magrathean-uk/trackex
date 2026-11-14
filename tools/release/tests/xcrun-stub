@@ -1,10 +1,11 @@
 #!/bin/bash
 # Stub for `xcrun devicectl` used by install-device-test.sh. It logs each call
 # to $STUB_LOG as `devicectl <args>` and answers from STUB_* variables:
-#   STUB_PHONE   connected (default), unavailable, unpaired, devmode-off or none
+#   STUB_PHONE   connected (default), idle, unavailable, unpaired, devmode-off or none
+#                idle: tunnel "disconnected" until `device info details` wakes it
 #   STUB_PHONES  2 adds a second connected iPhone, "Spare iPhone"
 #   STUB_LOCKED  1: lockState reports that a passcode is required
-#   STUB_WATCH   connected (default), unavailable, unpaired or none
+#   STUB_WATCH   connected (default), idle, unavailable, unpaired or none
 #   STUB_INSTALL_FAIL  phone or watch: that install fails
 # The list always has a simulator iPhone and a connected physical iPad, which
 # must never be chosen. The phone uses the `properties` dictionary; the watch
@@ -36,12 +37,16 @@ phone() {
   printf '"state":{"name":"%s","developerModeStatus":{"%s":{"mode":1}}}},"visibilityClass":"default"}' "$1" "$5"
 }
 
+# woken <id>: connected once `device info details` asked for it, else disconnected.
+woken() { grep -qx "devicectl device info details --device $1 --quiet" "$STUB_LOG" && echo connected || echo disconnected; }
+
 devices() {
   local items=() p="${STUB_PHONE:-connected}" w="${STUB_WATCH:-connected}"
   items+=('{"identifier":"SIM-1","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPhone","platform":"iOS","reality":"simulated","udid":"SIM-1"},"state":{"name":"iPhone 17","bootState":"booted"}},"visibilityClass":"simulators"}')
   items+=('{"identifier":"CD-IPAD","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPad","platform":"iOS","reality":"physical","udid":"IPAD-UDID"},"state":{"name":"bolyki-iPad","developerModeStatus":{"enabled":{"mode":1}}}},"visibilityClass":"default"}')
   case "$p" in
     connected) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired enabled)") ;;
+    idle) items+=("$(phone bolyki-iPhone PHONE-UDID "$(woken CD-PHONE-UDID)" paired enabled)") ;;
     unavailable) items+=("$(phone bolyki-iPhone PHONE-UDID unavailable paired enabled)") ;;
     unpaired) items+=("$(phone bolyki-iPhone PHONE-UDID connected unpaired enabled)") ;;
     devmode-off) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired disabled)") ;;
@@ -51,6 +56,7 @@ devices() {
   local wstate=connected wpair=paired
   case "$w" in
     unavailable) wstate=unavailable ;;
+    idle) wstate="$(woken CD-WATCH)" ;;
     unpaired) wpair=unpaired ;;
   esac
   if [ "$w" != none ]; then
@@ -63,6 +69,7 @@ devices() {
 case "$*" in
   "list devices "*)
     devices > "$(json_out "$@")" ;;
+  "device info details "*) ;;
   "device info lockState "*)
     [ "${STUB_LOCKED:-0}" = 1 ] && locked=true || locked=false
     printf '{"result":{"passcodeRequired":%s,"unlockedSinceBoot":true}}\n' "$locked" > "$(json_out "$@")" ;;
