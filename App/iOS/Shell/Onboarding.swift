@@ -28,8 +28,74 @@ enum OnboardingStep: Int, CaseIterable, Sendable {
     }
 }
 
+/// The capsule buttons of the secondary screens (docs/design/mockups/screens.html): the accent capsule for
+/// the one primary action and the `surfaceControl` capsule for secondary ones such as Paste and Scan.
+struct CapsuleButtonStyle: ButtonStyle {
+    enum Kind { case accent, control }
+
+    let kind: Kind
+    let height: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+
+    init(kind: Kind = .accent, height: CGFloat = TTLayout.buttonHeight) {
+        self.kind = kind
+        self.height = height
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(TTType.bodyEmphasized)
+            .foregroundStyle(kind == .accent ? Color.onFill : Color.textPrimary)
+            .frame(maxWidth: .infinity, minHeight: height)
+            .background(kind == .accent ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
+            .contentShape(Capsule())
+            .opacity(isEnabled ? (configuration.isPressed ? TTOpacity.activeControl : 1) : TTOpacity.reference)
+    }
+}
+
+/// The large step glyph in a soft accent tile.
+struct OnboardingGlyph: View {
+    let symbol: String
+
+    private static let tile: CGFloat = 96
+    private static let tileRadius: CGFloat = 28
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(TTType.heroSymbol)
+            .imageScale(.large)
+            .foregroundStyle(Color.trackexAccent)
+            .frame(width: Self.tile, height: Self.tile)
+            .background(
+                Color.trackexAccent.opacity(TTOpacity.tint),
+                in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
+            )
+            .accessibilityHidden(true)
+    }
+}
+
+/// The page dots at the bottom of each onboarding step.
+struct OnboardingDots: View {
+    let step: OnboardingStep
+
+    private static let dot: CGFloat = 7
+
+    var body: some View {
+        HStack(spacing: TTSpace.s) {
+            ForEach(OnboardingStep.allCases, id: \.self) { item in
+                Circle()
+                    .fill(item == step ? Color.trackexAccent : Color.surfaceControl)
+                    .frame(width: Self.dot, height: Self.dot)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Step \(step.rawValue + 1) of \(OnboardingStep.allCases.count)")
+    }
+}
+
 /// One explanation screen before each prompt.
 private struct ExplanationPage: View {
+    let step: OnboardingStep
     let symbol: String
     let title: String
     let text: String
@@ -39,12 +105,24 @@ private struct ExplanationPage: View {
     @State private var busy = false
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: TTSpace.l) {
             Spacer()
-            Image(systemName: symbol).font(.largeTitle).foregroundStyle(Color.trackexAccent)
-            Text(title).font(.title2.bold())
-            Text(text).multilineTextAlignment(.center).foregroundStyle(.secondary)
-            if let note { Text(note).font(.footnote).foregroundStyle(Color.statusPending).multilineTextAlignment(.center) }
+            OnboardingGlyph(symbol: symbol)
+                .padding(.bottom, TTSpace.m)
+            Text(title)
+                .font(TTType.pageTitle)
+                .foregroundStyle(Color.textPrimary)
+                .multilineTextAlignment(.center)
+            Text(text)
+                .font(TTType.bodyText)
+                .foregroundStyle(Color.textSecondary)
+                .multilineTextAlignment(.center)
+            if let note {
+                Text(note)
+                    .font(TTType.footnote)
+                    .foregroundStyle(Color.statusPending)
+                    .multilineTextAlignment(.center)
+            }
             Spacer()
             Button {
                 busy = true
@@ -53,12 +131,16 @@ private struct ExplanationPage: View {
                     busy = false
                 }
             } label: {
-                Text(action).frame(maxWidth: .infinity)
+                Text(action)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(CapsuleButtonStyle())
             .disabled(busy)
+            OnboardingDots(step: step)
         }
-        .padding()
+        .padding(.horizontal, TTSpace.screenPadding * 2)
+        .padding(.bottom, TTSpace.l)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.surfaceBase)
     }
 }
 
@@ -72,11 +154,11 @@ struct OnboardingView: View {
     var body: some View {
         Group {
             switch step {
-            case nil: ProgressView()
+            case nil: ProgressView().tint(Color.trackexAccent)
             case .location?: locationPage
             case .motion?:
                 ExplanationPage(
-                    symbol: "figure.walk", title: "Motion",
+                    step: .motion, symbol: "figure.walk.motion", title: "Motion",
                     text: "Motion tells trackex when you start and stop moving, so it records journeys and stays quiet "
                         + "while you are still.",
                     action: "Continue") {
@@ -85,7 +167,7 @@ struct OnboardingView: View {
                     }
             case .notifications?:
                 ExplanationPage(
-                    symbol: "bell.badge", title: "Notifications",
+                    step: .notifications, symbol: "bell.badge.fill", title: "Notifications",
                     text: "trackex sends one alert when tracking has stopped while you are moving, so no day is lost. "
                         + "It sends nothing else.",
                     action: "Continue") {
@@ -95,6 +177,12 @@ struct OnboardingView: View {
                     }
             case .pairing?:
                 PairingView(model: model) { await advance() }
+                    .safeAreaInset(edge: .bottom) {
+                        OnboardingDots(step: .pairing)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, TTSpace.s)
+                            .background(Color.surfaceBase)
+                    }
             case .importHistory?:
                 importPage
             }
@@ -104,7 +192,7 @@ struct OnboardingView: View {
 
     private var locationPage: some View {
         ExplanationPage(
-            symbol: "location.fill", title: "Location, Always",
+            step: .location, symbol: "location.fill", title: "Location, Always",
             text: "trackex records where you go in the background, all day. Choose Always and keep Precise Location on; "
                 + "nothing is recorded inside your excluded zones.",
             action: locationNote == nil ? "Continue" : "Continue anyway", note: locationNote) {
@@ -126,14 +214,19 @@ struct OnboardingView: View {
     private var importPage: some View {
         VStack(spacing: 0) {
             FeatureHost.entry(ImportFeature.self, model.environment)
-            Button {
-                model.finishOnboarding()
-            } label: {
-                Text("Finish").frame(maxWidth: .infinity)
+            VStack(spacing: TTSpace.l) {
+                Button {
+                    model.finishOnboarding()
+                } label: {
+                    Text("Finish")
+                }
+                .buttonStyle(CapsuleButtonStyle())
+                OnboardingDots(step: .importHistory)
             }
-            .buttonStyle(.borderedProminent)
-            .padding()
+            .padding(.horizontal, TTSpace.screenPadding)
+            .padding(.vertical, TTSpace.l)
         }
+        .background(Color.surfaceBase)
     }
 
     private func start() async {

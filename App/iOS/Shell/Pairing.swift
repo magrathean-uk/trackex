@@ -60,25 +60,50 @@ struct PairingView: View {
         Form {
             Section {
                 Text("Run `trackex-hub invite` on the hub, then paste the line it prints or pick a picture of its QR code.")
-                    .foregroundStyle(.secondary)
+                    .font(TTType.bodyText)
+                    .foregroundStyle(Color.textSecondary)
             }
-            Section("Invitation") {
+            .listRowBackground(Color.clear)
+            Section {
                 TextField("Invitation", text: $text, axis: .vertical)
                     .lineLimit(3...8)
-                    .font(.footnote.monospaced())
+                    .font(TTType.code)
+                    .foregroundStyle(Color.textPrimary)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                Button("Paste") { text = UIPasteboard.general.string ?? "" }
-                PhotosPicker("Scan a QR code picture", selection: $photo, matching: .images)
+                    .listRowBackground(Color.surfaceRaised)
+                HStack(spacing: TTSpace.m) {
+                    Button("Paste") { text = UIPasteboard.general.string ?? "" }
+                    PhotosPicker(selection: $photo, matching: .images) {
+                        Text("Scan").accessibilityLabel("Scan a QR code picture")
+                    }
+                }
+                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: TTSpace.s, leading: 0, bottom: TTSpace.s, trailing: 0))
+            } header: {
+                Text("Invitation")
             }
             if let error {
-                Section { Text(error).foregroundStyle(Color.statusError) }
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(TTType.bodyText)
+                        .foregroundStyle(Color.statusError)
+                }
+                .listRowBackground(Color.surfaceRaised)
             }
             Section {
-                Button(busy ? "Pairing" : "Pair") { pair() }.disabled(busy || text.isEmpty)
+                Button(busy ? "Pairing" : "Pair") { pair() }
+                    .buttonStyle(CapsuleButtonStyle())
+                    .disabled(busy || text.isEmpty)
             }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.surfaceBase)
         .navigationTitle("Pair with your hub")
+        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .onChange(of: photo) { _, item in
             guard let item else { return }
             Task { await scan(item) }

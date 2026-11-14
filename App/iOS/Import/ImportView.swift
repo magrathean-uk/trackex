@@ -18,26 +18,36 @@ struct ImportView: View {
             filesSection
             if case let .running(text) = model.phase {
                 Section {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        VStack(alignment: .leading) {
-                            Text(text)
+                    HStack(spacing: TTSpace.m) {
+                        ProgressView().tint(Color.trackexAccent)
+                        VStack(alignment: .leading, spacing: TTSpace.xs) {
+                            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
                             if let p = model.timelineProgress {
                                 Text("\(p.pointsRead) points read, \(p.stored) kept")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(TTType.caption)
+                                    .foregroundStyle(Color.textSecondary)
                             }
                         }
                     }
                 }
+                .listRowBackground(Color.surfaceRaised)
             }
             if let error = model.error {
-                Section { Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(Color.statusError) }
+                Section {
+                    Label(error, systemImage: "exclamationmark.triangle")
+                        .font(TTType.rowTitle)
+                        .foregroundStyle(Color.statusError)
+                }
+                .listRowBackground(Color.surfaceRaised)
             }
             ForEach(model.report) { line in
                 Section(line.title) { reportRows(line) }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.surfaceBase)
         .navigationTitle("Import")
+        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.types, allowsMultipleSelection: true) { result in
             Task { await model.fileSelection(result) }
         }
@@ -46,31 +56,50 @@ struct ImportView: View {
     private var healthSection: some View {
         Section {
             if !model.healthAvailable {
-                Text("Health is not available on this device.").foregroundStyle(.secondary)
+                Text("Health is not available on this device.")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textSecondary)
             } else if !model.healthAsked {
                 Text("Trackex can add the routes of your Health workouts to your history. It only reads them.")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textPrimary)
                 Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
+                    .buttonStyle(CapsuleButtonStyle())
                     .disabled(model.isRunning)
             } else {
-                Button("Import Health routes now") { Task { await model.importHealth() } }
-                    .disabled(model.isRunning)
-                Text("New workout routes are added automatically in the background.")
-                    .font(.caption).foregroundStyle(.secondary)
+                accentButton("Import Health routes now") { Task { await model.importHealth() } }
             }
-            if let note = model.healthNote { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if let note = model.healthNote {
+                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+            }
         } header: {
             Text("Apple Health")
+        } footer: {
+            if model.healthAvailable, model.healthAsked {
+                Text("New workout routes are added automatically in the background.").font(TTType.footnote)
+            }
         }
+        .listRowBackground(Color.surfaceRaised)
     }
 
     private var filesSection: some View {
         Section {
-            Button("Choose GPX or Timeline files") { picking = true }.disabled(model.isRunning)
+            accentButton("Choose GPX or Timeline files") { picking = true }
         } header: {
             Text("Files")
         } footer: {
             Text("GPX tracks and Google Timeline exports (Records.json or the on-device export). Importing a file twice adds nothing.")
+                .font(TTType.footnote)
         }
+        .listRowBackground(Color.surfaceRaised)
+    }
+
+    /// A plain accent text button, dimmed while an import runs.
+    private func accentButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(TTType.rowTitle)
+            .foregroundStyle(model.isRunning ? Color.textTertiary : Color.trackexAccent)
+            .disabled(model.isRunning)
     }
 
     @ViewBuilder
@@ -83,6 +112,13 @@ struct ImportView: View {
     }
 
     private func row(_ title: String, _ value: Int) -> some View {
-        LabeledContent(title) { Text(value, format: .number) }
+        LabeledContent {
+            Text(value, format: .number)
+                .font(TTType.rowTitle.monospacedDigit())
+                .foregroundStyle(Color.textSecondary)
+        } label: {
+            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        }
+        .listRowBackground(Color.surfaceRaised)
     }
 }
