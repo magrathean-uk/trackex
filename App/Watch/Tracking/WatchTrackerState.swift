@@ -19,6 +19,7 @@ struct TrackerSnapshot: Codable {
     var filterState = StoredFilterState()
     var reArm = ReArmEpisode()
     var nudge = NudgeGate()
+    var motionAnchor: MotionAnchor?
 
     var zones: ZoneSet { ZoneSet(circles: phoneZones + (testZone.map { [$0] } ?? [])) }
 }
@@ -63,4 +64,9 @@ enum TrackerPaths {
     static var state: URL { PilotPaths.support.appendingPathComponent("tracker-state.json") }
     static var sync: URL { PilotPaths.sync }
     static var diagnostics: URL { PilotPaths.diagnostics }
+}
+
+struct MotionAnchor: Codable {
+    let latitude: Double
+    let longitude: Double
 }

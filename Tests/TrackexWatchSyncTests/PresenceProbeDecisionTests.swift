@@ -16,7 +16,7 @@ import Testing
             policy: policy, now: start.addingTimeInterval(301), inFlight: false, lastStarted: start.addingTimeInterval(241)))
         #expect(PresenceProbeDecision.shouldProbe(
             policy: policy, now: start.addingTimeInterval(302), inFlight: false, lastStarted: start.addingTimeInterval(241)))
-        _ = policy.handle(.tick, at: start.addingTimeInterval(301))
+        _ = policy.handle(.moving, at: start.addingTimeInterval(301))
         #expect(policy.state == .full)
         #expect(PresenceProbeDecision.shouldProbe(policy: policy, now: start.addingTimeInterval(302), inFlight: false, lastStarted: nil))
         #expect(policy.handle(.heartbeat, at: start.addingTimeInterval(302)) == [.flush])

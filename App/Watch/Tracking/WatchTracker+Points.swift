@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import TrackexCore
 import TrackexDiagnostics
@@ -9,7 +10,24 @@ extension WatchTracker {
     /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`;
     /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it.
     func received(_ fix: WatchFix) {
+        let now = Date()
+        // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
+        if policy.mode == .a {
+            if !policy.isPhoneAbsent(at: now) || snapshot.motionAnchor == nil {
+                snapshot.motionAnchor = MotionAnchor(latitude: fix.latitude, longitude: fix.longitude)
+                save()
+            } else if fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 65, let anchor = snapshot.motionAnchor {
+                let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
+                let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
+                if current.distance(from: origin) > 150 {
+                    // Re-anchored here, so a watch that stays put stops counting as moving.
+                    snapshot.motionAnchor = MotionAnchor(latitude: fix.latitude, longitude: fix.longitude)
+                    save()
+                    moving(signal: "distance")
+                }
+            }
+        }
         lastFix = fix
         let transition = snapshot.zoneSleep.update(
             coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
@@ -17,7 +35,10 @@ extension WatchTracker {
         if takenUnder == .full, policy.state == .full, !Self.isEnter(transition) {
             let point = fix.point()
             kept = spacing.accept(point)
-            if kept { enqueue { tracker in await tracker.buffer([point]) } }
+            if kept {
+                dispatch(.keptPoint, at: now)
+                enqueue { tracker in await tracker.buffer([point]) }
+            }
         }
         record(.fix, [
             "ts": .int(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),

@@ -22,6 +22,10 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case heartbeat
         /// A timer tick: re-evaluates heartbeat staleness.
         case tick
+        /// A qualifying activity or distance signal.
+        case moving
+        /// A point passed the spacing filter during a tracking stretch.
+        case keptPoint
         /// A: the user arms tracking (Diagnostics screen).
         case arm
         /// The re-arm notification was tapped.
@@ -57,6 +61,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public private(set) var phoneAbsent = false
     public private(set) var insideZone = false
     public private(set) var bootID: String?
+    public private(set) var lastMovement: Date?
 
     public init(mode: WatchMode, staleAfter: TimeInterval) {
         self.mode = mode
@@ -89,14 +94,43 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             lastHeartbeat = now
         case .tick:
             break
+        case .moving, .keptPoint:
+            noteMovement(event, at: now)
         case .arm, .reArmTapped, .startPressed, .stopPressed:
             actions = userAction(event)
         case .enteredZone, .leftZone:
+            noteMovement(event, at: now)
             setInsideZone(event == .enteredZone)
         case let .launched(newBootID):
             actions = launched(bootID: newBootID)
         }
-        return actions + evaluatePresence(at: now)
+        actions += evaluatePresence(at: now)
+        actions += evaluateMotion(at: now)
+        return actions
+    }
+
+    /// A: a moving signal, a kept point while tracking, or leaving a zone (a long zone sleep must not end
+    /// in the stillness rule) counts as movement.
+    private mutating func noteMovement(_ event: Event, at now: Date) {
+        guard mode == .a else { return }
+        switch event {
+        case .moving, .leftZone: lastMovement = now
+        case .keptPoint where isTracking: lastMovement = now
+        default: break
+        }
+    }
+
+    private mutating func evaluateMotion(at now: Date) -> [Action] {
+        guard mode == .a, phoneAbsent else { return [] }
+        if state == .full, lastMovement == nil { lastMovement = now }
+        guard let lastMovement, now >= lastMovement else { return [] }
+        let elapsed = now.timeIntervalSince(lastMovement)
+        if state == .dormant, elapsed <= 120 { state = trackingState }
+        if state == .full, elapsed >= 600 {
+            state = .dormant
+            return [.flush]
+        }
+        return []
     }
 
     private mutating func userAction(_ event: Event) -> [Action] {
@@ -162,7 +196,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         phoneAbsent = absent
         if absent {
             switch (mode, state) {
-            case (.a, .dormant): state = trackingState
+            case (.a, .dormant): break
             case (.b, .idle), (.b, .stopped): return [.nudge]
             default: break
             }

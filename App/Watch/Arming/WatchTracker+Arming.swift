@@ -12,7 +12,9 @@ extension WatchTracker {
         start()
         switch (policy.mode, policy.state) {
         case (.a, .needsReArm): reArmTapped(via: "press")
-        case (.a, _): dispatch(.arm, reason: "arm")
+        case (.a, _):
+            motion.start()
+            dispatch(.arm, reason: "arm")
         case (.b, _): dispatch(.startPressed, reason: "press")
         }
     }
@@ -22,6 +24,7 @@ extension WatchTracker {
     /// The re-arm notification's tap, or a press while `needs-re-arm` is set: tracking is armed again.
     func reArmTapped(via: String = "notification") {
         start()
+        motion.start()
         record(.rearm, ["event": .string("tapped"), "via": .string(via)])
         dispatch(.reArmTapped, reason: "rearm")
     }

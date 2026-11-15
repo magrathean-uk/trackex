@@ -37,13 +37,15 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.handle(.tick, at: at(180)) == [])
         #expect(policy.state == .dormant)
         #expect(policy.handle(.tick, at: at(181)) == [])
+        #expect(policy.state == .dormant)
+        _ = policy.handle(.moving, at: at(182))
         #expect(policy.state == .full)
         #expect(policy.locationDemand == .full)
     }
 
     @Test func mechanismAHeartbeatReturnStopsAndFlushes() {
         var policy = armedA()
-        _ = policy.handle(.tick, at: at(300))
+        _ = policy.handle(.moving, at: at(300))
         #expect(policy.handle(.heartbeat, at: at(600)) == [.flush])
         #expect(policy.state == .dormant)
         #expect(policy.handle(.heartbeat, at: at(610)) == [])
@@ -51,20 +53,20 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
 
     @Test func stalenessThresholdIsConfigurable() {
         var short = armedA(staleAfter: 60)
-        _ = short.handle(.tick, at: at(61))
+        _ = short.handle(.moving, at: at(61))
         #expect(short.state == .full)
 
         var reconfigured = armedA(staleAfter: 60)
         _ = reconfigured.handle(.configure(mode: .a, staleAfter: 600), at: at(30))
         _ = reconfigured.handle(.tick, at: at(300))
         #expect(reconfigured.state == .dormant)
-        _ = reconfigured.handle(.tick, at: at(601))
+        _ = reconfigured.handle(.moving, at: at(601))
         #expect(reconfigured.state == .full)
     }
 
     @Test func enteringAndLeavingAZoneSleepsAndWakesTheGPS() {
         var policy = armedA()
-        _ = policy.handle(.tick, at: at(200))
+        _ = policy.handle(.moving, at: at(200))
         #expect(policy.handle(.enteredZone, at: at(210)) == [])
         #expect(policy.state == .zoneSleep)
         #expect(policy.locationDemand == .sleeping)
@@ -75,7 +77,7 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         var inside = armedA()
         _ = inside.handle(.enteredZone, at: at(10))
         #expect(inside.state == .dormant)
-        _ = inside.handle(.tick, at: at(200))
+        _ = inside.handle(.moving, at: at(200))
         #expect(inside.state == .zoneSleep)
         #expect(inside.handle(.heartbeat, at: at(300)) == [.flush])
         #expect(inside.state == .dormant)
@@ -106,12 +108,12 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.handle(.reArmTapped, at: at(40)) == [])
         #expect(policy.handle(.launched(bootID: "boot-3"), at: at(50)) == [.postReArmNotification])
 
-        // Tapped while the phone is away: tracking starts at once.
+        // Tapped while the phone is away: wait for movement.
         var away = armedA()
         _ = away.handle(.launched(bootID: "boot-2"), at: at(10))
         _ = away.handle(.tick, at: at(500))
         _ = away.handle(.reArmTapped, at: at(510))
-        #expect(away.state == .full)
+        #expect(away.state == .dormant)
     }
 
     @Test func restartWhileNotArmedPostsNothing() {
@@ -193,6 +195,47 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         _ = episode.handle(.launched(bootID: "boot-2"), at: at(10))
         _ = episode.handle(.configure(mode: .b, staleAfter: 180), at: at(20))
         #expect(episode.state == .idle)
+    }
+
+    @Test func leavingAZoneAfterALongSleepResumesFullTracking() {
+        var policy = armedA()
+        _ = policy.handle(.moving, at: at(200))
+        _ = policy.handle(.enteredZone, at: at(210))
+        #expect(policy.state == .zoneSleep)
+        #expect(policy.handle(.leftZone, at: at(2000)) == [])
+        #expect(policy.state == .full)
+    }
+
+    @Test func movementSignalsDoNothingInB() {
+        var policy = idleB()
+        _ = policy.handle(.moving, at: at(10))
+        _ = policy.handle(.keptPoint, at: at(20))
+        #expect(policy.lastMovement == nil)
+    }
+
+    @Test func stillnessFlushesAndMovementResumes() {
+        var policy = armedA()
+        _ = policy.handle(.moving, at: at(200))
+        _ = policy.handle(.keptPoint, at: at(300))
+        #expect(policy.handle(.tick, at: at(899)) == [])
+        #expect(policy.state == .full)
+        #expect(policy.handle(.tick, at: at(900)) == [.flush])
+        #expect(policy.state == .dormant)
+        _ = policy.handle(.moving, at: at(901))
+        #expect(policy.state == .full)
+    }
+
+    @Test func oldPolicyDecodesWithoutMotion() throws {
+        var current = armedA()
+        _ = current.handle(.moving, at: at(10))
+        #expect(current.lastMovement != nil)
+        let data = try JSONEncoder().encode(current)
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "lastMovement")
+        let old = try JSONSerialization.data(withJSONObject: object)
+        var policy = try JSONDecoder().decode(WatchTrackingPolicy.self, from: old)
+        _ = policy.handle(.tick, at: at(300))
+        #expect(policy.state == .dormant)
     }
 
     @Test func survivesPersistence() throws {

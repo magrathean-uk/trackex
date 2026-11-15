@@ -22,6 +22,7 @@ final class WatchTracker {
 
     @ObservationIgnored let log: JSONLinesDiagnosticsLog
     @ObservationIgnored let location = WatchLocation()
+    @ObservationIgnored let motion = WatchMotionMonitor()
     @ObservationIgnored let link = WatchLink()
     @ObservationIgnored let notifications = PilotNotifications()
     @ObservationIgnored let stateFile = TrackerStateFile(url: TrackerPaths.state)
@@ -74,6 +75,7 @@ final class WatchTracker {
         started = true
         _ = openedQueue()
         wireCallbacks()
+        if policy.mode == .a && policy.state != .idle && policy.state != .stopped && policy.state != .needsReArm { motion.start() }
         let boot = BootRecord.resolve(stored: snapshot.boot, bootTime: BootRecord.currentBootTime())
         snapshot.boot = boot.record
         record(.launch, [
@@ -116,6 +118,7 @@ final class WatchTracker {
     private func wireCallbacks() {
         notifications.install()
         notifications.onReArmTapped = { [weak self] in self?.reArmTapped() }
+        motion.onMoving = { [weak self] in self?.moving(signal: "activity") }
         location.onFix = { [weak self] fix in self?.received(fix) }
         location.onError = { [weak self] code in
             self?.record(.session, ["event": .string("location_error"), "error": .string(code)])
@@ -156,8 +159,20 @@ final class WatchTracker {
     func dispatch(_ event: WatchTrackingPolicy.Event, at now: Date = Date(), reason: String = "policy") {
         let before = snapshot.policy
         let actions = snapshot.policy.handle(event, at: now)
+        if before.mode == .a, before.state == .full, snapshot.policy.state == .dormant,
+           snapshot.policy.phoneAbsent, actions.contains(.flush) {
+            record(.session, ["event": .string("still")])
+        }
         settle(from: before, actions: actions, reason: reason)
         if event == .tick { probeIfNeeded(at: now) }
+    }
+
+    func moving(signal: String) {
+        let now = Date()
+        if policy.mode == .a, policy.isPhoneAbsent(at: now) {
+            record(.session, ["event": .string("moving"), "signal": .string(signal)])
+        }
+        dispatch(.moving, at: now)
     }
 
     /// Logs a state change, performs the policy's actions, ends a tracking stretch (the filter releases its
