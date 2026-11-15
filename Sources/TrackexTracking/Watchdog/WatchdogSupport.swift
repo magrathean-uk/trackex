@@ -2,13 +2,14 @@ import Foundation
 import Synchronization
 import TrackexCore
 
-/// The only notification identifiers trackex schedules (interface 9).
+/// Current alert identifiers and the legacy identifier removed on launch (interface 9).
 public enum WatchdogIdentifiers {
     /// The Location off or downgraded alert, delivered at once.
     public static let locationAlert = "trackex.watchdog.location"
-    /// The leave-circle trigger for the app not running while G moves.
+    /// Legacy build 3 identifier, removed on every launch.
     public static let leaveCircle = "trackex.watchdog.leave"
-    public static let all: Set<String> = [locationAlert, leaveCircle]
+    public static let stoppedAlert = "trackex.watchdog.stopped"
+    public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert]
 }
 
 public enum WatchdogDefaults {
@@ -24,8 +25,6 @@ public enum WatchdogDefaults {
 public enum WatchdogTrigger: Sendable, Hashable {
     /// Delivered immediately.
     case immediate
-    /// Fires once when the device leaves the circle.
-    case leavingCircle(ZoneCircle)
 }
 
 public struct WatchdogNotification: Sendable, Hashable {
@@ -62,28 +61,36 @@ public struct DefaultWatchdogSettings: WatchdogSettings {
     public func leaveRadiusMetres() -> Double? { nil }
 }
 
-/// Whether the Location alert's episode is open. It outlives the process, so a later launch in the same episode
-/// does not alert again, and a later launch with Location restored can remove the stale alert.
+/// Alert episodes outlive the process. Location restoration ends the Location episode; a new
+/// recorded phone point ends the stopped episode.
 public protocol WatchdogEpisodeStore: Sendable {
     func isLocationEpisodeOpen() -> Bool
     func setLocationEpisodeOpen(_ open: Bool)
+    func isStoppedEpisodeOpen() -> Bool
+    func setStoppedEpisodeOpen(_ open: Bool)
 }
 
 /// Process-lifetime store, the default for tests; the app passes `UserDefaultsWatchdogEpisodeStore`.
 public final class InMemoryWatchdogEpisodeStore: WatchdogEpisodeStore {
     private let value = Mutex(false)
+    private let stopped = Mutex(false)
     public init() {}
     public func isLocationEpisodeOpen() -> Bool { value.withLock { $0 } }
     public func setLocationEpisodeOpen(_ open: Bool) { value.withLock { $0 = open } }
+    public func isStoppedEpisodeOpen() -> Bool { stopped.withLock { $0 } }
+    public func setStoppedEpisodeOpen(_ open: Bool) { stopped.withLock { $0 = open } }
 }
 
 /// Persists the episode in `UserDefaults` (a Bool, no coordinates).
 public struct UserDefaultsWatchdogEpisodeStore: WatchdogEpisodeStore {
     nonisolated(unsafe) private let defaults: UserDefaults
     private static let key = "trackex.watchdog.locationEpisodeOpen"
+    private static let stoppedKey = "trackex.watchdog.stoppedEpisodeOpen"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func isLocationEpisodeOpen() -> Bool { defaults.bool(forKey: Self.key) }
     public func setLocationEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.key) }
+    public func isStoppedEpisodeOpen() -> Bool { defaults.bool(forKey: Self.stoppedKey) }
+    public func setStoppedEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.stoppedKey) }
 }
 
 enum WatchdogGeometry {

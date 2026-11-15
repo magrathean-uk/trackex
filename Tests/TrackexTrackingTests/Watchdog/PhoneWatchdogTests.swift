@@ -58,17 +58,6 @@ import TrackexCore
         #expect(UserDefaultsWatchdogEpisodeStore(defaults: defaults).isLocationEpisodeOpen())
     }
 
-    @Test func watchAndOlderPointsDoNotMoveTheCircle() async {
-        let (dog, centre) = make(radius: 200)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0, at: 100))
-        let before = centre.pending(WatchdogIdentifiers.leaveCircle)
-        var watch = WatchdogFixtures.point(metresNorth: 1000, at: 200)
-        watch.source = .watch
-        await dog.didRecord(watch)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 1000, at: 50))
-        #expect(centre.pending(WatchdogIdentifiers.leaveCircle) == before)
-    }
-
     @Test func alwaysAndNotDeterminedGiveNone() async {
         let (dog, centre) = make()
         await dog.appDidLaunch(authorization: .always)
@@ -94,65 +83,6 @@ import TrackexCore
         #expect(centre.delivered.isEmpty)
         await dog.appDidLaunch(authorization: .whenInUse)
         #expect(centre.delivered.count == 1)
-    }
-
-    @Test func tapOnStoppedAlertRearmsTracking() async {
-        let (dog, centre) = make(radius: 200)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
-        centre.moveDevice(to: WatchdogFixtures.point(metresNorth: 500).coordinate)
-        #expect(centre.delivered.map(\.reason) == [.notRunningWhileMoving])
-        let action = await dog.handleTap(.notRunningWhileMoving)
-        #expect(action == .rearmTracking)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500))
-        #expect(centre.pending(WatchdogIdentifiers.leaveCircle) != nil)
-    }
-
-    @Test func movingAwayWithoutRecordingGivesOneNotification() async {
-        let (dog, centre) = make(radius: 200)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
-        centre.moveDevice(to: WatchdogFixtures.point(metresNorth: 150).coordinate)
-        #expect(centre.delivered.isEmpty)
-        centre.moveDevice(to: WatchdogFixtures.point(metresNorth: 300).coordinate)
-        centre.moveDevice(to: WatchdogFixtures.point(metresNorth: 900).coordinate)
-        #expect(centre.delivered.count == 1)
-    }
-
-    @Test func stillPeriodGivesNone() async {
-        let (dog, centre) = make(radius: 200)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
-        for minute in 1...2000 {
-            await dog.didRecord(WatchdogFixtures.point(metresNorth: Double(minute % 3), at: Double(minute) * 60))
-            centre.moveDevice(to: WatchdogFixtures.point(metresNorth: 2).coordinate)
-        }
-        #expect(centre.delivered.isEmpty)
-        #expect(centre.scheduledIdentifiers.count == 1)
-    }
-
-    @Test func recordingWhileMovingKeepsTriggerAheadOfDevice() async {
-        let (dog, centre) = make(radius: 200)
-        for step in 0...100 {
-            let point = WatchdogFixtures.point(metresNorth: Double(step) * 50, at: Double(step) * 10)
-            await dog.didRecord(point)
-            centre.moveDevice(to: point.coordinate)
-            guard case .leavingCircle(let circle)? = centre.pending(WatchdogIdentifiers.leaveCircle)?.trigger else {
-                Issue.record("no trigger at step \(step)")
-                return
-            }
-            #expect(WatchdogGeometry.distance(circle.centre, point.coordinate) < circle.radiusMetres)
-        }
-        #expect(centre.delivered.isEmpty)
-    }
-
-    @Test func radiusComesFromSettingAndIsClamped() async {
-        for (setting, expected) in [(nil, WatchdogDefaults.leaveRadiusMetres), (450, 450), (1, 10), (99_999, 5000)] as [(Double?, Double)] {
-            let (dog, centre) = make(radius: setting)
-            await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
-            guard case .leavingCircle(let circle)? = centre.pending(WatchdogIdentifiers.leaveCircle)?.trigger else {
-                Issue.record("no trigger")
-                return
-            }
-            #expect(circle.radiusMetres == expected)
-        }
     }
 
     @Test func schedulesNoOtherIdentifier() async {

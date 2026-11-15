@@ -74,11 +74,18 @@ struct AppServices {
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
         let location = CoreLocationSampleSource()
+        let tracking = WatchdogTrackingState(defaults: defaults)
+        let regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
-            centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults), log: log)
+            centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
+            regionMonitor: regionMonitor, recentPoint: { await tracking.lastRecordedAt },
+            engineRunning: { await tracking.isRunning }, restart: { await tracking.restart() }, log: log)
+        regionMonitor.start { [weak watchdog] event in await watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
-            source: location, sink: RecordingPointSink(base: sink, watchdog: watchdog, lastFix: lastFix), zones: zones,
+            source: location, sink: RecordingPointSink(
+                base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) }), zones: zones,
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults))
+        tracking.engine = engine
         let environment = AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: deletions, hub: hub, history: history, watchdog: watchdog,

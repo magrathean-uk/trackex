@@ -1,11 +1,9 @@
 #if os(iOS)
-import CoreLocation
 import Foundation
 import UserNotifications
 
 /// The iOS `WatchdogNotificationCentre` over `UNUserNotificationCenter`.
-/// - `.leavingCircle` becomes a non-repeating `UNLocationNotificationTrigger` on a `CLCircularRegion`
-///   that notifies on exit only; `.immediate` has no trigger.
+/// - `.immediate` has no trigger.
 /// - `userInfo["reason"]` holds `WatchdogReason.rawValue`, so the app's tap handler can call `handleTap`.
 /// - Scheduling an identifier that is pending replaces it (the request identifier is the key).
 public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
@@ -38,13 +36,6 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
         switch trigger {
         case .immediate:
             return nil
-        case .leavingCircle(let circle):
-            let region = CLCircularRegion(
-                center: CLLocationCoordinate2D(latitude: circle.centre.latitude, longitude: circle.centre.longitude),
-                radius: circle.radiusMetres, identifier: WatchdogIdentifiers.leaveCircle)
-            region.notifyOnEntry = false
-            region.notifyOnExit = true
-            return UNLocationNotificationTrigger(region: region, repeats: false)
         }
     }
 }

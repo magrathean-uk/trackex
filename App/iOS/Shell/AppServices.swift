@@ -33,15 +33,38 @@ struct RecordingPointSink: PointSink {
     let base: any PointSink
     let watchdog: any Watchdog
     let lastFix: @Sendable (Coordinate) async -> Void
+    var recorded: @Sendable (Point) async -> Void = { _ in }
 
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
-        if let last = points.last(where: { $0.source == .phone }) {
+        if receipt.stored > 0, let last = points.last(where: { $0.source == .phone }) {
             await watchdog.didRecord(last)
+            await recorded(last)
             await lastFix(last.coordinate)
         }
         return receipt
     }
 
     func ackedSeq(installID: UUID) async throws -> Int { try await base.ackedSeq(installID: installID) }
+}
+
+/// Breaks the engine/sink/watchdog construction cycle and keeps only the last phone point's time
+/// across relaunches. Coordinates remain in the store and Core Location's monitored region.
+@MainActor
+final class WatchdogTrackingState {
+    private static let key = "trackex.watchdog.lastRecordedAt"
+    private let defaults: UserDefaults
+    weak var engine: PhoneTrackingEngine?
+
+    init(defaults: UserDefaults) { self.defaults = defaults }
+
+    var lastRecordedAt: Date? { defaults.object(forKey: Self.key) as? Date }
+    var isRunning: Bool { engine?.isRunning == true }
+
+    func didRecord(_ point: Point) {
+        guard lastRecordedAt.map({ point.timestamp > $0 }) ?? true else { return }
+        defaults.set(point.timestamp, forKey: Self.key)
+    }
+
+    func restart() { engine?.start(launch: .location) }
 }

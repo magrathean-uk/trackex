@@ -3,8 +3,7 @@ import Synchronization
 import TrackexCore
 @testable import TrackexTracking
 
-/// A fake notification centre that also plays the operating system: a pending leave-circle trigger fires once
-/// when `moveDevice(to:)` takes the device outside its circle.
+/// Scripted immediate notifications, plus a build 3 leftover fixture.
 final class FakeWatchdogCentre: WatchdogNotificationCentre {
     private struct State {
         var pending: [String: WatchdogNotification] = [:]
@@ -20,14 +19,9 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     func schedule(_ notification: WatchdogNotification) async {
         state.withLock {
             $0.scheduledIdentifiers.append(notification.identifier)
-            switch notification.trigger {
-            case .immediate:
-                $0.pending[notification.identifier] = nil
-                $0.delivered.removeAll { $0.identifier == notification.identifier }
-                $0.delivered.append(notification)
-            case .leavingCircle:
-                $0.pending[notification.identifier] = notification
-            }
+            $0.pending[notification.identifier] = nil
+            $0.delivered.removeAll { $0.identifier == notification.identifier }
+            $0.delivered.append(notification)
         }
     }
 
@@ -40,15 +34,13 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         }
     }
 
-    /// Moves the device; fires every pending trigger whose circle it has left, once.
-    func moveDevice(to coordinate: Coordinate) {
-        state.withLock { state in
-            for (id, note) in state.pending {
-                guard case .leavingCircle(let circle) = note.trigger,
-                      WatchdogGeometry.distance(circle.centre, coordinate) > circle.radiusMetres else { continue }
-                state.pending[id] = nil
-                state.delivered.append(note)
-            }
+    func seedLegacy() {
+        let note = WatchdogNotification(
+            identifier: WatchdogIdentifiers.leaveCircle, reason: .notRunningWhileMoving,
+            title: "Tracking has stopped", body: "build 3", trigger: .immediate)
+        state.withLock {
+            $0.pending[note.identifier] = note
+            $0.delivered.append(note)
         }
     }
 }
@@ -68,4 +60,29 @@ enum WatchdogFixtures {
             latitude: origin.latitude + metresNorth / 111_195, longitude: origin.longitude,
             altitude: nil, horizontalAccuracy: 5, speed: 1, course: 0, source: .phone)
     }
+}
+
+@MainActor
+final class FakeWatchdogRegionMonitor: WatchdogRegionMonitoring {
+    private(set) var circles: [ZoneCircle] = []
+    private var onExit: (@Sendable (WatchdogRegionExit) async -> Void)?
+    func start(onExit: @escaping @Sendable (WatchdogRegionExit) async -> Void) { self.onExit = onExit }
+    func monitor(_ circle: ZoneCircle) { circles.append(circle) }
+    func exit(_ event: WatchdogRegionExit) async { await onExit?(event) }
+}
+
+actor WatchdogDelay {
+    private let stream: AsyncStream<Void>
+    private let continuation: AsyncStream<Void>.Continuation
+    private(set) var durations: [Duration] = []
+
+    init() { (stream, continuation) = AsyncStream.makeStream(of: Void.self) }
+
+    func wait(_ duration: Duration) async throws {
+        durations.append(duration)
+        for await _ in stream { break }
+        try Task.checkCancellation()
+    }
+
+    func expire() { continuation.yield(()) }
 }
