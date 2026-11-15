@@ -16,6 +16,18 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
+    var isReachable: Bool { session?.isReachable ?? false }
+
+    func probe(reply: @escaping @MainActor (Data?) -> Void, failure: @escaping @MainActor () -> Void) {
+        guard let session else { failure(); return }
+        session.sendMessage(["presence_probe": true], replyHandler: { response in
+            let body = try? WatchPayloadCodec.body(of: response)
+            Task { @MainActor in reply(body) }
+        }, errorHandler: { _ in
+            Task { @MainActor in failure() }
+        })
+    }
+
     var isActivated: Bool { session?.activationState == .activated }
     var hasContentPending: Bool { session?.hasContentPending ?? false }
 

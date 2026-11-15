@@ -39,6 +39,8 @@ final class WatchTracker {
     /// the points already in the queue.
     @ObservationIgnored var chain: Task<Void, Never>?
     @ObservationIgnored var postingReArm = false
+    @ObservationIgnored var probeID: UUID?
+    @ObservationIgnored var lastProbeStarted: Date?
     @ObservationIgnored var pendingLogExports: Set<String> = []
 
     var logExportStatus: String?
@@ -155,6 +157,7 @@ final class WatchTracker {
         let before = snapshot.policy
         let actions = snapshot.policy.handle(event, at: now)
         settle(from: before, actions: actions, reason: reason)
+        if event == .tick { probeIfNeeded(at: now) }
     }
 
     /// Logs a state change, performs the policy's actions, ends a tracking stretch (the filter releases its

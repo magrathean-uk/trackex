@@ -8,10 +8,16 @@ import WatchConnectivity
 /// app is kept; one that arrives before `attach` is held here and handed over on attach), publishes the
 /// phone's context, and keeps the watch's exported log files (`didReceive file`) in `watchLogDirectory` for
 /// the share sheet.
+private final class ProbeReply: @unchecked Sendable {
+    let send: ([String: Any]) -> Void
+    init(_ send: @escaping ([String: Any]) -> Void) { self.send = send }
+}
+
 final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Sendable {
     private let watchLogDirectory: URL
     private let lock = NSLock()
     private var receiver: PhoneWatchReceiver?
+    private var published: [Date: Data] = [:]
     private var early: [WatchInbound] = []
     private let logRequests = PilotLogRequests()
     private var pendingLogRequests: [String] = []
@@ -47,6 +53,10 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func send(_ context: PhoneContext) throws {
         let body = try WatchPayloadCodec.encode(context)
         try WCSession.default.updateApplicationContext(WatchPayloadCodec.envelope(body))
+        lock.withLock {
+            if published.count >= 20 { published.removeAll() }
+            published[context.heartbeatAt] = body
+        }
     }
 
     func requestLogs() async throws -> URL {
@@ -77,6 +87,27 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
+
+    func session(
+        _ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void
+    ) {
+        guard message["presence_probe"] as? Bool == true else { replyHandler(["error": "unknown_request"]); return }
+        guard let receiver = lock.withLock({ receiver }) else { replyHandler(["error": "receiver_unavailable"]); return }
+        let reply = ProbeReply(replyHandler)
+        Task { @MainActor in
+            AppModel.shared.environment.diagnostics.record(DiagnosticsEvent(kind: .wake, fields: ["trigger": .string("watch_probe")]))
+            do {
+                let context = try await receiver.launch(zones: nil)
+                guard let body = self.lock.withLock({ self.published.removeValue(forKey: context.heartbeatAt) }) else {
+                    reply.send(["error": "context_unavailable"])
+                    return
+                }
+                reply.send(WatchPayloadCodec.envelope(body))
+            } catch {
+                reply.send(["error": "publish_failed"])
+            }
+        }
+    }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return }
