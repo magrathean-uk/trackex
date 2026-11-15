@@ -152,9 +152,10 @@ extension WatchTracker {
         connectivityTasks.append(task)
         link.activate()
         completeConnectivityTasksIfIdle()
-        // Never hold a task past the system's budget, even when no content arrives; each task has its own limit.
+        // Never hold a task past the system's budget (15 s wall time, after which watchOS kills the app), even when
+        // no content arrives; each task has its own limit.
         Task {
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(10))
             guard let index = connectivityTasks.firstIndex(where: { $0 === task }) else { return }
             connectivityTasks.remove(at: index)
             task.setTaskCompletedWithSnapshot(false)

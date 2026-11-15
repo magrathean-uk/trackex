@@ -25,7 +25,7 @@
 	</array>
 	<key>WKApplication</key><true/>
 	<key>WKCompanionAppBundleIdentifier</key><string>com.magrathean.trackex</string>
-	<key>WKBackgroundModes</key>
+	<key>UIBackgroundModes</key>
 	<array><string>location</string></array>
 </dict>
 </plist>

@@ -34,10 +34,16 @@ struct WatchDiagnosticsView: View {
                     Text("Watch test zone: \(Int(zone.radiusMetres)) m")
                     Button("Clear watch test zone") { tracker.clearTestZone() }
                 }
-                Stepper(
-                    "Watch radius \(Int(tracker.snapshot.testZoneRadius)) m",
-                    value: Binding(get: { tracker.snapshot.testZoneRadius }, set: { tracker.snapshot.testZoneRadius = $0 }),
-                    in: 50...1000, step: 50)
+                // A watchOS Stepper draws its label in a very large font, so the radius uses two small buttons.
+                HStack {
+                    Button("-") { tracker.snapshot.testZoneRadius = max(50, tracker.snapshot.testZoneRadius - 50) }
+                        .accessibilityLabel("Smaller watch radius")
+                    Text("Watch radius \(Int(tracker.snapshot.testZoneRadius)) m")
+                        .frame(maxWidth: .infinity)
+                    Button("+") { tracker.snapshot.testZoneRadius = min(1000, tracker.snapshot.testZoneRadius + 50) }
+                        .accessibilityLabel("Larger watch radius")
+                }
+                .buttonStyle(.borderless)
                 Button(locating ? "Locating" : "Set watch test zone here") {
                     locating = true
                     Task { await tracker.setTestZoneHere(); locating = false }
