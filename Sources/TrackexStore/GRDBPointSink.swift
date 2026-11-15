@@ -61,7 +61,7 @@ public struct GRDBPointSink: PointSink {
         var acked = try record(key, nowMs: nowMs, db)
         // The gap is closed: commit every held batch that now follows on, in sequence order.
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
-            try write(held, stream: stream, endOfStream: false, into: &receipt, db)
+            try write(held, stream: stream, endOfStream: endOfStream, into: &receipt, db)
             acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked

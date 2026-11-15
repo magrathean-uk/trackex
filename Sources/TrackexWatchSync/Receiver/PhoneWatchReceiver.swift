@@ -111,7 +111,7 @@ public actor PhoneWatchReceiver {
     public func receive(_ batch: WatchBatch) async throws -> PointSinkReceipt {
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(batch.installID)
-        let receipt = try await sink.commit(batch.points, origin: .watch(batch.key), endOfStream: false)
+        let receipt = try await sink.commit(batch.points, origin: .watch(batch.key), endOfStream: true)
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: batch.installID) }
         record(.transfer, [
