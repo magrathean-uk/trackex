@@ -47,6 +47,7 @@ devices() {
   case "$p" in
     connected) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired enabled)") ;;
     idle) items+=("$(phone bolyki-iPhone PHONE-UDID "$(woken CD-PHONE-UDID)" paired enabled)") ;;
+    idle-stays) items+=("$(phone bolyki-iPhone PHONE-UDID disconnected paired enabled)") ;;
     unavailable) items+=("$(phone bolyki-iPhone PHONE-UDID unavailable paired enabled)") ;;
     unpaired) items+=("$(phone bolyki-iPhone PHONE-UDID connected unpaired enabled)") ;;
     devmode-off) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired disabled)") ;;
@@ -57,6 +58,7 @@ devices() {
   case "$w" in
     unavailable) wstate=unavailable ;;
     idle) wstate="$(woken CD-WATCH)" ;;
+    idle-stays) wstate=disconnected ;;
     unpaired) wpair=unpaired ;;
   esac
   if [ "$w" != none ]; then
@@ -69,14 +71,20 @@ devices() {
 case "$*" in
   "list devices "*)
     devices > "$(json_out "$@")" ;;
-  "device info details "*) ;;
+  "device info details "*) [ "${STUB_DETAILS_FAIL:-}" != "$(device_arg "$@")" ] ;;
   "device info lockState "*)
+    [ "${STUB_LOCK_FAIL:-0}" != 1 ] || exit 1
     [ "${STUB_LOCKED:-0}" = 1 ] && locked=true || locked=false
     printf '{"result":{"passcodeRequired":%s,"unlockedSinceBoot":true}}\n' "$locked" > "$(json_out "$@")" ;;
   "device install app "*)
     dev="$(device_arg "$@")"
     case "$dev" in
-      WATCH-UDID) [ "${STUB_INSTALL_FAIL:-}" = watch ] && { echo "ERROR: the device is locked" >&2; exit 1; } ;;
+      WATCH-UDID)
+        [ "${STUB_INSTALL_FAIL:-}" = watch ] && { echo "ERROR: the device is locked" >&2; exit 1; }
+        if [ -n "${STUB_DISK_ERROR:-}" ]; then
+          count="$(grep -c 'devicectl device install app --device WATCH-UDID' "$STUB_LOG")"
+          if [ "${STUB_DISK_FAILURES:-1}" -ge "$count" ]; then echo "CoreDevice error $STUB_DISK_ERROR" >&2; exit 1; fi
+        fi ;;
       *) [ "${STUB_INSTALL_FAIL:-}" = phone ] && { echo "ERROR: the device is locked" >&2; exit 1; } ;;
     esac
     app="${*: -2:1}"

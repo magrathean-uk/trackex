@@ -234,7 +234,7 @@ check_local_capabilities() {
   local group="$1"
   plutil -extract UIBackgroundModes json -o - "$ROOT/App/iOS/Info.plist" 2>/dev/null | grep -q '"location"' \
     || fail "App/iOS/Info.plist lacks the location background mode"
-  plutil -extract WKBackgroundModes json -o - "$ROOT/App/Watch/Info.plist" 2>/dev/null | grep -q '"location"' \
+  plutil -extract UIBackgroundModes json -o - "$ROOT/App/Watch/Info.plist" 2>/dev/null | grep -q '"location"' \
     || fail "App/Watch/Info.plist lacks the location background mode"
   # PlistBuddy, because plutil reads the dots in entitlement keys as key paths.
   [ "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.healthkit' "$ROOT/App/iOS/Trackex.entitlements" 2>/dev/null)" = true ] \

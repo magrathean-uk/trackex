@@ -200,7 +200,7 @@ check_phone() {
       "On the iPhone open Settings > Privacy & Security > Developer Mode and turn it on." \
       "Let the iPhone restart, unlock it and confirm Turn On."
   fi
-  if ! connected "$state"; then
+  if ! connected "$state" && [ "$state" != disconnected ]; then
     g_step "the iPhone '$phone_name' is not connected (devicectl state: $state)." "${phone_steps_connect[@]}"
   fi
   local lock="$work/lock.json" locked
@@ -244,7 +244,9 @@ check_watch() {
       "Let the watch restart, unlock it and confirm Turn On."
   fi
   watch_direct=0
-  connected "$state" && watch_direct=1
+  if connected "$state" || { [ "$state" = disconnected ] && xcrun devicectl device info details --device "$watch_id" --quiet >/dev/null 2>&1; }; then
+    watch_direct=1
+  fi
   return 0
 }
 
@@ -538,7 +540,18 @@ main() {
     xcrun devicectl device install app --device "$watch_id" "$app/Watch/TrackexWatch.app" --quiet \
       >"$work/install-watch.log" 2>&1 || {
       cat "$work/install-watch.log" >&2
-      fail "installing on the watch '$watch_name' failed; unlock it, keep it near the iPhone and run again"
+      if grep -qE '(^|[^0-9])(12040|12018)([^0-9]|$)' "$work/install-watch.log"; then
+        say "waking the watch and retrying the install"
+        xcrun devicectl device info details --device "$watch_id" --quiet >/dev/null 2>&1 || true
+        sleep 20
+        if ! xcrun devicectl device install app --device "$watch_id" "$app/Watch/TrackexWatch.app" --quiet \
+          >"$work/install-watch-retry.log" 2>&1; then
+          cat "$work/install-watch-retry.log" >&2
+          g_step "installing on the watch '$watch_name' failed after a retry." "Unlock and wake the watch, keep it near the iPhone, then try again."
+        fi
+      else
+        fail "installing on the watch '$watch_name' failed; unlock it, keep it near the iPhone and run again"
+      fi
     }
   else
     say "the watch '$watch_name' gets the Watch app through the iPhone; if Trackex does not appear on it, open Watch on the iPhone and tap Install next to Trackex"

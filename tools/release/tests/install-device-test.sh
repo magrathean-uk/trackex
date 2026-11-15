@@ -19,6 +19,7 @@ cp "$here/xcrun-stub" "$work/bin/xcrun"
 for tool in xcodegen xcodebuild codesign security; do
   cp "$here/$tool-stub" "$work/bin/$tool"
 done
+printf '#!/bin/sh\nprintf "sleep %%s\\n" "$*" >> "$STUB_LOG"\n' >"$work/bin/sleep"
 chmod +x "$work/bin/"*
 # The script must reach Apple only through these stubs.
 for tool in asc op-cached; do
@@ -176,6 +177,15 @@ cp "$counter" "$work/counter.saved"
 run_case "idle iPhone and watch are woken and installed" 0 "watch 'Ultra 2' (WATCH-UDID, direct)" STUB_PHONE=idle STUB_WATCH=idle --
 logged "idle iPhone is woken" "devicectl device info details --device CD-PHONE-UDID"
 cp "$work/counter.saved" "$counter"
+run_case "idle phone at check installs after lock probe" 0 "build: 13" STUB_PHONE=idle-stays --
+logged "idle phone lock probe runs" "device info lockState --device PHONE-UDID"
+cp "$work/counter.saved" "$counter"
+run_case "idle phone failing probe is a G step" 3 "did not answer" STUB_PHONE=idle-stays STUB_LOCK_FAIL=1 --
+run_case "idle watch at check installs directly" 0 "watch 'Ultra 2' (WATCH-UDID, direct)" STUB_WATCH=idle-stays --
+logged "idle watch details probe runs" "device info details --device WATCH-UDID"
+cp "$work/counter.saved" "$counter"
+run_case "idle watch with failed probe goes through phone" 0 "gets the Watch app through the iPhone" STUB_WATCH=idle-stays STUB_DETAILS_FAIL=WATCH-UDID --
+cp "$work/counter.saved" "$counter"
 run_case "locked iPhone is a G step" 3 "the iPhone 'bolyki-iPhone' is locked." STUB_LOCKED=1 --
 said "locked iPhone names the step" "Unlock the iPhone"
 not_logged "locked iPhone builds nothing" "xcodebuild"
@@ -214,6 +224,15 @@ run_case "failed iPhone install fails" 1 "installing on the iPhone 'bolyki-iPhon
 counter_last "failed install keeps its number" 13
 run_case "failed watch install fails" 1 "installing on the watch 'Ultra 2' failed" STUB_INSTALL_FAIL=watch --
 run_case "next build after failures is above them" 0 "build: 15 commit: $sha" --
+
+seed_counter
+run_case "watch disk error retries successfully" 0 "build: 13" STUB_DISK_ERROR=12040 --
+logged "retry waits 20 seconds" "sleep 20"
+logged "retry wakes watch" "device info details --device WATCH-UDID"
+if [ "$(grep -c 'device install app --device WATCH-UDID' "$log")" -eq 2 ]; then pass "watch installs twice"; else flunk "watch installs twice"; fi
+counter_last "retry uses recorded build" 13
+run_case "watch disk error twice is a G step" 3 "G STEP: installing on the watch 'Ultra 2' failed after a retry" STUB_DISK_ERROR=12018 STUB_DISK_FAILURES=2 --
+if [ "$(grep -c 'device install app --device WATCH-UDID' "$log")" -eq 2 ]; then pass "watch retry is bounded"; else flunk "watch retry is bounded"; fi
 
 # Preflight: no device, no signing, no Apple; the counter is never written.
 seed_counter
