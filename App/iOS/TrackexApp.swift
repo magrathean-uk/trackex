@@ -67,8 +67,9 @@ struct AppServices {
         let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain)
-        let uploader = BackgroundBatchUploader(secureStore: keychain, directory: root.appendingPathComponent("uploads"))
-        let outbox = StoreOutbox(store: store, hub: hub, deviceID: installID, uploader: uploader)
+        let uploader = BackgroundBatchUploader(secureStore: keychain, directory: root.appendingPathComponent("uploads"),
+                                               diagnostics: log)
+        let outbox = StoreOutbox(store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log)
         let history = HistoryStore(hub: hub, store: store, cacheDirectory: try historyCacheDirectory(in: root))
         let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)

@@ -29,6 +29,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     public static let defaultIdentifier = "com.magrathean.trackex.outbox"
 
     public let identifier: String
+    private let diagnostics: TransferDiagnostics
     private let configuration: URLSessionConfiguration
     private let credentials: HubCredentialStore
     private let directory: URL
@@ -45,23 +46,27 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 
     /// - Parameter directory: where the request bodies wait for the system; in the app's container.
     public convenience init(identifier: String = BackgroundBatchUploader.defaultIdentifier,
-                            secureStore: any SecureItemStore = KeychainStore(), directory: URL) {
+                            secureStore: any SecureItemStore = KeychainStore(), directory: URL,
+                            diagnostics: (any DiagnosticsLog)? = nil) {
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
         configuration.isDiscretionary = false
         #if os(iOS) || os(watchOS)
         configuration.sessionSendsLaunchEvents = true
         #endif
-        self.init(identifier: identifier, configuration: configuration, secureStore: secureStore, directory: directory)
+        self.init(identifier: identifier, configuration: configuration, secureStore: secureStore, directory: directory,
+                  diagnostics: diagnostics)
     }
 
     /// Tests pass a foreground configuration; the delegate path is the same.
-    init(identifier: String, configuration: URLSessionConfiguration, secureStore: any SecureItemStore, directory: URL) {
+    init(identifier: String, configuration: URLSessionConfiguration, secureStore: any SecureItemStore, directory: URL,
+         diagnostics: (any DiagnosticsLog)? = nil) {
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.identifier = identifier
         self.configuration = configuration
         self.credentials = HubCredentialStore(secureStore: secureStore)
@@ -120,7 +125,10 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         // A new connection per upload, so the pin is checked on the connection that carries it.
         await session.flush()
         let task = session.uploadTask(with: request, fromFile: file)
-        task.taskDescription = "\(operation)|\(name)"
+        task.taskDescription = "\(operation)|\(name)|\(Date().timeIntervalSince1970)"
+        diagnostics.record("upload_task_created", operation: operation, fields: [
+            "session": .string(configuration.identifier == nil ? "foreground" : "background")
+        ])
         task.resume()
     }
 
@@ -155,6 +163,14 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         guard let (operation, name) = Self.parse(task.taskDescription) else { return }
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         let outcome = outcome(of: task, error: error, body: body, pinned: pinned)
+        var fields: [String: DiagnosticsValue] = [:]
+        if outcome != .acknowledged { fields = diagnostics.failure(error) }
+        if let http = task.response as? HTTPURLResponse { fields["http_status"] = .int(http.statusCode) }
+        if let value = task.taskDescription?.split(separator: "|").last, let seconds = Double(value) {
+            let start = Date(timeIntervalSince1970: seconds)
+            fields["duration"] = .double(max(0, Date().timeIntervalSince(start)))
+        }
+        diagnostics.record("task_completed", operation: operation, fields: fields)
         guard let finish else { return }
         lock.withLock {
             settling += 1
@@ -240,7 +256,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     }
 
     private static func parse(_ description: String?) -> (operation: Int64, file: String)? {
-        guard let parts = description?.split(separator: "|", maxSplits: 1), parts.count == 2,
+        guard let parts = description?.split(separator: "|"), parts.count >= 2,
               let operation = Int64(parts[0]) else { return nil }
         return (operation, String(parts[1]))
     }

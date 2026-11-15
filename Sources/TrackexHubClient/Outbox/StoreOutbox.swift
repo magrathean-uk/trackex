@@ -54,6 +54,7 @@ public struct OutboxBackoff: Sendable, Hashable {
 /// its task runs (also across a suspension or relaunch) and is acknowledged, quarantined or backed
 /// off when the task completes, after which the flush continues. Deletions still go through `HubAPI`.
 public actor StoreOutbox: Outbox {
+    private let diagnostics: TransferDiagnostics
     private let store: PhoneStore
     private let hub: any HubAPI
     private let deviceID: String
@@ -78,19 +79,21 @@ public actor StoreOutbox: Outbox {
     ///   - uploader: sends batches through a background URLSession; nil sends them through `hub`.
     public init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff = OutboxBackoff(),
-        uploader: BackgroundBatchUploader? = nil,
+        uploader: BackgroundBatchUploader? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) {
         self.init(store: store, hub: hub, deviceID: deviceID, backoff: backoff, now: now, sleep: sleep, fault: nil,
-                  uploader: uploader)
+                  uploader: uploader, diagnostics: diagnostics)
     }
 
     init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff,
         now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
-        fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil
+        fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil,
+        diagnostics: (any DiagnosticsLog)? = nil
     ) {
+        self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
         self.store = store
         self.hub = hub
@@ -102,7 +105,6 @@ public actor StoreOutbox: Outbox {
     }
 
     // MARK: Outbox
-
     /// Sends in order until the queue is empty or a send fails. While backing off after a failure it
     /// returns at once; the automatic retry or a relaunch or background wake sends later.
     public func flush() async {
@@ -110,6 +112,12 @@ public actor StoreOutbox: Outbox {
     }
 
     public func flush(trigger: OutboxFlushTrigger) async {
+        let pending = try? await store.outboxStatus()
+        diagnostics.record("flush_requested", fields: [
+            "trigger": .string(String(describing: trigger)),
+            "pending_points": .int(pending?.pendingPoints ?? 0),
+            "backoff_remaining": .double(max(0, retryAt?.timeIntervalSince(now()) ?? 0))
+        ])
         await attachUploader()
         if trigger != .newPoints { clearBackoff() }
         if let running {
@@ -170,7 +178,6 @@ public actor StoreOutbox: Outbox {
     var nextRetry: Date? { retryAt }
 
     // MARK: Flush
-
     private func drain() async {
         repeat {
             rerun = false
@@ -188,6 +195,8 @@ public actor StoreOutbox: Outbox {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {
                     signals.send()
+                    let count = try await store.batchPoints(formed.id).count
+                    diagnostics.record("batch_formed", operation: formed.id, fields: ["point_count": .int(count)])
                     try await step(.batchFormed(formed.id))
                 } else {
                     succeeded()
@@ -227,13 +236,15 @@ public actor StoreOutbox: Outbox {
                 let points = try await store.batchPoints(operation.id)
                 if points.isEmpty {
                     try await store.acknowledgeEmptyBatch(operation.id)
+                    diagnostics.record("acknowledged", operation: operation.id)
                 } else if let uploader {
                     try await uploader.upload(operation.id, points: points, deviceID: deviceID)
                     throw OutboxWaiting()
                 } else {
-                    try await hub.ingest(points, deviceID: deviceID)
+                    try await foregroundUpload(operation.id, points: points)
                     try await step(.replied(operation.id))
                     try await store.acknowledgeBatch(operation.id)
+                    diagnostics.record("acknowledged", operation: operation.id)
                 }
             case .delete(let target):
                 let deleted: Int
@@ -243,10 +254,12 @@ public actor StoreOutbox: Outbox {
                 }
                 try await step(.replied(operation.id))
                 try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
+                diagnostics.record("acknowledged", operation: operation.id)
             }
         } catch HubError.rejected(_, let code, _) {
             // Every 4xx quarantines: the hub never retries a refused request unchanged (hub-v1.md).
             try await store.quarantine(operation.id, errorCode: code)
+            diagnostics.record("quarantined", operation: operation.id)
         }
         signals.send()
     }
@@ -260,7 +273,6 @@ public actor StoreOutbox: Outbox {
     }
 
     // MARK: Background uploads
-
     private func attachUploader() async {
         guard let uploader, !attached else { return }
         attached = true
@@ -280,8 +292,10 @@ public actor StoreOutbox: Outbox {
             case .acknowledged:
                 try await step(.replied(operation))
                 try await store.acknowledgeBatch(operation)
+                diagnostics.record("acknowledged", operation: operation)
             case .rejected(let code):
                 try await store.quarantine(operation, errorCode: code)
+                diagnostics.record("quarantined", operation: operation)
             case .failed:
                 failed()
                 return
@@ -297,7 +311,6 @@ public actor StoreOutbox: Outbox {
     }
 
     // MARK: Backoff
-
     private func succeeded() {
         clearBackoff()
     }
@@ -312,6 +325,9 @@ public actor StoreOutbox: Outbox {
     private func failed() {
         failures += 1
         let delay = backoff.delay(afterFailures: failures)
+        var fields = diagnostics.failure()
+        fields["seconds"] = .double(delay)
+        diagnostics.record("backoff_scheduled", fields: fields)
         retryAt = now().addingTimeInterval(delay)
         retryTask?.cancel()
         let sleep = sleep
@@ -327,6 +343,30 @@ public actor StoreOutbox: Outbox {
         retryAt = nil
         await flush()
     }
+}
+
+extension StoreOutbox {
+    private func foregroundUpload(_ operation: Int64, points: [Point]) async throws {
+        let start = ContinuousClock.now
+        diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
+        do {
+            try await hub.ingest(points, deviceID: deviceID)
+            diagnostics.record("task_completed", operation: operation, fields: [
+                "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
+            ])
+        } catch {
+            var fields = diagnostics.failure(error)
+            fields["duration"] = .double(start.duration(to: .now).timeInterval)
+            switch error {
+            case HubError.rejected(let status, _, _), HubError.server(let status, _):
+                fields["http_status"] = .int(status)
+            default: break
+            }
+            diagnostics.record("task_completed", operation: operation, fields: fields)
+            throw error
+        }
+    }
+
 }
 
 /// Thrown by the test fault hook: the outbox stops as if the process died, writing nothing more.

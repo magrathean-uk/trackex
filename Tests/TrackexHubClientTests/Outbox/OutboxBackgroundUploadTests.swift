@@ -16,6 +16,7 @@ private struct UploadRig {
     let hub = ScriptedHub()
     let clock = OutboxClock()
     let retries = RetryRecorder()
+    let log = TransferLog()
     let secureStore = InMemorySecureItemStore()
     let uploader: BackgroundBatchUploader
     let outbox: StoreOutbox
@@ -30,10 +31,10 @@ private struct UploadRig {
             expiresAt: Date().addingTimeInterval(86_400)))
         uploader = BackgroundBatchUploader(
             identifier: uploadIdentifier, configuration: .ephemeral, secureStore: secureStore,
-            directory: database.directory.appendingPathComponent("uploads", isDirectory: true))
+            directory: database.directory.appendingPathComponent("uploads", isDirectory: true), diagnostics: log)
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader)
+            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log)
     }
 
     func commit(_ points: [Point]) async throws {
@@ -60,6 +61,10 @@ struct OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("both batches acknowledged") { try await rig.store.pendingPoints().isEmpty }
 
+        let completed = rig.log.events.filter { $0.fields["event"] == .string("task_completed") }
+        #expect(completed.count == 2)
+        #expect(completed.allSatisfy { $0.fields["http_status"] == .int(200) && $0.fields["duration"] != nil })
+        #expect(rig.log.events.contains { $0.fields["session"] == .string("foreground") })
         let requests = stub.requests
         #expect(requests.count == 2, "the completion of the first upload flushed the second batch")
         #expect(requests.allSatisfy { $0.method == "POST" && $0.path == "/v1/ingest/overland" })
@@ -82,6 +87,8 @@ struct OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("quarantined") { try await rig.outbox.status().quarantinedOperations == 1 }
 
+        #expect(rig.log.names.contains("quarantined"))
+        #expect(rig.log.events.contains { $0.fields["http_status"] == .int(422) })
         #expect(try await rig.store.operations().first?.errorCode == "invalid_feature")
         #expect(try await rig.store.pendingPoints().count == 3, "quarantined points are kept")
         #expect(await rig.outbox.nextRetry == nil)
@@ -100,6 +107,9 @@ struct OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("backing off") { await rig.outbox.nextRetry != nil }
         #expect(rig.retries.requested == [5])
+        #expect(rig.log.events.contains {
+            $0.fields["http_status"] == .int(500) && $0.fields["path_status"] != nil
+        })
         #expect(try await rig.store.operations().first?.state == .inFlight)
         #expect(try await rig.store.pendingPoints().count == 2)
 
