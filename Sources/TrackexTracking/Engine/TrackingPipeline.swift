@@ -71,10 +71,12 @@ public struct Stay: Sendable, Hashable, Codable {
 /// Moving:
 /// - A fix becomes a `.phone` point only while the source is not stationary and only when it passes
 ///   `PointSpacing` (25 m and 5 s from the last kept point, accuracy 50 m or better).
-/// - Every emitted point has a speed: the fix's own when known, else the mean speed from the
-///   previous usable fix (accuracy 50 m or better) at most `speedReferenceMaxAgeSeconds` earlier.
-///   A fix whose speed is unknown and cannot be derived is not emitted; it still serves as the
-///   reference for the next fix, and it does not move the spacing reference.
+/// - Every emitted point has a speed: the fix's own when known, else the mean speed from a recent
+///   usable fix (accuracy 50 m or better) that is at least `derivedSpeedMinimumSeconds` and at most
+///   `speedReferenceMaxAgeSeconds` earlier, farther away than the two fixes' accuracies added together,
+///   and giving at most `derivedSpeedCeiling`. A fix whose speed is unknown and cannot be derived is
+///   not emitted; it still serves as a reference for later fixes, and it does not move the spacing
+///   reference.
 ///
 /// Still (markers, interface 1): a still period yields exactly one `arrived` and one `left` marker and
 /// no points in between.
@@ -84,8 +86,11 @@ public struct Stay: Sendable, Hashable, Codable {
 /// - While the stay is open no fix is emitted. It closes with the `left` marker at the stay's position
 ///   on a visit departure (at its time), or when a usable fix while not stationary lies more than
 ///   `stayRadiusMetres` from it; that fix is emitted right after the marker, which is stamped at the
-///   later of the last `stationary(false)` and the last fix seen within the radius. `stationary(false)`
-///   alone does not close it, so Core Location flapping in one place gives no extra markers.
+///   later of the last `stationary(false)` and the last fix seen within the radius, and, when the fix
+///   has a speed, no later than the time that fix needed to cover its distance from the stay (never
+///   before the last sighting or the arrival). `stationary(false)` alone does not close it, so Core
+///   Location flapping in one place gives no extra markers. A close less than a minute after the
+///   arrival logs a `session` `stay_closed_early` line.
 /// - Markers have speed 0 and unknown course. Output timestamps strictly increase (a marker is stamped
 ///   at least 1 ms after the previous output), so no two outputs share an idempotency key.
 ///
@@ -100,6 +105,13 @@ public struct Stay: Sendable, Hashable, Codable {
 public struct TrackingPipeline: Sendable {
     public static let wakeGapSeconds: TimeInterval = 120
     public static let speedReferenceMaxAgeSeconds: TimeInterval = 60
+    /// A derived speed needs a reference at least this much earlier: closer fixes give metres over
+    /// near-zero seconds.
+    public static let derivedSpeedMinimumSeconds: TimeInterval = 2
+    /// A derived speed above this (metres per second, about 250 km/h) is a position jump, not travel.
+    public static let derivedSpeedCeiling: Double = 70
+    /// A `left` marker this soon after its `arrived` marker is logged (`stay_closed_early`).
+    static let earlyCloseSeconds: TimeInterval = 60
     /// A usable fix farther than this from the stay's position ends it (`Contract.visitRadiusMetres`).
     public static let stayRadiusMetres: Double = Contract.visitRadiusMetres
     /// The smallest step between two output timestamps (the wire carries milliseconds).
@@ -112,8 +124,8 @@ public struct TrackingPipeline: Sendable {
     public private(set) var stay: Stay?
     /// `stationary(true)` arrived before any usable fix: the time, until a fix places the marker.
     private var pendingArrival: Date?
-    /// The previous fix with usable accuracy, the reference for a derived speed and a stay's position.
-    private var speedReference: LocationSample?
+    /// The recent fixes with usable accuracy: the references for a derived speed and a stay's position.
+    private var references = SpeedReferences()
     /// The timestamp of the previous fix of any accuracy, for the `gap` wake.
     private var previousFixTime: Date?
     /// The timestamp of the last emitted point or marker.
@@ -151,7 +163,12 @@ public struct TrackingPipeline: Sendable {
             var fields = Self.wakeFields(.visit)
             fields["event"] = .string(kind.rawValue)
             var step = TrackingStep(diagnostics: [DiagnosticsEvent(time: sample.timestamp, kind: .wake, fields: fields)])
+            let before = stay
             step.points = visit(kind, sample)
+            if kind == .left, let before, step.points.first?.event == .left {
+                step.diagnostics += Self.earlyClose(
+                    before, fixTime: sample.timestamp, cause: "visit", distance: nil, speedKnown: nil)
+            }
             return step
         case .blocked(let newBlock):
             guard block != newBlock else { return TrackingStep() }
@@ -177,7 +194,7 @@ public struct TrackingPipeline: Sendable {
         if var open = stay {
             open.movingSince = nil
             stay = open
-        } else if let fix = speedReference {
+        } else if let fix = references.latest {
             step.points.append(openStay(at: fix, time: max(now, fix.timestamp)))
         } else {
             pendingArrival = now
@@ -204,7 +221,7 @@ public struct TrackingPipeline: Sendable {
         var step = TrackingStep(diagnostics: fixDiagnostics(sample))
         let speed = speed(of: sample)
         let usable = Self.isUsable(sample)
-        if usable { speedReference = sample }
+        if usable { references.note(sample) }
         var point = Self.point(from: sample)
         point.speed = speed ?? 0
 
@@ -215,7 +232,7 @@ public struct TrackingPipeline: Sendable {
             pendingArrival = nil
             step.points = [openStay(at: sample, time: max(arrival, sample.timestamp))]
         } else if let open = stay {
-            if usable { step.points = stayFix(point, hasSpeed: speed != nil, in: open) }
+            if usable { step.points = stayFix(point, hasSpeed: speed != nil, in: open, diagnostics: &step.diagnostics) }
         } else if !isStationary, speed != nil, point.timestamp > (lastOutput ?? .distantPast),
                   spacing.accept(point), emit(point) {
             step.points = [point]
@@ -241,15 +258,31 @@ public struct TrackingPipeline: Sendable {
 
     /// A usable fix during an open stay: within the radius it only updates the last sighting; away
     /// from it while not stationary it closes the stay, and the fix follows the `left` marker.
-    private mutating func stayFix(_ point: Point, hasSpeed: Bool, in open: Stay) -> [Point] {
-        let away = point.distance(to: Self.marker(.left, at: open.arrivedAt, place: open)) > Self.stayRadiusMetres
+    ///
+    /// The still signal lags the first steps, so when the fix has a speed the `left` marker is also
+    /// placed no later than the time the fix needs to cover its distance from the stay at that speed,
+    /// but never before the stay's last sighting or its arrival. Otherwise the first edge of the trip
+    /// would jump tens of metres in a second.
+    private mutating func stayFix(
+        _ point: Point, hasSpeed: Bool, in open: Stay, diagnostics: inout [DiagnosticsEvent]
+    ) -> [Point] {
+        let distance = point.distance(to: Self.marker(.left, at: open.arrivedAt, place: open))
+        let away = distance > Self.stayRadiusMetres
         guard away else {
             stayLastSeen = max(stayLastSeen ?? point.timestamp, point.timestamp)
             return []
         }
         guard !isStationary else { return [] }
         let seen = [open.movingSince, stayLastSeen].compactMap { $0 }.max() ?? point.timestamp
-        let left = closeStay(at: min(seen, point.timestamp - Self.timestampStep))
+        var leftTime = min(seen, point.timestamp - Self.timestampStep)
+        if hasSpeed {
+            let travel = distance / max(point.speed, 1)
+            let earliest = max(open.arrivedAt, stayLastSeen ?? .distantPast)
+            leftTime = min(leftTime, max(earliest, point.timestamp.addingTimeInterval(-travel)))
+        }
+        let left = closeStay(at: leftTime)
+        diagnostics += Self.earlyClose(
+            open, fixTime: point.timestamp, cause: "fix", distance: distance, speedKnown: hasSpeed)
         spacing = PointSpacing(lastKept: left)
         guard hasSpeed, emit(point) else { return [left] }
         spacing = PointSpacing(lastKept: point)
@@ -314,13 +347,9 @@ public struct TrackingPipeline: Sendable {
 
     // MARK: Helpers
 
-    /// The fix's own speed, else the mean speed from `speedReference`; nil when neither is known.
+    /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
     private func speed(of sample: LocationSample) -> Double? {
-        if sample.speed >= 0 { return sample.speed }
-        guard let reference = speedReference else { return nil }
-        let seconds = sample.timestamp.timeIntervalSince(reference.timestamp)
-        guard seconds > 0, seconds <= Self.speedReferenceMaxAgeSeconds else { return nil }
-        return Self.point(from: sample).distance(to: Self.point(from: reference)) / seconds
+        sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample)
     }
 
     static func isUsable(_ sample: LocationSample) -> Bool {

@@ -57,15 +57,41 @@ import TrackexCore
         #expect(pipeline.stay == nil)
     }
 
-    @Test func movementWithoutAFixAwayStampsLeftAtTheMovingSignal() {
+    @Test func aFixWithASpeedPlacesLeftWhereItsTravelBegan() {
         let (points, _) = emit([
             (0, Fix.event(at: 0, north: 0)),
             (10, Fix.event(at: 10, north: 40)),
             (25, .stationary(true)),
             (600, .stationary(false)),
-            (640, Fix.event(at: 640, north: 300))
+            (640, Fix.event(at: 640, north: 300))           // 260 m from the stay at 3 m/s: began about 87 s earlier
+        ])
+        #expect(points.map(\.event) == [nil, nil, .arrived, .left, nil])
+        #expect(abs(points[3].timestamp.timeIntervalSince(Fix.time(640 - 260.0 / 3))) < 0.01)
+        #expect(points[3].timestamp > points[2].timestamp, "never before the arrival")
+        #expect(points[4].timestamp == Fix.time(640))
+    }
+
+    @Test func theMovingSignalStillBoundsLeftWhenTheTravelEstimateIsLater() {
+        let (points, _) = emit([
+            (0, Fix.event(at: 0, north: 0)),
+            (10, Fix.event(at: 10, north: 40)),
+            (25, .stationary(true)),
+            (600, .stationary(false)),
+            (640, Fix.event(at: 640, north: 300, speed: 15))    // 260 m at 15 m/s is about 17 s: after the signal
         ])
         #expect(points.map(\.timestamp) == [0, 10, 25, 600, 640].map(Fix.time))
+    }
+
+    @Test func movementWithoutASpeedStampsLeftAtTheMovingSignal() {
+        let (points, _) = emit([
+            (0, Fix.event(at: 0, north: 0)),
+            (10, Fix.event(at: 10, north: 40)),
+            (25, .stationary(true)),
+            (600, .stationary(false)),
+            (640, Fix.event(at: 640, north: 300, speed: -1))    // no reference to derive a speed from
+        ])
+        #expect(points.map(\.event) == [nil, nil, .arrived, .left])
+        #expect(points.map(\.timestamp) == [0, 10, 25, 600].map(Fix.time))
     }
 
     @Test func aVisitDepartureClosesTheStayAtItsTime() {

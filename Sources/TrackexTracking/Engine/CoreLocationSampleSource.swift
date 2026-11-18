@@ -19,6 +19,9 @@ import TrackexCore
 ///   every one reports unsatisfied, or earlier when a significant-change or visit fix lies outside
 ///   every zone by more than its accuracy.
 /// - The location manager asks for the 10 m tier (`kCLLocationAccuracyNearestTenMeters`).
+/// - Authorisation changes while the process is alive (Always dropped to While Using, Precise Location
+///   switched off) reach the shell through `setAuthorizationChangeHandler`, since Core Location does not
+///   relaunch an app that lost Always.
 public struct CoreLocationSampleSource: LocationSampleSource {
     private let relay: LocationRelay
     private let monitor: SystemMonitor
@@ -31,7 +34,17 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     }
 
     public func authorization() -> LocationAuthorization {
-        let manager = CLLocationManager()
+        Self.authorization(of: CLLocationManager())
+    }
+
+    /// Sets the callback that receives the current authorisation each time Core Location reports a
+    /// change (and once when monitoring starts), on the main thread. The shell hands it to the
+    /// watchdog, which alerts once per episode. Pass nil to remove it.
+    public func setAuthorizationChangeHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
+        relay.setAuthorizationHandler(handler)
+    }
+
+    static func authorization(of manager: CLLocationManager) -> LocationAuthorization {
         switch manager.authorizationStatus {
         case .notDetermined: return .notDetermined
         case .denied, .restricted: return .denied
@@ -61,19 +74,28 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         let live = Task {
             var stationary = false
             var block: LocationBlock?
-            do {
-                for try await update in CLLocationUpdate.liveUpdates(.default) {
-                    let newBlock = Self.block(of: update)
-                    if newBlock != block, let newBlock { continuation.yield(.blocked(newBlock)) }
-                    block = newBlock
-                    if update.stationary != stationary {
-                        stationary = update.stationary
-                        continuation.yield(.stationary(stationary))
+            var backoff = Self.restartBackoffSeconds.lowerBound
+            // liveUpdates is meant to run until cancelled. If it ends or throws anyway, start it again
+            // after a growing pause, so the stream (and the sessions the engine holds for it) stays up.
+            while !Task.isCancelled {
+                do {
+                    for try await update in CLLocationUpdate.liveUpdates(.default) {
+                        backoff = Self.restartBackoffSeconds.lowerBound
+                        let newBlock = Self.block(of: update)
+                        if newBlock != block, let newBlock { continuation.yield(.blocked(newBlock)) }
+                        block = newBlock
+                        if update.stationary != stationary {
+                            stationary = update.stationary
+                            continuation.yield(.stationary(stationary))
+                        }
+                        if let location = update.location { continuation.yield(.sample(LocationSample(location))) }
                     }
-                    if let location = update.location { continuation.yield(.sample(LocationSample(location))) }
+                } catch {
+                    // Cancellation ends the loop below; any other error is retried.
                 }
-            } catch {
-                // liveUpdates throws only on cancellation; the stream ends below either way.
+                guard !Task.isCancelled else { break }
+                try? await Task.sleep(for: .seconds(backoff))
+                backoff = min(backoff * 2, Self.restartBackoffSeconds.upperBound)
             }
             continuation.finish()
         }
@@ -83,6 +105,10 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         }
         return stream
     }
+
+    /// The pause before liveUpdates is started again after it ended, doubling from the first to the
+    /// second value.
+    private static let restartBackoffSeconds: ClosedRange<Double> = 5...60
 
     public func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         guard !zones.isEmpty else { return }
@@ -191,6 +217,11 @@ final class SystemMonitor {
 /// Forwards the location manager's callbacks to every open stream.
 final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
     private let subscribers = Mutex<[UUID: AsyncStream<LocationEvent>.Continuation]>([:])
+    private let authorizationHandler = Mutex<(@Sendable (LocationAuthorization) -> Void)?>(nil)
+
+    func setAuthorizationHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
+        authorizationHandler.withLock { $0 = handler }
+    }
 
     func subscribe(_ continuation: AsyncStream<LocationEvent>.Continuation) -> UUID {
         let id = UUID()
@@ -216,6 +247,11 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
         } else {
             broadcast(.visit(.left, LocationSample(visit, at: visit.departureDate)))
         }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        guard let handler = authorizationHandler.withLock({ $0 }) else { return }
+        handler(CoreLocationSampleSource.authorization(of: manager))
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
