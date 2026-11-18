@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, ApiState, device_prefix};
+use crate::api::{ApiError, ApiState, device_prefix, log_stderr};
 use crate::auth::Device;
 use crate::store::points::{self, Event, NewPoint, Source};
 use crate::store::{StoreError, geometry};
@@ -50,10 +50,10 @@ pub async fn overland(
     let counts = state
         .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
         .await?;
-    eprintln!(
+    log_stderr(&format!(
         "trackex-hub: {}",
         ingest_line(&device_prefix(&device.device_id), received, counts)
-    );
+    ));
     Ok(Json(IngestOk { result: "ok" }))
 }
 

@@ -21,7 +21,7 @@ use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use super::ingest::BODY_LIMIT;
-use super::{ApiError, ApiState};
+use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
 use crate::geo::{KEEP_MARGIN_M, edge_circle_gap, parse_date};
 use crate::store::StoreError;
@@ -67,7 +67,7 @@ pub async fn day(
     let deleted = state
         .with_store(move |store| delete_day(store.conn_mut(), &date))
         .await?;
-    eprintln!("trackex-hub: delete day deleted={deleted}");
+    log_stderr(&format!("trackex-hub: delete day deleted={deleted}"));
     Ok(Json(Deleted { deleted }))
 }
 
@@ -84,7 +84,7 @@ pub async fn area(State(state): State<ApiState>, body: Body) -> Result<Json<Dele
     let deleted = state
         .with_store(move |store| delete_area(store.conn_mut(), &circle))
         .await?;
-    eprintln!("trackex-hub: delete area deleted={deleted}");
+    log_stderr(&format!("trackex-hub: delete area deleted={deleted}"));
     Ok(Json(Deleted { deleted }))
 }
 

@@ -8,12 +8,13 @@ pub mod delete;
 pub mod history;
 pub mod ingest;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,6 +24,27 @@ use serde::Serialize;
 use crate::auth;
 use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
+
+/// Writes one line to stderr, ignoring a failed write: `eprintln!` panics when stderr is closed,
+/// which would drop the connection without a reply.
+pub fn log_stderr(line: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{line}");
+}
+
+/// Fixed label for a request method: the supported methods by name, `OTHER` for anything else,
+/// because an extension method can carry arbitrary caller text.
+fn method_label(method: &Method) -> &'static str {
+    match *method {
+        Method::GET => "GET",
+        Method::POST => "POST",
+        Method::DELETE => "DELETE",
+        Method::HEAD => "HEAD",
+        Method::OPTIONS => "OPTIONS",
+        Method::PUT => "PUT",
+        Method::PATCH => "PATCH",
+        _ => "OTHER",
+    }
+}
 
 /// Current UTC time in milliseconds; replaceable in tests.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -130,7 +152,7 @@ impl ApiError {
 
     /// 500 `internal`, logging the cause on stderr.
     pub fn internal(e: StoreError) -> Self {
-        eprintln!("trackex-hub: {e}");
+        log_stderr(&format!("trackex-hub: {e}"));
         Self::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -140,7 +162,7 @@ impl ApiError {
 
     /// 503 `not_ready`, logging the cause on stderr.
     pub fn unavailable(e: StoreError) -> Self {
-        eprintln!("trackex-hub: {e}");
+        log_stderr(&format!("trackex-hub: {e}"));
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "not_ready",
@@ -238,17 +260,14 @@ async fn log_request(request: Request, next: Next) -> Response {
         .extensions()
         .get::<DeviceTag>()
         .map(|d| device_prefix(&d.0));
-    eprintln!(
-        "{}",
-        request_line(
-            method.as_str(),
-            route,
-            response.status().as_u16(),
-            code,
-            started.elapsed().as_millis(),
-            device.as_deref(),
-        )
-    );
+    log_stderr(&request_line(
+        method_label(&method),
+        route,
+        response.status().as_u16(),
+        code,
+        started.elapsed().as_millis(),
+        device.as_deref(),
+    ));
     response
 }
 
@@ -312,6 +331,15 @@ mod tests {
             line,
             "trackex-hub: request GET /v1/days 200 code=- 3ms device=-"
         );
+    }
+
+    #[test]
+    fn unsupported_methods_are_logged_as_other() {
+        assert_eq!(method_label(&Method::POST), "POST");
+        assert_eq!(method_label(&Method::GET), "GET");
+        let custom = Method::from_bytes(b"SECRET-TEXT").expect("valid token");
+        assert_eq!(method_label(&custom), "OTHER");
+        assert_eq!(method_label(&Method::TRACE), "OTHER");
     }
 
     #[test]
