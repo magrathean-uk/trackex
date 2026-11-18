@@ -71,12 +71,9 @@ public struct Stay: Sendable, Hashable, Codable {
 /// Moving:
 /// - A fix becomes a `.phone` point only while the source is not stationary and only when it passes
 ///   `PointSpacing` (25 m and 5 s from the last kept point, accuracy 50 m or better).
-/// - Every emitted point has a speed: the fix's own when known, else the mean speed from a recent
-///   usable fix (accuracy 50 m or better) that is at least `derivedSpeedMinimumSeconds` and at most
-///   `speedReferenceMaxAgeSeconds` earlier, farther away than the two fixes' accuracies added together,
-///   and giving at most `derivedSpeedCeiling`. A fix whose speed is unknown and cannot be derived is
-///   not emitted; it still serves as a reference for later fixes, and it does not move the spacing
-///   reference.
+/// - Every emitted point has a speed: the fix's own when known, else a derived one (`SpeedReferences`).
+///   A fix whose speed is unknown and cannot be derived is not emitted; it still serves as a reference
+///   for later fixes, and it does not move the spacing reference.
 ///
 /// Still (markers, interface 1): a still period yields exactly one `arrived` and one `left` marker and
 /// no points in between.
@@ -105,11 +102,14 @@ public struct Stay: Sendable, Hashable, Codable {
 public struct TrackingPipeline: Sendable {
     public static let wakeGapSeconds: TimeInterval = 120
     public static let speedReferenceMaxAgeSeconds: TimeInterval = 60
-    /// A derived speed needs a reference at least this much earlier: closer fixes give metres over
-    /// near-zero seconds.
-    public static let derivedSpeedMinimumSeconds: TimeInterval = 2
+    /// A derived speed needs a reference at least this much earlier: closer fixes are mostly noise.
+    public static let derivedSpeedMinimumSeconds: TimeInterval = 5
     /// A derived speed above this (metres per second, about 250 km/h) is a position jump, not travel.
     public static let derivedSpeedCeiling: Double = 70
+    /// While the previous point is under a minute old, a derived speed is at most this (m/s) or
+    /// `derivedSpeedFactor` times its speed, whichever is larger.
+    public static let derivedSpeedJump: Double = 15
+    public static let derivedSpeedFactor: Double = 3
     /// A `left` marker this soon after its `arrived` marker is logged (`stay_closed_early`).
     static let earlyCloseSeconds: TimeInterval = 60
     /// A usable fix farther than this from the stay's position ends it (`Contract.visitRadiusMetres`).
@@ -130,6 +130,9 @@ public struct TrackingPipeline: Sendable {
     private var previousFixTime: Date?
     /// The timestamp of the last emitted point or marker.
     private var lastOutput: Date?
+    /// The time and speed of the last emitted fix point (not a marker), the plausibility reference for
+    /// the next derived speed.
+    private var lastPointSpeed: (time: Date, speed: Double)?
     /// The latest usable fix within the stay radius during the open stay.
     private var stayLastSeen: Date?
 
@@ -342,6 +345,7 @@ public struct TrackingPipeline: Sendable {
     private mutating func emit(_ point: Point) -> Bool {
         guard point.timestamp > (lastOutput ?? .distantPast) else { return false }
         lastOutput = point.timestamp
+        lastPointSpeed = (point.timestamp, point.speed)
         return true
     }
 
@@ -349,7 +353,7 @@ public struct TrackingPipeline: Sendable {
 
     /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
     private func speed(of sample: LocationSample) -> Double? {
-        sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample)
+        sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample, previous: lastPointSpeed)
     }
 
     static func isUsable(_ sample: LocationSample) -> Bool {

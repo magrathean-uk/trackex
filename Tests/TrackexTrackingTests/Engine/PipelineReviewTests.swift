@@ -26,8 +26,8 @@ import TrackexCore
         #expect(steps.flatMap(\.points).map(\.timestamp) == [Fix.time(0)])
     }
 
-    @Test(arguments: [(101.9, false), (102.0, true)])
-    func aDerivedSpeedNeedsAReferenceAtLeastTwoSecondsBack(seconds: Double, emitted: Bool) {
+    @Test(arguments: [(104.9, false), (105.0, true)])
+    func aDerivedSpeedNeedsAReferenceAtLeastFiveSecondsBack(seconds: Double, emitted: Bool) {
         let (steps, _) = run([
             (0, Fix.event(at: 0, north: 0)),
             (100, Fix.event(at: 100, north: 20)),
@@ -50,11 +50,47 @@ import TrackexCore
     func aDerivedSpeedAboveTheCeilingIsDropped(north: Double, emitted: Bool) {
         let (steps, _) = run([
             (0, Fix.event(at: 0, north: 0)),
-            (5, Fix.event(at: 5, north: north, speed: -1))                  // 60 m/s or 80 m/s
+            (100, Fix.event(at: 100, north: 20)),                           // too close to be kept, a reference
+            (105, Fix.event(at: 105, north: 20 + north, speed: -1))         // 60 m/s or 80 m/s
         ])
         let points = steps.flatMap(\.points)
         #expect(points.count == (emitted ? 2 : 1))
         if emitted { #expect(abs(points[1].speed - 60) < 1e-6) }
+    }
+
+    @Test func aMislocatedFixAfterAWalkIsNotASprint() {
+        // A walker at 1.5 m/s, then a fix 85 m off with a 10 m accuracy five seconds on: 17 m/s.
+        let (steps, _) = run([
+            (0, Fix.event(at: 0, north: 0, accuracy: 10, speed: 1.5)),
+            (20, Fix.event(at: 20, north: 30, accuracy: 10, speed: 1.5)),
+            (25, Fix.event(at: 25, north: 115, accuracy: 10, speed: -1))
+        ])
+        #expect(steps.flatMap(\.points).map(\.timestamp) == [0, 20].map(Fix.time))
+    }
+
+    @Test func aFastRideKeepsItsDerivedSpeed() {
+        // 20 m/s from 18 m/s: within three times the previous speed, so it is kept.
+        let (steps, _) = run([
+            (0, Fix.event(at: 0, north: 0, speed: 18)),
+            (5, Fix.event(at: 5, north: 90, speed: 18)),
+            (10, Fix.event(at: 10, north: 190, speed: -1))
+        ])
+        let points = steps.flatMap(\.points)
+        #expect(points.count == 3)
+        #expect(abs(points[2].speed - 20) < 1e-6)
+    }
+
+    @Test func fixesAtOneHertzWithPoorAccuracyStillGetASpeedAfterAMinute() {
+        // 1.4 m/s with 30 m accuracy: a reference must be 60 m away, which takes 43 s of travel, more
+        // than the 32 fixes the history once held.
+        var script: [(TimeInterval, LocationEvent)] = [(0, Fix.event(at: 0, north: 0, accuracy: 30, speed: 1.4))]
+        for second in 1...50 {
+            let t = TimeInterval(second)
+            script.append((t, Fix.event(at: t, north: 1.4 * t, accuracy: 30, speed: -1)))
+        }
+        let points = run(script).steps.flatMap(\.points)
+        #expect(points.count > 1)
+        #expect(abs((points.last?.speed ?? 0) - 1.4) < 0.01)
     }
 
     @Test func slowWalkingStillGetsASpeedFromAnOlderFix() {

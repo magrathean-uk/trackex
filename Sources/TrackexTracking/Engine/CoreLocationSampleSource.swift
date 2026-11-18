@@ -74,13 +74,15 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         let live = Task {
             var stationary = false
             var block: LocationBlock?
-            var backoff = Self.restartBackoffSeconds.lowerBound
-            // liveUpdates is meant to run until cancelled. If it ends or throws anyway, start it again
-            // after a growing pause, so the stream (and the sessions the engine holds for it) stays up.
+            var restarts = LiveRestartPolicy()
+            // liveUpdates is meant to run until cancelled. If it ends or throws anyway, say so once (a
+            // `session blocked` line), start it again after a growing pause, and after a few restarts
+            // with no update let the stream end, so the engine, the foreground restart and the watchdog
+            // see a stopped recording instead of a silent one.
             while !Task.isCancelled {
                 do {
                     for try await update in CLLocationUpdate.liveUpdates(.default) {
-                        backoff = Self.restartBackoffSeconds.lowerBound
+                        restarts.updateArrived()
                         let newBlock = Self.block(of: update)
                         if newBlock != block, let newBlock { continuation.yield(.blocked(newBlock)) }
                         block = newBlock
@@ -93,9 +95,12 @@ public struct CoreLocationSampleSource: LocationSampleSource {
                 } catch {
                     // Cancellation ends the loop below; any other error is retried.
                 }
-                guard !Task.isCancelled else { break }
-                try? await Task.sleep(for: .seconds(backoff))
-                backoff = min(backoff * 2, Self.restartBackoffSeconds.upperBound)
+                guard !Task.isCancelled, let pause = restarts.nextPause() else { break }
+                if block == nil {
+                    block = .unavailable
+                    continuation.yield(.blocked(.unavailable))
+                }
+                try? await Task.sleep(for: .seconds(pause))
             }
             continuation.finish()
         }
@@ -105,10 +110,6 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         }
         return stream
     }
-
-    /// The pause before liveUpdates is started again after it ended, doubling from the first to the
-    /// second value.
-    private static let restartBackoffSeconds: ClosedRange<Double> = 5...60
 
     public func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         guard !zones.isEmpty else { return }

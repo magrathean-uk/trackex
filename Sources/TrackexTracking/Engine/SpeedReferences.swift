@@ -6,12 +6,16 @@ import TrackexCore
 /// - at least `TrackingPipeline.derivedSpeedMinimumSeconds` and at most
 ///   `TrackingPipeline.speedReferenceMaxAgeSeconds` before the fix,
 /// - farther away than the two fixes' horizontal accuracies added together (closer is noise), and
-/// - giving at most `TrackingPipeline.derivedSpeedCeiling`.
+/// - giving at most `TrackingPipeline.derivedSpeedCeiling`, and no more than
+///   `TrackingPipeline.derivedSpeedJump` or `derivedSpeedFactor` times the speed of the previous
+///   emitted point, whichever is larger, while that point is under `speedReferenceMaxAgeSeconds` old.
 /// The newest reference that passes the first two is used, so slow walking at one fix a second still
-/// gets a speed from a fix some seconds back; one that then fails the ceiling gives no speed.
+/// gets a speed from a fix some seconds back; one that then fails the limits gives no speed.
 struct SpeedReferences: Sendable {
-    /// The most fixes kept as candidates.
-    static let limit = 32
+    /// The most fixes kept as candidates. Fixes less than `thinningSeconds` apart share a slot, so this
+    /// covers the whole reference window.
+    static let limit = 64
+    static let thinningSeconds: TimeInterval = 1
 
     /// The latest usable fix, also a stay's position.
     private(set) var latest: LocationSample?
@@ -21,11 +25,16 @@ struct SpeedReferences: Sendable {
     mutating func note(_ sample: LocationSample) {
         latest = sample
         recent.removeAll { sample.timestamp.timeIntervalSince($0.timestamp) > TrackingPipeline.speedReferenceMaxAgeSeconds }
-        recent.append(sample)
+        if let last = recent.last, sample.timestamp.timeIntervalSince(last.timestamp) < Self.thinningSeconds {
+            recent[recent.count - 1] = sample
+        } else {
+            recent.append(sample)
+        }
         if recent.count > Self.limit { recent.removeFirst(recent.count - Self.limit) }
     }
 
-    func derivedSpeed(for sample: LocationSample) -> Double? {
+    /// `previous` is the speed and time of the last emitted point, if any.
+    func derivedSpeed(for sample: LocationSample, previous: (time: Date, speed: Double)? = nil) -> Double? {
         let here = TrackingPipeline.point(from: sample)
         for reference in recent.reversed() {
             let seconds = sample.timestamp.timeIntervalSince(reference.timestamp)
@@ -34,7 +43,12 @@ struct SpeedReferences: Sendable {
             let distance = here.distance(to: TrackingPipeline.point(from: reference))
             guard distance > max(sample.horizontalAccuracy, 0) + max(reference.horizontalAccuracy, 0) else { continue }
             let derived = distance / seconds
-            return derived <= TrackingPipeline.derivedSpeedCeiling ? derived : nil
+            var limit = TrackingPipeline.derivedSpeedCeiling
+            if let previous, case let age = sample.timestamp.timeIntervalSince(previous.time),
+               age >= 0, age < TrackingPipeline.speedReferenceMaxAgeSeconds {
+                limit = min(limit, max(TrackingPipeline.derivedSpeedJump, TrackingPipeline.derivedSpeedFactor * previous.speed))
+            }
+            return derived <= limit ? derived : nil
         }
         return nil
     }
