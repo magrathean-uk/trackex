@@ -52,6 +52,16 @@ extension PhoneStore {
         }
     }
 
+    /// The newest point the phone itself recorded, or nil when it has none. Walks back from the highest row
+    /// id, so it stays quick however much history is stored.
+    public func latestPhonePoint() async throws -> Point? {
+        try await writer.read { db in
+            try Row.fetchOne(db, sql: """
+                SELECT \(PointRows.columns) FROM point WHERE point.source = 'phone' ORDER BY point.id DESC LIMIT 1
+                """).map(PointRows.point)
+        }
+    }
+
     /// The points of one batch operation, in commit order.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
         try await writer.read { db in
@@ -68,28 +78,37 @@ extension PhoneStore {
     }
 
     /// Forms one batch operation from up to `limit` pending rows not yet in a batch and appends it to
-    /// the FIFO, in one transaction. Live points (phone, watch) go first, oldest first, then imported
-    /// and other points, oldest first, so a large import never delays live tracking. Nil when no such
-    /// row exists.
+    /// the FIFO, in one transaction. Live points (phone, watch) go first, oldest first, then the rest,
+    /// oldest first, so a large import never delays live tracking. Live points are looked for among the
+    /// newest `liveScanWindow` unbatched rows only, so the write lock is never held for a scan of a
+    /// whole import backlog; a live point older than that window goes out in its place among the rest.
+    /// Nil when no such row exists.
     public func formBatch(limit: Int = Contract.maxOverlandFeatures) async throws -> OutboxOperation? {
+        try await formBatch(limit: limit, liveScanWindow: Self.liveScanWindow)
+    }
+
+    static let liveScanWindow = 20_000
+
+    func formBatch(limit: Int, liveScanWindow: Int) async throws -> OutboxOperation? {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
             var ids = try Int64.fetchAll(
                 db, sql: """
-                    SELECT pending_upload.point_id FROM pending_upload JOIN point ON point.id = pending_upload.point_id
-                    WHERE pending_upload.batch_id IS NULL AND point.source IN ('phone', 'watch')
-                    ORDER BY pending_upload.point_id LIMIT ?
+                    SELECT window.point_id
+                    FROM (SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id DESC LIMIT ?) AS window
+                    JOIN point ON point.id = window.point_id
+                    WHERE point.source IN ('phone', 'watch')
+                    ORDER BY window.point_id LIMIT ?
                     """,
-                arguments: [limit])
+                arguments: [liveScanWindow, limit])
             if ids.count < limit {
-                ids += try Int64.fetchAll(
-                    db, sql: """
-                        SELECT pending_upload.point_id FROM pending_upload JOIN point ON point.id = pending_upload.point_id
-                        WHERE pending_upload.batch_id IS NULL AND point.source NOT IN ('phone', 'watch')
-                        ORDER BY pending_upload.point_id LIMIT ?
-                        """,
-                    arguments: [limit - ids.count])
+                // The oldest `limit` unbatched rows hold at least `limit - ids.count` that are not yet chosen.
+                let chosen = Set(ids)
+                let rest = try Int64.fetchAll(
+                    db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id LIMIT ?",
+                    arguments: [limit])
+                ids += rest.filter { !chosen.contains($0) }.prefix(limit - ids.count)
             }
             guard !ids.isEmpty else { return nil }
             try db.execute(

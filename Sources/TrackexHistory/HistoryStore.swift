@@ -2,15 +2,32 @@ import Foundation
 import TrackexCore
 import TrackexStore
 
+/// Why a read was served from the disk cache.
+public enum HistoryCacheCause: Sendable, Hashable {
+    /// No connection, a failing hub or no first reply within the deadline: connectivity may return.
+    case unreachable
+    /// The hub refused the bearer (401): the device needs pairing again.
+    case unauthorized
+    /// The hub's certificate no longer matches the pinned one: the device needs pairing again.
+    case pinMismatch
+    /// No credential is stored: the device is not paired.
+    case notPaired
+
+    /// True when only pairing again can restore the connection.
+    public var needsPairing: Bool { self != .unreachable }
+}
+
 /// `HistoryReading` over the hub and the phone store (interfaces 4 and 8).
 ///
 /// Each read requests every cursor page in order, sending the cached page's `ETag` as
 /// `If-None-Match` when the cached page was requested with the same cursor; a 304 reuses that page.
 /// The assembled reply is written to one JSON file per query under `cacheDirectory`. When the hub is
 /// unreachable, failing (5xx), refusing the pairing (401) or presenting a changed certificate, the
-/// cached reply is returned with `origin == .cache`. When a cached reply exists the hub is given
-/// `cacheDeadline` to answer; past it the cached reply is returned and the request is cancelled, so
-/// an unreachable hub never keeps the owner waiting for a request timeout.
+/// cached reply is returned with `origin == .cache`; the same when the pairing is gone. When a
+/// cached reply exists the hub is given `cacheDeadline` to send its first reply; past it, with
+/// nothing received, the cached reply is returned and the request is cancelled, so an unreachable
+/// hub never keeps the owner waiting for a request timeout. Once the first page has arrived the
+/// read waits for the rest, so a refresh that needs many pages still completes and updates the cache.
 ///
 /// Tombstones are read after the hub has answered and applied to every page before it is cached
 /// or returned, so a reply requested before a deletion and arriving after it shows nothing deleted;
@@ -22,6 +39,10 @@ public actor HistoryStore: HistoryReading {
     private let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
+
+    /// Why the most recent read was served from the cache; nil when it came from the hub. `HistoryValue`
+    /// carries only the origin, so a caller that holds the store reads the cause here after a read.
+    public private(set) var lastCacheCause: HistoryCacheCause?
 
     /// Upper bound on pages per query, so a hub that keeps returning cursors cannot loop forever.
     static let maxPages = 10_000
@@ -126,6 +147,7 @@ public actor HistoryStore: HistoryReading {
         let cached: CacheEntry<Item>? = cache.load(key)
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
+        var cause: HistoryCacheCause?
         do {
             if let cached {
                 if let pages = try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline) {
@@ -134,6 +156,7 @@ public actor HistoryStore: HistoryReading {
                 } else {
                     entry = cached
                     origin = .cache
+                    cause = .unreachable
                 }
             } else {
                 let pages = try await fetchAll(cached: [], fetch: fetch)
@@ -144,7 +167,9 @@ public actor HistoryStore: HistoryReading {
             guard let cached else { throw error }
             entry = cached
             origin = .cache
+            cause = Self.cacheCause(error)
         }
+        lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let scrubber = TombstoneScrub(tombstones: try await store.historyTombstones())
         entry.pages = scrubAll(scrubber, entry.pages)
@@ -152,27 +177,38 @@ public actor HistoryStore: HistoryReading {
         return (entry, origin)
     }
 
-    /// `fetchAll` raced against `deadline`: nil when the deadline passes first, after cancelling the
-    /// request, so no fetch outlives the call. Cancelling the caller cancels both.
+    /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with
+    /// nothing received, after cancelling the request, so no fetch outlives the call. Once a page has
+    /// arrived the deadline no longer applies and the rest is awaited. Cancelling the caller cancels both.
     private func fetchAllRacing<Item>(
         cached: [PageRecord<Item>], fetch: @escaping PageFetch<Item>, within deadline: Duration
     ) async throws -> [PageRecord<Item>]? {
-        try await withThrowingTaskGroup(of: [PageRecord<Item>]?.self) { group in
-            group.addTask { try await self.fetchAll(cached: cached, fetch: fetch) }
+        let reply = FirstReply()
+        return try await withThrowingTaskGroup(of: [PageRecord<Item>]?.self) { group in
+            group.addTask { try await self.fetchAll(cached: cached, fetch: fetch, reply: reply) }
             group.addTask {
                 try await Task.sleep(for: deadline)
                 return nil
             }
             defer { group.cancelAll() }
             guard let first = try await group.next() else { return nil }
-            return first
+            if let pages = first { return pages }
+            // The deadline passed: give up only while nothing has been received.
+            guard await reply.arrived, let rest = try await group.next() else { return nil }
+            return rest
         }
+    }
+
+    /// Set once the first page of a read has arrived.
+    private actor FirstReply {
+        private(set) var arrived = false
+        func mark() { arrived = true }
     }
 
     /// Requests every page in cursor order. A 400 `invalid_cursor` after the first page (the hub's
     /// data changed between pages) restarts once from the first page without cached tags.
     private func fetchAll<Item>(
-        cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true
+        cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true, reply: FirstReply? = nil
     ) async throws -> [PageRecord<Item>] {
         var pages: [PageRecord<Item>] = []
         var cursor: String?
@@ -185,7 +221,7 @@ public actor HistoryStore: HistoryReading {
             do {
                 result = try await fetch(cursor, prior?.etag)
             } catch HubError.rejected(status: 400, code: "invalid_cursor", message: _) where cursor != nil && mayRestart {
-                return try await fetchAll(cached: [], fetch: fetch, mayRestart: false)
+                return try await fetchAll(cached: [], fetch: fetch, mayRestart: false, reply: reply)
             }
             switch result {
             case .notModified:
@@ -197,18 +233,28 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(fetched, etag):
                 pages.append(PageRecord(cursor: cursor, etag: etag, requestedAt: requestedAt, items: fetched.items, next: fetched.next))
             }
+            if index == 0 { await reply?.mark() }
             cursor = pages[index].next
         } while cursor != nil
         return pages
     }
 
     /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
-    /// a revoked or expired pairing and a changed certificate. Refusals (4xx) and replies that do
+    /// a revoked, expired or removed pairing and a changed certificate. Refusals (4xx) and replies that do
     /// not match their schema are real errors.
     static func isServedFromCache(_ error: HubError) -> Bool {
         switch error {
-        case .unreachable, .server, .unauthorized, .pinMismatch: true
+        case .unreachable, .server, .unauthorized, .pinMismatch, .notPaired: true
         default: false
+        }
+    }
+
+    static func cacheCause(_ error: HubError) -> HistoryCacheCause {
+        switch error {
+        case .unauthorized: .unauthorized
+        case .pinMismatch: .pinMismatch
+        case .notPaired: .notPaired
+        default: .unreachable
         }
     }
 

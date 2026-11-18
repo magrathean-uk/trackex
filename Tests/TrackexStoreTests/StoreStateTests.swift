@@ -54,6 +54,31 @@ import TrackexCore
         #expect(try await store.batchPoints(second.id) == Array(imported[2..<4]))
     }
 
+    @Test func theLiveScanIsBoundedAndNeverStarvesOlderLiveRows() async throws {
+        let store = try PhoneStore.inMemory()
+        let live = track(from: 0, count: 2, source: .phone)
+        let imported = track(from: 1000, count: 6, source: .gpx)
+        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.commit(imported, origin: .gpx(routeID: "file"), endOfStream: true)
+
+        // The newest three unbatched rows are all imported, so the live rows lie outside the window.
+        let first = try #require(try await store.formBatch(limit: 4, liveScanWindow: 3))
+        #expect(try await store.batchPoints(first.id) == live + Array(imported[0..<2]))
+        let second = try #require(try await store.formBatch(limit: 4, liveScanWindow: 3))
+        #expect(try await store.batchPoints(second.id) == Array(imported[2..<6]))
+        #expect(try await store.formBatch(limit: 4, liveScanWindow: 3) == nil)
+    }
+
+    @Test func aLiveRowInsideTheWindowLeadsTheBatch() async throws {
+        let store = try PhoneStore.inMemory()
+        let imported = track(from: 0, count: 4, source: .gpx)
+        let live = track(from: 1000, count: 2, source: .phone)
+        _ = try await store.pointSink.commit(imported, origin: .gpx(routeID: "file"), endOfStream: true)
+        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch(limit: 3, liveScanWindow: 3))
+        #expect(try await store.batchPoints(batch.id) == [imported[0]] + live)
+    }
+
     @Test func pendingPointsOfOneDayExcludeTheOthers() async throws {
         let store = try PhoneStore.inMemory()
         let first = track(from: 0, count: 3)

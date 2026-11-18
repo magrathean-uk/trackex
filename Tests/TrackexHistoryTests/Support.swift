@@ -99,7 +99,7 @@ actor ScriptedHub: HubAPI {
         var ifNoneMatch: String?
     }
 
-    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, malformed }
+    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed }
 
     var failure: Failure?
     private(set) var requests: [Request] = []
@@ -111,6 +111,7 @@ actor ScriptedHub: HubAPI {
     private var rejectAlways: Set<String> = []
     private var holding = false
     private var stalling = false
+    private var delays: [String: Duration] = [:]
     private var notModifiedAlways = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -150,6 +151,9 @@ actor ScriptedHub: HubAPI {
     /// Makes every history reply wait (cancellably) for a minute, as a hub behind a dead tunnel does.
     func stall() { stalling = true }
 
+    /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
+    func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
+
     func waitUntilParked(_ count: Int) async {
         if parked.count >= count { return }
         await withCheckedContinuation { parkWaiters.append((count, $0)) }
@@ -183,6 +187,18 @@ actor ScriptedHub: HubAPI {
         return try await answer("tracks \(key)", tracks[key] ?? [:], cursor: cursor, ifNoneMatch: ifNoneMatch)
     }
 
+    private func throwFailure() throws {
+        switch failure {
+        case .unauthorized: throw HubError.unauthorized
+        case .pinMismatch: throw HubError.pinMismatch
+        case .notPaired: throw HubError.notPaired
+        case .malformed: throw HubError.malformedReply
+        case .unreachable: throw HubError.unreachable
+        case .server: throw HubError.server(status: 503, code: "not_ready")
+        case nil: break
+        }
+    }
+
     private func answer<Page: Sendable>(
         _ route: String, _ script: [String?: (page: Page, etag: String)], cursor: String?, ifNoneMatch: String?
     ) async throws -> HubResult<Page> {
@@ -196,14 +212,8 @@ actor ScriptedHub: HubAPI {
             }
         }
         if stalling { try await Task.sleep(for: .seconds(60)) }
-        switch failure {
-        case .unauthorized: throw HubError.unauthorized
-        case .pinMismatch: throw HubError.pinMismatch
-        case .malformed: throw HubError.malformedReply
-        case .unreachable: throw HubError.unreachable
-        case .server: throw HubError.server(status: 503, code: "not_ready")
-        case nil: break
-        }
+        if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
+        try throwFailure()
         if let cursor, rejectAlways.contains(cursor) || rejectOnce.remove(cursor) != nil {
             throw HubError.rejected(status: 400, code: "invalid_cursor", message: "cursor not issued for this query")
         }

@@ -62,12 +62,21 @@ import TrackexStore
         let rig = try Rig()
         await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
         let first = try await rig.history.days(from: day1, to: day10)
-        for failure in [ScriptedHub.Failure.unauthorized, .pinMismatch] {
+        let causes: [(ScriptedHub.Failure, HistoryCacheCause)] = [
+            (.unauthorized, .unauthorized), (.pinMismatch, .pinMismatch), (.notPaired, .notPaired),
+            (.unreachable, .unreachable), (.server, .unreachable)
+        ]
+        for (failure, cause) in causes {
             await rig.hub.setFailure(failure)
             let served = try await rig.history.days(from: day1, to: day10)
             #expect(served.origin == .cache)
             #expect(served.value == first.value)
+            #expect(await rig.history.lastCacheCause == cause)
+            #expect(cause.needsPairing == (cause != .unreachable))
         }
+        await rig.hub.setFailure(nil)
+        #expect(try await rig.history.days(from: day1, to: day10).origin == .hub)
+        #expect(await rig.history.lastCacheCause == nil)
         await rig.hub.setFailure(.malformed)
         await #expect(throws: HubError.malformedReply) { try await rig.history.days(from: day1, to: day10) }
     }
@@ -81,6 +90,45 @@ import TrackexStore
         #expect(slow.origin == .cache)
         #expect(slow.value == first.value)
         #expect(slow.fetchedAt == first.fetchedAt)
+    }
+
+    @Test func aNotPairedHubWithoutACacheThrows() async throws {
+        let rig = try Rig()
+        await rig.hub.setFailure(.notPaired)
+        await #expect(throws: HubError.notPaired) { try await rig.history.days(from: day1, to: day10) }
+    }
+
+    @Test func theDeadlineOnlyBoundsTheFirstReply() async throws {
+        let rig = try Rig(cacheDeadline: .milliseconds(60))
+        await rig.hub.setDays([.init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2)], nil, "d-2")])
+        let first = try await rig.history.days(from: day1, to: day10)
+        #expect(first.value.map(\.date) == [day1, day2])
+
+        // The hub's pages change and the second page takes longer than the deadline: the read waits for it.
+        await rig.hub.setDays([.init(nil, [summary(day1)], "c1", "d-3"), .init("c1", [summary(day10)], nil, "d-4")])
+        await rig.hub.delayReplies(to: "c1", by: .milliseconds(250))
+        rig.clock.advance()
+        let second = try await rig.history.days(from: day1, to: day10)
+        #expect(second.origin == .hub)
+        #expect(second.value.map(\.date) == [day1, day10])
+        #expect(await rig.history.lastCacheCause == nil)
+
+        // The cache now holds the new pages.
+        await rig.hub.setFailure(.unreachable)
+        #expect(try await rig.history.days(from: day1, to: day10).value.map(\.date) == [day1, day10])
+    }
+
+    @Test func aHubWithNoFirstReplyReturnsTheCacheAtTheDeadline() async throws {
+        let rig = try Rig(cacheDeadline: .milliseconds(50))
+        await rig.hub.setDays([.init(nil, [summary(day1)], "c1", "d-1"), .init("c1", [summary(day2)], nil, "d-2")])
+        let first = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.delayReplies(to: nil, by: .seconds(30))
+        let started = ContinuousClock.now
+        let slow = try await rig.history.days(from: day1, to: day10)
+        #expect(slow.origin == .cache)
+        #expect(slow.value == first.value)
+        #expect(await rig.history.lastCacheCause == .unreachable)
+        #expect(ContinuousClock.now - started < .seconds(5))
     }
 
     @Test func aSlowHubWithoutACacheIsWaitedFor() async throws {
