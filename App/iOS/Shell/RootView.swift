@@ -1,9 +1,9 @@
 import SwiftUI
 import TrackexUI
 
-/// The app root: onboarding while unpaired or unfinished, otherwise the map as the root of one
+/// The app root: onboarding until it was finished, then always the map as the root of one
 /// `NavigationStack`, with no tab bar. The map's menu pushes Zones, Import and Settings; it and the
-/// map's status dot open the Sync sheet.
+/// map's status dot open the Sync sheet. A lost pairing shows a card over the map, never onboarding.
 struct RootView: View {
     let model: AppModel
 
@@ -23,6 +23,7 @@ private struct MainStack: View {
     let model: AppModel
     @State private var path: [MapMenuItem] = []
     @State private var showSync = false
+    @State private var showPairing = false
     @State private var historyFreshness: HistoryFreshness?
 
     var body: some View {
@@ -32,8 +33,14 @@ private struct MainStack: View {
                 .environment(\.mapShellStatus, MapShellStatus(
                     outbox: model.outboxStatus, notificationsAllowed: model.notificationAnswer != .refused))
                 .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
+                .overlay(alignment: .bottomLeading) {
+                    if let loss = model.router.pairingLoss {
+                        PairingCard(loss: loss) { showPairing = true }
+                    }
+                }
                 .navigationDestination(for: MapMenuItem.self) { item in destination(item) }
         }
+        .pairingSheet(isPresented: $showPairing, model: model)
         .sheet(isPresented: $showSync) {
             NavigationStack { SyncSheet(model: model, history: historyFreshness) }
                 .accessibilityIdentifier("sync.sheet")
@@ -59,5 +66,31 @@ private struct MainStack: View {
         // Never pushed: open(_:) routes Sync to the sheet; this case only completes the switch.
         case .sync: SyncSheet(model: model, history: historyFreshness)
         }
+    }
+}
+
+/// Over the cached map while the pairing is lost: why, and a Pair button. It stops short of the
+/// map's round buttons at the right, so the menu stays reachable.
+private struct PairingCard: View {
+    let loss: PairingLoss
+    let pair: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TTSpace.m) {
+            Text(loss.cardText)
+                .font(TTType.bannerBody)
+                .foregroundStyle(Color.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Pair", action: pair)
+                .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
+                .accessibilityIdentifier("pairing.card.pair")
+        }
+        .padding(TTSpace.cardPadding)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .padding(.leading, TTLayout.mapEdgeInset)
+        .padding(.bottom, TTLayout.mapEdgeInset)
+        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("pairing.card")
     }
 }

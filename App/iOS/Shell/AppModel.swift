@@ -13,28 +13,61 @@ enum ShellRoute: Sendable, Equatable {
     case main
 }
 
-/// Decides the root: onboarding while unpaired or until its last step (`ImportFeature`) was finished,
-/// then the main tabs.
+/// Why the app has no working pairing although it may have had one; shown over the cached map once
+/// onboarding was finished.
+enum PairingLoss: Sendable, Equatable {
+    /// No pairing is stored on this phone (never paired, or removed with "Pair again").
+    case notPaired
+    /// The hub refused the pairing: it expired or was revoked.
+    case expiredOrRevoked
+    /// The hub showed a certificate other than the one it was paired with.
+    case certificateChanged
+}
+
+/// Decides the root: onboarding until its last step (`ImportFeature`) was finished, then always the main
+/// stack. A pairing lost after that does not send G back to onboarding: `pairingLoss` says why, for a card
+/// or sheet over the cached map.
 @MainActor @Observable
 final class ShellRouter {
     static let finishedKey = "shell.onboardingFinished"
+    /// The pin of the paired hub whose certificate no longer matched; cleared by a successful call.
+    static let certificateChangedKey = "shell.certificateChangedPin"
 
-    @ObservationIgnored private let hub: any HubAPI
+    @ObservationIgnored private let readConnection: @Sendable () async -> HubConnectionState
     @ObservationIgnored nonisolated(unsafe) private let defaults: UserDefaults
-    private(set) var pairing: PairingState?
+    private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
+    private var certificateChangedPin: String?
 
-    init(hub: any HubAPI, defaults: UserDefaults) {
-        self.hub = hub
+    /// `connection` reads the pairing with its re-pair flag (`HubClient.connectionState`); without it the
+    /// router knows only paired or unpaired from `hub`.
+    init(hub: any HubAPI, defaults: UserDefaults, connection: (@Sendable () async -> HubConnectionState)? = nil) {
+        if let connection {
+            readConnection = connection
+        } else {
+            readConnection = {
+                switch await hub.pairingState() {
+                case .unpaired: return .unpaired
+                case let .paired(credential): return .paired(credential)
+                }
+            }
+        }
         self.defaults = defaults
         onboardingFinished = defaults.bool(forKey: Self.finishedKey)
+        certificateChangedPin = defaults.string(forKey: Self.certificateChangedKey)
     }
 
     var route: ShellRoute {
-        switch pairing {
-        case nil: .loading
-        case .unpaired?: .onboarding
-        case .paired?: onboardingFinished ? .main : .onboarding
+        guard connection != nil else { return .loading }
+        return onboardingFinished ? .main : .onboarding
+    }
+
+    /// `.unpaired` also while a re-pair is required, as `HubClient.pairingState` reports it.
+    var pairing: PairingState? {
+        switch connection {
+        case nil: nil
+        case let .paired(credential)?: .paired(credential)
+        case .unpaired?, .rePairRequired?: .unpaired
         }
     }
 
@@ -43,20 +76,43 @@ final class ShellRouter {
         return false
     }
 
-    func refresh() async { pairing = await hub.pairingState() }
+    /// Nil while the pairing works (or before the first refresh).
+    var pairingLoss: PairingLoss? {
+        switch connection {
+        case nil: nil
+        case .unpaired?: .notPaired
+        case .rePairRequired?: .expiredOrRevoked
+        case let .paired(credential)?: credential.tlsPin == certificateChangedPin ? .certificateChanged : nil
+        }
+    }
+
+    func refresh() async { connection = await readConnection() }
 
     func finishOnboarding() {
         defaults.set(true, forKey: Self.finishedKey)
         onboardingFinished = true
     }
+
+    /// A call to the hub paired with `pin` met another certificate.
+    func noteCertificateChanged(pin: String) {
+        defaults.set(pin, forKey: Self.certificateChangedKey)
+        certificateChangedPin = pin
+    }
+
+    /// A call to the hub succeeded, or the pairing was replaced or removed.
+    func clearCertificateChanged() {
+        defaults.removeObject(forKey: Self.certificateChangedKey)
+        certificateChangedPin = nil
+    }
 }
 
 /// The app shell built once per process: the `AppEnvironment` for the feature entries, the tracking
-/// engine, the watchdog wiring, onboarding state, Settings and Diagnostics. `AppDelegate` starts it
-/// from `didFinishLaunching`.
+/// engine, the watchdog wiring, onboarding state, Settings and Diagnostics. `ShellLauncher` builds and
+/// starts it from `didFinishLaunching`, or once protected data is readable after a restart.
 @MainActor @Observable
 final class AppModel {
-    static let shared = AppModel()
+    /// The model `ShellLauncher` built; every caller runs after `didFinishLaunching` on an unlocked phone.
+    static var shared: AppModel { ShellLauncher.shared.requireModel() }
 
     let identity: BuildIdentity
     @ObservationIgnored let services: AppServices
@@ -71,18 +127,28 @@ final class AppModel {
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var rotating = false
 
     var environment: AppEnvironment { services.environment }
 
-    private init() {
-        // The app cannot run without its store; failing here is the loud outcome.
-        // swiftlint:disable:next force_try
-        let services = try! AppServices.make { fix in await MainActor.run { AppModel.shared.lastFix = fix } }
+    /// Builds the services; throws when the store cannot be opened (for example while protected data is
+    /// unreadable), so `ShellLauncher` can try again.
+    static func make() throws -> AppModel {
+        let services = try AppServices.make(
+            lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
+            authorizationChanged: { authorization in
+                Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
+            })
+        return AppModel(services: services)
+    }
+
+    private init(services: AppServices) {
         self.services = services
         identity = services.environment.build
         settingsStore = PilotSettingsStore(defaults: .standard)
         settings = settingsStore.current
-        router = ShellRouter(hub: services.hub, defaults: .standard)
+        let hub = services.hub
+        router = ShellRouter(hub: hub, defaults: .standard, connection: { await hub.connectionState() })
         let log = services.log
         exitInBackground = ExitInBackground(
             record: { [unowned self] in recordSession("exit_in_background", withFix: true) },
@@ -115,16 +181,33 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
+    /// The app came to the front: restarts a recording that ended, checks location access, retries the
+    /// upload queue, then refreshes the pairing and, when due, the hub bearer.
     func sceneBecameActive() {
         exitInBackground.appDidBecomeActive()
         services.engine.recordWake(.foreground)
+        if !services.engine.isRunning { startTrackingIfAllowed() }
+        checkLocationAccess()
+        let outbox = services.outbox
+        Task { await outbox.flush(trigger: .relaunch) }
         Task {
             await refreshNotificationAnswer()
             await router.refresh()
+            await rotateBearerIfDue()
         }
     }
 
     func sceneEnteredBackground() { exitInBackground.appDidEnterBackground() }
+
+    /// Location access changed while the app runs (`authorization`), or the app came to the front (nil:
+    /// read it now). The watchdog alerts once per episode while tracking cannot run. Skipped until
+    /// onboarding is finished, so granting While Using before Always raises no alert.
+    func checkLocationAccess(_ authorization: LocationAuthorization? = nil) {
+        guard router.onboardingFinished else { return }
+        let watchdog = services.watchdog
+        let current = authorization ?? environment.location.authorization()
+        Task { await watchdog.appDidLaunch(authorization: current) }
+    }
 
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
     func handleNotificationTap(reason raw: String?) async {
@@ -155,21 +238,59 @@ final class AppModel {
         } catch {
             return Self.message(for: error)
         }
+        router.clearCertificateChanged()
         await router.refresh()
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
         return nil
     }
 
+    /// "Pair again": removes the pairing from this phone only, without contacting the hub. The app stays
+    /// on the map with `router.pairingLoss == .notPaired`. Nil on success, else the message to show.
+    func forgetPairing() async -> String? {
+        do {
+            try await services.hub.forgetPairing()
+        } catch {
+            return "The pairing could not be removed from this iPhone. Try again."
+        }
+        router.clearCertificateChanged()
+        await router.refresh()
+        return nil
+    }
+
     func finishOnboarding() { router.finishOnboarding() }
 
-    static func message(for error: any Error) -> String {
-        switch error {
-        case HubError.pinMismatch: "The hub's certificate does not match the invitation."
-        case HubError.unreachable: "The hub cannot be reached. Check that WireGuard is connected."
-        case let HubError.rejected(_, code, message): "The hub refused the invitation (\(code)): \(message)"
-        default: "Pairing failed: \(error)"
+    /// Refreshes the hub bearer at most once a day while paired (`BearerRotation`), then the router. Offline
+    /// and other failures are only logged; a refused bearer shows as `.expiredOrRevoked` and another
+    /// certificate as `.certificateChanged`.
+    private func rotateBearerIfDue() async {
+        let rotation = BearerRotation(defaults: .standard)
+        guard case let .paired(credential)? = router.pairing, !rotating, rotation.isDue(now: Date()) else { return }
+        rotating = true
+        defer { rotating = false }
+        rotation.noteAttempt(at: Date())
+        let outcome: String
+        do {
+            _ = try await services.hub.rotate()
+            rotation.noteSuccess(at: Date())
+            router.clearCertificateChanged()
+            outcome = "rotated"
+        } catch HubError.pinMismatch {
+            router.noteCertificateChanged(pin: credential.tlsPin)
+            outcome = "certificate_changed"
+        } catch HubError.unauthorized {
+            outcome = "refused"
+        } catch {
+            outcome = "failed"
         }
+        services.log.record(DiagnosticsEvent(kind: .session, fields: [
+            "event": .string("pairing_refresh"), "outcome": .string(outcome)
+        ]))
+        await router.refresh()
+    }
+
+    static func message(for error: any Error) -> String {
+        PairingMessage.text(for: error)
     }
 
     // MARK: Diagnostics
@@ -213,8 +334,7 @@ final class AppModel {
 
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
-        let watchLogs = services.supportDirectory.deletingLastPathComponent()
-            .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
+        let watchLogs = AppServices.watchLogDirectory()
         return try await PilotLogExport.collect(
             request: { try await WatchFeature.requestLogs() },
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)

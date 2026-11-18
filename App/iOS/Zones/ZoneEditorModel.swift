@@ -22,11 +22,14 @@ struct PurgeOffer: Equatable, Identifiable {
 
     var summary: String {
         switch outcome {
-        case .offered: return "Remove the points already inside \(zoneName)?"
+        case .offered:
+            return "Remove the points already inside \(zoneName)? They are deleted from this phone and from your hub, "
+                + "and this cannot be undone. If you keep them, they stay hidden while the zone exists."
         case .removing: return "Removing the points..."
-        case let .pending(phone): return "Phone: \(phone) removed. Hub: pending"
-        case let .confirmed(phone, hub): return "Phone: \(phone) removed. Hub: \(hub) removed"
-        case let .quarantined(phone, code): return "Phone: \(phone) removed. Hub refused it (\(code))"
+        case let .pending(phone): return "Removed \(phone) here. Waiting for the hub."
+        case let .confirmed(phone, hub): return "Removed \(phone) here and \(hub) on the hub."
+        // The hub's reason code goes to the log, not the screen.
+        case let .quarantined(phone, _): return "Removed \(phone) here. The hub did not accept the request."
         case .failed: return "Could not remove the points. They are kept."
         }
     }
@@ -44,6 +47,8 @@ final class ZoneEditorModel {
     private(set) var isNewDraft = false
     var offer: PurgeOffer?
     var errorMessage: String?
+    /// The zone G asked to delete, until he confirms or cancels.
+    var pendingDelete: Zone?
 
     private let store: any ZoneStoring
     private let deletions: any DeletionCoordinator
@@ -79,8 +84,11 @@ final class ZoneEditorModel {
         return "Zone \(n)"
     }
 
-    /// A long press on the map starts a new zone with the default radius.
+    /// A long press on the map, or "Add zone here", starts a new zone with the default radius. While an
+    /// existing zone is being edited it does nothing, so its changes are not lost silently; a new,
+    /// unsaved draft is simply moved.
     func beginNew(at coordinate: Coordinate) {
+        if draft != nil, !isNewDraft { return }
         let circle = ZoneCircle(centre: coordinate, radiusMetres: Self.defaultRadiusMetres)
         draft = Zone(id: UUID(), name: Self.defaultName(existing: zones), circle: circle)
         isNewDraft = true
@@ -106,7 +114,7 @@ final class ZoneEditorModel {
         guard var zone = draft else { return }
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty { zone.name = name }
+        zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
         do {
             try await store.save(zone)
         } catch {
@@ -120,6 +128,17 @@ final class ZoneEditorModel {
         if wasNew {
             offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)
         }
+    }
+
+    /// Asks first: deleting a zone shows the points that were kept inside it on the map again.
+    func askDelete(_ zone: Zone) { pendingDelete = zone }
+
+    func cancelDelete() { pendingDelete = nil }
+
+    func confirmDelete() async {
+        guard let zone = pendingDelete else { return }
+        pendingDelete = nil
+        await delete(zone)
     }
 
     func delete(_ zone: Zone) async {

@@ -4,7 +4,7 @@ import TrackexUI
 
 /// The first-run steps, in the order they are shown.
 enum OnboardingStep: Int, CaseIterable, Sendable {
-    case location, motion, notifications, pairing, importHistory
+    case location, notifications, pairing, importHistory
 
     /// The first step still to do: permissions not asked yet, pairing while unpaired, and always the
     /// `ImportFeature` step at the end.
@@ -20,7 +20,6 @@ enum OnboardingStep: Int, CaseIterable, Sendable {
     func isDone(facts: PermissionFacts, paired: Bool) -> Bool {
         switch self {
         case .location: facts.location != .notAsked
-        case .motion: facts.motion != .notAsked
         case .notifications: facts.notifications != .notAsked
         case .pairing: paired
         case .importHistory: false
@@ -68,7 +67,22 @@ struct OnboardingDots: View {
     }
 }
 
-/// One explanation screen before each prompt.
+/// The line under the Location explanation when the answer was not Always with Precise Location, named
+/// by cause as the map's stop banner names it.
+enum LocationNote {
+    static func text(for setting: LocationSetting) -> String? {
+        guard let cause = MapStopCause(setting) else { return nil }
+        let fix: String = switch cause {
+        case .whileUsing: "Choose Always in Settings"
+        case .locationOff: "Turn Location on in Settings and choose Always"
+        case .preciseOff: "Turn Precise Location on in Settings"
+        }
+        return "\(cause.message). \(fix), or continue and trackex will remind you."
+    }
+}
+
+/// One explanation screen before each prompt. The text scrolls at large text sizes; the buttons and
+/// the page dots stay at the bottom.
 private struct ExplanationPage: View {
     let step: OnboardingStep
     let symbol: String
@@ -76,29 +90,46 @@ private struct ExplanationPage: View {
     let text: String
     let action: String
     var note: String?
+    var secondary: (title: String, perform: () -> Void)?
     let perform: () async -> Void
     @State private var busy = false
 
     var body: some View {
-        VStack(spacing: TTSpace.l) {
-            Spacer()
-            OnboardingGlyph(symbol: symbol)
-                .padding(.bottom, TTSpace.m)
-            Text(title)
-                .font(TTType.pageTitle)
-                .foregroundStyle(Color.textPrimary)
-                .multilineTextAlignment(.center)
-            Text(text)
-                .font(TTType.bodyText)
-                .foregroundStyle(Color.textSecondary)
-                .multilineTextAlignment(.center)
-            if let note {
-                Text(note)
-                    .font(TTType.footnote)
-                    .foregroundStyle(Color.statusPending)
-                    .multilineTextAlignment(.center)
+        GeometryReader { proxy in
+            ScrollView {
+                VStack(spacing: TTSpace.l) {
+                    Spacer(minLength: 0)
+                    OnboardingGlyph(symbol: symbol)
+                        .padding(.bottom, TTSpace.m)
+                    Text(title)
+                        .font(TTType.pageTitle)
+                        .foregroundStyle(Color.textPrimary)
+                        .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(text)
+                        .font(TTType.bodyText)
+                        .foregroundStyle(Color.textSecondary)
+                        .multilineTextAlignment(.center)
+                    if let note {
+                        Text(note)
+                            .font(TTType.footnote)
+                            .foregroundStyle(Color.statusPending)
+                            .multilineTextAlignment(.center)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, TTSpace.screenPadding * 2)
+                .padding(.vertical, TTSpace.l)
+                .frame(maxWidth: .infinity, minHeight: proxy.size.height)
             }
-            Spacer()
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .safeAreaInset(edge: .bottom) { actions }
+        .background(Color.surfaceBase)
+    }
+
+    private var actions: some View {
+        VStack(spacing: TTSpace.m) {
             Button {
                 busy = true
                 Task {
@@ -110,36 +141,33 @@ private struct ExplanationPage: View {
             }
             .buttonStyle(CapsuleButtonStyle())
             .disabled(busy)
+            if let secondary {
+                Button(secondary.title, action: secondary.perform)
+                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+            }
             OnboardingDots(step: step)
         }
         .padding(.horizontal, TTSpace.screenPadding * 2)
+        .padding(.top, TTSpace.s)
         .padding(.bottom, TTSpace.l)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.surfaceBase)
     }
 }
 
-/// The first-run flow: Location (Always), Motion, notifications, pairing, then the `ImportFeature`
-/// onboarding step; each permission is asked after its own explanation screen.
+/// The first-run flow: Location (Always), notifications, pairing, then the places to leave out and the
+/// `ImportFeature` onboarding step; each permission is asked after its own explanation screen.
 struct OnboardingView: View {
     let model: AppModel
     @State private var step: OnboardingStep?
     @State private var locationNote: String?
+    @State private var showZones = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
             switch step {
             case nil: ProgressView().tint(Color.trackexAccent)
             case .location?: locationPage
-            case .motion?:
-                ExplanationPage(
-                    step: .motion, symbol: "figure.walk.motion", title: "Motion",
-                    text: "Motion tells trackex when you start and stop moving, so it records journeys and stays quiet "
-                        + "while you are still.",
-                    action: "Continue") {
-                        _ = await model.permissions.requestMotion()
-                        await advance()
-                    }
             case .notifications?:
                 ExplanationPage(
                     step: .notifications, symbol: "bell.badge.fill", title: "Notifications",
@@ -151,7 +179,7 @@ struct OnboardingView: View {
                         await advance()
                     }
             case .pairing?:
-                PairingView(model: model) { await advance() }
+                PairingView(model: model, notNow: { Task { await advance() } }, paired: { await advance() })
                     .safeAreaInset(edge: .bottom) {
                         OnboardingDots(step: .pairing)
                             .frame(maxWidth: .infinity)
@@ -163,6 +191,11 @@ struct OnboardingView: View {
             }
         }
         .task { await start() }
+        .onChange(of: scenePhase) { _, phase in
+            // Back from iOS Settings: go on by itself once Location is Always and precise.
+            guard phase == .active, step == .location, locationNote != nil else { return }
+            Task { await recheckLocation() }
+        }
     }
 
     private var locationPage: some View {
@@ -170,24 +203,57 @@ struct OnboardingView: View {
             step: .location, symbol: "location.fill", title: "Location, Always",
             text: "trackex records where you go in the background, all day. Choose Always and keep Precise Location on; "
                 + "nothing is recorded inside your excluded zones.",
-            action: locationNote == nil ? "Continue" : "Continue anyway", note: locationNote) {
+            action: locationNote == nil ? "Continue" : "Continue anyway", note: locationNote,
+            secondary: settingsAction) {
                 if locationNote != nil {
                     await advance()
                     return
                 }
-                let answer = await model.permissions.requestLocation()
+                _ = await model.permissions.requestLocation()
                 model.startTrackingIfAllowed()
-                if answer == .granted {
-                    await advance()
-                } else {
-                    locationNote = "Location is not set to Always with Precise Location. Change it in Settings, or continue "
-                        + "and trackex will remind you."
-                }
+                await recheckLocation()
             }
+    }
+
+    private var settingsAction: (title: String, perform: () -> Void)? {
+        guard locationNote != nil else { return nil }
+        return (title: "Open Settings", perform: { PermissionRequester.openSystemSettings() })
+    }
+
+    /// Goes on when Location is Always and precise; otherwise names what is missing.
+    private func recheckLocation() async {
+        let setting = PermissionRequester.currentLocationSetting()
+        if let note = LocationNote.text(for: setting) {
+            locationNote = note
+        } else if setting.authorisation == .notDetermined {
+            locationNote = nil
+        } else {
+            locationNote = nil
+            model.startTrackingIfAllowed()
+            await advance()
+        }
+    }
+
+    /// Places to leave out come first, so home and work are never recorded or imported.
+    private var placesCard: some View {
+        VStack(alignment: .leading, spacing: TTSpace.m) {
+            Text("Before you import, choose places to leave out, such as home and work. Nothing inside them is "
+                + "recorded or shown.")
+                .font(TTType.bodyText)
+                .foregroundStyle(Color.textSecondary)
+            Button("Choose places to leave out") { showZones = true }
+                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .accessibilityIdentifier("onboarding.places")
+        }
+        .padding(TTSpace.cardPadding)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .padding(.horizontal, TTSpace.screenPadding)
+        .padding(.top, TTSpace.m)
     }
 
     private var importPage: some View {
         VStack(spacing: 0) {
+            placesCard
             FeatureHost.entry(ImportFeature.self, model.environment)
             VStack(spacing: TTSpace.l) {
                 Button {
@@ -196,12 +262,15 @@ struct OnboardingView: View {
                     Text("Finish")
                 }
                 .buttonStyle(CapsuleButtonStyle())
+                // An import still running would be cut short by leaving, so wait for it.
+                .disabled(ImportRuntime.shared(for: model.environment).model.isRunning)
                 OnboardingDots(step: .importHistory)
             }
             .padding(.horizontal, TTSpace.screenPadding)
             .padding(.vertical, TTSpace.l)
         }
         .background(Color.surfaceBase)
+        .navigationDestination(isPresented: $showZones) { FeatureHost.entry(ZonesFeature.self, model.environment) }
     }
 
     private func start() async {

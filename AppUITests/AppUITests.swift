@@ -198,6 +198,9 @@ final class TrackexAppUITests: XCTestCase {
             openMenuItem(app, title, item)
             XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "menu opens \(title)")
             XCTAssertEqual(app.tabBars.count, 0, "no tab bar on \(title)")
+            if item == "zones" {
+                XCTAssertTrue(app.buttons["zones.addHere"].waitForExistence(timeout: 10), "Zones offers Add zone here")
+            }
             designShot(app, item == "zones" ? "design-zones" : "design-import")
             goBackToMap(app, from: title)
         }
@@ -213,7 +216,7 @@ final class TrackexAppUITests: XCTestCase {
 
         openMenuItem(app, "Settings", "settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10), "menu opens Settings")
-        for row in ["Address", "Pairing", "Last upload", "Queue", "Quarantined points", "Pending deletions", "Watch"] {
+        for row in ["Address", "Pairing", "Last upload", "Queue", "Held back points", "Pending deletions", "Watch"] {
             XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Settings keeps the \(row) row")
         }
         designShot(app, "design-settings")
@@ -297,7 +300,7 @@ final class TrackexAppUITests: XCTestCase {
 
 extension TrackexAppUITests {
     /// Walks the first-run flow: the notifications explanation and its system alert, pairing by pasting the
-    /// invitation, then Finish. Motion is granted by the script before launch; Location is refused (see below).
+    /// invitation, then Finish. The phone asks for no Motion access; Location is refused (see below).
     /// With `shots`, the first onboarding screen and the pairing screen are attached as design screenshots.
     fileprivate func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -334,6 +337,7 @@ extension TrackexAppUITests {
             usleep(500_000)
         }
         XCTAssertTrue(finish.exists, "onboarding reaches Finish after pairing")
+        XCTAssertTrue(app.buttons["onboarding.places"].exists, "places to leave out come before the import")
         finish.tap()
     }
 }

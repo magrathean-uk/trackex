@@ -19,6 +19,32 @@ enum InstallIdentity {
     }
 }
 
+/// When to refresh the hub bearer (`HubClient.rotate`), which moves the stored expiry forward and, in the
+/// last month before the hub's limit, flags that a re-pair is due. At most once a day after a success;
+/// after a failure (offline, hub busy) at most once an hour, so a rotation the hub applied but whose reply
+/// was lost is retried while the replaced bearer is still honoured (one day).
+struct BearerRotation {
+    static let successKey = "shell.rotate.lastSuccess"
+    static let attemptKey = "shell.rotate.lastAttempt"
+    static let interval: TimeInterval = 24 * 3600
+    static let retryAfter: TimeInterval = 3600
+
+    let defaults: UserDefaults
+
+    func isDue(now: Date) -> Bool {
+        if let attempt = defaults.object(forKey: Self.attemptKey) as? Date,
+           attempt <= now, now.timeIntervalSince(attempt) < Self.retryAfter {
+            return false
+        }
+        guard let success = defaults.object(forKey: Self.successKey) as? Date, success <= now else { return true }
+        return now.timeIntervalSince(success) >= Self.interval
+    }
+
+    func noteAttempt(at now: Date) { defaults.set(now, forKey: Self.attemptKey) }
+
+    func noteSuccess(at now: Date) { defaults.set(now, forKey: Self.successKey) }
+}
+
 /// Stands in for `GlowRenderCore` until the map module ships it (M05): draws nothing.
 struct NoGlowRenderer: GlowRendering {
     func draw(

@@ -22,6 +22,8 @@ public struct AppEnvironment: Sendable {
     public var installID: String
     public var location: any LocationSampleSource
     public var pointSink: any PointSink
+    /// The store's own sink, without the upload flush after every commit (imports flush once per file).
+    public var plainPointSink: any PointSink
     public var zoneFilter: any ZoneFiltering
     public var zones: any ZoneStoring
     public var outbox: any Outbox
@@ -45,12 +47,14 @@ public struct AppEnvironment: Sendable {
         history: any HistoryReading,
         watchdog: any Watchdog,
         renderer: any GlowRendering,
-        diagnostics: any DiagnosticsLog
+        diagnostics: any DiagnosticsLog,
+        plainPointSink: (any PointSink)? = nil
     ) {
         self.build = build
         self.installID = installID
         self.location = location
         self.pointSink = pointSink
+        self.plainPointSink = plainPointSink ?? pointSink
         self.zoneFilter = zoneFilter
         self.zones = zones
         self.outbox = outbox

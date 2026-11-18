@@ -2,12 +2,15 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-/// Settings: the refused-notifications banner, hub address and pairing, the outbox counts, the watch
-/// feature and the build line, whose five taps open the hidden Diagnostics screen.
+/// Settings: the refused-notifications banner, hub address and pairing (with "Pair again"), the outbox
+/// counts, the watch feature and the build line, whose five taps open the hidden Diagnostics screen.
 struct SettingsScreen: View {
     let model: AppModel
     @State private var taps = 0
     @State private var showDiagnostics = false
+    @State private var showPairing = false
+    @State private var confirmPairAgain = false
+    @State private var pairingError: String?
 
     var body: some View {
         Form {
@@ -19,22 +22,32 @@ struct SettingsScreen: View {
             }
             Section {
                 row("Address", SettingsText.hubAddress(model.router.pairing))
-                row("Pairing", SettingsText.pairing(model.router.pairing))
-                if !model.router.isPaired {
-                    NavigationLink {
-                        PairingView(model: model) {}
-                    } label: {
-                        Text("Pair").font(TTType.rowTitle).foregroundStyle(Color.trackexAccent)
+                row("Pairing", SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
+                Button {
+                    // Nothing to remove when the pairing is already lost: go straight to a new invitation.
+                    if model.router.pairingLoss != nil {
+                        showPairing = true
+                    } else {
+                        confirmPairAgain = true
                     }
-                    .listRowBackground(Color.surfaceRaised)
+                } label: {
+                    Text(model.router.pairingLoss == .notPaired ? "Pair" : "Pair again")
+                        .font(TTType.rowTitle)
+                        .foregroundStyle(Color.trackexAccent)
+                        .ttMinimumTapTarget()
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .listRowBackground(Color.surfaceRaised)
+                .accessibilityIdentifier("settings.pairAgain")
             } header: {
                 TTListSectionHeader("Hub")
+            } footer: {
+                if let pairingError { Text(pairingError).font(TTType.footnote).foregroundStyle(Color.statusError) }
             }
             Section {
                 row("Last upload", SettingsText.lastUpload(model.outboxStatus))
                 row("Queue", SettingsText.queue(model.outboxStatus))
-                row("Quarantined points", model.outboxStatus.map { "\($0.quarantinedPoints)" } ?? "-")
+                row("Held back points", model.outboxStatus.map { "\($0.quarantinedPoints)" } ?? "-")
                 row("Pending deletions", model.outboxStatus.map { "\($0.pendingDeletions)" } ?? "-")
             } header: {
                 TTListSectionHeader("Upload")
@@ -70,10 +83,22 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .navigationDestination(isPresented: $showDiagnostics) { DiagnosticsScreen(model: model) }
+        .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
+            Button("Pair again", role: .destructive) { Task { await pairAgain() } }
+        } message: {
+            Text("This removes the pairing from this iPhone only. Your history on the hub is not touched. "
+                + "You need a new invitation from the hub.")
+        }
+        .pairingSheet(isPresented: $showPairing, model: model)
         .task {
             await model.refreshNotificationAnswer()
             await model.router.refresh()
         }
+    }
+
+    private func pairAgain() async {
+        pairingError = await model.forgetPairing()
+        if pairingError == nil { showPairing = true }
     }
 
     private func row(_ title: String, _ value: String) -> some View {
@@ -113,7 +138,7 @@ struct NotificationsBanner: View {
                         .padding(.horizontal, TTSpace.l)
                         .padding(.vertical, TTSpace.s)
                         .background(Color.surfaceControl, in: Capsule())
-                        .contentShape(Capsule())
+                        .ttMinimumTapTarget()
                 }
                 .buttonStyle(.plain)
             }
@@ -127,6 +152,15 @@ enum SettingsText {
     static func hubAddress(_ pairing: PairingState?) -> String {
         guard case let .paired(credential)? = pairing else { return "Not set" }
         return credential.hubURL.absoluteString
+    }
+
+    /// The pairing row; a lost pairing says why instead of just "Not paired".
+    static func pairing(_ pairing: PairingState?, loss: PairingLoss?) -> String {
+        switch loss {
+        case .expiredOrRevoked?: return "Expired or removed on the hub"
+        case .certificateChanged?: return "The hub's certificate changed"
+        case .notPaired?, nil: return Self.pairing(pairing)
+        }
     }
 
     static func pairing(_ pairing: PairingState?) -> String {
@@ -146,6 +180,7 @@ enum SettingsText {
 
     static func queue(_ status: OutboxStatus?) -> String {
         guard let status else { return "-" }
-        return "\(status.queuedOperations) operations, \(status.pendingPoints) points"
+        let items = status.queuedOperations == 1 ? "1 item" : "\(status.queuedOperations) items"
+        return "\(items), \(status.pendingPoints) points"
     }
 }

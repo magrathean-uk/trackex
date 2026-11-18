@@ -4,59 +4,79 @@ import TrackexUI
 
 /// The Sync sheet (docs/design/mockups/sync.html), opened from the map's status dot and its menu. It
 /// answers one question, whether everything is on the hub, from `AppModel.outboxStatus`, the map's
-/// history freshness and the notification answer. No actions of its own: the outbox flushes by itself.
+/// history freshness, the Location setting and the notification answer. Its one action is Open Settings
+/// while tracking is stopped; the outbox flushes by itself.
 struct SyncSheet: View {
     let model: AppModel
     let history: HistoryFreshness?
+    @State private var location: LocationSetting?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var stopped: MapStopCause? { location.flatMap(MapStopCause.init) }
 
     var body: some View {
         let status = model.outboxStatus
-        List {
-            Section {
-                SyncHeader(headline: SyncHeadline(status, history: history), caption: SyncText.lastUpload(status))
+        // The header sits above the list, so the list's own top spacing does not leave a gap under it.
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: TTSpace.m) {
+                SyncHeader(
+                    headline: SyncHeadline(status, history: history, stopped: stopped),
+                    caption: stopped?.message ?? SyncText.lastUpload(status))
+                if stopped != nil {
+                    Button("Open Settings") { PermissionRequester.openSystemSettings() }
+                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .accessibilityIdentifier("sync.openSettings")
+                }
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
+            .padding(.horizontal, TTSpace.xl + TTSpace.xs)
+            .padding(.top, TTSpace.s)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            List {
+                if model.notificationAnswer == .refused {
+                    Section { NotificationsBanner() }
+                        .listRowBackground(Color.surfaceRaised)
+                }
 
-            if model.notificationAnswer == .refused {
-                Section { NotificationsBanner() }
-                    .listRowBackground(Color.surfaceRaised)
-            }
+                Section {
+                    row("Waiting points", SyncText.count(status?.pendingPoints), highlight: pendingColour(status?.pendingPoints))
+                    row("Queue", SyncText.queue(status))
+                    row("Last upload", SettingsText.lastUpload(status))
+                    row("Held back points", SyncText.count(status?.quarantinedPoints),
+                        highlight: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
+                } header: {
+                    TTListSectionHeader("Upload")
+                } footer: {
+                    if let note = SyncText.uploadNote(status) { Text(note).font(TTType.footnote) }
+                }
 
-            Section {
-                row("Waiting points", SyncText.count(status?.pendingPoints), highlight: pendingColour(status?.pendingPoints))
-                row("Queue", SyncText.queue(status))
-                row("Last upload", SettingsText.lastUpload(status))
-                row("Quarantined points", SyncText.count(status?.quarantinedPoints),
-                    highlight: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
-            } header: {
-                TTListSectionHeader("Upload")
-            } footer: {
-                if let note = SyncText.uploadNote(status) { Text(note).font(TTType.footnote) }
-            }
+                Section {
+                    row("Pending deletions", SyncText.count(status?.pendingDeletions),
+                        highlight: pendingColour(status?.pendingDeletions))
+                    row("History", SyncText.history(history))
+                } header: {
+                    TTListSectionHeader("Deletions and map")
+                } footer: {
+                    if let note = SyncText.deletionsNote(status, history: history) { Text(note).font(TTType.footnote) }
+                }
 
-            Section {
-                row("Pending deletions", SyncText.count(status?.pendingDeletions),
-                    highlight: pendingColour(status?.pendingDeletions))
-                row("History", SyncText.history(history))
-            } header: {
-                TTListSectionHeader("Deletions and map")
-            } footer: {
-                if let note = SyncText.deletionsNote(status, history: history) { Text(note).font(TTType.footnote) }
+                Section {
+                    row("Address", SettingsText.hubAddress(model.router.pairing))
+                } header: {
+                    TTListSectionHeader("Hub")
+                }
             }
-
-            Section {
-                row("Address", SettingsText.hubAddress(model.router.pairing))
-            } header: {
-                TTListSectionHeader("Hub")
-            }
+            .listSectionSpacing(.compact)
+            .scrollContentBackground(.hidden)
         }
-        .scrollContentBackground(.hidden)
         .background(Color.surfaceBase)
-        // No title bar and no grouped-list gap: the header line sits right under the grabber (sync.html).
-        .contentMargins(.top, TTSpace.s, for: .scrollContent)
         .toolbar(.hidden, for: .navigationBar)
-        .task { await model.refreshNotificationAnswer() }
+        .task {
+            location = PermissionRequester.currentLocationSetting()
+            await model.refreshNotificationAnswer()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { location = PermissionRequester.currentLocationSetting() }
+        }
     }
 
     private func row(_ title: String, _ value: String, highlight: Color? = nil) -> some View {
@@ -101,8 +121,8 @@ private struct SyncHeader: View {
     }
 }
 
-/// The header line, most pressing first: quarantined points, an unreachable hub, waiting points, a
-/// waiting deletion or operation, then "Everything is on the hub".
+/// The header line, most pressing first: tracking stopped, held-back points, an unreachable hub, waiting
+/// points, a waiting deletion or operation, then "Everything is on the hub".
 struct SyncHeadline: Equatable {
     enum Tone: Equatable { case ok, pending, error, neutral }
 
@@ -110,14 +130,18 @@ struct SyncHeadline: Equatable {
     let title: String
     let tone: Tone
 
-    init(_ status: OutboxStatus?, history: HistoryFreshness?) {
+    init(_ status: OutboxStatus?, history: HistoryFreshness?, stopped: MapStopCause? = nil) {
+        if stopped != nil {
+            (symbol, title, tone) = ("location.slash.fill", "Tracking stopped", .error)
+            return
+        }
         guard let status else {
             (symbol, title, tone) = ("arrow.triangle.2.circlepath", "Checking the outbox", .neutral)
             return
         }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
             let title = status.quarantinedPoints > 0
-                ? "\(SyncText.points(status.quarantinedPoints)) quarantined" : "Upload quarantined"
+                ? "\(SyncText.points(status.quarantinedPoints)) held back" : "An upload was held back"
             (symbol, self.title, tone) = ("exclamationmark.triangle.fill", title, .error)
         } else if history?.isSavedCopy == true {
             (symbol, title, tone) = ("wifi.slash", "Hub unreachable", .pending)
@@ -128,6 +152,9 @@ struct SyncHeadline: Equatable {
             (symbol, title, tone) = ("arrow.up.circle", "\(status.pendingDeletions) \(noun) waiting", .pending)
         } else if status.queuedOperations > 0 {
             (symbol, title, tone) = ("arrow.up.circle", "Upload waiting", .pending)
+        } else if history == nil {
+            // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
+            (symbol, title, tone) = ("arrow.triangle.2.circlepath", "Nothing waiting to upload", .neutral)
         } else {
             (symbol, title, tone) = ("checkmark.circle.fill", "Everything is on the hub", .ok)
         }
@@ -157,8 +184,8 @@ enum SyncText {
         guard let status else { return "-" }
         switch status.queuedOperations {
         case 0: return "Empty"
-        case 1: return "1 operation"
-        case let count: return "\(count.formatted()) operations"
+        case 1: return "1 item"
+        case let count: return "\(count.formatted()) items"
         }
     }
 
@@ -177,7 +204,7 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "Quarantined points are kept on this phone and not sent. Diagnostics has the details."
+            return "The hub did not accept some of what this phone sent. It stays on this phone and is not sent again."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil

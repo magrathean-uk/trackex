@@ -7,6 +7,7 @@ import TrackexHistory
 import TrackexHubClient
 import TrackexStore
 import TrackexTracking
+import UIKit
 
 /// The iPhone app. `AppServices.make` below builds the `AppEnvironment` (store, outbox, hub client,
 /// watchdog, diagnostics) once per process from `didFinishLaunching`; the shell then calls only the
@@ -18,14 +19,32 @@ struct TrackexApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(model: AppModel.shared)
+            LaunchGate(launcher: ShellLauncher.shared)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .active: AppModel.shared.sceneBecameActive()
-            case .background: AppModel.shared.sceneEnteredBackground()
+            case .active: ShellLauncher.shared.sceneBecameActive()
+            case .background: ShellLauncher.shared.model?.sceneEnteredBackground()
             default: break
             }
+        }
+    }
+}
+
+/// The root once the shell is built. Before that (only if the window opens before the services could be
+/// built) a spinner, or a short explanation when building failed.
+private struct LaunchGate: View {
+    let launcher: ShellLauncher
+
+    var body: some View {
+        if let model = launcher.model {
+            RootView(model: model)
+        } else if launcher.buildFailed {
+            ContentUnavailableView(
+                "trackex cannot open its data", systemImage: "lock",
+                description: Text("Unlock your iPhone, then open trackex again."))
+        } else {
+            ProgressView()
         }
     }
 }
@@ -47,34 +66,67 @@ struct AppServices {
         return base.appendingPathComponent("Trackex", isDirectory: true)
     }
 
+    /// Where the logs received from the watch are kept (`WatchConnectivityLink`).
+    static func watchLogDirectory() -> URL {
+        supportDirectory().deletingLastPathComponent().appendingPathComponent("Pilot/watch-logs", isDirectory: true)
+    }
+
     /// The history cache directory under the app's support folder, created with complete file protection so
-    /// cached history is unreadable while the device is locked.
+    /// cached history is unreadable while the device is locked, and left out of device backups.
     nonisolated static func historyCacheDirectory(in root: URL) throws -> URL {
         let directory = root.appendingPathComponent("history-cache", isDirectory: true)
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        try? excludeFromBackup(directory)
         return directory
     }
 
-    /// Builds every service; `lastFix` receives each recorded phone position.
-    static func make(defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void) throws
-        -> AppServices {
+    /// Creates `directory` if needed and leaves it out of iCloud and computer backups. For derived or
+    /// diagnostic data only (logs, cached history, upload bodies), which the app or the hub can rebuild.
+    @discardableResult
+    nonisolated static func backupExcludedDirectory(_ directory: URL) -> URL {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? excludeFromBackup(directory)
+        return directory
+    }
+
+    nonisolated static func excludeFromBackup(_ url: URL) throws {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
+    /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
+    /// each change of location access while the app runs. Opens the store before reading the install id,
+    /// so a launch that cannot read protected data writes nothing.
+    static func make(
+        defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
+        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in }
+    ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
         let identity = BuildInfo.identity()
         let installID = InstallIdentity.load(defaults: defaults)
-        let log = JSONLinesDiagnosticsLog(directory: root.appendingPathComponent("diagnostics"), identity: identity)
-        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
+        let log = JSONLinesDiagnosticsLog(
+            directory: backupExcludedDirectory(root.appendingPathComponent("diagnostics", isDirectory: true)),
+            identity: identity)
+        backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain)
-        let uploader = BackgroundBatchUploader(secureStore: keychain, directory: root.appendingPathComponent("uploads"),
-                                               diagnostics: log)
-        let outbox = StoreOutbox(store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log)
+        let uploader = BackgroundBatchUploader(
+            secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
+            diagnostics: log)
+        let outbox = StoreOutbox(
+            store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
+            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
         let history = HistoryStore(hub: hub, store: store, cacheDirectory: try historyCacheDirectory(in: root))
         let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
         let location = CoreLocationSampleSource()
+        location.setAuthorizationChangeHandler(authorizationChanged)
         let tracking = WatchdogTrackingState(defaults: defaults)
         let regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
@@ -90,9 +142,44 @@ struct AppServices {
         let environment = AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: deletions, hub: hub, history: history, watchdog: watchdog,
-            renderer: NoGlowRenderer(), diagnostics: log)
+            renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
             supportDirectory: root)
+    }
+}
+
+/// Extra running time from the system (`UIApplication` background task) for work that must not be cut
+/// off by a suspension, such as the outbox's in-process send of a stale upload. The task always ends,
+/// when the work finishes or fails, or when the system's time runs out.
+@MainActor
+final class BackgroundTimeGrant {
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+
+    private func begin(named name: String) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
+            MainActor.assumeIsolated { self.end() }
+        }
+    }
+
+    private func end() {
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
+    }
+
+    nonisolated static func run(named name: String, _ body: @Sendable () async throws -> Void) async throws {
+        let grant = await MainActor.run {
+            let grant = BackgroundTimeGrant()
+            grant.begin(named: name)
+            return grant
+        }
+        do {
+            try await body()
+        } catch {
+            await grant.end()
+            throw error
+        }
+        await grant.end()
     }
 }

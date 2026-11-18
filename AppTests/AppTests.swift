@@ -4,6 +4,7 @@ import SwiftUI
 import Testing
 import TrackexCore
 import TrackexHistory
+import TrackexHubClient
 import TrackexStore
 @testable import Trackex
 
@@ -41,19 +42,48 @@ private struct ScriptedHub: HubAPI {
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
 }
 
-private let paired = PairingState.paired(HubCredential(
+private let credential = HubCredential(
     hubURL: URL(string: "https://10.8.0.1:8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
-    expiresAt: Date(timeIntervalSince1970: 1_900_000_000)))
+    expiresAt: Date(timeIntervalSince1970: 1_900_000_000))
+private let paired = PairingState.paired(credential)
 
 @Suite @MainActor struct ShellRouteTests {
     @Test func showsTheOnboardingRootWhenUnpaired() async {
-        let defaults = freshDefaults()
-        defaults.set(true, forKey: ShellRouter.finishedKey)
-        let router = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
+        let router = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: freshDefaults())
         #expect(router.route == .loading)
         await router.refresh()
         #expect(router.route == .onboarding)
         #expect(SettingsText.pairing(router.pairing) == "Not paired" && SettingsText.hubAddress(router.pairing) == "Not set")
+    }
+
+    @Test func aLostPairingAfterOnboardingKeepsTheMainRootAndSaysWhy() async {
+        let defaults = freshDefaults()
+        defaults.set(true, forKey: ShellRouter.finishedKey)
+        let unpaired = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
+        await unpaired.refresh()
+        #expect(unpaired.route == .main && unpaired.pairingLoss == .notPaired && !unpaired.isPaired)
+        let refused = ShellRouter(
+            hub: ScriptedHub(state: .unpaired), defaults: defaults, connection: { .rePairRequired(credential) })
+        await refused.refresh()
+        #expect(refused.route == .main && refused.pairingLoss == .expiredOrRevoked && refused.pairing == .unpaired)
+        let working = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+        await working.refresh()
+        #expect(working.route == .main && working.pairingLoss == nil && working.isPaired)
+    }
+
+    @Test func aChangedCertificateShowsOnlyForThatPairingUntilCleared() async {
+        let defaults = freshDefaults()
+        let router = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+        await router.refresh()
+        router.noteCertificateChanged(pin: String(repeating: "b", count: 64))
+        #expect(router.pairingLoss == nil)
+        router.noteCertificateChanged(pin: credential.tlsPin)
+        #expect(router.pairingLoss == .certificateChanged && router.isPaired)
+        let relaunched = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+        await relaunched.refresh()
+        #expect(relaunched.pairingLoss == .certificateChanged)
+        relaunched.clearCertificateChanged()
+        #expect(relaunched.pairingLoss == nil)
     }
 
     @Test func staysInOnboardingUntilTheImportStepIsFinished() async {
@@ -71,27 +101,26 @@ private let paired = PairingState.paired(HubCredential(
 }
 
 @Suite struct OnboardingStepTests {
-    private let nothing = PermissionFacts(location: .notAsked, motion: .notAsked, notifications: .notAsked)
+    private let nothing = PermissionFacts(location: .notAsked, notifications: .notAsked)
 
-    @Test func asksLocationMotionNotificationsThenPairsThenImports() {
+    @Test func asksLocationNotificationsThenPairsThenImports() {
         var facts = nothing
         var step = OnboardingStep.first(facts: facts, paired: false)
         var order = [step]
         facts.location = .granted
         step = step.next(facts: facts, paired: false); order.append(step)
-        facts.motion = .granted
-        step = step.next(facts: facts, paired: false); order.append(step)
         facts.notifications = .refused
         step = step.next(facts: facts, paired: false); order.append(step)
         step = step.next(facts: facts, paired: true); order.append(step)
-        #expect(order == [.location, .motion, .notifications, .pairing, .importHistory])
+        #expect(order == [.location, .notifications, .pairing, .importHistory])
+        #expect(OnboardingStep.allCases.count == 4)
     }
 
     @Test func aRefusalMovesOnAndAnsweredStepsAreSkipped() {
-        let answered = PermissionFacts(location: .limited, motion: .refused, notifications: .refused)
+        let answered = PermissionFacts(location: .limited, notifications: .refused)
         #expect(OnboardingStep.first(facts: answered, paired: false) == .pairing)
         #expect(OnboardingStep.first(facts: answered, paired: true) == .importHistory)
-        #expect(OnboardingStep.location.next(facts: nothing, paired: false) == .motion)
+        #expect(OnboardingStep.location.next(facts: nothing, paired: false) == .notifications)
         #expect(OnboardingStep.importHistory.next(facts: answered, paired: true) == .importHistory)
     }
 }
@@ -154,6 +183,34 @@ private let paired = PairingState.paired(HubCredential(
         defaults.set("garbage", forKey: InstallIdentity.key)
         let replaced = InstallIdentity.load(defaults: defaults)
         #expect(replaced != "garbage" && UUID(uuidString: replaced) != nil)
+    }
+}
+
+@Suite struct BearerRotationTests {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test func dueFirstThenOnceADayAfterASuccess() {
+        let rotation = BearerRotation(defaults: freshDefaults())
+        #expect(rotation.isDue(now: start))
+        rotation.noteAttempt(at: start)
+        rotation.noteSuccess(at: start)
+        #expect(!rotation.isDue(now: start.addingTimeInterval(23 * 3600)))
+        #expect(rotation.isDue(now: start.addingTimeInterval(24 * 3600)))
+    }
+
+    @Test func aFailureIsRetriedAfterAnHourNotOnEveryOpening() {
+        let rotation = BearerRotation(defaults: freshDefaults())
+        rotation.noteAttempt(at: start)
+        #expect(!rotation.isDue(now: start.addingTimeInterval(60)))
+        #expect(!rotation.isDue(now: start.addingTimeInterval(59 * 60)))
+        #expect(rotation.isDue(now: start.addingTimeInterval(3600)))
+    }
+
+    @Test func aClockSetBackDoesNotBlockIt() {
+        let rotation = BearerRotation(defaults: freshDefaults())
+        rotation.noteAttempt(at: start)
+        rotation.noteSuccess(at: start)
+        #expect(rotation.isDue(now: start.addingTimeInterval(-3600)))
     }
 }
 
@@ -256,6 +313,16 @@ private enum NotAFeature {}
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
         #expect(directory.path.hasPrefix(root.path))
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func leavesDerivedDataOutOfBackups() throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = AppServices.backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true))
+        var isDirectory: ObjCBool = false
+        #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
     @Test func anUnpairedStoreFailsAsNotPairedWithoutCrashing() async throws {

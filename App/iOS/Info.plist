@@ -11,13 +11,14 @@
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>TrackexCommit</key><string>$(TRACKEX_COMMIT)</string>
 	<key>NSLocationWhenInUseUsageDescription</key><string>Trackex records where you have been.</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Trackex records your location in the background to build your history.</string>
-	<key>NSMotionUsageDescription</key><string>Trackex uses motion data to tell when you are moving.</string>
-	<key>NSHealthShareUsageDescription</key><string>Trackex reads workouts and routes to complete your history.</string>
-	<key>NSHealthUpdateUsageDescription</key><string>Trackex saves tracking sessions as workouts.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Trackex records your location in the background, even when the app is closed, and sends it to your own hub to build your history.</string>
+	<key>NSHealthShareUsageDescription</key><string>Trackex reads the routes of your workouts from Health to add them to your history. It never writes to Health.</string>
+	<key>NSCameraUsageDescription</key><string>Trackex uses the camera only to scan the QR code that pairs this iPhone with your hub.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
 	<key>UILaunchScreen</key><dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array><string>UIInterfaceOrientationPortrait</string></array>
 	<key>UIUserInterfaceStyle</key><string>Dark</string>
 	<key>UIBackgroundModes</key>
 	<array><string>location</string></array>

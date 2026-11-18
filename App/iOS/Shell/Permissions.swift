@@ -1,5 +1,4 @@
 import CoreLocation
-import CoreMotion
 import Foundation
 import UIKit
 import UserNotifications
@@ -16,7 +15,6 @@ enum PermissionAnswer: Sendable, Equatable {
 /// The permission facts onboarding and Settings read.
 struct PermissionFacts: Sendable, Equatable {
     var location: PermissionAnswer
-    var motion: PermissionAnswer
     var notifications: PermissionAnswer
 }
 
@@ -60,11 +58,11 @@ extension LocationSetting {
     }
 }
 
-/// Asks iOS for Location (Always), Motion and notifications and reports the answers.
+/// Asks iOS for Location (Always) and notifications and reports the answers. The phone reads no motion
+/// data (its recording follows location fixes), so it never asks for Motion & Fitness.
 @MainActor
 final class PermissionRequester: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private let motion = CMMotionActivityManager()
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     override init() {
@@ -73,7 +71,7 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
     }
 
     func facts() async -> PermissionFacts {
-        PermissionFacts(location: locationAnswer(), motion: motionAnswer(), notifications: await notificationAnswer())
+        PermissionFacts(location: locationAnswer(), notifications: await notificationAnswer())
     }
 
     func locationAnswer() -> PermissionAnswer {
@@ -81,14 +79,6 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
         case .notDetermined: .notAsked
         case .authorizedAlways: manager.accuracyAuthorization == .fullAccuracy ? .granted : .limited
         case .authorizedWhenInUse: .limited
-        default: .refused
-        }
-    }
-
-    func motionAnswer() -> PermissionAnswer {
-        switch CMMotionActivityManager.authorizationStatus() {
-        case .notDetermined: .notAsked
-        case .authorized: .granted
         default: .refused
         }
     }
@@ -113,18 +103,6 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
             manager.requestAlwaysAuthorization()
         }
         return locationAnswer()
-    }
-
-    /// Shows the Motion prompt through a one-off activity query and returns once G answered it.
-    func requestMotion() async -> PermissionAnswer {
-        guard CMMotionActivityManager.isActivityAvailable(), motionAnswer() == .notAsked else { return motionAnswer() }
-        let now = Date()
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            motion.queryActivityStarting(from: now.addingTimeInterval(-60), to: now, to: .main) { _, _ in
-                continuation.resume()
-            }
-        }
-        return motionAnswer()
     }
 
     func requestNotifications() async -> PermissionAnswer {
