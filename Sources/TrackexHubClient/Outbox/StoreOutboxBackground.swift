@@ -42,16 +42,11 @@ extension StoreOutbox {
 
     /// Settles the batch by the completion's outcome; true when the flush may continue.
     private func apply(_ outcome: BackgroundUploadOutcome, to operation: Int64) async throws -> Bool {
-        guard try await store.operation(operation)?.state == .inFlight else {
-            refusedRescues[operation] = nil
-            return false
-        }
-        if let code = refusedRescues[operation], outcome != .acknowledged {
-            return try await quarantineRefusedRescue(operation, code: code)
-        }
+        // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
+        rescueAttempts[operation] = nil
+        guard try await store.operation(operation)?.state == .inFlight else { return false }
         switch outcome {
         case .acknowledged:
-            refusedRescues[operation] = nil
             try await step(.replied(operation))
             try await store.acknowledgeBatch(operation)
             diagnostics.record("acknowledged", operation: operation)
@@ -61,21 +56,9 @@ extension StoreOutbox {
         case .unverified:
             try await sendUnverified(operation)
         case .failed:
-            // Another attempt for this batch that can still report back settles it instead.
-            if let uploader, await uploader.hasOtherAttempt(operation) { return false }
             failed()
             return false
         }
-        return true
-    }
-
-    /// The hub refused the in-process rescue and a background task for the batch has now reported
-    /// back: the batch is quarantined once no other attempt can still commit. False while one can.
-    func quarantineRefusedRescue(_ operation: Int64, code: String) async throws -> Bool {
-        if let uploader, await uploader.hasOtherAttempt(operation) { return false }
-        refusedRescues[operation] = nil
-        try await store.quarantine(operation, errorCode: code)
-        diagnostics.record("quarantined", operation: operation)
         return true
     }
 
@@ -129,61 +112,42 @@ extension StoreOutbox {
 extension StoreOutbox {
     /// The head batch is with the background uploader. While its task is young or its completion is
     /// being settled this throws `OutboxWaiting` (a young task gets a check at its stale age). Once
-    /// the task is older than `staleUploadAge`, the exact body it submitted is sent once through
-    /// `HubAPI.ingest` (a freshly pinned connection), even when a deletion has since emptied the
-    /// batch, so a following hub delete covers every point the task could still deliver. The batch is
-    /// acknowledged, and only then is the stale task cancelled. A failed attempt keeps the task, which
-    /// may still deliver after a suspension, and backs off like any failure. A refusal cancels the
-    /// task and quarantines the batch only once that task can no longer commit.
+    /// the task is older than `staleUploadAge` and the body file it submitted can be read and decoded,
+    /// that exact body is sent once through `HubAPI.ingest` (a freshly pinned connection), even when
+    /// a deletion has since emptied the batch, so a following hub delete covers every point the task
+    /// could still deliver. On success the batch is acknowledged, and only then is the stale task
+    /// cancelled. Anything else leaves the batch with its task, as before the rescue existed: no body
+    /// to read means no rescue, and a failed or refused attempt cancels nothing, quarantines nothing
+    /// and releases nothing; the task's own completion decides, and one more attempt may follow no
+    /// sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
         guard let age = await uploader.runningUploadAge(operation) else { throw OutboxWaiting() }
         guard age >= Self.staleUploadAge else {
             scheduleStaleCheck(in: Self.staleUploadAge - age)
             throw OutboxWaiting()
         }
-        let points: [Point]
-        switch await uploader.submittedBody(operation) {
-        case .noTask:
+        if let last = rescueAttempts[operation], now().timeIntervalSince(last) < Self.staleUploadAge {
+            scheduleStaleCheck(in: Self.staleUploadAge - now().timeIntervalSince(last))
             throw OutboxWaiting()
-        case .body(let body):
-            if let decoded = try? OverlandCodec.decodePoints(body) {
-                points = decoded
-            } else {
-                try await abandonStaleTask(operation, uploader: uploader)
-                return
-            }
-        case .missing:
-            try await abandonStaleTask(operation, uploader: uploader)
-            return
         }
+        guard let body = await uploader.submittedBody(operation), let points = try? OverlandCodec.decodePoints(body) else {
+            throw OutboxWaiting()
+        }
+        rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {
             try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
-        } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            // The original request may still commit: the queue behind it stays closed until it cannot.
-            await uploader.cancelUploads(operation)
-            if await uploader.hasTask(operation) {
-                refusedRescues[operation] = code
-                throw OutboxWaiting()
-            }
-            throw HubError.rejected(status: status, code: code, message: "")
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            scheduleStaleCheck(in: Self.staleUploadAge)
+            throw OutboxWaiting()
         }
+        rescueAttempts[operation] = nil
         try await step(.replied(operation))
         try await store.acknowledgeBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
         await uploader.cancelUploads(operation)
-    }
-
-    /// A stale task whose body can no longer be read: it is cancelled, and nothing behind it moves while
-    /// the cancelled task still exists, since its original request may yet reach the hub. Once it has
-    /// reported back, a batch a deletion emptied is acknowledged (there is nothing left to send, and a
-    /// following hub delete can no longer be overtaken); any other batch is sent again as usual.
-    func abandonStaleTask(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
-        await uploader.cancelUploads(operation)
-        if await uploader.hasTask(operation) { throw OutboxWaiting() }
-        guard try await store.batchPoints(operation).isEmpty else { throw OutboxWaiting() }
-        try await store.acknowledgeEmptyBatch(operation)
-        diagnostics.record("acknowledged", operation: operation)
     }
 
     func foregroundUpload(_ operation: Int64, points: [Point]) async throws {

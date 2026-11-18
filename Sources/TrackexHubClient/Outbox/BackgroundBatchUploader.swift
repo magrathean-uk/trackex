@@ -17,13 +17,6 @@ enum BackgroundUploadOutcome: Sendable, Equatable {
     case failed
 }
 
-/// What a running upload task submitted, for the outbox's in-process rescue of a stale task: no live
-/// task, a live task whose body file is gone, or the exact body the newest live task submitted.
-enum SubmittedBody: Sendable, Equatable {
-    case noTask, missing
-    case body(Data)
-}
-
 /// Uploads outbox batches through a background `URLSession` (interface 2), so a batch handed over
 /// before the app is suspended still reaches the hub, and the system relaunches the app to report
 /// it.
@@ -350,34 +343,15 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 }
 
 extension BackgroundBatchUploader {
-    /// True while any task for this batch can still reach the hub or report back: running, waiting,
-    /// being cancelled, or completed with its outcome still being settled.
-    func hasTask(_ operation: Int64) async -> Bool {
-        if isCompleting(operation) { return true }
-        let live = await openSession().allTasks.contains { task in
-            Self.parse(task.taskDescription)?.operation == operation && task.state != .completed
-        }
-        return live || isCompleting(operation)
-    }
-
-    /// For a completion being settled: true when another attempt for the same batch is still running,
-    /// being cancelled or settling, so that one settles the batch instead.
-    func hasOtherAttempt(_ operation: Int64) async -> Bool {
-        if lock.withLock({ (completing[operation] ?? 0) > 1 }) { return true }
-        return await openSession().allTasks.contains { task in
-            Self.parse(task.taskDescription)?.operation == operation && task.state != .completed
-        }
-    }
-
-    /// The exact body the newest live task for this batch submitted.
-    func submittedBody(_ operation: Int64) async -> SubmittedBody {
+    /// The exact body the newest live task for this batch submitted; nil when there is no live task or
+    /// its body file cannot be read.
+    func submittedBody(_ operation: Int64) async -> Data? {
         let newest = await openSession().allTasks.compactMap { task -> TaskTag? in
             guard let parsed = Self.parse(task.taskDescription), parsed.operation == operation,
                   task.state != .completed, task.state != .canceling else { return nil }
             return parsed
         }.max { ($0.started ?? .distantPast) < ($1.started ?? .distantPast) }
-        guard let newest else { return .noTask }
-        guard let body = try? Data(contentsOf: directory.appendingPathComponent(newest.file)) else { return .missing }
-        return .body(body)
+        guard let newest else { return nil }
+        return try? Data(contentsOf: directory.appendingPathComponent(newest.file))
     }
 }

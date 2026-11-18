@@ -19,10 +19,12 @@ import TrackexStore
 /// its task runs (also across a suspension or relaunch) and is acknowledged, quarantined or backed
 /// off when the task completes, after which the flush continues. Deletions still go through `HubAPI`.
 /// The system may defer such a task for a long time even while the app runs; a flush that finds the
-/// head batch's task older than `staleUploadAge` sends the exact body that task submitted once
-/// through `HubAPI.ingest` (inside `runWithBackgroundTime`), acknowledges it and only then cancels the
-/// stale task. While the process runs, a check is scheduled for that age, so the rescue does not wait
-/// for a later flush. A 2xx the uploader cannot prove came over a connection pinned to the current
+/// head batch's task older than `staleUploadAge` sends the exact body that task submitted, when that
+/// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
+/// acknowledges it and only then cancels the stale task. A rescue that cannot run or does not succeed
+/// leaves the batch with its task; one more attempt follows no sooner than `staleUploadAge` later.
+/// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
+/// flush. A 2xx the uploader cannot prove came over a connection pinned to the current
 /// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success.
 public actor StoreOutbox: Outbox {
     let diagnostics: TransferDiagnostics
@@ -39,9 +41,9 @@ public actor StoreOutbox: Outbox {
     let deadlineSleep: @Sendable (TimeInterval) async throws -> Void
     /// Completions being settled, chained per batch so each settles after the one before it.
     var settlements: [Int64: Task<Void, Never>] = [:]
-    /// Batches whose in-process rescue the hub refused while their background task could still
-    /// commit: quarantined once that task's completion has been observed.
-    var refusedRescues: [Int64: String] = [:]
+    /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
+    /// than `staleUploadAge` later.
+    var rescueAttempts: [Int64: Date] = [:]
     /// The coalesced in-process check for a background task reaching `staleUploadAge`.
     var staleCheckAt: Date?
     var staleCheck: Task<Void, Never>?
