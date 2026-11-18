@@ -207,12 +207,7 @@ enum SyncText {
     }
 
     static func queue(_ status: OutboxStatus?) -> String {
-        guard let status else { return "-" }
-        switch status.queuedOperations {
-        case 0: return "Empty"
-        case 1: return "1 item"
-        case let count: return "\(count.formatted()) items"
-        }
+        SettingsText.queue(status)
     }
 
     /// Shown under the headline when tracking cannot start because Location was never answered.

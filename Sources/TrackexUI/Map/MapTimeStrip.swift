@@ -48,7 +48,7 @@ struct MapTimeStrip: View {
         let longest = years.map { model.distances.year($0) }.max() ?? 0
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .bottom, spacing: TTSpace.xs + TTSpace.xs / 2) {
-                MapStripChip(title: "All", bar: nil, selected: model.filter.period == .allTime, enabled: true) {
+                MapStripChip(title: "All time", bar: nil, selected: model.filter.period == .allTime, enabled: true) {
                     model.chooseAllTime()
                 }
                 .accessibilityLabel("All time")
