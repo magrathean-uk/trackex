@@ -97,7 +97,8 @@ struct RecordingPointSink: PointSink {
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
         let last = points.last(where: { $0.source == .phone })
-        if let last { await seen(last) }
+        // A zone-rim or visit marker is not where the phone is, so only a real fix counts as seen.
+        if let fix = points.last(where: { $0.source == .phone && !$0.synthetic && $0.event == nil }) { await seen(fix) }
         if receipt.stored > 0, let last {
             await watchdog.didRecord(last)
             await recorded(last)
