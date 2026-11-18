@@ -101,8 +101,8 @@ import TrackexStore
         #expect(await rig.outbox.nextRetry == nil)
     }
 
-    @Test(arguments: [400, 408, 413, 429])
-    func everyRejectionQuarantinesAndIsNeverRetried(status: Int) async throws {
+    @Test(arguments: [400, 413, 422])
+    func aRefusalQuarantinesAndIsNeverRetried(status: Int) async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 2))
         await rig.hub.script(.fail(.rejected(status: status, code: "refused", message: "no")))
@@ -113,6 +113,21 @@ import TrackexStore
         await rig.outbox.flush(trigger: .relaunch)
         #expect(await rig.hub.calls == [.ingest(2)], "a refused operation is never sent again unchanged")
         #expect(try await rig.store.pendingPoints().count == 2)
+    }
+
+    @Test(arguments: [408, 425, 429])
+    func aBusyReplyBacksOffAndIsSentAgain(status: Int) async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        await rig.hub.script(.fail(.rejected(status: status, code: "busy", message: "later")))
+        await rig.outbox.flush()
+        #expect(try await rig.outbox.status().quarantinedOperations == 0)
+        #expect(await rig.outbox.nextRetry == rig.clock.now.addingTimeInterval(5))
+
+        rig.clock.advance(5)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(2), .ingest(2)])
+        #expect(try await rig.store.pendingPoints().isEmpty)
     }
 
     @Test func aRelaunchResendsTheBatchLeftInFlight() async throws {

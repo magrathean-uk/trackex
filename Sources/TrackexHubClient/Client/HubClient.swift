@@ -17,7 +17,8 @@ public enum HubConnectionState: Sendable, Hashable {
 public actor HubClient: HubAPI {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
-    private var cached: HubDeviceCredential??
+    /// The last record read or written, used only when the store cannot be read at the moment.
+    private var lastKnown: HubDeviceCredential??
 
     public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30) {
         self.store = HubCredentialStore(secureStore: secureStore)
@@ -26,16 +27,22 @@ public actor HubClient: HubAPI {
 
     // MARK: Pairing state
 
+    /// Read from the store every time: the background uploader writes the same record (it flags a
+    /// re-pair after a 401), so a copy kept here would go stale.
     private func credential() throws -> HubDeviceCredential? {
-        if let cached { return cached }
-        let loaded = try store.load()
-        cached = .some(loaded)
-        return loaded
+        do {
+            let loaded = try store.load()
+            lastKnown = .some(loaded)
+            return loaded
+        } catch {
+            if let lastKnown { return lastKnown }
+            throw error
+        }
     }
 
     private func persist(_ credential: HubDeviceCredential?) throws {
         if let credential { try store.save(credential) } else { try store.delete() }
-        cached = .some(credential)
+        lastKnown = .some(credential)
     }
 
     public func connectionState() -> HubConnectionState {
@@ -47,6 +54,13 @@ public actor HubClient: HubAPI {
     public func pairingState() -> PairingState {
         if case let .paired(credential) = connectionState() { return .paired(credential) }
         return .unpaired
+    }
+
+    /// Removes the pairing from this device only, without contacting the hub (for "Pair again" when the
+    /// hub has changed or cannot be reached). The hub keeps the device until it is revoked there or
+    /// its bearer expires. Succeeds when there is no pairing.
+    public func forgetPairing() throws {
+        try persist(nil)
     }
 
     /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
@@ -75,6 +89,10 @@ public actor HubClient: HubAPI {
         return credential.publicCredential
     }
 
+    /// Replaces the bearer and stores the new expiry, or with `reason: max_lifetime` the same bearer
+    /// with `atMaxLifetime` set. Any failure (offline, 5xx, a malformed reply) leaves the stored
+    /// pairing as it was; a 401 marks it as needing a re-pair. The replaced bearer stays valid on the
+    /// hub for a day, and a retry with it inside that day returns the same successor.
     public func rotate() async throws -> HubCredential {
         let (stored, response) = try await authorised(HubRequest(method: "POST", path: "/v1/device/rotate"))
         let reply = try decode { try HubWire.pairReply(response.body) }

@@ -3,41 +3,6 @@ import Synchronization
 import TrackexCore
 import TrackexStore
 
-/// Why a flush starts. New points respect the backoff; a relaunch or a background URLSession wake
-/// is a fresh chance the system granted, so it clears the backoff first.
-public enum OutboxFlushTrigger: Sendable, Hashable {
-    case newPoints
-    case relaunch
-    case backgroundSession
-}
-
-/// Points in a flush where a test can stop the outbox as if the process died (see `CrashSafety`).
-enum OutboxStep: Sendable, Hashable {
-    /// A batch operation was formed and committed; nothing was sent.
-    case batchFormed(Int64)
-    /// The operation is marked in flight; its points are not yet read and nothing was sent.
-    case inFlight(Int64)
-    /// The hub replied with success; the store is not yet updated.
-    case replied(Int64)
-}
-
-/// Exponential backoff after the hub was unreachable or failed: `initial`, doubled per failure, at
-/// most `maximum`.
-public struct OutboxBackoff: Sendable, Hashable {
-    public var initial: TimeInterval
-    public var maximum: TimeInterval
-
-    public init(initial: TimeInterval = 5, maximum: TimeInterval = 600) {
-        self.initial = initial
-        self.maximum = maximum
-    }
-
-    func delay(afterFailures failures: Int) -> TimeInterval {
-        let exponent = Double(min(max(failures - 1, 0), 30))
-        return min(maximum, initial * pow(2, exponent))
-    }
-}
-
 /// The `Outbox` over the phone store and `HubAPI` (interface 8, docs/api/swift-seams.md).
 ///
 /// One FIFO of `batch` and `delete` operations in the store. A pass sends the oldest operation that
@@ -53,6 +18,9 @@ public struct OutboxBackoff: Sendable, Hashable {
 /// `HubAPI.ingest`: the pass hands the head batch over and stops; the batch stays in flight while
 /// its task runs (also across a suspension or relaunch) and is acknowledged, quarantined or backed
 /// off when the task completes, after which the flush continues. Deletions still go through `HubAPI`.
+/// The system may defer such a task for a long time even while the app runs; a flush that finds the
+/// head batch's task older than `staleUploadAge` sends that batch once through `HubAPI.ingest`
+/// (inside `runWithBackgroundTime`), acknowledges it and only then cancels the stale task.
 public actor StoreOutbox: Outbox {
     private let diagnostics: TransferDiagnostics
     private let store: PhoneStore
@@ -63,7 +31,13 @@ public actor StoreOutbox: Outbox {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
     private let fault: (@Sendable (OutboxStep) async throws -> Void)?
     private let uploader: BackgroundBatchUploader?
+    private let runWithBackgroundTime: OutboxBackgroundTime
     private let signals = ChangeSignals()
+    /// Batches whose unverified 2xx was already sent again at once in this process.
+    private var resentAtOnce: Set<Int64> = []
+
+    /// How long a background upload task may wait before a running flush sends its batch itself.
+    static let staleUploadAge: TimeInterval = 120
     private var attached = false
 
     private var running: Task<Void, Never>?
@@ -77,24 +51,29 @@ public actor StoreOutbox: Outbox {
     ///     hub's idempotency key.
     ///   - sleep: waits before the automatic retry after a failure; the default is `Task.sleep`.
     ///   - uploader: sends batches through a background URLSession; nil sends them through `hub`.
+    ///   - runWithBackgroundTime: wraps the in-process send of a batch whose background task went
+    ///     stale, so a suspension mid-request is less likely; the default simply runs it.
     public init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff = OutboxBackoff(),
         uploader: BackgroundBatchUploader? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
     ) {
         self.init(store: store, hub: hub, deviceID: deviceID, backoff: backoff, now: now, sleep: sleep, fault: nil,
-                  uploader: uploader, diagnostics: diagnostics)
+                  uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime)
     }
 
     init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff,
         now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil,
-        diagnostics: (any DiagnosticsLog)? = nil
+        diagnostics: (any DiagnosticsLog)? = nil,
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
     ) {
         self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
+        self.runWithBackgroundTime = runWithBackgroundTime
         self.store = store
         self.hub = hub
         self.deviceID = deviceID
@@ -146,36 +125,6 @@ public actor StoreOutbox: Outbox {
     public func status() async throws -> OutboxStatus {
         try await store.outboxStatus()
     }
-
-    public nonisolated func statusUpdates() -> AsyncStream<OutboxStatus> {
-        let ticks = signals.subscribe()
-        let store = store
-        return AsyncStream { continuation in
-            let task = Task {
-                var last: OutboxStatus?
-                for await _ in ticks {
-                    guard let current = try? await store.outboxStatus(), current != last else { continue }
-                    last = current
-                    continuation.yield(current)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
-    /// A tick now and after every change of the store's outbox state.
-    nonisolated func changes() -> AsyncStream<Void> {
-        signals.subscribe()
-    }
-
-    /// Tells subscribers that the store changed outside a flush (a local deletion, new points).
-    nonisolated func storeChanged() {
-        signals.send()
-    }
-
-    /// When the next automatic retry may run; nil when not backing off.
-    var nextRetry: Date? { retryAt }
 
     // MARK: Flush
     private func drain() async {
@@ -231,7 +180,8 @@ public actor StoreOutbox: Outbox {
                 // A running upload already holds the batch's points in its body file, even when a
                 // deletion has since emptied the batch: it must land before anything behind it is sent.
                 if let uploader, await uploader.isUploading(operation.id) {
-                    throw OutboxWaiting()
+                    try await sendStaleUpload(operation.id, uploader: uploader)
+                    break
                 }
                 let points = try await store.batchPoints(operation.id)
                 if points.isEmpty {
@@ -256,8 +206,9 @@ public actor StoreOutbox: Outbox {
                 try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
                 diagnostics.record("acknowledged", operation: operation.id)
             }
-        } catch HubError.rejected(_, let code, _) {
-            // Every 4xx quarantines: the hub never retries a refused request unchanged (hub-v1.md).
+        } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
+            // A 4xx quarantines: the hub never retries a refused request unchanged (hub-v1.md). 408, 425
+            // and 429 only mean "not now", so they fall through to the backoff instead.
             try await store.quarantine(operation.id, errorCode: code)
             diagnostics.record("quarantined", operation: operation.id)
         }
@@ -290,12 +241,28 @@ public actor StoreOutbox: Outbox {
             guard try await store.operation(operation)?.state == .inFlight else { return }
             switch outcome {
             case .acknowledged:
+                resentAtOnce.remove(operation)
                 try await step(.replied(operation))
                 try await store.acknowledgeBatch(operation)
                 diagnostics.record("acknowledged", operation: operation)
             case .rejected(let code):
+                resentAtOnce.remove(operation)
                 try await store.quarantine(operation, errorCode: code)
                 diagnostics.record("quarantined", operation: operation)
+            case .unverified:
+                // A 2xx this process could not vouch for: send again at once, once per batch.
+                guard let uploader, resentAtOnce.insert(operation).inserted else {
+                    failed()
+                    return
+                }
+                let points = try await store.batchPoints(operation)
+                guard points.isEmpty else {
+                    try await uploader.upload(operation, points: points, deviceID: deviceID)
+                    return
+                }
+                // A deletion emptied it while the task ran; that task has now finished.
+                try await store.acknowledgeEmptyBatch(operation)
+                diagnostics.record("acknowledged", operation: operation)
             case .failed:
                 failed()
                 return
@@ -346,6 +313,26 @@ public actor StoreOutbox: Outbox {
 }
 
 extension StoreOutbox {
+    /// The head batch is with the background uploader. While its task is young or its completion is
+    /// being settled this throws `OutboxWaiting`; so it does when a deletion emptied the batch, since
+    /// the task's body file still holds those points and must land first. Once the task is older
+    /// than `staleUploadAge` the batch is sent once through `HubAPI.ingest` (a freshly pinned
+    /// connection), acknowledged, and only then is the stale task cancelled. A failed attempt keeps
+    /// the task, which may still deliver after a suspension, and backs off like any failure.
+    private func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
+        guard let age = await uploader.runningUploadAge(operation), age >= Self.staleUploadAge else {
+            throw OutboxWaiting()
+        }
+        let points = try await store.batchPoints(operation)
+        guard !points.isEmpty else { throw OutboxWaiting() }
+        diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
+        try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
+        try await step(.replied(operation))
+        try await store.acknowledgeBatch(operation)
+        diagnostics.record("acknowledged", operation: operation)
+        await uploader.cancelUploads(operation)
+    }
+
     private func foregroundUpload(_ operation: Int64, points: [Point]) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
@@ -369,32 +356,34 @@ extension StoreOutbox {
 
 }
 
-/// Thrown by the test fault hook: the outbox stops as if the process died, writing nothing more.
-struct OutboxAbort: Error {}
-
-/// The head batch is with the background uploader: the pass stops without backing off, and its
-/// completion continues the flush.
-struct OutboxWaiting: Error {}
-
-/// Fan-out of change ticks. Each subscriber gets one tick at once and then one per change; a burst
-/// of changes may merge into one tick.
-final class ChangeSignals: Sendable {
-    private let continuations = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
-
-    func subscribe() -> AsyncStream<Void> {
-        let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-        let id = UUID()
-        continuations.withLock { $0[id] = continuation }
-        continuation.onTermination = { [weak self] _ in
-            _ = self?.continuations.withLock { $0.removeValue(forKey: id) }
-        }
-        continuation.yield()
-        return stream
-    }
-
-    func send() {
-        for continuation in continuations.withLock({ Array($0.values) }) {
-            continuation.yield()
+extension StoreOutbox {
+    public nonisolated func statusUpdates() -> AsyncStream<OutboxStatus> {
+        let ticks = signals.subscribe()
+        let store = store
+        return AsyncStream { continuation in
+            let task = Task {
+                var last: OutboxStatus?
+                for await _ in ticks {
+                    guard let current = try? await store.outboxStatus(), current != last else { continue }
+                    last = current
+                    continuation.yield(current)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    /// A tick now and after every change of the store's outbox state.
+    nonisolated func changes() -> AsyncStream<Void> {
+        signals.subscribe()
+    }
+
+    /// Tells subscribers that the store changed outside a flush (a local deletion, new points).
+    nonisolated func storeChanged() {
+        signals.send()
+    }
+
+    /// When the next automatic retry may run; nil when not backing off.
+    var nextRetry: Date? { retryAt }
 }

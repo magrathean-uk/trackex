@@ -87,7 +87,7 @@ struct StubResponse: Sendable {
 }
 
 /// A minimal HTTPS/1.1 server on 127.0.0.1 with a chosen certificate. Records every request that got past the
-/// TLS handshake; one request per connection.
+/// TLS handshake; one request per connection, or several in turn with `keepAlive`.
 final class TLSStub: @unchecked Sendable {
     typealias Responder = @Sendable (StubRequest) -> StubResponse
 
@@ -96,12 +96,17 @@ final class TLSStub: @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [StubRequest] = []
     private var responder: Responder
+    private let keepAlive: Bool
+    private var accepted = 0
 
     private(set) var port: UInt16 = 0
+    /// TLS connections accepted so far.
+    var connections: Int { lock.withLock { accepted } }
     var url: URL { URL(string: "https://127.0.0.1:\(port)")! }
     var requests: [StubRequest] { lock.withLock { recorded } }
 
-    init(certificate: StubCertificate, responder: @escaping Responder) async throws {
+    init(certificate: StubCertificate, keepAlive: Bool = false, responder: @escaping Responder) async throws {
+        self.keepAlive = keepAlive
         let tls = NWProtocolTLS.Options()
         guard let identity = sec_identity_create(certificate.identity) else { throw StubCertificate.Failure.noIdentity }
         sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
@@ -140,6 +145,7 @@ final class TLSStub: @unchecked Sendable {
     }
 
     private func accept(_ connection: NWConnection) {
+        lock.withLock { accepted += 1 }
         connection.start(queue: queue)
         receive(connection, buffer: Data())
     }
@@ -165,11 +171,15 @@ final class TLSStub: @unchecked Sendable {
             return self.responder
         }
         let response = responder(request)
-        var head = "HTTP/1.1 \(response.status) Stub\r\nContent-Length: \(response.body.count)\r\nConnection: close\r\n"
+        let persistence = keepAlive ? "keep-alive" : "close"
+        var head = "HTTP/1.1 \(response.status) Stub\r\nContent-Length: \(response.body.count)\r\nConnection: \(persistence)\r\n"
         for (name, value) in response.headers { head += "\(name): \(value)\r\n" }
         var bytes = Data((head + "\r\n").utf8)
         bytes.append(response.body)
-        connection.send(content: bytes, completion: .contentProcessed { _ in connection.cancel() })
+        let keepAlive = keepAlive
+        connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
+            if keepAlive, error == nil, let self { self.receive(connection, buffer: Data()) } else { connection.cancel() }
+        })
     }
 
     /// A complete request (head plus `Content-Length` body) or nil while more bytes are needed.

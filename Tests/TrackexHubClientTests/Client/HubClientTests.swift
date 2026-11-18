@@ -154,6 +154,66 @@ struct HubClientPairingTests {
         #expect(await client.pairingState() == .paired(rotated))
     }
 
+    @Test func rotateStoresTheNewExpiryAndAFailedRotateChangesNothing() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let successor = #"{"device_id":"0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30","token":"trkx_fixturetokenNOTREAL_111111111111111","#
+            + #""expires_at":"2026-08-15T10:00:00Z"}"#
+        let stub = try await pairingStub(certificate) { request in
+            request.path == "/v1/device/rotate" ? .json(200, successor) : .json(200, #"{"deleted":0}"#)
+        }
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
+
+        let rotated = try await client.rotate()
+        #expect(rotated.expiresAt == Date(timeIntervalSince1970: 1_786_788_000))
+        #expect(!rotated.atMaxLifetime)
+        #expect(await HubClient(secureStore: store).pairingState() == .paired(rotated), "the new expiry is stored")
+        _ = try await client.deleteDay(day)
+        #expect(stub.requests.last?.header("Authorization") == "Bearer trkx_fixturetokenNOTREAL_111111111111111")
+
+        let record = try store.load(account: HubCredentialStore.account)
+        stub.stop()
+        await #expect(throws: HubError.unreachable) { try await client.rotate() }
+        #expect(await client.pairingState() == .paired(rotated))
+        #expect(try store.load(account: HubCredentialStore.account) == record, "an offline rotate changes nothing")
+    }
+
+    @Test func aRePairFlaggedByTheBackgroundUploaderShowsAtOnce() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"deleted":0}"#) }
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
+        let paired = try #require(await pairedCredential(client))
+        _ = try await client.deleteDay(day)
+
+        // The uploader writes the flag straight to the store after a 401.
+        let records = HubCredentialStore(secureStore: store)
+        var flagged = try #require(try records.load())
+        flagged.rePairRequired = true
+        try records.save(flagged)
+
+        #expect(await client.connectionState() == .rePairRequired(paired))
+        #expect(await client.pairingState() == .unpaired)
+        let sent = stub.requests.count
+        await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
+        #expect(stub.requests.count == sent, "no bearer request after the uploader's 401")
+    }
+
+    @Test func forgetPairingRemovesItFromThisDeviceWithoutContactingTheHub() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"deleted":0}"#) }
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
+        let sent = stub.requests.count
+
+        try await client.forgetPairing()
+        #expect(await client.pairingState() == .unpaired)
+        #expect(try store.load(account: HubCredentialStore.account) == nil)
+        #expect(stub.requests.count == sent)
+        try await client.forgetPairing()
+        await #expect(throws: HubError.notPaired) { try await client.deleteDay(day) }
+    }
+
     @Test(arguments: [204, 401])
     func revokeRemovesTheBearerWhenTheHubConfirmsOrAlreadyRevoked(status: Int) async throws {
         let certificate = try StubCertificate.hub.get()

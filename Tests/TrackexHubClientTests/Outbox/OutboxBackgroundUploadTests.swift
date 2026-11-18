@@ -5,12 +5,12 @@ import TrackexCore
 @testable import TrackexHubClient
 import TrackexStore
 
-private let uploadIdentifier = "com.magrathean.trackex.outbox.tests"
-private let stubBearer = "stub-bearer-for-outbox-upload-tests"
+let uploadIdentifier = "com.magrathean.trackex.outbox.tests"
+let stubBearer = "stub-bearer-for-outbox-upload-tests"
 
 /// A store, an outbox and a `BackgroundBatchUploader` paired with a local TLS stub. The uploader runs
 /// on a foreground session configuration; its delegate path is the one the background session uses.
-private struct UploadRig {
+struct UploadRig {
     let database: OutboxDatabase
     let store: PhoneStore
     let hub = ScriptedHub()
@@ -31,7 +31,8 @@ private struct UploadRig {
             expiresAt: Date().addingTimeInterval(86_400)))
         uploader = BackgroundBatchUploader(
             identifier: uploadIdentifier, configuration: .ephemeral, secureStore: secureStore,
-            directory: database.directory.appendingPathComponent("uploads", isDirectory: true), diagnostics: log)
+            directory: database.directory.appendingPathComponent("uploads", isDirectory: true), diagnostics: log,
+            now: clock.function)
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log)
@@ -42,12 +43,21 @@ private struct UploadRig {
         #expect(receipt.stored == points.count)
     }
 
+    /// A batch of `count` points marked in flight with no upload task, the uploader attached first.
+    func batchInFlight(count: Int) async throws -> Int64 {
+        await outbox.flush()
+        try await commit(outboxTrack(from: 0, count: count))
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        return batch.id
+    }
+
     var leftoverBodies: [String] {
         ((try? FileManager.default.contentsOfDirectory(atPath: bodies.path)) ?? []).sorted()
     }
 }
 
-private let okReply = #"{"result":"ok"}"#
+let okReply = #"{"result":"ok"}"#
 
 @Suite("Outbox background URLSession uploads against a local TLS stub", .serialized)
 struct OutboxBackgroundUploadTests {
@@ -108,7 +118,7 @@ struct OutboxBackgroundUploadTests {
         try await eventually("backing off") { await rig.outbox.nextRetry != nil }
         #expect(rig.retries.requested == [5])
         #expect(rig.log.events.contains {
-            $0.fields["http_status"] == .int(500) && $0.fields["path_status"] != nil
+            $0.fields["http_status"] == .int(500) && $0.fields["path_status"] != nil && $0.fields["reason"] == .string("server")
         })
         #expect(try await rig.store.operations().first?.state == .inFlight)
         #expect(try await rig.store.pendingPoints().count == 2)
@@ -140,6 +150,7 @@ struct OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("backing off") { await rig.outbox.nextRetry != nil }
         #expect(stub.requests.isEmpty, "nothing was sent over the unpinned connection")
+        #expect(rig.log.events.contains { $0.fields["reason"] == .string("transport") })
         #expect(try await rig.store.pendingPoints().count == 2)
         #expect(try await rig.store.operations().first?.state == .inFlight)
     }
