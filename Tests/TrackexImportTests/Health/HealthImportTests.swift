@@ -218,4 +218,55 @@ final class UploadCounter: @unchecked Sendable {
             $0.kind == .launch && $0.fields["reason"] == .string("health-background-delivery")
         })
     }
+
+    @Test func aManualTriggerDuringARunGetsTheResultOfTheRerun() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        let gate = GatedSource(health)
+        let coordinator = HealthImportCoordinator(
+            source: gate, importer: makeImporter(gate, store), center: NotificationCenter())
+        let launch = Task { await coordinator.launch() }
+        await gate.waitUntilBlocked()
+        let manual = Task { await coordinator.run(.manual) }
+        try await Task.sleep(for: .milliseconds(50))
+        gate.open()
+        _ = await launch.value
+        let outcome = await manual.value
+        guard case .imported = outcome else {
+            Issue.record("expected an imported outcome, got \(outcome)")
+            return
+        }
+        #expect(try await store.pendingPoints().count == 6)
+    }
+}
+
+/// A source whose first route read waits until `open()` is called.
+final class GatedSource: HealthRouteSource, @unchecked Sendable {
+    private let inner: FakeHealth
+    private let lock = NSLock()
+    private var opened = false
+    private var blocked = false
+
+    init(_ inner: FakeHealth) { self.inner = inner }
+
+    func open() { lock.withLock { opened = true } }
+
+    func waitUntilBlocked() async {
+        while !lock.withLock({ blocked }) { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    func routes(since anchor: Data?) async throws -> HealthRouteBatch {
+        lock.withLock { blocked = true }
+        while !lock.withLock({ opened }) { try await Task.sleep(for: .milliseconds(5)) }
+        return try await inner.routes(since: anchor)
+    }
+
+    func points(ofRoute id: UUID) async throws -> [HealthRoutePoint] { try await inner.points(ofRoute: id) }
+
+    func startBackgroundDelivery(
+        onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
+    ) async throws {
+        try await inner.startBackgroundDelivery(onChange: onChange)
+    }
 }

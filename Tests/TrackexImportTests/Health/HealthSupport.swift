@@ -84,7 +84,7 @@ func healthRoute(count: Int = 6, lat: Double = 20, lon: Double = 40, start: Date
 }
 
 func makeImporter(
-    _ health: FakeHealth, _ store: PhoneStore, sink: (any PointSink)? = nil
+    _ health: any HealthRouteSource, _ store: PhoneStore, sink: (any PointSink)? = nil
 ) -> HealthRouteImporter {
     HealthRouteImporter(source: health, state: store, sink: sink ?? store.pointSink, utcOffsetMinutes: { _ in 60 })
 }

@@ -66,15 +66,14 @@ public actor HealthImportCoordinator {
         return await run(.launch)
     }
 
-    /// A trigger that arrives during a run asks for one more run and returns `.deferred` only once
-    /// that work has finished, so a background delivery is never told "finished" while the import
-    /// it triggered is still queued.
+    /// A trigger that arrives during a run asks for one more run and returns only once that work has
+    /// finished, with the outcome of the last run, so a background delivery is never told "finished"
+    /// while the import it triggered is still queued and a manual caller sees the real result.
     @discardableResult
     public func run(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         if let inFlight {
             rerun = trigger
-            _ = await inFlight.value
-            return .deferred
+            return await inFlight.value
         }
         let task = Task { await self.drain(trigger) }
         inFlight = task
