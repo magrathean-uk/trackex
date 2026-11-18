@@ -23,7 +23,9 @@ struct UploadRig {
 
     var bodies: URL { database.directory.appendingPathComponent("uploads", isDirectory: true) }
 
-    init(_ stub: TLSStub, pin: String) throws {
+    init(_ stub: TLSStub, pin: String,
+         deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) throws {
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
         try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
@@ -35,7 +37,8 @@ struct UploadRig {
             now: clock.function)
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log)
+            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log,
+            deadlineSleep: deadlineSleep)
     }
 
     func commit(_ points: [Point]) async throws {
@@ -245,6 +248,37 @@ struct OutboxBackgroundUploadTests {
 
         rig.uploader.urlSessionDidFinishEvents(forBackgroundURLSession: URLSession.shared)
         try await eventually("the system completion handler ran") { called.withLock { $0 } == 1 }
+    }
+
+    @Test func aFinishSignalThatArrivesBeforeTheSystemHandlerIsKeptForIt() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        let called = Mutex(0)
+
+        rig.uploader.urlSessionDidFinishEvents(forBackgroundURLSession: URLSession.shared)
+        #expect(await rig.outbox.handleBackgroundSessionEvents(identifier: uploadIdentifier) {
+            called.withLock { $0 += 1 }
+        })
+        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        try await eventually("the system completion handler ran") { called.withLock { $0 } == 1 }
+    }
+
+    @Test func twoCompletionsForOneBatchSettleItOnce() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let batch = try await rig.batchInFlight(count: 2)
+
+        let outbox = rig.outbox
+        async let first: Void = outbox.finishBackgroundUpload(batch, .acknowledged)
+        async let second: Void = outbox.finishBackgroundUpload(batch, .acknowledged)
+        _ = await (first, second)
+        #expect(try await rig.store.operation(batch)?.state == .acknowledged)
+        #expect(await rig.outbox.nextRetry == nil, "the second completion is a no-op, not a failure")
+        #expect(rig.retries.requested.isEmpty)
+        #expect(rig.log.names.filter { $0 == "acknowledged" }.count == 1)
     }
 
     @Test func aCompletionForABatchNoLongerInFlightChangesNothing() async throws {

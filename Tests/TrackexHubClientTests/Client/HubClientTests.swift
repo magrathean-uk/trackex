@@ -246,6 +246,91 @@ struct HubClientPairingTests {
     }
 }
 
+@Suite("HubClient writes only the pairing a request started with")
+struct HubClientCredentialRaceTests {
+    @Test func aRotationStillRunningWhenThePairingIsForgottenOrReplacedWritesNothing() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let successor = #"{"device_id":"0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30","token":"trkx_fixturetokenNOTREAL_222222222222222","#
+            + #""expires_at":"2026-08-15T10:00:00Z"}"#
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); gate.signal() }
+        let stub = try await pairingStub(certificate) { request in
+            guard request.path == "/v1/device/rotate" else { return .json(200, #"{"deleted":0}"#) }
+            gate.wait()
+            return .json(200, successor)
+        }
+        let store = InMemorySecureItemStore()
+        let records = HubCredentialStore(secureStore: store)
+        let client = try await pairedClient(stub, certificate, store: store)
+
+        let forgotten = Task { try await client.rotate() }
+        try await eventually("the rotation reached the hub") { stub.requests.last?.path == "/v1/device/rotate" }
+        try await client.forgetPairing()
+        gate.signal()
+        await #expect(throws: HubError.notPaired) { try await forgotten.value }
+        #expect(try records.load() == nil, "Pair again stays done")
+
+        _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        let replaced = Task { try await client.rotate() }
+        try await eventually("the second rotation reached the hub") {
+            stub.requests.count { $0.path == "/v1/device/rotate" } == 2
+        }
+        let newPairing = HubDeviceCredential(hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(),
+                                             bearer: "trkx_fixturetokenNOTREAL_333333333333333",
+                                             expiresAt: Date(timeIntervalSince1970: 1_790_000_000))
+        try records.save(newPairing)
+        gate.signal()
+        await #expect(throws: HubError.notPaired) { try await replaced.value }
+        #expect(try records.load() == newPairing, "the newer pairing is kept")
+    }
+
+    @Test func a401ForAReplacedPairingDoesNotFlagTheNewOne() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stub = try await pairingStub(certificate) { _ in
+            gate.wait()
+            return .json(401, #"{"error":{"code":"unauthorized","message":"revoked"}}"#)
+        }
+        let store = InMemorySecureItemStore()
+        let records = HubCredentialStore(secureStore: store)
+        let client = try await pairedClient(stub, certificate, store: store)
+
+        let refused = Task { try await client.deleteDay(day) }
+        try await eventually("the request reached the hub") { stub.requests.count == 2 }
+        let newPairing = HubDeviceCredential(hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(),
+                                             bearer: "trkx_fixturetokenNOTREAL_444444444444444",
+                                             expiresAt: Date(timeIntervalSince1970: 1_790_000_000))
+        try records.save(newPairing)
+        gate.signal()
+        await #expect(throws: HubError.unauthorized) { try await refused.value }
+        #expect(try records.load()?.rePairRequired == false)
+    }
+
+    @Test func revokeKeepsAPairingMadeWhileItRan() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stub = try await pairingStub(certificate) { _ in
+            gate.wait()
+            return StubResponse(status: 204, body: Data())
+        }
+        let store = InMemorySecureItemStore()
+        let records = HubCredentialStore(secureStore: store)
+        let client = try await pairedClient(stub, certificate, store: store)
+
+        let revoking = Task { try await client.revoke() }
+        try await eventually("the revoke reached the hub") { stub.requests.last?.path == "/v1/device/revoke" }
+        let newPairing = HubDeviceCredential(hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(),
+                                             bearer: "trkx_fixturetokenNOTREAL_555555555555555",
+                                             expiresAt: Date(timeIntervalSince1970: 1_790_000_000))
+        try records.save(newPairing)
+        gate.signal()
+        try await revoking.value
+        #expect(try records.load() == newPairing)
+    }
+}
+
 func pairedCredential(_ client: HubClient) async -> HubCredential? {
     if case let .paired(credential) = await client.pairingState() { return credential }
     return nil

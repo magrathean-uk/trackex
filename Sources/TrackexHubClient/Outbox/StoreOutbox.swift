@@ -19,32 +19,42 @@ import TrackexStore
 /// its task runs (also across a suspension or relaunch) and is acknowledged, quarantined or backed
 /// off when the task completes, after which the flush continues. Deletions still go through `HubAPI`.
 /// The system may defer such a task for a long time even while the app runs; a flush that finds the
-/// head batch's task older than `staleUploadAge` sends that batch once through `HubAPI.ingest`
-/// (inside `runWithBackgroundTime`), acknowledges it and only then cancels the stale task.
+/// head batch's task older than `staleUploadAge` sends the exact body that task submitted once
+/// through `HubAPI.ingest` (inside `runWithBackgroundTime`), acknowledges it and only then cancels the
+/// stale task. While the process runs, a check is scheduled for that age, so the rescue does not wait
+/// for a later flush. A 2xx the uploader cannot prove came over a connection pinned to the current
+/// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success.
 public actor StoreOutbox: Outbox {
-    private let diagnostics: TransferDiagnostics
-    private let store: PhoneStore
-    private let hub: any HubAPI
-    private let deviceID: String
-    private let backoff: OutboxBackoff
-    private let now: @Sendable () -> Date
-    private let sleep: @Sendable (TimeInterval) async throws -> Void
-    private let fault: (@Sendable (OutboxStep) async throws -> Void)?
-    private let uploader: BackgroundBatchUploader?
-    private let runWithBackgroundTime: OutboxBackgroundTime
-    private let signals = ChangeSignals()
-    /// Batches whose unverified 2xx was already sent again at once in this process.
-    private var resentAtOnce: Set<Int64> = []
+    let diagnostics: TransferDiagnostics
+    let store: PhoneStore
+    let hub: any HubAPI
+    let deviceID: String
+    let backoff: OutboxBackoff
+    let now: @Sendable () -> Date
+    let sleep: @Sendable (TimeInterval) async throws -> Void
+    let fault: (@Sendable (OutboxStep) async throws -> Void)?
+    let uploader: BackgroundBatchUploader?
+    let runWithBackgroundTime: OutboxBackgroundTime
+    let signals = ChangeSignals()
+    let deadlineSleep: @Sendable (TimeInterval) async throws -> Void
+    /// Completions being settled, chained per batch so each settles after the one before it.
+    var settlements: [Int64: Task<Void, Never>] = [:]
+    /// Batches whose in-process rescue the hub refused while their background task could still
+    /// commit: quarantined once that task's completion has been observed.
+    var refusedRescues: [Int64: String] = [:]
+    /// The coalesced in-process check for a background task reaching `staleUploadAge`.
+    var staleCheckAt: Date?
+    var staleCheck: Task<Void, Never>?
 
     /// How long a background upload task may wait before a running flush sends its batch itself.
     static let staleUploadAge: TimeInterval = 120
-    private var attached = false
+    var attached = false
 
-    private var running: Task<Void, Never>?
-    private var rerun = false
-    private var failures = 0
-    private var retryAt: Date?
-    private var retryTask: Task<Void, Never>?
+    var running: Task<Void, Never>?
+    var rerun = false
+    var failures = 0
+    var retryAt: Date?
+    var retryTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - deviceID: the app install's stable identifier (`AppEnvironment.installID`), part of the
@@ -69,8 +79,10 @@ public actor StoreOutbox: Outbox {
         now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void,
         fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil,
         diagnostics: (any DiagnosticsLog)? = nil,
-        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
+        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
     ) {
+        self.deadlineSleep = deadlineSleep
         self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
         self.runWithBackgroundTime = runWithBackgroundTime
@@ -178,7 +190,8 @@ public actor StoreOutbox: Outbox {
             switch operation.kind {
             case .batch:
                 // A running upload already holds the batch's points in its body file, even when a
-                // deletion has since emptied the batch: it must land before anything behind it is sent.
+                // deletion has since emptied the batch: it lands, or its exact body is sent in its
+                // place once it is stale, before anything behind it is sent.
                 if let uploader, await uploader.isUploading(operation.id) {
                     try await sendStaleUpload(operation.id, uploader: uploader)
                     break
@@ -189,6 +202,7 @@ public actor StoreOutbox: Outbox {
                     diagnostics.record("acknowledged", operation: operation.id)
                 } else if let uploader {
                     try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+                    scheduleStaleCheck(in: Self.staleUploadAge)
                     throw OutboxWaiting()
                 } else {
                     try await foregroundUpload(operation.id, points: points)
@@ -215,66 +229,12 @@ public actor StoreOutbox: Outbox {
         signals.send()
     }
 
-    private func step(_ step: OutboxStep) async throws {
+    func step(_ step: OutboxStep) async throws {
         do {
             try await fault?(step)
         } catch {
             throw OutboxAbort()
         }
-    }
-
-    // MARK: Background uploads
-    private func attachUploader() async {
-        guard let uploader, !attached else { return }
-        attached = true
-        await uploader.attach { [weak self] operation, outcome in
-            await self?.finishBackgroundUpload(operation, outcome)
-        }
-    }
-
-    /// Settles a batch whose background upload task completed, then continues the flush. A
-    /// completion for a batch no longer in flight (a duplicate upload after a relaunch) changes
-    /// nothing.
-    func finishBackgroundUpload(_ operation: Int64, _ outcome: BackgroundUploadOutcome) async {
-        if let running { await running.value }
-        do {
-            guard try await store.operation(operation)?.state == .inFlight else { return }
-            switch outcome {
-            case .acknowledged:
-                resentAtOnce.remove(operation)
-                try await step(.replied(operation))
-                try await store.acknowledgeBatch(operation)
-                diagnostics.record("acknowledged", operation: operation)
-            case .rejected(let code):
-                resentAtOnce.remove(operation)
-                try await store.quarantine(operation, errorCode: code)
-                diagnostics.record("quarantined", operation: operation)
-            case .unverified:
-                // A 2xx this process could not vouch for: send again at once, once per batch.
-                guard let uploader, resentAtOnce.insert(operation).inserted else {
-                    failed()
-                    return
-                }
-                let points = try await store.batchPoints(operation)
-                guard points.isEmpty else {
-                    try await uploader.upload(operation, points: points, deviceID: deviceID)
-                    return
-                }
-                // A deletion emptied it while the task ran; that task has now finished.
-                try await store.acknowledgeEmptyBatch(operation)
-                diagnostics.record("acknowledged", operation: operation)
-            case .failed:
-                failed()
-                return
-            }
-        } catch is OutboxAbort {
-            return
-        } catch {
-            failed()
-            return
-        }
-        signals.send()
-        await flush(trigger: .backgroundSession)
     }
 
     // MARK: Backoff
@@ -289,7 +249,7 @@ public actor StoreOutbox: Outbox {
         retryTask = nil
     }
 
-    private func failed() {
+    func failed() {
         failures += 1
         let delay = backoff.delay(afterFailures: failures)
         var fields = diagnostics.failure()
@@ -310,50 +270,6 @@ public actor StoreOutbox: Outbox {
         retryAt = nil
         await flush()
     }
-}
-
-extension StoreOutbox {
-    /// The head batch is with the background uploader. While its task is young or its completion is
-    /// being settled this throws `OutboxWaiting`; so it does when a deletion emptied the batch, since
-    /// the task's body file still holds those points and must land first. Once the task is older
-    /// than `staleUploadAge` the batch is sent once through `HubAPI.ingest` (a freshly pinned
-    /// connection), acknowledged, and only then is the stale task cancelled. A failed attempt keeps
-    /// the task, which may still deliver after a suspension, and backs off like any failure.
-    private func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
-        guard let age = await uploader.runningUploadAge(operation), age >= Self.staleUploadAge else {
-            throw OutboxWaiting()
-        }
-        let points = try await store.batchPoints(operation)
-        guard !points.isEmpty else { throw OutboxWaiting() }
-        diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
-        try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
-        try await step(.replied(operation))
-        try await store.acknowledgeBatch(operation)
-        diagnostics.record("acknowledged", operation: operation)
-        await uploader.cancelUploads(operation)
-    }
-
-    private func foregroundUpload(_ operation: Int64, points: [Point]) async throws {
-        let start = ContinuousClock.now
-        diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
-        do {
-            try await hub.ingest(points, deviceID: deviceID)
-            diagnostics.record("task_completed", operation: operation, fields: [
-                "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
-            ])
-        } catch {
-            var fields = diagnostics.failure(error)
-            fields["duration"] = .double(start.duration(to: .now).timeInterval)
-            switch error {
-            case HubError.rejected(let status, _, _), HubError.server(let status, _):
-                fields["http_status"] = .int(status)
-            default: break
-            }
-            diagnostics.record("task_completed", operation: operation, fields: fields)
-            throw error
-        }
-    }
-
 }
 
 extension StoreOutbox {

@@ -8,26 +8,45 @@ enum BackgroundUploadOutcome: Sendable, Equatable {
     case acknowledged
     /// A 4xx other than 401, 408, 425 and 429: the hub refused the batch, so it is quarantined.
     case rejected(code: String)
-    /// A 2xx on a connection whose pin this process could not vouch for: the reply is not trusted,
-    /// but nothing is wrong with the hub, so the batch is sent again at once instead of backing off.
+    /// A 2xx without proof that this task's own connection was pinned to the current pairing: the
+    /// reply is not trusted, but nothing is wrong with the hub, so the outbox sends the batch once
+    /// itself through the pinned foreground transport instead of backing off.
     case unverified
     /// No reply, a 5xx, a 401, a 408, 425 or 429, a reply that fails its schema, or any other reply
     /// on a connection whose pin was not verified.
     case failed
 }
 
-/// The hub endpoint and certificate pin a server-trust challenge matched.
-private struct PinnedEndpoint: Equatable {
+/// The pairing a server-trust challenge matched: hub host and port, certificate pin and the bearer
+/// the request carried.
+private struct PinnedPairing: Equatable {
     let host: String
     let port: Int
     let pin: String
+    let authorization: String
 
     init?(_ credential: HubDeviceCredential) {
-        guard let host = credential.hubURL.host()?.lowercased() else { return nil }
+        guard let host = credential.hubURL.host()?.lowercased(),
+              let authorization = credential.authorising(URLRequest(url: credential.hubURL))
+                .value(forHTTPHeaderField: "Authorization") else { return nil }
         self.host = host
         port = credential.hubURL.port ?? 443
         pin = credential.tlsPin
+        self.authorization = authorization
     }
+
+    /// True when `request` went to this host and port with this bearer.
+    func matches(_ request: URLRequest?) -> Bool {
+        guard let url = request?.url, url.host()?.lowercased() == host, (url.port ?? 443) == port else { return false }
+        return request?.value(forHTTPHeaderField: "Authorization") == authorization
+    }
+}
+
+/// What a running upload task submitted, for the outbox's in-process rescue of a stale task: no live
+/// task, a live task whose body file is gone, or the exact body the newest live task submitted.
+enum SubmittedBody: Sendable, Equatable {
+    case noTask, missing
+    case body(Data)
 }
 
 /// Uploads outbox batches through a background `URLSession` (interface 2), so a batch handed over
@@ -38,11 +57,11 @@ private struct PinnedEndpoint: Equatable {
 /// the paired hub with the bearer from the `SecureItemStore`. The leaf certificate is compared with
 /// the pairing's `tls_pin` on every connection, as `HubTransport` does, and redirects are refused.
 /// The session is flushed before each upload, but the system may still carry a task over a
-/// connection it already trusted, without a new challenge. A reply therefore counts as pinned when
-/// that task's own challenge matched the pin, or when the task was created by this process and this
-/// process already matched the current stored host, port and pin in an earlier challenge (no
-/// challenge has failed since). Any other reply is not trusted. A 401 marks the pairing as needing
-/// a re-pair.
+/// connection it already trusted, without a new challenge. A reply therefore counts as pinned only
+/// when that task's own challenge matched, and the stored pairing at completion (host, port, pin and
+/// bearer) is still the one the challenge matched and the task's request was made for. No other
+/// task or earlier challenge vouches for it. Any other reply is not trusted: a 2xx is `.unverified`
+/// and the outbox sends the batch itself. A trusted 401 marks that pairing as needing a re-pair.
 ///
 /// `StoreOutbox` drives it: it hands over the head batch, waits while the task runs and settles the
 /// batch when the task completes. The app passes `handleEventsForBackgroundURLSession` to
@@ -58,17 +77,16 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     private let lock = NSLock()
     private var session: URLSession?
     private var received: [Int: Data] = [:]
-    private var verified: Set<Int> = []
-    /// Tasks this process created; a task carried over from an earlier process is not among them.
-    private var createdHere: Set<Int> = []
-    /// What the last successful challenge in this process matched; nil after any failed challenge.
-    private var sessionPin: PinnedEndpoint?
+    /// What each task's own server-trust challenge matched; removed when a challenge fails.
+    private var verified: [Int: PinnedPairing] = [:]
     private let now: @Sendable () -> Date
     private var finish: (@Sendable (Int64, BackgroundUploadOutcome) async -> Void)?
     private var systemCompletion: (@Sendable () -> Void)?
     private var settling = 0
     /// Batches whose task completed and whose outcome the outbox is still settling.
     private var completing: [Int64: Int] = [:]
+    /// Set when the session reported its events finished; kept until a system completion handler
+    /// consumes it, whichever of the two arrives first.
     private var eventsDelivered = false
 
     /// - Parameter directory: where the request bodies wait for the system; in the app's container.
@@ -117,12 +135,17 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     }
 
     /// True while a task for this batch is running or waiting in the session, or its completion is
-    /// still being settled.
+    /// still being settled. A completion that arrives while the session is asked counts too.
     func isUploading(_ operation: Int64) async -> Bool {
-        if lock.withLock({ completing[operation] != nil }) { return true }
-        return await openSession().allTasks.contains { task in
+        if isCompleting(operation) { return true }
+        let running = await openSession().allTasks.contains { task in
             Self.parse(task.taskDescription)?.operation == operation && task.state != .completed && task.state != .canceling
         }
+        return running || isCompleting(operation)
+    }
+
+    private func isCompleting(_ operation: Int64) -> Bool {
+        lock.withLock { completing[operation] != nil }
     }
 
     /// Seconds since the newest live task for this batch was created; nil when there is none or its
@@ -175,19 +198,18 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         await session.flush()
         let task = session.uploadTask(with: request, fromFile: file)
         task.taskDescription = "\(operation)|\(name)|\(now().timeIntervalSince1970)"
-        lock.withLock { _ = createdHere.insert(task.taskIdentifier) }
         diagnostics.record("upload_task_created", operation: operation, fields: [
             "session": .string(configuration.identifier == nil ? "foreground" : "background")
         ])
         task.resume()
     }
 
-    /// Keeps the system's completion handler until the session finished delivering its events.
+    /// Keeps the system's completion handler until the session finished delivering its events. A
+    /// finish the session reported before the handler arrived is kept for it, so it runs once every
+    /// reported batch is settled.
     func holdSystemCompletion(_ handler: @escaping @Sendable () -> Void) {
-        lock.withLock {
-            systemCompletion = handler
-            eventsDelivered = false
-        }
+        lock.withLock { systemCompletion = handler }
+        settled(nil)
     }
 
     private func openSession() async -> URLSession {
@@ -206,37 +228,31 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let (body, challenged, createdHere, sessionPin, finish) = lock.withLock {
-            (received.removeValue(forKey: task.taskIdentifier) ?? Data(),
-             verified.remove(task.taskIdentifier) != nil, self.createdHere.remove(task.taskIdentifier) != nil,
-             self.sessionPin, self.finish)
+        let parsed = Self.parse(task.taskDescription)
+        // Reserved before anything else, so the outbox never sees the batch without a task meanwhile.
+        let (body, challenged, finish) = lock.withLock {
+            if let parsed, finish != nil {
+                settling += 1
+                completing[parsed.operation, default: 0] += 1
+            }
+            return (received.removeValue(forKey: task.taskIdentifier) ?? Data(), verified.removeValue(forKey: task.taskIdentifier),
+                    self.finish)
         }
-        guard let parsed = Self.parse(task.taskDescription) else { return }
+        guard let parsed else { return }
         let operation = parsed.operation
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(parsed.file))
-        let pin: PinCheck
-        if challenged {
-            pin = .challenge
-        } else if createdHere, let sessionPin, sessionPin == (try? credentials.load()).flatMap(PinnedEndpoint.init) {
-            pin = .earlierChallenge
-        } else {
-            pin = .notVerified
-        }
-        let (outcome, reason) = outcome(of: task, error: error, body: body, pin: pin)
+        let current = (try? credentials.load()).flatMap(PinnedPairing.init)
+        let pinned = challenged != nil && challenged == current && challenged?.matches(task.originalRequest) == true
+        let (outcome, reason) = outcome(of: task, error: error, body: body, pinned: pinned)
         var fields: [String: DiagnosticsValue] = [:]
         if outcome != .acknowledged { fields = diagnostics.failure(error) }
         if let reason { fields["reason"] = .string(reason) }
-        if outcome == .acknowledged, pin == .earlierChallenge { fields["pin"] = .string("earlier_challenge") }
         if let http = task.response as? HTTPURLResponse { fields["http_status"] = .int(http.statusCode) }
         if let started = parsed.started {
             fields["duration"] = .double(max(0, now().timeIntervalSince(started)))
         }
         diagnostics.record("task_completed", operation: operation, fields: fields)
         guard let finish else { return }
-        lock.withLock {
-            settling += 1
-            completing[operation, default: 0] += 1
-        }
         Task {
             await finish(operation, outcome)
             self.settled(operation)
@@ -272,22 +288,19 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
             completionHandler(.performDefaultHandling, nil)
             return
         }
-        guard let stored = try? credentials.load(), let host = stored.hubURL.host()?.lowercased(),
-              space.host.lowercased() == host, space.port == (stored.hubURL.port ?? 443),
+        // The challenge must be for the stored pairing's host and port, the task's request must carry
+        // that pairing's bearer to that host, and the leaf certificate must match its pin.
+        guard let stored = try? credentials.load(), let pairing = PinnedPairing(stored),
+              space.host.lowercased() == pairing.host, space.port == pairing.port,
+              pairing.matches(task.originalRequest),
               let trust = space.serverTrust,
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              HubTransport.fingerprint(leaf) == stored.tlsPin else {
-            lock.withLock {
-                _ = verified.remove(task.taskIdentifier)
-                sessionPin = nil
-            }
+              HubTransport.fingerprint(leaf) == pairing.pin else {
+            lock.withLock { _ = verified.removeValue(forKey: task.taskIdentifier) }
             completionHandler(.cancelAuthenticationChallenge, nil)
             return
         }
-        lock.withLock {
-            _ = verified.insert(task.taskIdentifier)
-            sessionPin = PinnedEndpoint(stored)
-        }
+        lock.withLock { verified[task.taskIdentifier] = pairing }
         completionHandler(.useCredential, URLCredential(trust: trust))
     }
 
@@ -298,23 +311,13 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 
     // MARK: Outcome
 
-    /// How a reply's connection was matched against the pin.
-    private enum PinCheck: Equatable {
-        /// This task's own server-trust challenge matched.
-        case challenge
-        /// No challenge for this task, but this process matched the current stored pin earlier.
-        case earlierChallenge
-        /// Nothing in this process vouches for the connection.
-        case notVerified
-    }
-
     /// The outcome and, for anything but an acknowledgement or a refusal, a short reason for the
-    /// diagnostics line.
-    private func outcome(of task: URLSessionTask, error: Error?, body: Data, pin: PinCheck)
+    /// diagnostics line. `pinned` is the task's own proof (see the type's notes).
+    private func outcome(of task: URLSessionTask, error: Error?, body: Data, pinned: Bool)
         -> (BackgroundUploadOutcome, String?) {
         guard error == nil else { return (.failed, "transport") }
         guard let http = task.response as? HTTPURLResponse else { return (.failed, "no_response") }
-        guard pin != .notVerified else {
+        guard pinned else {
             // Never trusted: no acknowledgement, re-pair or quarantine from an unverified connection.
             return (200..<300).contains(http.statusCode) ? (.unverified, "unpinned") : (.failed, "unpinned")
         }
@@ -333,13 +336,17 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         }
     }
 
-    /// As `HubClient` does: only the bearer that was refused; a pairing that replaced it stays valid.
+    /// As `HubClient` does: only the bearer that was refused; a pairing that replaced it stays valid,
+    /// also when it is written between this read and the write.
     private func markRePairRequired(sentWith authorization: String?) {
-        guard var current = try? credentials.load(), let authorization,
+        guard let current = try? credentials.load(), let authorization,
               current.authorising(URLRequest(url: current.hubURL)).value(forHTTPHeaderField: "Authorization") == authorization
         else { return }
-        current.rePairRequired = true
-        try? credentials.save(current)
+        _ = try? credentials.update(ifStill: current) { stored in
+            var stored = stored
+            stored.rePairRequired = true
+            return stored
+        }
     }
 
     /// A task's `operation|file|start` description, the start in seconds since 1970.
@@ -354,5 +361,38 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
               let operation = Int64(parts[0]) else { return nil }
         let started = parts.count >= 3 ? Double(parts[2]).map { Date(timeIntervalSince1970: $0) } : nil
         return TaskTag(operation: operation, file: String(parts[1]), started: started)
+    }
+}
+
+extension BackgroundBatchUploader {
+    /// True while any task for this batch can still reach the hub or report back: running, waiting,
+    /// being cancelled, or completed with its outcome still being settled.
+    func hasTask(_ operation: Int64) async -> Bool {
+        if isCompleting(operation) { return true }
+        let live = await openSession().allTasks.contains { task in
+            Self.parse(task.taskDescription)?.operation == operation && task.state != .completed
+        }
+        return live || isCompleting(operation)
+    }
+
+    /// For a completion being settled: true when another attempt for the same batch is still running,
+    /// being cancelled or settling, so that one settles the batch instead.
+    func hasOtherAttempt(_ operation: Int64) async -> Bool {
+        if lock.withLock({ (completing[operation] ?? 0) > 1 }) { return true }
+        return await openSession().allTasks.contains { task in
+            Self.parse(task.taskDescription)?.operation == operation && task.state != .completed
+        }
+    }
+
+    /// The exact body the newest live task for this batch submitted.
+    func submittedBody(_ operation: Int64) async -> SubmittedBody {
+        let newest = await openSession().allTasks.compactMap { task -> TaskTag? in
+            guard let parsed = Self.parse(task.taskDescription), parsed.operation == operation,
+                  task.state != .completed, task.state != .canceling else { return nil }
+            return parsed
+        }.max { ($0.started ?? .distantPast) < ($1.started ?? .distantPast) }
+        guard let newest else { return .noTask }
+        guard let body = try? Data(contentsOf: directory.appendingPathComponent(newest.file)) else { return .missing }
+        return .body(body)
     }
 }

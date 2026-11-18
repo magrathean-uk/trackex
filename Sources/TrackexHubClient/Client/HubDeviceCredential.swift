@@ -74,9 +74,13 @@ enum HubCredentialStoreError: Error, Equatable, Sendable {
 }
 
 /// The one active hub credential in a `SecureItemStore` (the Keychain in the app).
+///
+/// Every write in the process goes through one lock, so `update(ifStill:_:)` compares and writes
+/// without another write (a new pairing, "Pair again", a rotation, a 401) landing in between.
 struct HubCredentialStore: Sendable {
     static let account = "device.v1"
     let secureStore: any SecureItemStore
+    private static let writes = NSLock()
 
     func load() throws -> HubDeviceCredential? {
         guard let data = try secureStore.load(account: Self.account) else { return nil }
@@ -84,10 +88,39 @@ struct HubCredentialStore: Sendable {
     }
 
     func save(_ credential: HubDeviceCredential) throws {
-        try secureStore.save(credential.keychainData(), account: Self.account)
+        try Self.writes.withLock { try write(credential) }
     }
 
     func delete() throws {
-        try secureStore.delete(account: Self.account)
+        try Self.writes.withLock { try write(nil) }
+    }
+
+    /// Replaces the record with `change(current)` (nil removes it), but only while the stored record
+    /// is still the pairing `expected` was read from: the same hub URL, pin, device and bearer. Returns
+    /// false, writing nothing, when the pairing was removed or replaced meanwhile.
+    @discardableResult
+    func update(ifStill expected: HubDeviceCredential,
+                _ change: (HubDeviceCredential) -> HubDeviceCredential?) throws -> Bool {
+        try Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { return false }
+            try write(change(current))
+            return true
+        }
+    }
+
+    private func write(_ credential: HubDeviceCredential?) throws {
+        if let credential {
+            try secureStore.save(credential.keychainData(), account: Self.account)
+        } else {
+            try secureStore.delete(account: Self.account)
+        }
+    }
+}
+
+extension HubDeviceCredential {
+    /// The same pairing: hub address (host and port), pin, device and bearer. Expiry and the re-pair
+    /// flag may differ.
+    func isSamePairing(as other: HubDeviceCredential) -> Bool {
+        hubURL == other.hubURL && tlsPin == other.tlsPin && deviceID == other.deviceID && bearer == other.bearer
     }
 }
