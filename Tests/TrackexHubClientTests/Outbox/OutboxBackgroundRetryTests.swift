@@ -236,9 +236,12 @@ struct OutboxBackgroundRetryTests {
 
         rig.clock.advance(StoreOutbox.staleUploadAge + 1)
         await rig.outbox.flush()
+        #expect(await rig.hub.calls.isEmpty, "the delete waits while the cancelled task still exists")
+        #expect(try await rig.store.operation(1)?.state == .inFlight)
+        try await eventually("the cancelled task reported back") { await !rig.uploader.hasTask(1) }
+        await rig.outbox.flush(trigger: .relaunch)
         #expect(await rig.hub.calls == [.deleteDay(outboxDay1)])
         #expect(try await rig.store.operation(1)?.state == .acknowledged)
-        try await eventually("the stale task was cancelled") { await !rig.uploader.hasTask(1) }
     }
 
     @Test func aRefusedRescueQuarantinesOnlyAfterTheStaleTaskReportedBack() async throws {

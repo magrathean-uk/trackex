@@ -17,31 +17,6 @@ enum BackgroundUploadOutcome: Sendable, Equatable {
     case failed
 }
 
-/// The pairing a server-trust challenge matched: hub host and port, certificate pin and the bearer
-/// the request carried.
-private struct PinnedPairing: Equatable {
-    let host: String
-    let port: Int
-    let pin: String
-    let authorization: String
-
-    init?(_ credential: HubDeviceCredential) {
-        guard let host = credential.hubURL.host()?.lowercased(),
-              let authorization = credential.authorising(URLRequest(url: credential.hubURL))
-                .value(forHTTPHeaderField: "Authorization") else { return nil }
-        self.host = host
-        port = credential.hubURL.port ?? 443
-        pin = credential.tlsPin
-        self.authorization = authorization
-    }
-
-    /// True when `request` went to this host and port with this bearer.
-    func matches(_ request: URLRequest?) -> Bool {
-        guard let url = request?.url, url.host()?.lowercased() == host, (url.port ?? 443) == port else { return false }
-        return request?.value(forHTTPHeaderField: "Authorization") == authorization
-    }
-}
-
 /// What a running upload task submitted, for the outbox's in-process rescue of a stale task: no live
 /// task, a live task whose body file is gone, or the exact body the newest live task submitted.
 enum SubmittedBody: Sendable, Equatable {
@@ -59,8 +34,9 @@ enum SubmittedBody: Sendable, Equatable {
 /// The session is flushed before each upload, but the system may still carry a task over a
 /// connection it already trusted, without a new challenge. A reply therefore counts as pinned only
 /// when that task's own challenge matched, and the stored pairing at completion (host, port, pin and
-/// bearer) is still the one the challenge matched and the task's request was made for. No other
-/// task or earlier challenge vouches for it. Any other reply is not trusted: a 2xx is `.unverified`
+/// bearer) is still the one the challenge matched and the task's request was made for, and the task's
+/// final request URL is the one it was made for (a redirect makes it unverified). No other task or
+/// earlier challenge vouches for it. Any other reply is not trusted: a 2xx is `.unverified`
 /// and the outbox sends the batch itself. A trusted 401 marks that pairing as needing a re-pair.
 ///
 /// `StoreOutbox` drives it: it hands over the head batch, waits while the task runs and settles the
@@ -243,6 +219,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         try? FileManager.default.removeItem(at: directory.appendingPathComponent(parsed.file))
         let current = (try? credentials.load()).flatMap(PinnedPairing.init)
         let pinned = challenged != nil && challenged == current && challenged?.matches(task.originalRequest) == true
+            && Self.reachedOriginalURL(original: task.originalRequest?.url, final: task.currentRequest?.url ?? task.response?.url)
         let (outcome, reason) = outcome(of: task, error: error, body: body, pinned: pinned)
         var fields: [String: DiagnosticsValue] = [:]
         if outcome != .acknowledged { fields = diagnostics.failure(error) }
@@ -307,6 +284,14 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     public func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+
+    /// True when the task's final request went to the URL it was made for. A background session follows a
+    /// redirect without asking the delegate, over a connection that may bring no new challenge, so a
+    /// redirected task's earlier proof does not vouch for its reply.
+    static func reachedOriginalURL(original: URL?, final: URL?) -> Bool {
+        guard let original, let final else { return false }
+        return original == final
     }
 
     // MARK: Outcome

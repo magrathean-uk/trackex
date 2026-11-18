@@ -52,16 +52,6 @@ extension PhoneStore {
         }
     }
 
-    /// The newest point the phone itself recorded, or nil when it has none. Walks back from the highest row
-    /// id, so it stays quick however much history is stored.
-    public func latestPhonePoint() async throws -> Point? {
-        try await writer.read { db in
-            try Row.fetchOne(db, sql: """
-                SELECT \(PointRows.columns) FROM point WHERE point.source = 'phone' ORDER BY point.id DESC LIMIT 1
-                """).map(PointRows.point)
-        }
-    }
-
     /// The points of one batch operation, in commit order.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
         try await writer.read { db in

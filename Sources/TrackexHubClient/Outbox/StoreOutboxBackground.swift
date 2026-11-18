@@ -174,11 +174,13 @@ extension StoreOutbox {
         await uploader.cancelUploads(operation)
     }
 
-    /// A stale task whose body can no longer be read: it is cancelled. A batch a deletion emptied is
-    /// acknowledged at once, since there is nothing left to send; any other batch waits for the
-    /// cancelled task to report back and is then sent again as usual.
+    /// A stale task whose body can no longer be read: it is cancelled, and nothing behind it moves while
+    /// the cancelled task still exists, since its original request may yet reach the hub. Once it has
+    /// reported back, a batch a deletion emptied is acknowledged (there is nothing left to send, and a
+    /// following hub delete can no longer be overtaken); any other batch is sent again as usual.
     func abandonStaleTask(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
         await uploader.cancelUploads(operation)
+        if await uploader.hasTask(operation) { throw OutboxWaiting() }
         guard try await store.batchPoints(operation).isEmpty else { throw OutboxWaiting() }
         try await store.acknowledgeEmptyBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
