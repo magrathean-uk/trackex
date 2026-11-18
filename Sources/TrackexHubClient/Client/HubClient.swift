@@ -20,10 +20,21 @@ public actor HubClient: HubAPI {
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
+    /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
+    /// hub address or any coordinate.
+    private let diagnostics: (any DiagnosticsLog)?
 
-    public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30) {
+    public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30,
+                diagnostics: (any DiagnosticsLog)? = nil) {
         self.store = HubCredentialStore(secureStore: secureStore)
         self.requestTimeout = requestTimeout
+        self.diagnostics = diagnostics
+    }
+
+    private func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
+        var fields = fields
+        fields["event"] = .string(event)
+        diagnostics?.record(DiagnosticsEvent(kind: .session, fields: fields))
     }
 
     // MARK: Pairing state
@@ -74,8 +85,10 @@ public actor HubClient: HubAPI {
     /// Removes the pairing from this device only, without contacting the hub (for "Pair again" when the
     /// hub has changed or cannot be reached). The hub keeps the device until it is revoked there or
     /// its bearer expires. Succeeds when there is no pairing.
-    public func forgetPairing() throws {
+    /// `source` names the caller for the diagnostics line (for example `settings` or `re_pair_required`).
+    public func forgetPairing(source: String = "unspecified") throws {
         try persist(nil)
+        record("pairing_forgotten", ["source": .string(source)])
     }
 
     /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
@@ -100,14 +113,31 @@ public actor HubClient: HubAPI {
         let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
                                               options: [.sortedKeys])
         let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
-        let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
-        guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
-        let reply = try decode { try HubWire.pairReply(response.body) }
-        let credential = HubDeviceCredential(
-            hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
-            expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
-        try persist(credential)
-        return credential.publicCredential
+        do {
+            let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
+            guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
+            let reply = try decode { try HubWire.pairReply(response.body) }
+            let credential = HubDeviceCredential(
+                hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
+                expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+            try persist(credential)
+            record("paired")
+            return credential.publicCredential
+        } catch {
+            record("pair_failed", Self.pairFailureFields(error))
+            throw error
+        }
+    }
+
+    private static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
+        switch error {
+        case let HubError.rejected(status, _, _): ["http_status": .int(status)]
+        case let HubError.server(status, _): ["http_status": .int(status)]
+        case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
+        case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
+        case HubError.unauthorized: ["http_status": .int(401)]
+        default: ["error_kind": .string("transport")]
+        }
     }
 
     /// Replaces the bearer and stores the new expiry, or with `reason: max_lifetime` the same bearer
@@ -214,16 +244,32 @@ public actor HubClient: HubAPI {
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
         let response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
-        if response.status == 401 { try markRePairRequired(bearerOf: stored) }
+        if response.status == 401, try markRePairRequired(bearerOf: stored) {
+            record("re_pair_required", ["endpoint": .string(Self.endpointName(request)), "status": .int(401)])
+        }
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
         }
         return (stored, response)
     }
 
-    private func markRePairRequired(bearerOf used: HubDeviceCredential) throws {
+    /// A fixed name for the route, never the path (it carries a date) or the query.
+    private static func endpointName(_ request: HubRequest) -> String {
+        switch request.path {
+        case "/v1/days": "days"
+        case "/v1/tracks": "tracks"
+        case "/v1/device/rotate": "rotate"
+        case "/v1/ingest/overland": "ingest"
+        case "/v1/points/delete-area": "delete_area"
+        case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
+        default: "other"
+        }
+    }
+
+    /// True when the flag was written: the pairing that was refused, still stored and not flagged yet.
+    private func markRePairRequired(bearerOf used: HubDeviceCredential) throws -> Bool {
         // Only the pairing that was refused: one that replaced it meanwhile stays valid.
-        _ = try persist(ifStill: used) { current in
+        try persist(ifStill: used) { current in
             var current = current
             current.rePairRequired = true
             return current

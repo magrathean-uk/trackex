@@ -214,6 +214,36 @@ struct HubClientPairingTests {
         await #expect(throws: HubError.notPaired) { try await client.deleteDay(day) }
     }
 
+    @Test func pairingChangesWriteSessionEventsWithoutSecrets() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(401, #"{"error":{"code":"unauthorized","message":"x"}}"#) }
+        let log = TransferLog()
+        let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5, diagnostics: log)
+        _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
+        await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
+        try await client.forgetPairing(source: "settings")
+        #expect(log.names == ["paired", "re_pair_required", "pairing_forgotten"], "one re_pair_required per transition")
+        #expect(log.events[1].fields["endpoint"] == .string("delete_day") && log.events[1].fields["status"] == .int(401))
+        #expect(log.events[2].fields["source"] == .string("settings"))
+        #expect(log.events.allSatisfy { $0.kind == .session })
+        let text = String(describing: log.events)
+        #expect(!text.contains(certificate.pin) && !text.contains("127.0.0.1"))
+    }
+
+    @Test func aRefusedPairingWritesPairFailedWithTheStatus() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            .json(400, #"{"error":{"code":"bad_code","message":"x"}}"#)
+        }
+        let log = TransferLog()
+        let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5, diagnostics: log)
+        await #expect(throws: HubError.self) {
+            _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        }
+        #expect(log.names == ["pair_failed"] && log.events[0].fields["http_status"] == .int(400))
+    }
+
     @Test(arguments: [204, 401])
     func revokeRemovesTheBearerWhenTheHubConfirmsOrAlreadyRevoked(status: Int) async throws {
         let certificate = try StubCertificate.hub.get()

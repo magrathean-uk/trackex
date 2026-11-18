@@ -303,7 +303,11 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         case 200..<300:
             return (try? HubWire.ingestOK(body)) != nil ? (.acknowledged, nil) : (.failed, "bad_body")
         case 401:
-            markRePairRequired(sentWith: task.originalRequest?.value(forHTTPHeaderField: "Authorization"))
+            if markRePairRequired(sentWith: task.originalRequest?.value(forHTTPHeaderField: "Authorization")) {
+                diagnostics.log?.record(DiagnosticsEvent(kind: .session, fields: [
+                    "event": .string("re_pair_required"), "endpoint": .string("ingest"), "status": .int(401)
+                ]))
+            }
             return (.failed, "unauthorized")
         case let status where OutboxBackoff.retryableStatuses.contains(status):
             return (.failed, "busy")
@@ -316,15 +320,16 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 
     /// As `HubClient` does: only the bearer that was refused; a pairing that replaced it stays valid,
     /// also when it is written between this read and the write.
-    private func markRePairRequired(sentWith authorization: String?) {
-        guard let current = try? credentials.load(), let authorization,
+    /// True when the flag was written by this call (once per transition).
+    private func markRePairRequired(sentWith authorization: String?) -> Bool {
+        guard let current = try? credentials.load(), let authorization, !current.rePairRequired,
               current.authorising(URLRequest(url: current.hubURL)).value(forHTTPHeaderField: "Authorization") == authorization
-        else { return }
-        _ = try? credentials.update(ifStill: current) { stored in
+        else { return false }
+        return (try? credentials.update(ifStill: current) { stored in
             var stored = stored
             stored.rePairRequired = true
             return stored
-        }
+        }) ?? false
     }
 
     /// A task's `operation|file|start` description, the start in seconds since 1970.

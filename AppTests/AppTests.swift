@@ -8,7 +8,7 @@ import TrackexHubClient
 import TrackexStore
 @testable import Trackex
 
-private final class Locked<T>: @unchecked Sendable {
+final class Locked<T>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: T
     init(_ value: T) { stored = value }
@@ -16,7 +16,7 @@ private final class Locked<T>: @unchecked Sendable {
     func mutate(_ change: (inout T) -> Void) { lock.lock(); change(&stored); lock.unlock() }
 }
 
-private func freshDefaults() -> UserDefaults {
+func freshDefaults() -> UserDefaults {
     let name = "trackex-apptests-\(UUID().uuidString)"
     let d = UserDefaults(suiteName: name)!
     d.removePersistentDomain(forName: name)
@@ -24,7 +24,7 @@ private func freshDefaults() -> UserDefaults {
 }
 
 /// A hub that only reports a pairing state; every network call fails as not paired.
-private struct ScriptedHub: HubAPI {
+struct ScriptedHub: HubAPI {
     let state: PairingState
     func pairingState() async -> PairingState { state }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
@@ -42,7 +42,7 @@ private struct ScriptedHub: HubAPI {
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
 }
 
-private let credential = HubCredential(
+let credential = HubCredential(
     hubURL: URL(string: "https://10.8.0.1:8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
     expiresAt: Date(timeIntervalSince1970: 1_900_000_000))
 private let paired = PairingState.paired(credential)

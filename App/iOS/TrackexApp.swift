@@ -145,7 +145,7 @@ struct AppServices {
             identity: identity)
         _ = backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
-        let hub = HubClient(secureStore: keychain)
+        let hub = HubClient(secureStore: keychain, diagnostics: log)
         let uploader = BackgroundBatchUploader(
             secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
             diagnostics: log)

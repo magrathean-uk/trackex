@@ -20,10 +20,13 @@ final class ShellRouter {
     private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
     private var certificateChangedPin: String?
+    @ObservationIgnored private let log: (any DiagnosticsLog)?
 
     /// `connection` reads the pairing with its re-pair flag (`HubClient.connectionState`); without it the
     /// router knows only paired or unpaired from `hub`.
-    init(hub: any HubAPI, defaults: UserDefaults, connection: (@Sendable () async -> HubConnectionState)? = nil) {
+    init(hub: any HubAPI, defaults: UserDefaults, connection: (@Sendable () async -> HubConnectionState)? = nil,
+         log: (any DiagnosticsLog)? = nil) {
+        self.log = log
         if let connection {
             readConnection = connection
         } else {
@@ -68,7 +71,26 @@ final class ShellRouter {
         }
     }
 
-    func refresh() async { connection = await readConnection() }
+    func refresh() async {
+        let previous = connection
+        let next = await readConnection()
+        connection = next
+        guard Self.stateName(previous) != Self.stateName(next) else { return }
+        log?.record(DiagnosticsEvent(kind: .session, fields: [
+            "event": .string("pairing_state"), "state": .string(Self.stateName(next)),
+            "previous": .string(Self.stateName(previous))
+        ]))
+    }
+
+    /// Short fixed words only: no credential field reaches the log.
+    private static func stateName(_ connection: HubConnectionState?) -> String {
+        switch connection {
+        case nil: "unknown"
+        case .unpaired?: "unpaired"
+        case .paired?: "paired"
+        case .rePairRequired?: "re_pair_required"
+        }
+    }
 
     func finishOnboarding() {
         defaults.set(true, forKey: Self.finishedKey)
@@ -141,7 +163,8 @@ final class AppModel {
         settingsStore = PilotSettingsStore(defaults: .standard)
         settings = settingsStore.current
         let hub = services.hub
-        router = ShellRouter(hub: hub, defaults: .standard, connection: { await hub.connectionState() })
+        router = ShellRouter(hub: hub, defaults: .standard, connection: { await hub.connectionState() },
+                             log: services.log)
         let log = services.log
         exitInBackground = ExitInBackground(
             record: { [unowned self] in recordSession("exit_in_background", withFix: true) },
@@ -286,7 +309,8 @@ final class AppModel {
         defer { changingPairing = false }
         await rotation?.value
         do {
-            try await services.hub.forgetPairing()
+            let source: String = if case .rePairRequired? = router.connection { "re_pair_required" } else { "settings" }
+            try await services.hub.forgetPairing(source: source)
         } catch {
             return "The pairing could not be removed from this iPhone. Try again."
         }
