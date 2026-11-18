@@ -105,7 +105,7 @@ struct ZoneEditorView: View {
 
     /// Whether "Add zone here" has a real place to use: the phone's last position, or a map the owner has
     /// moved. Without either, the map shows an arbitrary default view and a zone there would be wrong.
-    private var canAddHere: Bool {
+    var canAddHere: Bool {
         Self.canAddZoneHere(start: start, centre: mapCentre, movedByOwner: position.positionedByUser)
     }
 

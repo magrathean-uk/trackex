@@ -115,7 +115,7 @@ extension ZoneEditorView {
     private var list: some View {
         VStack(alignment: .leading, spacing: TTSpace.s) {
             if model.zones.isEmpty {
-                Text(addHereAvailable
+                Text(canAddHere
                      ? "Tap Add zone here, or long press the map where the zone should be."
                      : "Move the map to the place first, then tap Add zone here, or long press the map.")
                     .font(TTType.bannerBody)
