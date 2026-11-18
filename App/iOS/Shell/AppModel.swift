@@ -6,24 +6,6 @@ import TrackexHubClient
 import TrackexTracking
 import UIKit
 
-/// Which root the app shows.
-enum ShellRoute: Sendable, Equatable {
-    case loading
-    case onboarding
-    case main
-}
-
-/// Why the app has no working pairing although it may have had one; shown over the cached map once
-/// onboarding was finished.
-enum PairingLoss: Sendable, Equatable {
-    /// No pairing is stored on this phone (never paired, or removed with "Pair again").
-    case notPaired
-    /// The hub refused the pairing: it expired or was revoked.
-    case expiredOrRevoked
-    /// The hub showed a certificate other than the one it was paired with.
-    case certificateChanged
-}
-
 /// Decides the root: onboarding until its last step (`ImportFeature`) was finished, then always the main
 /// stack. A pairing lost after that does not send G back to onboarding: `pairingLoss` says why, for a card
 /// or sheet over the cached map.
@@ -108,7 +90,7 @@ final class ShellRouter {
 
 /// The app shell built once per process: the `AppEnvironment` for the feature entries, the tracking
 /// engine, the watchdog wiring, onboarding state, Settings and Diagnostics. `ShellLauncher` builds and
-/// starts it from `didFinishLaunching`, or once protected data is readable after a restart.
+/// starts it from `didFinishLaunching`, or once the store can be opened after a restart.
 @MainActor @Observable
 final class AppModel {
     /// The model `ShellLauncher` built; every caller runs after `didFinishLaunching` on an unlocked phone.
@@ -127,12 +109,22 @@ final class AppModel {
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
-    @ObservationIgnored private var rotating = false
+    /// The bearer refresh in flight; pairing and removing the pairing wait for it.
+    @ObservationIgnored private var rotation: Task<Void, Never>?
+    @ObservationIgnored private var changingPairing = false
+    /// True from `launch` until its first flush starts; session events arriving then wait for that flush.
+    @ObservationIgnored private var firstFlushPending = false
+    @ObservationIgnored private var pendingSessionEvents: [SessionEvents] = []
+
+    private struct SessionEvents {
+        let identifier: String
+        let completion: @Sendable () -> Void
+    }
 
     var environment: AppEnvironment { services.environment }
 
-    /// Builds the services; throws when the store cannot be opened (for example while protected data is
-    /// unreadable), so `ShellLauncher` can try again.
+    /// Builds the services; throws when the store cannot be opened (for example before the first unlock
+    /// after a restart), so `ShellLauncher` can try again.
     static func make() throws -> AppModel {
         let services = try AppServices.make(
             lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
@@ -159,14 +151,19 @@ final class AppModel {
     }
 
     /// `didFinishLaunching`, background relaunches included: launches every feature entry, starts the
-    /// engine once Location was answered, checks the watchdog and flushes the outbox.
+    /// engine once Location was answered, checks the watchdog, flushes the outbox and, when due, refreshes
+    /// the hub bearer.
     func launch(reason: LaunchReason) {
         FeatureHost.launchAll(environment)
         if permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
         let watchdog = services.watchdog, location = environment.location, outbox = services.outbox
         Task { await watchdog.appDidLaunch(authorization: location.authorization()) }
-        Task { await outbox.flush(trigger: .relaunch) }
-        Task { await router.refresh() }
+        firstFlushPending = true
+        Task { await firstFlush() }
+        Task {
+            await router.refresh()
+            await rotateBearerIfDue()
+        }
         statusTask = Task { [weak self] in
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
@@ -218,8 +215,30 @@ final class AppModel {
         }
     }
 
-    func handleBackgroundSession(identifier: String, completion: @escaping @Sendable () -> Void) async -> Bool {
-        await services.outbox.handleBackgroundSessionEvents(identifier: identifier, completionHandler: completion)
+    /// `handleEventsForBackgroundURLSession`. Calls `completion` itself when the identifier is not the
+    /// uploader's. Events that arrive during a launch wait for the launch's first flush, which hands them
+    /// over before it opens the upload session, so the system's completion is installed first.
+    func handleBackgroundSession(identifier: String, completion: @escaping @Sendable () -> Void) {
+        let events = SessionEvents(identifier: identifier, completion: completion)
+        if firstFlushPending {
+            pendingSessionEvents.append(events)
+        } else {
+            Task { await deliver(events) }
+        }
+    }
+
+    private func firstFlush() async {
+        firstFlushPending = false
+        let events = pendingSessionEvents
+        pendingSessionEvents = []
+        for item in events { await deliver(item) }
+        await services.outbox.flush(trigger: .relaunch)
+    }
+
+    private func deliver(_ events: SessionEvents) async {
+        let handled = await services.outbox.handleBackgroundSessionEvents(
+            identifier: events.identifier, completionHandler: events.completion)
+        if !handled { events.completion() }
     }
 
     // MARK: Onboarding and pairing
@@ -231,13 +250,18 @@ final class AppModel {
 
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }
 
-    /// Redeems the invitation; nil on success, else the message to show.
+    /// Redeems the invitation; nil on success, else the message to show. Waits for a bearer refresh in
+    /// flight, so its reply cannot replace the new pairing.
     func pair(_ invitation: HubInvitation) async -> String? {
+        changingPairing = true
+        defer { changingPairing = false }
+        await rotation?.value
         do {
             _ = try await services.hub.pair(invitation, deviceName: UIDevice.current.name)
         } catch {
             return Self.message(for: error)
         }
+        BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
         await router.refresh()
         let outbox = services.outbox
@@ -248,11 +272,15 @@ final class AppModel {
     /// "Pair again": removes the pairing from this phone only, without contacting the hub. The app stays
     /// on the map with `router.pairingLoss == .notPaired`. Nil on success, else the message to show.
     func forgetPairing() async -> String? {
+        changingPairing = true
+        defer { changingPairing = false }
+        await rotation?.value
         do {
             try await services.hub.forgetPairing()
         } catch {
             return "The pairing could not be removed from this iPhone. Try again."
         }
+        BearerRotation(defaults: .standard).forget()
         router.clearCertificateChanged()
         await router.refresh()
         return nil
@@ -260,28 +288,41 @@ final class AppModel {
 
     func finishOnboarding() { router.finishOnboarding() }
 
-    /// Refreshes the hub bearer at most once a day while paired (`BearerRotation`), then the router. Offline
-    /// and other failures are only logged; a refused bearer shows as `.expiredOrRevoked` and another
-    /// certificate as `.certificateChanged`.
+    /// Refreshes the hub bearer while paired when `BearerRotation` says it is due, inside a background-time
+    /// grant so a suspension does not cut the reply off, then the router. Never while unpaired or while the
+    /// pairing is being changed. A refused bearer shows as `.expiredOrRevoked` and another certificate as
+    /// `.certificateChanged`; a call that got no usable reply is marked unconfirmed and retried soon.
     private func rotateBearerIfDue() async {
-        let rotation = BearerRotation(defaults: .standard)
-        guard case let .paired(credential)? = router.pairing, !rotating, rotation.isDue(now: Date()) else { return }
-        rotating = true
-        defer { rotating = false }
-        rotation.noteAttempt(at: Date())
+        guard rotation == nil, !changingPairing, case let .paired(credential)? = router.pairing,
+              BearerRotation(defaults: .standard).isDue(now: Date()) else { return }
+        let task = Task { await rotateBearer(pin: credential.tlsPin) }
+        rotation = task
+        await task.value
+        rotation = nil
+    }
+
+    private func rotateBearer(pin: String) async {
+        let schedule = BearerRotation(defaults: .standard)
+        schedule.noteAttempt(at: Date())
+        let hub = services.hub
         let outcome: String
         do {
-            _ = try await services.hub.rotate()
-            rotation.noteSuccess(at: Date())
+            try await BackgroundTimeGrant.run(named: "trackex.rotate") { _ = try await hub.rotate() }
+            schedule.noteSuccess(at: Date())
             router.clearCertificateChanged()
             outcome = "rotated"
         } catch HubError.pinMismatch {
-            router.noteCertificateChanged(pin: credential.tlsPin)
+            router.noteCertificateChanged(pin: pin)
             outcome = "certificate_changed"
         } catch HubError.unauthorized {
             outcome = "refused"
+        } catch HubError.notPaired {
+            outcome = "not_paired"
+        } catch HubError.rejected(_, _, _) {
+            outcome = "rejected"
         } catch {
-            outcome = "failed"
+            schedule.noteUnconfirmed()
+            outcome = "unconfirmed"
         }
         services.log.record(DiagnosticsEvent(kind: .session, fields: [
             "event": .string("pairing_refresh"), "outcome": .string(outcome)
@@ -355,33 +396,5 @@ final class AppModel {
             fields["lon"] = .double(fix.longitude)
         }
         services.log.record(DiagnosticsEvent(kind: .session, fields: fields))
-    }
-}
-
-/// The exported zones file (`docs/api/schemas/zones.schema.json`): `{"zones":[{"lat","lon","radius_m"}]}`.
-enum ZonesExport {
-    static let maxZones = 100
-
-    enum Failure: Error, Equatable {
-        case tooMany(Int)
-    }
-
-    private struct Circle: Encodable {
-        let lat: Double
-        let lon: Double
-        let radius_m: Double // swiftlint:disable:this identifier_name
-    }
-
-    private struct File: Encodable {
-        let zones: [Circle]
-    }
-
-    static func data(_ circles: [ZoneCircle]) throws -> Data {
-        guard circles.count <= maxZones else { throw Failure.tooMany(circles.count) }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(File(zones: circles.map {
-            Circle(lat: $0.centre.latitude, lon: $0.centre.longitude, radius_m: $0.radiusMetres)
-        }))
     }
 }

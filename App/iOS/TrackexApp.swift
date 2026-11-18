@@ -32,7 +32,7 @@ struct TrackexApp: App {
 }
 
 /// The root once the shell is built. Before that (only if the window opens before the services could be
-/// built) a spinner, or a short explanation when building failed.
+/// built) a spinner, or a short explanation with a retry when building failed.
 private struct LaunchGate: View {
     let launcher: ShellLauncher
 
@@ -40,17 +40,31 @@ private struct LaunchGate: View {
         if let model = launcher.model {
             RootView(model: model)
         } else if launcher.buildFailed {
-            ContentUnavailableView(
-                "trackex cannot open its data", systemImage: "lock",
-                description: Text("Unlock your iPhone, then open trackex again."))
+            ContentUnavailableView {
+                Label(LaunchGateText.title, systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(LaunchGateText.detail)
+            } actions: {
+                Button(LaunchGateText.retry) { launcher.tryAgain() }
+            }
         } else {
             ProgressView()
         }
     }
 }
 
+/// What the window says when the services could not be built: true whether the cause is a phone that was
+/// not unlocked since a restart, a full disk or a damaged store.
+enum LaunchGateText {
+    static let title = "trackex could not open its data"
+    static let detail = "Tap Try again. If it keeps failing, free some storage or restart your iPhone, then open trackex again."
+    static let retry = "Try again"
+}
+
 /// The concrete services built once per process: the `AppEnvironment` the feature entries receive plus
-/// the few concrete handles the shell itself drives (log, outbox, engine).
+/// the few concrete handles the shell itself drives (log, outbox, engine). `lastPhonePoint` reads the last
+/// phone point this process recorded (nil until the first one), for anything that needs the phone's last
+/// known fix.
 @MainActor
 struct AppServices {
     let environment: AppEnvironment
@@ -60,6 +74,7 @@ struct AppServices {
     let watchdog: PhoneWatchdog
     let engine: PhoneTrackingEngine
     let supportDirectory: URL
+    let lastPhonePoint: @Sendable () async -> Point?
 
     static func supportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -98,8 +113,10 @@ struct AppServices {
     }
 
     /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
-    /// each change of location access while the app runs. Opens the store before reading the install id,
-    /// so a launch that cannot read protected data writes nothing.
+    /// each change of location access while the app runs. Opens the store first, before the settings, the
+    /// install id or any other folder is read or written: before the first unlock after a restart that open
+    /// throws, which is how `ShellLauncher` knows to wait, and the attempt leaves nothing behind (the support
+    /// folder already exists then; it is created only on a fresh install).
     static func make(
         defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
         authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in }
@@ -145,7 +162,11 @@ struct AppServices {
             renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
-            supportDirectory: root)
+            supportDirectory: root,
+            lastPhonePoint: {
+                if let point = await tracking.lastPoint { return point }
+                return try? await store.latestPhonePoint()
+            })
     }
 }
 

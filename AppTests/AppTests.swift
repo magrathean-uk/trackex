@@ -189,16 +189,16 @@ private let paired = PairingState.paired(credential)
 @Suite struct BearerRotationTests {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test func dueFirstThenOnceADayAfterASuccess() {
+    @Test func dueFirstThenOnceAWeekAfterASuccess() {
         let rotation = BearerRotation(defaults: freshDefaults())
         #expect(rotation.isDue(now: start))
         rotation.noteAttempt(at: start)
         rotation.noteSuccess(at: start)
-        #expect(!rotation.isDue(now: start.addingTimeInterval(23 * 3600)))
-        #expect(rotation.isDue(now: start.addingTimeInterval(24 * 3600)))
+        #expect(!rotation.isDue(now: start.addingTimeInterval(6 * 24 * 3600)))
+        #expect(rotation.isDue(now: start.addingTimeInterval(7 * 24 * 3600)))
     }
 
-    @Test func aFailureIsRetriedAfterAnHourNotOnEveryOpening() {
+    @Test func aDefiniteFailureIsRetriedAfterAnHourNotOnEveryOpening() {
         let rotation = BearerRotation(defaults: freshDefaults())
         rotation.noteAttempt(at: start)
         #expect(!rotation.isDue(now: start.addingTimeInterval(60)))
@@ -206,11 +206,66 @@ private let paired = PairingState.paired(credential)
         #expect(rotation.isDue(now: start.addingTimeInterval(3600)))
     }
 
+    @Test func anUnconfirmedCallIsRetriedEveryTenMinutesUntilOneSucceeds() {
+        let rotation = BearerRotation(defaults: freshDefaults())
+        rotation.noteAttempt(at: start)
+        rotation.noteSuccess(at: start)
+        let later = start.addingTimeInterval(8 * 24 * 3600)
+        rotation.noteAttempt(at: later)
+        rotation.noteUnconfirmed()
+        #expect(rotation.isUnconfirmed)
+        #expect(!rotation.isDue(now: later.addingTimeInterval(9 * 60)))
+        #expect(rotation.isDue(now: later.addingTimeInterval(10 * 60)))
+        rotation.noteAttempt(at: later.addingTimeInterval(10 * 60))
+        rotation.noteSuccess(at: later.addingTimeInterval(10 * 60))
+        #expect(!rotation.isUnconfirmed)
+        #expect(!rotation.isDue(now: later.addingTimeInterval(3 * 3600)))
+    }
+
+    @Test func aNewPairingCountsAsFreshAndRemovingItClearsTheRecord() {
+        let defaults = freshDefaults()
+        let rotation = BearerRotation(defaults: defaults)
+        rotation.noteAttempt(at: start)
+        rotation.noteUnconfirmed()
+        rotation.notePaired(at: start.addingTimeInterval(60))
+        #expect(!rotation.isUnconfirmed && !rotation.isDue(now: start.addingTimeInterval(120)))
+        rotation.forget()
+        #expect(defaults.object(forKey: BearerRotation.successKey) == nil)
+        #expect(defaults.object(forKey: BearerRotation.attemptKey) == nil && !rotation.isUnconfirmed)
+        #expect(rotation.isDue(now: start.addingTimeInterval(120)))
+    }
+
     @Test func aClockSetBackDoesNotBlockIt() {
         let rotation = BearerRotation(defaults: freshDefaults())
         rotation.noteAttempt(at: start)
         rotation.noteSuccess(at: start)
         #expect(rotation.isDue(now: start.addingTimeInterval(-3600)))
+    }
+}
+
+@Suite struct LaunchGateTextTests {
+    @Test func theBuildFailedScreenDoesNotAssumeALockedPhone() {
+        let text = [LaunchGateText.title, LaunchGateText.detail, LaunchGateText.retry].joined(separator: " ")
+        #expect(!text.localizedCaseInsensitiveContains("unlock"))
+        #expect(LaunchGateText.detail.contains(LaunchGateText.retry))
+    }
+}
+
+@Suite @MainActor struct WatchdogTrackingStateTests {
+    private func point(at seconds: TimeInterval) -> Point {
+        Point(
+            timestamp: Date(timeIntervalSince1970: seconds), utcOffsetMinutes: 0, latitude: 1, longitude: 2, altitude: nil,
+            horizontalAccuracy: 10, speed: -1, course: -1, source: .phone)
+    }
+
+    @Test func keepsTheNewestRecordedPhonePointInMemory() {
+        let state = WatchdogTrackingState(defaults: freshDefaults())
+        #expect(state.lastPoint == nil)
+        state.didRecord(point(at: 2000))
+        state.didRecord(point(at: 1000))
+        #expect(state.lastPoint == point(at: 2000) && state.lastRecordedAt == Date(timeIntervalSince1970: 2000))
+        state.didRecord(point(at: 3000))
+        #expect(state.lastPoint == point(at: 3000))
     }
 }
 

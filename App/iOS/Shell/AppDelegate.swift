@@ -13,21 +13,30 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         let reason = LaunchReason(launchOptions: launchOptions, applicationState: application.applicationState)
-        ShellLauncher.shared.start(reason: reason, protectedDataAvailable: application.isProtectedDataAvailable)
+        ShellLauncher.shared.start(reason: reason)
         return true
     }
 
+    /// Hands the events to the model at once when it exists, so a launch's first flush installs the system's
+    /// completion before it opens the upload session. Otherwise waits at most `sessionEventsWait` for the
+    /// build, then calls the completion and leaves the unsettled batches for the next wake.
     func application(
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
         nonisolated(unsafe) let completion = completionHandler
+        let deliver: @Sendable () -> Void = { Task { @MainActor in completion() } }
+        let launcher = ShellLauncher.shared
+        if let model = launcher.modelIfBuildable() {
+            model.handleBackgroundSession(identifier: identifier, completion: deliver)
+            return
+        }
         Task {
-            let model = await ShellLauncher.shared.ready()
-            let handled = await model.handleBackgroundSession(identifier: identifier) {
-                Task { @MainActor in completion() }
+            guard let model = await launcher.ready(within: ShellLauncher.sessionEventsWait) else {
+                completion()
+                return
             }
-            if !handled { completion() }
+            model.handleBackgroundSession(identifier: identifier, completion: deliver)
         }
     }
 
@@ -35,7 +44,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
         let reason = response.notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
-        let model = await ShellLauncher.shared.ready()
+        guard let model = await ShellLauncher.shared.ready() else { return }
         await model.handleNotificationTap(reason: reason)
     }
 
@@ -46,32 +55,35 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 }
 
-/// Builds the shell (`AppModel`) once the phone's protected data can be read, and launches it once.
+/// Builds the shell (`AppModel`) and launches it once.
 ///
-/// After a restart the store, the settings and the install id cannot be read until the first unlock. A
-/// background relaunch in that window (Core Location, a watch transfer) must not build the services: it
-/// would crash on the store or write a new install id. The build and the launch then wait for
-/// `protectedDataDidBecomeAvailableNotification`, keeping the original launch reason. A build that fails
-/// for another reason is tried again at the next unlock or activation. With protected data readable at
-/// launch, the shell is built and launched in `didFinishLaunching` as before.
+/// Every launch, background relaunches included, tries the build at once. Before the first unlock after a
+/// restart the store cannot be opened: `AppServices.make` opens it before it reads or writes anything else
+/// (settings, install id), so that attempt throws and leaves nothing behind. `UIApplication.isProtectedDataAvailable`
+/// is not consulted: it is false whenever the phone is locked, while the store and the Keychain stay
+/// readable after the first unlock, so a locked relaunch builds and tracks as usual. A failed build keeps the
+/// launch reason and is tried again at `protectedDataDidBecomeAvailableNotification`, at the next activation
+/// and whenever a background event asks for the model.
 @MainActor @Observable
 final class ShellLauncher {
     static let shared = ShellLauncher()
+    /// How long background session events wait for a build before the system's completion is called.
+    static let sessionEventsWait: Duration = .seconds(20)
 
     private(set) var model: AppModel?
-    /// True while the last build attempt failed with protected data readable.
+    /// True while the last build attempt failed.
     private(set) var buildFailed = false
     @ObservationIgnored private var reason: LaunchReason = .user
     @ObservationIgnored private var launchRequested = false
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
-    @ObservationIgnored private var waiters: [CheckedContinuation<AppModel, Never>] = []
+    @ObservationIgnored private var waiters: [UUID: CheckedContinuation<AppModel?, Never>] = [:]
 
-    /// `didFinishLaunching`: builds and launches now when protected data is readable, otherwise once it is.
-    func start(reason: LaunchReason, protectedDataAvailable: Bool) {
+    /// `didFinishLaunching`: builds and launches now; when the store cannot be opened yet, tries again later.
+    func start(reason: LaunchReason) {
         self.reason = reason
         launchRequested = true
-        if protectedDataAvailable { build() }
+        build()
         if !launched { retryLater() }
     }
 
@@ -84,10 +96,24 @@ final class ShellLauncher {
         return model
     }
 
-    /// Waits for the model: a background session event or a notification tap can arrive before the build.
-    func ready() async -> AppModel {
-        if let model { return model }
-        return await withCheckedContinuation { waiters.append($0) }
+    /// The model if it exists or can be built now; nil while the store cannot be opened.
+    func modelIfBuildable() -> AppModel? {
+        if model == nil { build() }
+        return model
+    }
+
+    /// Waits for the model: a background event or a notification tap can arrive before a build succeeded.
+    /// Tries a build first. With `limit`, gives up after that long and returns nil.
+    func ready(within limit: Duration? = nil) async -> AppModel? {
+        if let model = modelIfBuildable() { return model }
+        let id = UUID()
+        if let limit {
+            Task {
+                try? await Task.sleep(for: limit)
+                self.waiters.removeValue(forKey: id)?.resume(returning: nil)
+            }
+        }
+        return await withCheckedContinuation { waiters[id] = $0 }
     }
 
     func sceneBecameActive() {
@@ -95,20 +121,24 @@ final class ShellLauncher {
         model?.sceneBecameActive()
     }
 
+    /// The build-failed screen's button.
+    func tryAgain() { build() }
+
     private func build() {
         if model == nil {
-            guard UIApplication.shared.isProtectedDataAvailable else { return }
             do {
-                model = try AppModel.make()
+                let built = try AppModel.make()
+                model = built
                 buildFailed = false
+                WatchFeature.setPhoneFixProvider(built.services.lastPhonePoint)
             } catch {
                 buildFailed = true
                 return
             }
         }
         guard let model else { return }
-        let pending = waiters
-        waiters = []
+        let pending = waiters.values
+        waiters = [:]
         for waiter in pending { waiter.resume(returning: model) }
         guard launchRequested, !launched else { return }
         launched = true
