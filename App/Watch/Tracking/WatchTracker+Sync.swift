@@ -6,42 +6,9 @@ import WatchKit
 
 /// Interface 7 on the watch through TrackexWatchSync: the phone context in, batches and the watch context out.
 extension WatchTracker {
-    func probeIfNeeded(at now: Date) {
-        guard PresenceProbeDecision.shouldProbe(
-            policy: policy, now: now, inFlight: probeID != nil, lastStarted: lastProbeStarted
-        ) else { return }
-        lastProbeStarted = now
-        guard link.isReachable else { recordProbe("unreachable"); return }
-        let id = UUID()
-        probeID = id
-        link.probe(reply: { [weak self] body in
-            guard let self, self.probeID == id else { return }
-            self.probeID = nil
-            guard let body, (try? WatchPayloadCodec.decodePhoneContext(body)) != nil else {
-                self.recordProbe("error")
-                return
-            }
-            self.recordProbe("reply")
-            self.receivedContext(body, atLaunch: false)
-        }, failure: { [weak self] in
-            guard let self, self.probeID == id else { return }
-            self.probeID = nil
-            self.recordProbe("error")
-        })
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            guard let self, self.probeID == id else { return }
-            self.probeID = nil
-            self.recordProbe("timeout")
-        }
-    }
-
-    private func recordProbe(_ result: String) {
-        record(.heartbeat, ["event": .string("probe"), "result": .string(result)])
-    }
-
     /// A phone context: mode and threshold, the heartbeat at its own `heartbeat_at`, zones, then the
-    /// acknowledgement, after which unacknowledged batches without an outstanding transfer are sent again.
+    /// acknowledgement, after which unacknowledged batches without an outstanding transfer are sent again. A
+    /// fresh heartbeat also marks where the phone is: the watch's latest position.
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
         let now = Date()
@@ -56,6 +23,10 @@ extension WatchTracker {
         configure(from: context)
         let before = snapshot.policy
         let outcome = HeartbeatFeed.apply(heartbeatAt: context.heartbeatAt, to: &snapshot.policy, now: now)
+        if outcome.fed, let fix = lastFix {
+            snapshot.phonePosition = MotionAnchor(fix)
+            snapshot.motionAnchor = MotionAnchor(fix)
+        }
         record(.heartbeat, [
             "event": .string("context"), "age_s": .double(now.timeIntervalSince(context.heartbeatAt)),
             "fed": .bool(outcome.fed), "at_launch": .bool(atLaunch), "zones": .int(context.zones.count)
@@ -145,6 +116,7 @@ extension WatchTracker {
         guard let queue else { return }
         pendingPoints = await queue.pendingPointCount
         unacknowledgedSeqs = await queue.unacknowledgedSeqs
+        unacknowledgedPoints = await queue.unacknowledgedPointCount
     }
 
     func connectivityActivated() {

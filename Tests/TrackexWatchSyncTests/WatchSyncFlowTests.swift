@@ -158,11 +158,13 @@ private struct FixtureStep {
         #expect(await link.watch.lastSeq == 1)
         #expect(await link.watch.unacknowledgedSeqs == [1])
         #expect(await link.watch.pendingPointCount == 1)
+        #expect(await link.watch.unacknowledgedPointCount == 3)
 
         // The transfer queued before the restart arrives, and the ack reaches the restarted watch.
         _ = try await link.deliver(sent)
         try await link.deliverLatestContext()
         #expect(await link.watch.unacknowledgedSeqs == [])
+        #expect(await link.watch.unacknowledgedPointCount == 1)
 
         let next = try #require(try await link.watch.seal().first)
         #expect(next.seq == 2)

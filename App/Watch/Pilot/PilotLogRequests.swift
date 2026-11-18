@@ -58,8 +58,18 @@ actor PilotLogRequests {
     }
 }
 
-/// Collects the phone snapshot and all previously received watch snapshots even if the request fails.
+/// Collects the phone snapshot and the received watch snapshot even if the request fails.
 enum PilotLogExport {
+    /// Removes every file in `directory` except `newest`, so the phone keeps only the latest watch export
+    /// and each export shares only that one.
+    static func keepOnly(_ newest: URL, in directory: URL) {
+        let manager = FileManager.default
+        let files = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.standardizedFileURL != newest.standardizedFileURL {
+            try? manager.removeItem(at: file)
+        }
+    }
+
     @MainActor static func collect(
         request: () async throws -> Void, phone: () throws -> URL, watchDirectory: URL
     ) async throws -> (urls: [URL], watchIncomplete: Bool) {

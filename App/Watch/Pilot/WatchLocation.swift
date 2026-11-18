@@ -29,6 +29,11 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
 
     var authorization: String { Self.name(of: manager.authorizationStatus) }
 
+    /// What the watch may do with location now: the authorisation and whether precise location is off.
+    var access: LocationAccess {
+        LocationAccess(status: authorization, reducedAccuracy: manager.accuracyAuthorization == .reducedAccuracy)
+    }
+
     func requestAuthorization() {
         if manager.authorizationStatus == .notDetermined { manager.requestAlwaysAuthorization() }
     }
@@ -117,6 +122,19 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
         @unknown default: "unknown"
         }
     }
+}
+
+/// The location permission as the watch screens show it.
+struct LocationAccess: Equatable, Sendable {
+    /// `not_determined`, `restricted`, `denied`, `always`, `when_in_use` or `unknown`.
+    var status: String
+    /// Precise location is off, so fixes are too coarse to record.
+    var reducedAccuracy: Bool
+
+    static let unknown = LocationAccess(status: "not_determined", reducedAccuracy: false)
+
+    /// Location is refused: nothing can be recorded until it is allowed in Settings.
+    var isDenied: Bool { status == "denied" || status == "restricted" }
 }
 
 extension WatchFix {

@@ -1,0 +1,32 @@
+import Foundation
+
+/// Watch to phone presence ping under mechanism A. The watch queues it with `transferUserInfo`, which iOS
+/// delivers even when the phone app is suspended or not running (it wakes the app), and the phone answers
+/// by publishing its whole context with a fresh heartbeat. It is a WatchConnectivity control message beside
+/// the interface 7 bodies, like the pilot log request: its own key, never the `payload` key, so neither
+/// side mistakes it for a batch.
+public struct PresencePing: Sendable, Hashable {
+    public static let key = "presence_ping"
+    public static let sentAtKey = "sent_at"
+
+    public var id: UUID
+    /// The watch's clock when the ping was queued.
+    public var sentAt: Date
+
+    public init(id: UUID = UUID(), sentAt: Date) {
+        self.id = id
+        self.sentAt = sentAt
+    }
+
+    /// The `transferUserInfo` dictionary: the id as a string and the send time in seconds since 1970.
+    public var userInfo: [String: Any] {
+        [Self.key: id.uuidString.lowercased(), Self.sentAtKey: sentAt.timeIntervalSince1970]
+    }
+
+    /// The ping in a received dictionary, or nil when the dictionary is anything else.
+    public init?(userInfo: [String: Any]) {
+        guard userInfo.count == 2, let text = userInfo[Self.key] as? String, let id = UUID(uuidString: text),
+              let seconds = userInfo[Self.sentAtKey] as? Double, seconds.isFinite else { return nil }
+        self.init(id: id, sentAt: Date(timeIntervalSince1970: seconds))
+    }
+}

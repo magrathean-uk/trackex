@@ -3,33 +3,49 @@ import TrackexCore
 import TrackexWatchSync
 import WatchConnectivity
 
-/// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and the watch's application
-/// context to `PhoneWatchReceiver` (which queues them until it runs, so a transfer that made iOS launch the
-/// app is kept; one that arrives before `attach` is held here and handed over on attach), publishes the
-/// phone's context, and keeps the watch's exported log files (`didReceive file`) in `watchLogDirectory` for
-/// the share sheet.
-private final class ProbeReply: @unchecked Sendable {
-    let send: ([String: Any]) -> Void
-    init(_ send: @escaping ([String: Any]) -> Void) { self.send = send }
-}
-
+/// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and presence ping, and the
+/// watch's application context, to `PhoneWatchReceiver` (which queues them until it runs, so a transfer that
+/// made iOS launch the app is kept; one that arrives before `attach` is held here and handed over on attach),
+/// keeps the latest watch context for the phone's screens, publishes the phone's context once the session is
+/// activated, and keeps only the newest exported watch log file (`didReceive file`) in `watchLogDirectory`
+/// for the share sheet.
 final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Sendable {
+    /// A context older than the last one sent by less than this was overtaken by a newer publish and is
+    /// dropped; a larger gap is a clock correction and goes out.
+    private static let reorderWindow: TimeInterval = 60
+    /// A process that has not been in the foreground and started this recently was launched for the delivery.
+    private static let launchWindow: TimeInterval = 30
+
     private let watchLogDirectory: URL
+    private let watchContexts: ReceivedWatchContextStore
     private let lock = NSLock()
     private var receiver: PhoneWatchReceiver?
-    private var published: [Date: Data] = [:]
     private var early: [WatchInbound] = []
     private let logRequests = PilotLogRequests()
     private var pendingLogRequests: [String] = []
+    /// The latest context asked for before activation; it goes out when activation completes.
+    private var heldContext: PhoneContext?
+    private var lastSentHeartbeat: Date?
+    private let createdAt = Date()
+    private var active = false
+    private var everActive = false
+    private var observers: [any NSObjectProtocol] = []
     /// Called once the session is activated: a context can only be sent from then on.
     private var onActivated: (@Sendable () -> Void)?
 
-    init(watchLogDirectory: URL) {
+    init(watchLogDirectory: URL, watchContexts: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
         self.watchLogDirectory = watchLogDirectory
+        self.watchContexts = watchContexts
         super.init()
+        observeAppState()
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
     func attach(_ receiver: PhoneWatchReceiver) {
+        receiver.setAppStateProvider { [weak self] in self?.appState }
         let held = lock.withLock {
             self.receiver = receiver
             defer { early = [] }
@@ -49,14 +65,28 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         lock.withLock { onActivated = handler }
     }
 
-    /// Publishes the whole phone context as the application context.
+    /// Publishes the whole phone context as the application context. Before activation it is held and sent
+    /// when activation completes, so a launch publish never fails for want of a session.
     func send(_ context: PhoneContext) throws {
         let body = try WatchPayloadCodec.encode(context)
-        try WCSession.default.updateApplicationContext(WatchPayloadCodec.envelope(body))
-        lock.withLock {
-            if published.count >= 20 { published.removeAll() }
-            published[context.heartbeatAt] = body
+        try lock.withLock {
+            guard WCSession.isSupported(), WCSession.default.activationState == .activated else {
+                heldContext = context
+                return
+            }
+            heldContext = nil
+            try update(context, body: body)
         }
+    }
+
+    /// Sends under `lock`, so sends leave in order; a context overtaken by a newer one is dropped.
+    private func update(_ context: PhoneContext, body: Data) throws {
+        if let last = lastSentHeartbeat, context.heartbeatAt < last,
+           last.timeIntervalSince(context.heartbeatAt) < Self.reorderWindow {
+            return
+        }
+        try WCSession.default.updateApplicationContext(WatchPayloadCodec.envelope(body))
+        lastSentHeartbeat = context.heartbeatAt
     }
 
     func requestLogs() async throws -> URL {
@@ -73,6 +103,35 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         }
     }
 
+    // MARK: App state
+
+    /// `not_running` when iOS launched the app for this delivery, otherwise `background` or `foreground`.
+    private var appState: String {
+        lock.withLock {
+            if active { return "foreground" }
+            if !everActive, Date().timeIntervalSince(createdAt) < Self.launchWindow { return "not_running" }
+            return "background"
+        }
+    }
+
+    /// UIKit's notification names, spelled out so this nonisolated class needs no main-actor UIKit symbol.
+    private func observeAppState() {
+        let center = NotificationCenter.default
+        let became = Notification.Name("UIApplicationDidBecomeActiveNotification")
+        let resigned = Notification.Name("UIApplicationWillResignActiveNotification")
+        observers = [
+            center.addObserver(forName: became, object: nil, queue: nil) { [weak self] _ in self?.setActive(true) },
+            center.addObserver(forName: resigned, object: nil, queue: nil) { [weak self] _ in self?.setActive(false) }
+        ]
+    }
+
+    private func setActive(_ value: Bool) {
+        lock.withLock {
+            active = value
+            if value { everActive = true }
+        }
+    }
+
     // MARK: WCSessionDelegate
 
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
@@ -80,6 +139,10 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         let handler = lock.withLock {
             for id in pendingLogRequests { session.transferUserInfo([PilotLogMessage.requestKey: id]) }
             pendingLogRequests = []
+            if let held = heldContext, let body = try? WatchPayloadCodec.encode(held) {
+                try? update(held, body: body)
+            }
+            heldContext = nil
             return onActivated
         }
         handler?()
@@ -88,34 +151,20 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
-    func session(
-        _ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void
-    ) {
-        guard message["presence_probe"] as? Bool == true else { replyHandler(["error": "unknown_request"]); return }
-        guard let receiver = lock.withLock({ receiver }) else { replyHandler(["error": "receiver_unavailable"]); return }
-        let reply = ProbeReply(replyHandler)
-        Task { @MainActor in
-            AppModel.shared.environment.diagnostics.record(DiagnosticsEvent(kind: .wake, fields: ["trigger": .string("watch_probe")]))
-            do {
-                let context = try await receiver.launch(zones: nil)
-                guard let body = self.lock.withLock({ self.published.removeValue(forKey: context.heartbeatAt) }) else {
-                    reply.send(["error": "context_unavailable"])
-                    return
-                }
-                reply.send(WatchPayloadCodec.envelope(body))
-            } catch {
-                reply.send(["error": "publish_failed"])
-            }
-        }
-    }
-
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let ping = PresencePing(userInfo: userInfo) {
+            hand(.presencePing(ping))
+            return
+        }
         guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return }
         hand(.batch(body))
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
+        if let context = try? WatchPayloadCodec.decodeWatchContext(body) {
+            watchContexts.save(ReceivedWatchContext(context, receivedAt: Date()))
+        }
         hand(.watchContext(body))
     }
 
@@ -130,13 +179,14 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
         let manager = FileManager.default
         let id = file.metadata?[PilotLogMessage.requestKey] as? String
-        // Keep a unique copy of each export, even when the build and commit have not changed.
+        // A unique name for each export, even when the build and commit have not changed.
         let name = "\(UUID().uuidString)-\(file.fileURL.lastPathComponent)"
         let target = watchLogDirectory.appendingPathComponent(name)
         let result: Result<URL, any Error>
         do {
             try manager.createDirectory(at: watchLogDirectory, withIntermediateDirectories: true)
             try manager.moveItem(at: file.fileURL, to: target)
+            PilotLogExport.keepOnly(target, in: watchLogDirectory)
             result = .success(target)
         } catch {
             result = .failure(error)

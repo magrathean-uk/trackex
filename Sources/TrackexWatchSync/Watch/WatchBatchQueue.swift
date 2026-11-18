@@ -73,6 +73,10 @@ public actor WatchBatchQueue {
     public var pendingPointCount: Int { snapshot.pending.count }
     /// Sequences sealed but not yet acknowledged, ascending.
     public var unacknowledgedSeqs: [Int] { snapshot.unacknowledged.map(\.seq) }
+    /// Points the phone has not acknowledged yet: the pending ones and those in unacknowledged batches.
+    public var unacknowledgedPointCount: Int {
+        snapshot.unacknowledged.reduce(snapshot.pending.count) { $0 + $1.points.count }
+    }
 
     /// Persists new points; they are sent by the next `seal`.
     public func append(_ points: [Point]) throws {

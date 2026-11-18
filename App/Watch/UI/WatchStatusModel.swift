@@ -25,9 +25,24 @@ final class WatchStatusModel {
         lastHandover = defaults.object(forKey: Self.handoverKey) as? Date
     }
 
-    var status: WatchStatus { WatchStatus(state: tracker.policy.state, mode: tracker.policy.mode) }
+    var status: WatchStatus {
+        let access = tracker.locationAccess
+        return WatchStatus(
+            state: tracker.policy.state, mode: tracker.policy.mode,
+            blocked: WatchStatus.Blocked(status: access.status, reducedAccuracy: access.reducedAccuracy))
+    }
+
     var phoneAbsent: Bool { tracker.policy.phoneAbsent }
-    var pendingPoints: Int { tracker.pendingPoints }
+    /// The watch has asked the phone whether it is near and is waiting for the answer.
+    var checkingForPhone: Bool { tracker.policy.isTakeoverPending }
+    var lastHeard: Date? { tracker.policy.lastHeartbeat }
+    /// Every point the phone has not acknowledged: not yet sent, or sent and waiting for the acknowledgement.
+    var waitingPoints: Int { tracker.unacknowledgedPoints }
+
+    /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
+    var phoneLine: String {
+        WatchCaption.firstLine(status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard)
+    }
 
     func perform() {
         switch status.control {
@@ -39,8 +54,10 @@ final class WatchStatusModel {
 
     /// The complication's tap: one press, which starts tracking under B and arms or re-arms under A.
     func pressFromComplication() {
+        // The launch that opened the app may not have run its start yet; the stored state is the one from before.
+        tracker.start()
         guard !status.isTracking, status.state != .dormant else { return }
-        tracker.onePress()
+        tracker.onePress(via: "complication")
     }
 
     /// Follows the tracker for as long as the app runs: each change of state or counts refreshes the
@@ -49,8 +66,11 @@ final class WatchStatusModel {
         withObservationTracking {
             _ = tracker.policy.state
             _ = tracker.policy.mode
-            _ = tracker.pendingPoints
+            _ = tracker.unacknowledgedPoints
             _ = tracker.unacknowledgedSeqs
+            _ = tracker.locationAccess
+            _ = tracker.policy.phoneAbsent
+            _ = tracker.policy.isTakeoverPending
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.refresh()
@@ -61,7 +81,7 @@ final class WatchStatusModel {
 
     func refresh() {
         noteHandover(unacknowledged: Set(tracker.unacknowledgedSeqs))
-        ComplicationMirror.write(status: status)
+        ComplicationMirror.write(status: status, waiting: waitingPoints)
     }
 
     /// A batch that left the unacknowledged set was acknowledged by the phone: that is a handover.
@@ -74,18 +94,28 @@ final class WatchStatusModel {
 }
 
 /// The complication runs in its own process, so the app writes what it shows into the shared defaults
-/// suite (the App Group below) and asks WidgetKit to reload.
+/// suite (the App Group below) and asks WidgetKit to reload. `BootMirror` writes the boot time beside these.
 enum ComplicationMirror {
     static let suite = "group.com.magrathean.trackex.watch"
     static let stateKey = "complication.state"
     static let modeKey = "complication.mode"
+    static let blockedKey = "complication.blocked"
+    static let waitingKey = "complication.waiting"
 
-    static func write(status: WatchStatus) {
+    /// The reload happens when the state, the mode or the blocked status changes, or the waiting count goes
+    /// between none and some; the complication reads the exact count at its next refresh.
+    static func write(status: WatchStatus, waiting: Int = 0) {
         guard let defaults = UserDefaults(suiteName: suite) else { return }
+        let blocked = status.blocked?.mirrored
+        let wasWaiting = (defaults.object(forKey: waitingKey) as? Int ?? 0) > 0
         let changed = defaults.string(forKey: stateKey) != status.state.rawValue
             || defaults.string(forKey: modeKey) != status.mode.rawValue
+            || defaults.string(forKey: blockedKey) != blocked
+            || wasWaiting != (waiting > 0)
         defaults.set(status.state.rawValue, forKey: stateKey)
         defaults.set(status.mode.rawValue, forKey: modeKey)
+        defaults.set(waiting, forKey: waitingKey)
+        if let blocked { defaults.set(blocked, forKey: blockedKey) } else { defaults.removeObject(forKey: blockedKey) }
         if changed { WidgetCenter.shared.reloadAllTimelines() }
     }
 }

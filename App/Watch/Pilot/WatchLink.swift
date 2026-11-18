@@ -3,8 +3,8 @@ import TrackexWatchSync
 import WatchConnectivity
 
 /// WatchConnectivity on the watch (interface 7): receives the phone's application context, sends sequenced
-/// batches with `transferUserInfo` and publishes the watch's own application context. The bodies are
-/// encoded and decoded only by `WatchPayloadCodec`.
+/// batches and presence pings with `transferUserInfo` and publishes the watch's own application context. The
+/// bodies are encoded and decoded only by `WatchPayloadCodec`.
 @MainActor
 final class WatchLink: NSObject, WCSessionDelegate {
     /// A phone context body arrived; `atLaunch` is true for the one WatchConnectivity held from before.
@@ -13,20 +13,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
     var onTransferFinished: ((_ seq: Int?, _ error: String?) -> Void)?
     var onLogRequest: ((String) -> Void)?
     var onLogTransferFinished: ((_ id: String, _ error: String?) -> Void)?
+    /// A presence ping reached the phone.
+    var onPingDelivered: (() -> Void)?
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
-
-    var isReachable: Bool { session?.isReachable ?? false }
-
-    func probe(reply: @escaping @MainActor (Data?) -> Void, failure: @escaping @MainActor () -> Void) {
-        guard let session else { failure(); return }
-        session.sendMessage(["presence_probe": true], replyHandler: { response in
-            let body = try? WatchPayloadCodec.body(of: response)
-            Task { @MainActor in reply(body) }
-        }, errorHandler: { _ in
-            Task { @MainActor in failure() }
-        })
-    }
 
     var isActivated: Bool { session?.activationState == .activated }
     var hasContentPending: Bool { session?.hasContentPending ?? false }
@@ -53,6 +43,21 @@ final class WatchLink: NSObject, WCSessionDelegate {
             sent.append(batch.seq)
         }
         return sent
+    }
+
+    /// Queues a presence ping; false when the session is not activated. iOS wakes the phone app for it.
+    func sendPresencePing(_ ping: PresencePing) -> Bool {
+        guard let session, session.activationState == .activated else { return false }
+        session.transferUserInfo(ping.userInfo)
+        return true
+    }
+
+    /// Cancels presence pings WatchConnectivity has not delivered yet: the question is already answered.
+    func cancelPresencePings() {
+        guard let session else { return }
+        for transfer in session.outstandingUserInfoTransfers where PresencePing(userInfo: transfer.userInfo) != nil {
+            transfer.cancel()
+        }
     }
 
     func publish(_ context: WatchContext) {
@@ -102,6 +107,11 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: (any Error)?) {
+        if PresencePing(userInfo: userInfoTransfer.userInfo) != nil {
+            // A cancelled ping also ends here, with an error; only a delivery is worth a line.
+            if error == nil { Task { @MainActor in self.onPingDelivered?() } }
+            return
+        }
         let seq = Self.seq(of: userInfoTransfer.userInfo)
         let message = error.map { "\($0)" }
         Task { @MainActor in self.onTransferFinished?(seq, message) }

@@ -2,7 +2,9 @@ import Foundation
 import TrackexCore
 import TrackexWatchSync
 
-/// Everything the tracker keeps across launches. Points themselves live in `WatchBatchQueue`.
+/// Everything the tracker keeps across launches. Points themselves live in `WatchBatchQueue`. Decoding is
+/// tolerant: a member missing from the file (one a later build added) takes its default, so an app update
+/// never resets the armed state.
 struct TrackerSnapshot: Codable {
     /// Used until the phone's first context arrives; the phone's `stale_after_s` replaces it.
     static let defaultStaleAfter: TimeInterval = 180
@@ -19,9 +21,38 @@ struct TrackerSnapshot: Codable {
     var filterState = StoredFilterState()
     var reArm = ReArmEpisode()
     var nudge = NudgeGate()
+    /// A: where the distance signal measures from; set where the phone was last heard, moved by each signal.
     var motionAnchor: MotionAnchor?
+    /// Where the watch was when the last fresh phone heartbeat arrived: where the phone was left.
+    var phonePosition: MotionAnchor?
+    /// The open pilot outing's identifier, nil between outings.
+    var outingID: String?
 
     var zones: ZoneSet { ZoneSet(circles: phoneZones + (testZone.map { [$0] } ?? [])) }
+
+    private enum CodingKeys: String, CodingKey {
+        case policy, phoneZones, testZone, testZoneRadius, appliedConfigVersion, boot, zoneSleep, filterState, reArm
+        case nudge, motionAnchor, phonePosition, outingID
+    }
+
+    init() {}
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        policy = try c.decodeIfPresent(WatchTrackingPolicy.self, forKey: .policy) ?? policy
+        phoneZones = try c.decodeIfPresent([ZoneCircle].self, forKey: .phoneZones) ?? phoneZones
+        testZone = try c.decodeIfPresent(ZoneCircle.self, forKey: .testZone)
+        testZoneRadius = try c.decodeIfPresent(Double.self, forKey: .testZoneRadius) ?? testZoneRadius
+        appliedConfigVersion = try c.decodeIfPresent(Int.self, forKey: .appliedConfigVersion)
+        boot = try c.decodeIfPresent(BootRecord.self, forKey: .boot)
+        zoneSleep = try c.decodeIfPresent(ZoneSleepTracker.self, forKey: .zoneSleep) ?? zoneSleep
+        filterState = try c.decodeIfPresent(StoredFilterState.self, forKey: .filterState) ?? filterState
+        reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
+        nudge = try c.decodeIfPresent(NudgeGate.self, forKey: .nudge) ?? nudge
+        motionAnchor = try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor)
+        phonePosition = try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition)
+        outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
+    }
 }
 
 /// `ZoneFilterState` as stored: the held point is persisted with the points the filter released.
@@ -43,13 +74,42 @@ struct StoredFilterState: Codable, Hashable {
     }
 }
 
-/// The tracker's state file. A missing or unreadable file starts a fresh state.
+/// The tracker's state file. A missing file starts a fresh state. A file that exists but cannot be read
+/// (before the first unlock after a restart) is left alone and read again later; one that cannot be decoded
+/// is moved aside, never written over.
 struct TrackerStateFile {
+    enum Loaded {
+        case loaded(TrackerSnapshot)
+        case missing
+        /// The file exists but could not be read now.
+        case unreadable(String)
+        /// The file could not be decoded and was moved to `movedTo`.
+        case setAside(String, movedTo: URL)
+    }
+
     let url: URL
 
-    func load() -> TrackerSnapshot? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(TrackerSnapshot.self, from: data)
+    func load() -> Loaded {
+        let manager = FileManager.default
+        guard manager.fileExists(atPath: url.path) else { return .missing }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            return .unreadable("\(error)")
+        }
+        do {
+            return .loaded(try JSONDecoder().decode(TrackerSnapshot.self, from: data))
+        } catch {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let aside = url.deletingLastPathComponent().appendingPathComponent("tracker-state-unreadable-\(stamp).json")
+            do {
+                try manager.moveItem(at: url, to: aside)
+            } catch let moveError {
+                return .unreadable("\(error); not moved aside: \(moveError)")
+            }
+            return .setAside("\(error)", movedTo: aside)
+        }
     }
 
     func save(_ snapshot: TrackerSnapshot) throws {
@@ -66,7 +126,18 @@ enum TrackerPaths {
     static var diagnostics: URL { PilotPaths.diagnostics }
 }
 
-struct MotionAnchor: Codable {
+struct MotionAnchor: Codable, Equatable {
     let latitude: Double
     let longitude: Double
+
+    init(latitude: Double, longitude: Double) {
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+
+    init(_ fix: WatchFix) {
+        self.init(latitude: fix.latitude, longitude: fix.longitude)
+    }
+
+    var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
 }

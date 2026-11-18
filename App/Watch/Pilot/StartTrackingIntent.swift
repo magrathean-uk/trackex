@@ -5,12 +5,12 @@ import Foundation
 /// app, because a location session can only start in the foreground, and drives `WatchTracker`: under B it
 /// starts full tracking, under A it arms tracking, or re-arms it after a restart.
 struct StartTrackingIntent: AppIntent {
-    static let title: LocalizedStringResource = "Start tracking"
+    static let title: LocalizedStringResource = "Turn on tracking"
     static let openAppWhenRun = true
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        WatchTracker.shared.onePress()
+        WatchTracker.shared.onePress(via: "action_button")
         return .result()
     }
 }
@@ -20,8 +20,8 @@ struct TrackexWatchShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: StartTrackingIntent(),
-            phrases: ["Start tracking with \(.applicationName)", "Track with \(.applicationName)"],
-            shortTitle: "Start tracking",
+            phrases: ["Turn on tracking with \(.applicationName)", "Track with \(.applicationName)"],
+            shortTitle: "Turn on tracking",
             systemImageName: "location.fill")
     }
 }

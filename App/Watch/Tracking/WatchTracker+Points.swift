@@ -8,29 +8,19 @@ import WatchKit
 /// Fixes, zone sleep, the zone filter and the background refresh task.
 extension WatchTracker {
     /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`;
-    /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it.
+    /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it. Only a
+    /// kept point gets its own `fix` line; every fix counts towards the minute's `fix_summary`, which holds no
+    /// position. The observed snapshot changes only on a zone transition, not on every fix.
     func received(_ fix: WatchFix) {
         let now = Date()
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
-        if policy.mode == .a {
-            if !policy.isPhoneAbsent(at: now) || snapshot.motionAnchor == nil {
-                snapshot.motionAnchor = MotionAnchor(latitude: fix.latitude, longitude: fix.longitude)
-                save()
-            } else if fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 65, let anchor = snapshot.motionAnchor {
-                let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
-                let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
-                if current.distance(from: origin) > 150 {
-                    // Re-anchored here, so a watch that stays put stops counting as moving.
-                    snapshot.motionAnchor = MotionAnchor(latitude: fix.latitude, longitude: fix.longitude)
-                    save()
-                    moving(signal: "distance")
-                }
-            }
-        }
+        if policy.mode == .a { checkDistance(fix, at: now) }
         lastFix = fix
-        let transition = snapshot.zoneSleep.update(
-            coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
+        var zoneSleep = snapshot.zoneSleep
+        let wasInside = zoneSleep.current != nil
+        let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
+        if transition != nil { snapshot.zoneSleep = zoneSleep }
         var kept = false
         if takenUnder == .full, policy.state == .full, !Self.isEnter(transition) {
             let point = fix.point()
@@ -40,12 +30,49 @@ extension WatchTracker {
                 enqueue { tracker in await tracker.buffer([point]) }
             }
         }
-        record(.fix, [
-            "ts": .int(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
-            "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
-            "kept": .bool(kept), "full_accuracy": .bool(takenUnder == .full), "demand": .string(takenUnder.name)
-        ])
+        if kept {
+            record(.fix, [
+                "ts": .int(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
+                "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
+                "kept": .bool(true), "full_accuracy": .bool(true), "demand": .string(takenUnder.name)
+            ])
+        }
+        let sample = FixSummary.Sample(
+            accuracy: fix.horizontalAccuracy, fromPhone: fix.fromAccessory, fullAccuracy: takenUnder == .full, kept: kept,
+            insideZone: wasInside)
+        noteFix(sample, demand: takenUnder.name, at: now)
         if let transition { apply(transition) }
+    }
+
+    /// A: the distance signal. The anchor is where the phone was last heard (set by each fresh heartbeat, or by
+    /// the first fix); with the phone absent, a fix of 65 m or better more than 150 m from it counts as moving
+    /// and becomes the new anchor, so a watch that stays put stops counting as moving.
+    private func checkDistance(_ fix: WatchFix, at now: Date) {
+        guard let anchor = snapshot.motionAnchor else {
+            snapshot.motionAnchor = MotionAnchor(fix)
+            save()
+            return
+        }
+        guard policy.isPhoneAbsent(at: now), fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 65 else { return }
+        let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
+        let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
+        guard current.distance(from: origin) > 150 else { return }
+        snapshot.motionAnchor = MotionAnchor(fix)
+        save()
+        moving(signal: "distance")
+    }
+
+    /// Counts a fix towards the summary; a summary holds one demand and about a minute.
+    private func noteFix(_ sample: FixSummary.Sample, demand: String, at now: Date) {
+        if !fixSummary.isEmpty, fixSummary.demand != demand { flushFixSummary(at: now) }
+        fixSummary.add(sample, demand: demand, at: now)
+        if fixSummary.isDue(at: now) { flushFixSummary(at: now) }
+    }
+
+    func flushFixSummary(at now: Date) {
+        guard !fixSummary.isEmpty else { return }
+        record(.session, fixSummary.fields(at: now))
+        fixSummary = FixSummary()
     }
 
     private static func isEnter(_ transition: ZoneSleepTracker.Transition?) -> Bool {
@@ -90,6 +117,7 @@ extension WatchTracker {
         snapshot.filterState = StoredFilterState(state)
         save()
         pendingPoints = await queue.pendingPointCount
+        unacknowledgedPoints = await queue.unacknowledgedPointCount
         if pendingPoints >= Self.sealThreshold { await flush(reason: "threshold") }
     }
 
@@ -101,6 +129,17 @@ extension WatchTracker {
             ])
         }
         persistFailing = true
+    }
+
+    /// Records a change of location permission, which the screens show.
+    func locationAccessChanged() {
+        let access = location.access
+        guard access != locationAccess else { return }
+        locationAccess = access
+        record(.session, [
+            "event": .string("location_access"), "status": .string(access.status),
+            "reduced_accuracy": .bool(access.reducedAccuracy)
+        ])
     }
 
     /// Logs the `zone` line and tells the policy, which stops full-accuracy updates inside and resumes them

@@ -7,6 +7,8 @@ import TrackexUI
 struct WatchStatusView: View {
     let model: WatchStatusModel
     @State private var showDiagnostics = false
+    /// Always On dims the screen: the control is drawn as an outline, and the glyph, word and caption stay.
+    @Environment(\.isLuminanceReduced) private var luminanceReduced
 
     var body: some View {
         let status = model.status
@@ -37,8 +39,8 @@ struct WatchStatusView: View {
 
     private var caption: some View {
         VStack(spacing: 0) {
-            Text(WatchCaption.phone(absent: model.phoneAbsent))
-            Text(WatchCaption.handover(waiting: model.pendingPoints, last: model.lastHandover))
+            Text(model.phoneLine)
+            Text(WatchCaption.handover(waiting: model.waitingPoints, last: model.lastHandover))
         }
         .font(TTType.watchCaption)
         .foregroundStyle(Color.textSecondary)
@@ -46,15 +48,23 @@ struct WatchStatusView: View {
     }
 
     private func control(for status: WatchStatus) -> some View {
-        Button { model.perform() } label: {
+        let filled = !luminanceReduced
+        return Button { model.perform() } label: {
             Text(status.controlTitle)
                 .font(TTType.watchControl)
                 .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(status.control == .stop ? Color.textPrimary : Color.onFill)
-        .background(fill(for: status.control), in: Capsule())
+        .foregroundStyle(filled && status.control != .stop ? Color.onFill : Color.textPrimary)
+        .background {
+            if filled {
+                Capsule().fill(fill(for: status.control))
+            } else {
+                Capsule().strokeBorder(Color.textSecondary)
+            }
+        }
         .contentShape(Capsule())
+        .accessibilityLabel(status.controlAccessibilityLabel)
     }
 
     private func fill(for control: WatchStatus.Control) -> Color {

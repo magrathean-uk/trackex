@@ -13,6 +13,17 @@ public enum WatchInbound: Sendable, Hashable {
     case batch(Data)
     /// The watch's own application context.
     case watchContext(Data)
+    /// A presence ping: the watch asks for a fresh heartbeat.
+    case presencePing(PresencePing)
+}
+
+/// The phone app's state, read when a batch is handled: `not_running`, `background` or `foreground`.
+private final class AppStateSource: @unchecked Sendable {
+    private let lock = NSLock()
+    private var read: (@Sendable () -> String?)?
+
+    func set(_ read: @escaping @Sendable () -> String?) { lock.withLock { self.read = read } }
+    func current() -> String? { lock.withLock { read }?() }
 }
 
 /// The phone side of interface 7 over the real store.
@@ -37,6 +48,7 @@ public actor PhoneWatchReceiver {
     private let now: @Sendable () -> Date
     private let inbox: AsyncStream<WatchInbound>
     private let inboxInput: AsyncStream<WatchInbound>.Continuation
+    private let appState = AppStateSource()
 
     public init(
         sink: any PointSink, publisher: PhoneContextPublisher, installs: any WatchInstallStoring,
@@ -53,6 +65,11 @@ public actor PhoneWatchReceiver {
     /// Queues a delivery; safe from the WatchConnectivity delegate queue, before or after `run` starts.
     public nonisolated func deliver(_ inbound: WatchInbound) {
         inboxInput.yield(inbound)
+    }
+
+    /// Where the `received` line's `app_state` comes from; set once by the app before deliveries arrive.
+    public nonisolated func setAppStateProvider(_ provider: @escaping @Sendable () -> String?) {
+        appState.set(provider)
     }
 
     /// Lets `run` return once the queued deliveries are handled.
@@ -80,6 +97,8 @@ public actor PhoneWatchReceiver {
                 }
             case .watchContext(let body):
                 receive(watchContext: body)
+            case .presencePing(let ping):
+                await answer(ping)
             }
         }
     }
@@ -114,11 +133,14 @@ public actor PhoneWatchReceiver {
         let receipt = try await sink.commit(batch.points, origin: .watch(batch.key), endOfStream: true)
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: batch.installID) }
-        record(.transfer, [
+        var fields: [String: DiagnosticsValue] = [
             "direction": .string("received"), "install_id": .string(batch.installID.uuidString),
             "seq": .int(batch.seq), "count": .int(batch.points.count), "stored": .int(receipt.stored),
-            "committed": .bool(!receipt.repeatedBatch), "acked_seq": .int(acked)
-        ])
+            "committed": .bool(!receipt.repeatedBatch), "acked_seq": .int(acked),
+            "timestamps": .string(Self.timestamps(of: batch))
+        ]
+        if let state = appState.current() { fields["app_state"] = .string(state) }
+        record(.transfer, fields)
         try await publisher.setAck(WatchAck(installID: batch.installID, ackedSeq: acked))
         return receipt
     }
@@ -134,6 +156,28 @@ public actor PhoneWatchReceiver {
         } catch {
             record(.heartbeat, ["direction": .string("watch_context"), "error": .string("\(error)")])
         }
+    }
+
+    /// A presence ping: publishes the whole context with a fresh heartbeat at once, so a watch moving beside
+    /// a suspended phone learns it is not alone. One diagnostics line per ping.
+    public func answer(_ ping: PresencePing) async {
+        var fields: [String: DiagnosticsValue] = [
+            "direction": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
+            "age_s": .double(now().timeIntervalSince(ping.sentAt))
+        ]
+        if let state = appState.current() { fields["app_state"] = .string(state) }
+        do {
+            try await publisher.publish()
+        } catch {
+            fields["failed"] = .bool(true)
+            fields["error"] = .string("\(error)")
+        }
+        record(.heartbeat, fields)
+    }
+
+    /// The `ts` of each point, UTC epoch milliseconds, comma-separated: the watch's `fix` line carries the same.
+    static func timestamps(of batch: WatchBatch) -> String {
+        batch.points.map { String(Int(($0.timestamp.timeIntervalSince1970 * 1000).rounded())) }.joined(separator: ",")
     }
 
     private func record(_ kind: DiagnosticsKind, _ fields: [String: DiagnosticsValue]) {

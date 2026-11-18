@@ -96,6 +96,26 @@ private actor PilotSendStub {
         #expect(Set(json.keys) == ["schema", "heartbeat_at", "zones", "mode", "stale_after_s", "config_version", "ack"])
     }
 
+    /// A zone edit raises the version in the publisher; a relaunch must not send a lower or repeated one.
+    @Test func configVersionNeverGoesBackwardsAcrossLaunches() throws {
+        let defaults = try #require(UserDefaults(suiteName: "pilot-tests-\(UUID().uuidString)"))
+        let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
+        func context(_ zones: [ZoneCircle]) -> PhoneContext {
+            PhoneContext(heartbeatAt: Date(), zones: zones, mode: .a, staleAfterSeconds: 300, configVersion: 1, ack: nil)
+        }
+        let first = LivePilotContext(store: PilotSettingsStore(defaults: defaults))
+        let initial = first.rebuild(context([]))
+        let edited = first.rebuild(context([zone]))
+        #expect(edited.configVersion > initial.configVersion)
+
+        let relaunchedStore = PilotSettingsStore(defaults: defaults)
+        let relaunched = LivePilotContext(store: relaunchedStore)
+        #expect(relaunched.rebuild(context([zone])).configVersion == edited.configVersion)
+        relaunchedStore.update { $0.mode = .b }
+        let switched = relaunched.rebuild(context([zone]))
+        #expect(switched.mode == .b && switched.configVersion > edited.configVersion)
+    }
+
     @Test func failedSendRetriesWithLiveSettingsAndLatestAcknowledgement() async throws {
         let settings = settings()
         let (sent, input) = AsyncStream<PhoneContext>.makeStream()

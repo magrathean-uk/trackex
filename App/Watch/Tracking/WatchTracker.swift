@@ -40,16 +40,27 @@ final class WatchTracker {
     /// the points already in the queue.
     @ObservationIgnored var chain: Task<Void, Never>?
     @ObservationIgnored var postingReArm = false
-    @ObservationIgnored var probeID: UUID?
-    @ObservationIgnored var lastProbeStarted: Date?
     @ObservationIgnored var pendingLogExports: Set<String> = []
+    /// Wakes the policy when the presence ping's wait is over.
+    @ObservationIgnored var presenceTimer: Task<Void, Never>?
+    @ObservationIgnored var fixSummary = FixSummary()
+    /// How the current press reached the app (`action_button`, `complication`, `app`), for `tracking_start`.
+    @ObservationIgnored var pressTrigger: String?
+    @ObservationIgnored var deadManScheduled: Date?
+    @ObservationIgnored var deadManCleared = false
+    /// The state file exists but could not be read at launch: saving waits until it has been read.
+    @ObservationIgnored var stateLoadPending = false
+    /// Every fix arrives here; only the screens' own fields are observed.
+    @ObservationIgnored var lastFix: WatchFix?
 
     var logExportStatus: String?
 
     var snapshot: TrackerSnapshot
     var pendingPoints = 0
     var unacknowledgedSeqs: [Int] = []
-    var lastFix: WatchFix?
+    /// Points the phone has not acknowledged yet, pending or in sent batches.
+    var unacknowledgedPoints = 0
+    var locationAccess = LocationAccess.unknown
     var started = false
 
     init() {
@@ -59,10 +70,27 @@ final class WatchTracker {
             buildNumber: info["CFBundleVersion"] as? String ?? "unknown",
             commit: info["TrackexCommit"] as? String ?? "unknown")
         log = JSONLinesDiagnosticsLog(directory: TrackerPaths.diagnostics, identity: identity)
-        snapshot = TrackerStateFile(url: TrackerPaths.state).load() ?? TrackerSnapshot()
+        switch TrackerStateFile(url: TrackerPaths.state).load() {
+        case let .loaded(stored):
+            snapshot = stored
+        case .missing:
+            snapshot = TrackerSnapshot()
+        case let .unreadable(error):
+            snapshot = TrackerSnapshot()
+            stateLoadPending = true
+            record(.alert, ["type": .string("state_unreadable"), "error": .string(error)])
+        case let .setAside(error, movedTo):
+            snapshot = TrackerSnapshot()
+            record(.alert, [
+                "type": .string("state_set_aside"), "error": .string(error), "file": .string(movedTo.lastPathComponent)
+            ])
+        }
     }
 
     var policy: WatchTrackingPolicy { snapshot.policy }
+
+    /// The boot this process runs in, as mirrored for the complication.
+    var bootTime: TimeInterval? { snapshot.boot?.bootTime }
 
     var appIsActive: Bool { WKApplication.shared().applicationState == .active }
 
@@ -75,20 +103,47 @@ final class WatchTracker {
         started = true
         _ = openedQueue()
         wireCallbacks()
+        resume(reason: appIsActive ? "foreground" : "background")
+        link.activate()
+        startTicker()
+        scheduleRefresh()
+        Task { await refreshQueueCounts() }
+    }
+
+    /// The launch steps that depend on the stored state: at launch, and again once a state file that could not
+    /// be read at launch has been read.
+    private func resume(reason: String) {
         if policy.mode == .a && policy.state != .idle && policy.state != .stopped && policy.state != .needsReArm { motion.start() }
         let boot = BootRecord.resolve(stored: snapshot.boot, bootTime: BootRecord.currentBootTime())
         snapshot.boot = boot.record
+        BootMirror.write(boot.record)
         record(.launch, [
-            "reason": .string(appIsActive ? "foreground" : "background"), "after_restart": .bool(boot.restarted),
+            "reason": .string(reason), "after_restart": .bool(boot.restarted),
             "boot_id": .string(boot.record.id), "mechanism": .string(policy.mode.mechanism),
             "watch_state": .string(policy.state.rawValue)
         ])
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
         postOwedReArmNotification()
-        link.activate()
-        startTicker()
-        scheduleRefresh()
-        Task { await refreshQueueCounts() }
+        noteDeadManAtLaunch()
+        locationAccessChanged()
+    }
+
+    /// Reads a state file that could not be read at launch (before the first unlock); once read, it replaces
+    /// the fresh state and the launch steps run again.
+    func retryStateLoad() {
+        guard stateLoadPending else { return }
+        switch stateFile.load() {
+        case .unreadable:
+            return
+        case let .loaded(stored):
+            stateLoadPending = false
+            snapshot = stored
+            record(.session, ["event": .string("state_loaded_after_retry")])
+            resume(reason: "state_loaded")
+        case .missing, .setAside:
+            stateLoadPending = false
+            save()
+        }
     }
 
     func becameActive() {
@@ -119,13 +174,16 @@ final class WatchTracker {
         notifications.install()
         notifications.onReArmTapped = { [weak self] in self?.reArmTapped() }
         motion.onMoving = { [weak self] in self?.moving(signal: "activity") }
+        motion.onStill = { [weak self] in self?.dispatch(.stoppedMoving, reason: "still") }
         location.onFix = { [weak self] fix in self?.received(fix) }
+        location.onAuthorization = { [weak self] _ in self?.locationAccessChanged() }
         location.onError = { [weak self] code in
             self?.record(.session, ["event": .string("location_error"), "error": .string(code)])
         }
         link.onContext = { [weak self] body, atLaunch in self?.receivedContext(body, atLaunch: atLaunch) }
         link.onActivated = { [weak self] in self?.connectivityActivated() }
         link.onTransferFinished = { [weak self] seq, error in self?.transferFinished(seq: seq, error: error) }
+        link.onPingDelivered = { [weak self] in self?.record(.session, ["event": .string("presence_ping_delivered")]) }
         link.onLogRequest = { [weak self] id in self?.exportLogs(requestID: id) }
         link.onLogTransferFinished = { [weak self] id, error in
             guard let self else { return }
@@ -144,9 +202,20 @@ final class WatchTracker {
         ticker = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.tickInterval)
-                self?.dispatch(.tick)
+                self?.tick()
             }
         }
+    }
+
+    /// Every tick: a walk under way counts as movement again (Core Motion reports only changes, so a walk that
+    /// began while the phone was present would otherwise never count), then the heartbeat is evaluated, the
+    /// fix summary written when due and the dead-man notification pushed forward.
+    func tick(at now: Date = Date()) {
+        retryStateLoad()
+        if isArmedA, motion.isMoving { dispatch(.moving, at: now) }
+        dispatch(.tick, at: now)
+        if fixSummary.isDue(at: now) { flushFixSummary(at: now) }
+        refreshDeadMan(at: now)
     }
 
     func scheduleRefresh() {
@@ -164,7 +233,6 @@ final class WatchTracker {
             record(.session, ["event": .string("still")])
         }
         settle(from: before, actions: actions, reason: reason)
-        if event == .tick { probeIfNeeded(at: now) }
     }
 
     func moving(signal: String) {
@@ -184,10 +252,14 @@ final class WatchTracker {
                 "mechanism": .string(policy.mode.mechanism), "reason": .string(reason)
             ])
         }
+        logSessionTransitions(from: before, reason: reason)
+        presenceResolved(from: before)
         let stretchEnded = before.isTracking && !policy.isTracking
         if !before.isTracking, policy.isTracking { spacing.reset() }
         for action in actions { perform(action) }
         snapshot.reArm.follow(policy.state)
+        if before.state == .needsReArm, policy.state != .needsReArm { notifications.removeReArm() }
+        refreshDeadMan()
         location.apply(policy.locationDemand)
         if stretchEnded || actions.contains(.flush) {
             enqueue { tracker in
@@ -211,6 +283,8 @@ final class WatchTracker {
             postOwedReArmNotification()
         case .nudge:
             nudge()
+        case .sendPresencePing:
+            sendPresencePing()
         }
     }
 
@@ -225,6 +299,8 @@ final class WatchTracker {
     }
 
     func save() {
+        // A state file that could not be read yet must not be written over with a fresh state.
+        guard !stateLoadPending else { return }
         do {
             try stateFile.save(snapshot)
         } catch {

@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import TrackexCore
+import TrackexUI
 import TrackexWatchSync
 
 /// The watch link on the phone. `launch` runs from `didFinishLaunching` on every launch, including the
@@ -15,13 +16,91 @@ enum WatchFeature: FeatureEntry {
         runtime = WatchRuntime.start(environment, settings: AppModel.shared.settingsStore)
     }
 
-    @MainActor static func entry(_ environment: AppEnvironment) -> some View { Text("Watch") }
+    @MainActor static func entry(_ environment: AppEnvironment) -> some View {
+        WatchStatusScreen(environment: environment)
+    }
 
     @MainActor static func settingsChanged() { runtime?.context.settingsChanged() }
 
     @MainActor static func requestLogs() async throws {
         guard let runtime else { throw PilotLogRequests.Failure.unavailable }
         _ = try await runtime.link.requestLogs()
+    }
+}
+
+/// Settings > Watch: a read-only status screen from the last context the phone received from the watch (the
+/// words and times are `WatchPhoneStatus`). It refreshes when a new context arrives.
+struct WatchStatusScreen: View {
+    let environment: AppEnvironment
+    private let store: ReceivedWatchContextStore
+    @State private var status: WatchPhoneStatus?
+
+    init(environment: AppEnvironment, store: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
+        self.environment = environment
+        self.store = store
+    }
+
+    var body: some View {
+        Form {
+            if let status {
+                Section {
+                    row("State", status.stateWord)
+                    row("Last contact", status.contactText())
+                    row("Waiting on the watch", status.batchesText)
+                } header: {
+                    TTListSectionHeader("Watch")
+                }
+                if status.needsReArm {
+                    Section {
+                        Label {
+                            Text(WatchPhoneStatus.needsReArmLine)
+                                .font(TTType.rowTitle)
+                                .foregroundStyle(Color.textPrimary)
+                        } icon: {
+                            Image(systemName: status.glyph).foregroundStyle(Color.statusError)
+                        }
+                    }
+                    .listRowBackground(Color.surfaceRaised)
+                }
+            } else {
+                Section {
+                    Text(WatchPhoneStatus.noContact)
+                        .font(TTType.rowTitle)
+                        .foregroundStyle(Color.textSecondary)
+                }
+                .listRowBackground(Color.surfaceRaised)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.surfaceBase)
+        .navigationTitle("Watch")
+        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .task { await reload() }
+        .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
+            Task { @MainActor in await reload() }
+        }
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        LabeledContent {
+            Text(value)
+                .font(TTType.rowTitle.monospacedDigit())
+                .foregroundStyle(Color.textSecondary)
+        } label: {
+            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        }
+        .listRowBackground(Color.surfaceRaised)
+    }
+
+    /// The saved context, with the phone's acknowledged sequence for that watch install (zero when the
+    /// phone's store cannot be read, so the line errs towards saying batches are waiting).
+    private func reload() async {
+        guard let context = store.load() else {
+            status = nil
+            return
+        }
+        let acked = (try? await environment.pointSink.ackedSeq(installID: context.installID)) ?? 0
+        status = WatchPhoneStatus(context, ackedSeq: acked)
     }
 }
 

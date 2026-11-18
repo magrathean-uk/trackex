@@ -34,7 +34,8 @@ struct PilotSettings: Sendable, Equatable {
 }
 
 /// Rebuilds every outgoing context from the live pilot controls, including acknowledgement replies.
-/// The version follows the combined configuration, so store edits and pilot edits cannot reuse a version.
+/// The version follows the combined configuration, so store edits and pilot edits cannot reuse a version,
+/// and every rise is persisted, so a relaunch never sends a lower version than one already sent.
 final class LivePilotContext: Sendable {
     private struct State {
         var settings: PhoneContextSettings?
@@ -59,6 +60,7 @@ final class LivePilotContext: Sendable {
             settings.configVersion = 0
             if let previous = held.settings, previous != settings { held.version += 1 }
             held.version = max(held.version, pilot.configVersion)
+            if held.version > pilot.configVersion { store.raiseVersion(to: held.version) }
             held.settings = settings
             return PhoneContext(
                 heartbeatAt: context.heartbeatAt, zones: settings.zones, mode: settings.mode,
@@ -95,6 +97,15 @@ final class PilotSettingsStore: Sendable {
     }
 
     var current: PilotSettings { state.withLock { $0 } }
+
+    /// Persists a version the context publisher reached on its own (a zone edit), so it never goes backwards.
+    func raiseVersion(to version: Int) {
+        state.withLock { s in
+            guard version > s.configVersion else { return }
+            s.configVersion = version
+            defaults.set(version, forKey: Key.version)
+        }
+    }
 
     /// Applies `change`, clamps the threshold, bumps `configVersion` when a context field changed and persists.
     @discardableResult

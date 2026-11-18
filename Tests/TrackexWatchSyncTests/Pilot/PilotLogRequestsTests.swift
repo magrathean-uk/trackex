@@ -78,6 +78,19 @@ import Testing
         #expect(result.urls.map { $0.resolvingSymlinksInPath() } == [phone, watch].map { $0.resolvingSymlinksInPath() })
     }
 
+    @Test func onlyTheNewestReceivedWatchLogIsKept() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let older = directory.appendingPathComponent("older.jsonl")
+        let newest = directory.appendingPathComponent("newest.jsonl")
+        try Data().write(to: older)
+        try Data().write(to: newest)
+        PilotLogExport.keepOnly(newest, in: directory)
+        let left = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        #expect(left.map(\.lastPathComponent) == ["newest.jsonl"])
+    }
+
     @Test func watchRequestRetriesFailedTransferAndCleansSnapshot() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

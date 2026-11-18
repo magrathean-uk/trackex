@@ -13,8 +13,6 @@
 	<key>NSLocationWhenInUseUsageDescription</key><string>Trackex records where you have been.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Trackex records your location in the background to build your history.</string>
 	<key>NSMotionUsageDescription</key><string>Trackex uses motion data to tell when you are moving.</string>
-	<key>NSHealthShareUsageDescription</key><string>Trackex reads workouts and routes to complete your history.</string>
-	<key>NSHealthUpdateUsageDescription</key><string>Trackex saves tracking sessions as workouts.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

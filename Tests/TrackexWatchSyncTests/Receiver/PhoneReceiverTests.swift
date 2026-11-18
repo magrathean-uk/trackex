@@ -210,6 +210,63 @@ import TrackexStore
         #expect(transfers.map { $0.fields["committed"] } == [.bool(false), .bool(true)])
     }
 
+    // MARK: Pilot evidence and presence
+
+    @Test func theReceivedLineCarriesThePointTimesAndTheAppState() async throws {
+        let h = try await ReceiverHarness()
+        let log = RecordingLog()
+        let store = try PhoneStore(path: h.databasePath)
+        let link = h.link
+        let publisher = PhoneContextPublisher { try link.send($0, pending: 0) }
+        let receiver = PhoneWatchReceiver(sink: store.pointSink, publisher: publisher, installs: h.installs, diagnostics: log)
+        receiver.setAppStateProvider { "not_running" }
+        let batch = try await h.seal(watchTrack(0..<3))
+        receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
+        receiver.finishInbox()
+        await receiver.run(zones: nil)
+        let received = try #require(log.events.first { $0.kind == .transfer })
+        #expect(received.fields["app_state"] == .string("not_running"))
+        #expect(received.fields["timestamps"] == .string("1781604000000,1781604001000,1781604002000"))
+    }
+
+    /// A presence ping publishes the whole context with a fresh heartbeat and leaves one line.
+    @Test func aPresencePingPublishesAFreshContext() async throws {
+        let h = try await ReceiverHarness()
+        let log = RecordingLog()
+        let clock = ReceiverClock(Date(timeIntervalSince1970: 1_781_604_000))
+        let link = h.link
+        let publisher = PhoneContextPublisher(now: { clock.now }, send: { try link.send($0, pending: 0) })
+        let receiver = PhoneWatchReceiver(
+            sink: h.phone.sink, publisher: publisher, installs: h.installs, diagnostics: log, now: { clock.now })
+        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
+        clock.set(Date(timeIntervalSince1970: 1_781_604_012))
+        receiver.deliver(.presencePing(ping))
+        receiver.finishInbox()
+        await receiver.run(zones: nil)
+        #expect(h.link.sent.count == 2)
+        #expect(h.link.last?.heartbeatAt == Date(timeIntervalSince1970: 1_781_604_012))
+        let lines = log.events.filter { $0.fields["direction"] == .string("presence_ping") }
+        #expect(lines.count == 1)
+        #expect(lines.first?.fields["age_s"] == .double(2))
+    }
+
+    @Test func thePresencePingRoundTripsAndIsNeverABatch() throws {
+        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010.5))
+        #expect(PresencePing(userInfo: ping.userInfo) == ping)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ping.userInfo) }
+        #expect(PresencePing(userInfo: WatchPayloadCodec.envelope(Data("{}".utf8))) == nil)
+        #expect(PresencePing(userInfo: ["pilot_log_request": UUID().uuidString]) == nil)
+    }
+
+    @Test func theLastWatchContextIsKeptAcrossLaunches() throws {
+        let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
+        let context = ReceivedWatchContext(
+            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: Date(timeIntervalSince1970: 1_781_604_000))
+        #expect(ReceivedWatchContextStore(defaults: defaults).load() == nil)
+        ReceivedWatchContextStore(defaults: defaults).save(context)
+        #expect(ReceivedWatchContextStore(defaults: defaults).load() == context)
+    }
+
     // MARK: Out of order through a zone
 
     /// Batches that arrive out of order reach `ZoneFilter` in sequence order, so the stored stream equals
@@ -236,6 +293,13 @@ import TrackexStore
         #expect(inOrder.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
         #expect(try await run(order) == inOrder)
     }
+}
+
+final class ReceiverClock: Sendable {
+    private let value: Mutex<Date>
+    init(_ start: Date) { value = Mutex(start) }
+    var now: Date { value.withLock { $0 } }
+    func set(_ date: Date) { value.withLock { $0 = date } }
 }
 
 final class RecordingLog: DiagnosticsLog {

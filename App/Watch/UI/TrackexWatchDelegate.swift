@@ -4,8 +4,10 @@ import WatchKit
 /// Launch and background tasks for the tracker. Every launch, foreground or background, starts it, so the
 /// first run after a watch restart detects the restart without the app being opened.
 final class TrackexWatchDelegate: NSObject, WKApplicationDelegate {
+    /// Runs on the main thread before the launch finishes, so the notification delegate is installed before a
+    /// launching tap on the re-arm or dead-man notification is delivered.
     func applicationDidFinishLaunching() {
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             WatchTracker.shared.start()
             WatchStatusModel.shared.refresh()
             WatchStatusModel.shared.observe()
@@ -22,7 +24,7 @@ final class TrackexWatchDelegate: NSObject, WKApplicationDelegate {
             case let refresh as WKApplicationRefreshBackgroundTask:
                 Task { @MainActor in
                     WatchTracker.shared.start()
-                    WatchTracker.shared.dispatch(.tick)
+                    WatchTracker.shared.tick()
                     WatchTracker.shared.scheduleRefresh()
                     refresh.setTaskCompletedWithSnapshot(false)
                 }

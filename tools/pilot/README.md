@@ -18,15 +18,18 @@ Every line is `{"t","device","build","commit","kind","fields"}` as written by `J
 | kind | device | fields | used for |
 | --- | --- | --- | --- |
 | `session` | either | `event: "phase"`, `phase` (1 to 8), `mechanism` (`A` or `B`) when set on the Diagnostics screen; starts a phase for every device until the next one | per-phase summary |
-| `session` | watch | `event: "outing_start"`, `outing` (id), `mechanism`, `phone_lat`, `phone_lon`; when the phone was left inside a zone also `zone_lat`, `zone_lon`, `zone_radius_m` | outing |
-| `session` | watch | `event: "tracking_start"`, `trigger` (`auto`, `action_button`, `complication`), `touches` | Q2, Q4, touch count |
-| `session` | watch | `event: "outing_end"`, `outing` | outing window |
-| `session` | watch | `event: "dormant_start"`; `event: "dormant_end"`, `reason` | Q1 |
+| `session` | watch | `event: "outing_start"`, `outing` (id), `mechanism`, `phone_lat`, `phone_lon` (where the watch was at the last fresh phone heartbeat); when that place is inside a zone also `zone_lat`, `zone_lon`, `zone_radius_m`. Written when tracking starts and no outing is open | outing |
+| `session` | watch | `event: "tracking_start"`, `trigger` (`auto`, `action_button`, `complication`, `app` for the button on the watch screen), `touches` (0 for `auto`, 1 for a press), `mechanism`, `outing` | Q2, Q4, touch count |
+| `session` | watch | `event: "outing_end"`, `outing`; written once the phone heartbeat is back and the watch no longer tracks | outing window |
+| `session` | watch | `event: "dormant_start"`, `reason`; `event: "dormant_end"`, `reason` (`phone_absent`, `watch_restart`, `stopped`, `mode_change`) | Q1 |
+| `session` | watch | `event: "presence_ping"`, `id`, `queued`; `event: "presence_ping_delivered"`; `event: "presence_end"`, `outcome` (`phone_nearby`, `takeover`, `not_moving`, `cancelled`), `waited_s`. Under A, movement with a stale heartbeat asks the phone first and takes over only when no fresh heartbeat arrives within 30 s | not judged |
+| `session` | watch | `event: "fix_summary"`, `fixes`, `kept`, `full_accuracy`, `gps`, `phone`, `full_in_zone` (full-accuracy fixes while already inside a zone), `accuracy_median`, `accuracy_best`, `demand`, `window_s`; one line a minute while fixes arrive, and whenever the demand changes; no position | Q5, zone sleep (not yet read) |
 | `session` | phone | `event: "exit_in_background"`, `lat`, `lon` | Q9 |
-| `fix` | watch | `ts`, `lat`, `lon`, `speed` (m/s, negative unknown), `accuracy`, `source` (`gps`, `phone`), `kept` (the point was persisted for hand-over), `full_accuracy` | Q5, outing, zone sleep |
-| `transfer` | phone | `direction: "received"`, `install_id`, `seq`, `count`, `committed` (false for a repeated batch), `app_state` (`not_running`, `background`, `foreground`), `timestamps` (comma-separated `ts` of the batch's points) | Q6, exactly once |
+| `fix` | watch | `ts`, `lat`, `lon`, `speed` (m/s, negative unknown), `accuracy`, `source` (`gps`, `phone`), `kept` (always true: only kept points get a line), `full_accuracy`, `demand` | outing, zone sleep recovery |
+| `transfer` | phone | `direction: "received"`, `install_id`, `seq`, `count`, `committed` (false for a repeated batch), `app_state` (`not_running` when the app had not been opened and started less than 30 s before, `background`, `foreground`), `timestamps` (comma-separated `ts` of the batch's points) | Q6, exactly once |
 | `wake` | watch | `task: "refresh"`, `fix_obtained` | Q3 |
 | `launch` | either | `reason`; watch `after_restart`; phone `lat`, `lon` when known | Q7, Q9 |
-| `rearm` | watch | `event` (`notification_posted`, `tapped`, `rearmed`) | Q7 |
+| `rearm` | watch | `event` (`notification_posted`, with `via: "dead_man"` when the dead-man notification that fired while the app was not running counts as the episode's one; `tapped`, `rearmed`, `dead_man_delivered`) | Q7 |
 | `zone` | watch | `transition` (`enter`, `exit`), `lat`, `lon`, `radius_m` of the zone | Q8, zone sleep |
+| `heartbeat` | phone | `direction: "presence_ping"`, `id`, `age_s`, `app_state`; `failed` and `error` when the answer could not be published | not judged |
 | `heartbeat`, `alert` | either | free | not judged |
