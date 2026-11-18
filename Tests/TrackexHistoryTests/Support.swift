@@ -99,7 +99,7 @@ actor ScriptedHub: HubAPI {
         var ifNoneMatch: String?
     }
 
-    enum Failure: Sendable { case unreachable, server }
+    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, malformed }
 
     var failure: Failure?
     private(set) var requests: [Request] = []
@@ -110,6 +110,7 @@ actor ScriptedHub: HubAPI {
     private var rejectOnce: Set<String> = []
     private var rejectAlways: Set<String> = []
     private var holding = false
+    private var stalling = false
     private var notModifiedAlways = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -145,6 +146,9 @@ actor ScriptedHub: HubAPI {
 
     /// Parks every history reply until `release()`, so a test can act while requests are out.
     func hold() { holding = true }
+
+    /// Makes every history reply wait (cancellably) for a minute, as a hub behind a dead tunnel does.
+    func stall() { stalling = true }
 
     func waitUntilParked(_ count: Int) async {
         if parked.count >= count { return }
@@ -191,7 +195,11 @@ actor ScriptedHub: HubAPI {
                 ready.forEach { $0.continuation.resume() }
             }
         }
+        if stalling { try await Task.sleep(for: .seconds(60)) }
         switch failure {
+        case .unauthorized: throw HubError.unauthorized
+        case .pinMismatch: throw HubError.pinMismatch
+        case .malformed: throw HubError.malformedReply
         case .unreachable: throw HubError.unreachable
         case .server: throw HubError.server(status: 503, code: "not_ready")
         case nil: break
@@ -223,18 +231,22 @@ struct Rig {
     let store: PhoneStore
     let directory: TempDirectory
     let history: HistoryStore
+    let cacheDeadline: Duration
 
-    init(clock: TestClock = TestClock()) throws {
+    init(clock: TestClock = TestClock(), cacheDeadline: Duration = .seconds(3)) throws {
         self.clock = clock
         hub = ScriptedHub()
         store = try PhoneStore.inMemory(clock: clock.function)
         directory = TempDirectory()
-        history = HistoryStore(hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function)
+        self.cacheDeadline = cacheDeadline
+        history = HistoryStore(
+            hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function, cacheDeadline: cacheDeadline)
     }
 
     /// A second history store over the same hub, phone store and cache directory (a relaunch).
     func relaunched() -> HistoryStore {
-        HistoryStore(hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function)
+        HistoryStore(
+            hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function, cacheDeadline: cacheDeadline)
     }
 }
 

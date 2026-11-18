@@ -42,6 +42,16 @@ extension PhoneStore {
         }
     }
 
+    /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
+    public func pendingPoints(on day: LocalDay) async throws -> [Point] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+                WHERE point.day = ? ORDER BY point.id
+                """, arguments: [day.description]).map(PointRows.point)
+        }
+    }
+
     /// The points of one batch operation, in commit order.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
         try await writer.read { db in
@@ -57,15 +67,30 @@ extension PhoneStore {
         try await writer.read { db in try Self.fetchOperations(db, includeAcknowledged: false) }
     }
 
-    /// Forms one batch operation from up to `limit` pending rows not yet in a batch, oldest first,
-    /// and appends it to the FIFO, in one transaction. Nil when no such row exists.
+    /// Forms one batch operation from up to `limit` pending rows not yet in a batch and appends it to
+    /// the FIFO, in one transaction. Live points (phone, watch) go first, oldest first, then imported
+    /// and other points, oldest first, so a large import never delays live tracking. Nil when no such
+    /// row exists.
     public func formBatch(limit: Int = Contract.maxOverlandFeatures) async throws -> OutboxOperation? {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
-            let ids = try Int64.fetchAll(
-                db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id LIMIT ?",
+            var ids = try Int64.fetchAll(
+                db, sql: """
+                    SELECT pending_upload.point_id FROM pending_upload JOIN point ON point.id = pending_upload.point_id
+                    WHERE pending_upload.batch_id IS NULL AND point.source IN ('phone', 'watch')
+                    ORDER BY pending_upload.point_id LIMIT ?
+                    """,
                 arguments: [limit])
+            if ids.count < limit {
+                ids += try Int64.fetchAll(
+                    db, sql: """
+                        SELECT pending_upload.point_id FROM pending_upload JOIN point ON point.id = pending_upload.point_id
+                        WHERE pending_upload.batch_id IS NULL AND point.source NOT IN ('phone', 'watch')
+                        ORDER BY pending_upload.point_id LIMIT ?
+                        """,
+                    arguments: [limit - ids.count])
+            }
             guard !ids.isEmpty else { return nil }
             try db.execute(
                 sql: "INSERT INTO outbox_operation (kind, state, created_ms) VALUES ('batch', 'queued', ?)", arguments: [nowMs])

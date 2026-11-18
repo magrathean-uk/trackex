@@ -58,6 +58,44 @@ import TrackexStore
         #expect(try await rig.history.tracks(period: .all, level: 3).origin == .cache)
     }
 
+    @Test func aRevokedPairingOrChangedCertificateStillServesTheCache() async throws {
+        let rig = try Rig()
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        let first = try await rig.history.days(from: day1, to: day10)
+        for failure in [ScriptedHub.Failure.unauthorized, .pinMismatch] {
+            await rig.hub.setFailure(failure)
+            let served = try await rig.history.days(from: day1, to: day10)
+            #expect(served.origin == .cache)
+            #expect(served.value == first.value)
+        }
+        await rig.hub.setFailure(.malformed)
+        await #expect(throws: HubError.malformedReply) { try await rig.history.days(from: day1, to: day10) }
+    }
+
+    @Test func aSlowHubReturnsTheCacheAtTheDeadline() async throws {
+        let rig = try Rig(cacheDeadline: .milliseconds(50))
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        let first = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.stall()
+        let slow = try await rig.history.days(from: day1, to: day10)
+        #expect(slow.origin == .cache)
+        #expect(slow.value == first.value)
+        #expect(slow.fetchedAt == first.fetchedAt)
+    }
+
+    @Test func aSlowHubWithoutACacheIsWaitedFor() async throws {
+        let rig = try Rig(cacheDeadline: .milliseconds(20))
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        await rig.hub.hold()
+        async let read = rig.history.days(from: day1, to: day10)
+        await rig.hub.waitUntilParked(1)
+        try await Task.sleep(for: .milliseconds(100))
+        await rig.hub.release()
+        let result = try await read
+        #expect(result.origin == .hub)
+        #expect(result.value.map(\.date) == [day1])
+    }
+
     @Test func anUnreachableHubWithoutACacheThrows() async throws {
         let rig = try Rig()
         await rig.hub.setFailure(.unreachable)
@@ -140,6 +178,18 @@ import TrackexStore
         let offline = try await rig.history.day(day2)
         #expect(offline.origin == .cache)
         #expect(offline.value.points == uploaded + later)
+    }
+
+    @Test func aDayReadsOnlyItsOwnPendingPoints() async throws {
+        let rig = try Rig(clock: TestClock(noon(day2) + 3600))
+        await rig.hub.setDay(day2, [.init(nil, [], nil, "p-1")])
+        let mine = walk(on: day2, count: 3)
+        let before = walk(on: day1, count: 2)
+        let after = walk(on: day10, count: 4)
+        _ = try await rig.store.pointSink.commit(before + mine + after, origin: .phone, endOfStream: true)
+        #expect(try await rig.history.day(day2).value.points == mine)
+        #expect(try await rig.store.pendingPoints(on: day2) == mine)
+        #expect(try await rig.store.pendingPoints(on: day10).count == 4)
     }
 
     @Test func clipCirclesAreTheZonesAndTheDeletedAreas() async throws {

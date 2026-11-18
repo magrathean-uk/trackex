@@ -7,7 +7,10 @@ import TrackexStore
 /// Each read requests every cursor page in order, sending the cached page's `ETag` as
 /// `If-None-Match` when the cached page was requested with the same cursor; a 304 reuses that page.
 /// The assembled reply is written to one JSON file per query under `cacheDirectory`. When the hub is
-/// unreachable (no connection or a 5xx) the cached reply is returned with `origin == .cache`.
+/// unreachable, failing (5xx), refusing the pairing (401) or presenting a changed certificate, the
+/// cached reply is returned with `origin == .cache`. When a cached reply exists the hub is given
+/// `cacheDeadline` to answer; past it the cached reply is returned and the request is cancelled, so
+/// an unreachable hub never keeps the owner waiting for a request timeout.
 ///
 /// Tombstones are read after the hub has answered and applied to every page before it is cached
 /// or returned, so a reply requested before a deletion and arriving after it shows nothing deleted;
@@ -18,13 +21,16 @@ public actor HistoryStore: HistoryReading {
     private let store: PhoneStore
     private let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
+    private let cacheDeadline: Duration
 
     /// Upper bound on pages per query, so a hub that keeps returning cursors cannot loop forever.
     static let maxPages = 10_000
 
     public init(
-        hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() }
+        hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
+        cacheDeadline: Duration = .seconds(3)
     ) {
+        self.cacheDeadline = cacheDeadline
         self.hub = hub
         self.store = store
         cache = HistoryDiskCache(directory: cacheDirectory)
@@ -53,7 +59,7 @@ public actor HistoryStore: HistoryReading {
         }
         let (entry, origin) = try await read(.day(date), scrubAll: { $0.detail($1) }, fetch: fetch)
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
-        let pending = scrub.pending(try await store.pendingPoints().filter { $0.day == date })
+        let pending = scrub.pending(try await store.pendingPoints(on: date))
         return HistoryValue(
             value: DayDetail(date: date, points: Self.merge(entry.items, pending: pending)),
             origin: origin, fetchedAt: entry.fetchedAt)
@@ -108,23 +114,33 @@ public actor HistoryStore: HistoryReading {
 
     private func read<Item>(
         _ key: CacheKey, scrub: @escaping (TombstoneScrub, PageRecord<Item>) -> PageRecord<Item>,
-        fetch: PageFetch<Item>
+        fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, HistoryOrigin) {
         try await read(key, scrubAll: { scrubber, pages in pages.map { scrub(scrubber, $0) } }, fetch: fetch)
     }
 
     private func read<Item>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
-        fetch: PageFetch<Item>
+        fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, HistoryOrigin) {
         let cached: CacheEntry<Item>? = cache.load(key)
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
         do {
-            let pages = try await fetchAll(cached: cached?.pages ?? [], fetch: fetch)
-            entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
-            origin = .hub
-        } catch let error as HubError where Self.isUnreachable(error) {
+            if let cached {
+                if let pages = try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline) {
+                    entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
+                    origin = .hub
+                } else {
+                    entry = cached
+                    origin = .cache
+                }
+            } else {
+                let pages = try await fetchAll(cached: [], fetch: fetch)
+                entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
+                origin = .hub
+            }
+        } catch let error as HubError where Self.isServedFromCache(error) {
             guard let cached else { throw error }
             entry = cached
             origin = .cache
@@ -134,6 +150,23 @@ public actor HistoryStore: HistoryReading {
         entry.pages = scrubAll(scrubber, entry.pages)
         cache.save(entry)
         return (entry, origin)
+    }
+
+    /// `fetchAll` raced against `deadline`: nil when the deadline passes first, after cancelling the
+    /// request, so no fetch outlives the call. Cancelling the caller cancels both.
+    private func fetchAllRacing<Item>(
+        cached: [PageRecord<Item>], fetch: @escaping PageFetch<Item>, within deadline: Duration
+    ) async throws -> [PageRecord<Item>]? {
+        try await withThrowingTaskGroup(of: [PageRecord<Item>]?.self) { group in
+            group.addTask { try await self.fetchAll(cached: cached, fetch: fetch) }
+            group.addTask {
+                try await Task.sleep(for: deadline)
+                return nil
+            }
+            defer { group.cancelAll() }
+            guard let first = try await group.next() else { return nil }
+            return first
+        }
     }
 
     /// Requests every page in cursor order. A 400 `invalid_cursor` after the first page (the hub's
@@ -169,9 +202,12 @@ public actor HistoryStore: HistoryReading {
         return pages
     }
 
-    static func isUnreachable(_ error: HubError) -> Bool {
+    /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
+    /// a revoked or expired pairing and a changed certificate. Refusals (4xx) and replies that do
+    /// not match their schema are real errors.
+    static func isServedFromCache(_ error: HubError) -> Bool {
         switch error {
-        case .unreachable, .server: true
+        case .unreachable, .server, .unauthorized, .pinMismatch: true
         default: false
         }
     }

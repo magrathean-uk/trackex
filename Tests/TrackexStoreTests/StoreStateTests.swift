@@ -38,6 +38,32 @@ import TrackexCore
 }
 
 @Suite struct OutboxRowsTests {
+    @Test func liveRowsFormBatchesBeforeImportedOnes() async throws {
+        let store = try PhoneStore.inMemory()
+        let imported = track(from: 0, count: 4, source: .gpx)
+        let live = track(from: 1000, count: 3, source: .phone)
+        _ = try await store.pointSink.commit(imported, origin: .gpx(routeID: "file"), endOfStream: true)
+        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
+
+        let first = try #require(try await store.formBatch(limit: 5))
+        let second = try #require(try await store.formBatch(limit: 5))
+        #expect(try await store.formBatch() == nil)
+        // Live rows lead the first batch, then imported rows fill it; each in commit order.
+        #expect(first.pointCount == 5)
+        #expect(try await store.batchPoints(first.id) == Array(imported[0..<2]) + live)
+        #expect(try await store.batchPoints(second.id) == Array(imported[2..<4]))
+    }
+
+    @Test func pendingPointsOfOneDayExcludeTheOthers() async throws {
+        let store = try PhoneStore.inMemory()
+        let first = track(from: 0, count: 3)
+        let next = (0..<2).map { makePoint(86_400 + Double($0) * 10, metresNorth: Double($0)) }
+        _ = try await store.pointSink.commit(first + next, origin: .phone, endOfStream: true)
+        #expect(try await store.pendingPoints(on: day1) == first)
+        #expect(try await store.pendingPoints(on: day2) == next)
+        #expect(try await store.pendingPoints(on: LocalDay("2026-03-09")!).isEmpty)
+    }
+
     @Test func batchesFormInOrderAndLeavePendingOnlyWhenAcknowledged() async throws {
         let store = try PhoneStore.inMemory()
         let points = track(from: 0, count: 5)
