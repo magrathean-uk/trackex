@@ -12,8 +12,9 @@ import TrackexCore
 /// The newest reference that passes the first two is used, so slow walking at one fix a second still
 /// gets a speed from a fix some seconds back; one that then fails the limits gives no speed.
 struct SpeedReferences: Sendable {
-    /// The most fixes kept as candidates. Fixes less than `thinningSeconds` apart share a slot, so this
-    /// covers the whole reference window.
+    /// The most fixes kept as candidates. A fix less than `thinningSeconds` after the last one kept is not
+    /// kept (the interval runs from the last kept fix, so a run of sub-second fixes cannot keep replacing
+    /// one slot), so this covers the whole reference window.
     static let limit = 64
     static let thinningSeconds: TimeInterval = 1
 
@@ -25,11 +26,8 @@ struct SpeedReferences: Sendable {
     mutating func note(_ sample: LocationSample) {
         latest = sample
         recent.removeAll { sample.timestamp.timeIntervalSince($0.timestamp) > TrackingPipeline.speedReferenceMaxAgeSeconds }
-        if let last = recent.last, sample.timestamp.timeIntervalSince(last.timestamp) < Self.thinningSeconds {
-            recent[recent.count - 1] = sample
-        } else {
-            recent.append(sample)
-        }
+        if let last = recent.last, sample.timestamp.timeIntervalSince(last.timestamp) < Self.thinningSeconds { return }
+        recent.append(sample)
         if recent.count > Self.limit { recent.removeFirst(recent.count - Self.limit) }
     }
 

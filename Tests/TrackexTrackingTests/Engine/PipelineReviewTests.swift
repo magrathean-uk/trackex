@@ -93,6 +93,19 @@ import TrackexCore
         #expect(abs((points.last?.speed ?? 0) - 1.4) < 0.01)
     }
 
+    @Test func aRunOfSubsecondFixesStillGetsADerivedSpeed() {
+        // 3 m/s with a fix every 0.4 s and no speed from Core Location: the interval for thinning runs from
+        // the last fix kept, so a reference at least five seconds back exists once the run is long enough.
+        var script: [(TimeInterval, LocationEvent)] = []
+        for step in 0...40 {
+            let t = 0.4 * TimeInterval(step)
+            script.append((t, Fix.event(at: t, north: 3 * t, speed: -1)))
+        }
+        let points = run(script).steps.flatMap(\.points)
+        #expect(!points.isEmpty)
+        #expect(abs((points.last?.speed ?? 0) - 3) < 0.05)
+    }
+
     @Test func slowWalkingStillGetsASpeedFromAnOlderFix() {
         // 1.4 m/s at one fix a second, all with an unknown speed but the first: the newest fixes are too
         // close to tell travel from noise, so the reference is the newest one far enough back.

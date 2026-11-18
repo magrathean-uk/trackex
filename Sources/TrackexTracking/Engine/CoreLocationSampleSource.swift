@@ -76,9 +76,10 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             var block: LocationBlock?
             var restarts = LiveRestartPolicy()
             // liveUpdates is meant to run until cancelled. If it ends or throws anyway, say so once (a
-            // `session blocked` line), start it again after a growing pause, and after a few restarts
-            // with no update let the stream end, so the engine, the foreground restart and the watchdog
-            // see a stopped recording instead of a silent one.
+            // `session blocked` line) and start it again after a growing pause. After a few restarts with
+            // no update it stops retrying but the stream stays open, with significant-change and visit
+            // monitoring still registered; their next event starts the live stream again, so a Core
+            // Location outage that outlasts the retries does not leave recording off for good.
             while !Task.isCancelled {
                 do {
                     for try await update in CLLocationUpdate.liveUpdates(.default) {
@@ -95,12 +96,17 @@ public struct CoreLocationSampleSource: LocationSampleSource {
                 } catch {
                     // Cancellation ends the loop below; any other error is retried.
                 }
-                guard !Task.isCancelled, let pause = restarts.nextPause() else { break }
+                guard !Task.isCancelled else { break }
                 if block == nil {
                     block = .unavailable
                     continuation.yield(.blocked(.unavailable))
                 }
-                try? await Task.sleep(for: .seconds(pause))
+                if let pause = restarts.nextPause() {
+                    try? await Task.sleep(for: .seconds(pause))
+                } else {
+                    await relay.waitForRelaunchEvent()
+                    restarts = LiveRestartPolicy()
+                }
             }
             continuation.finish()
         }
@@ -109,6 +115,13 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             relay.unsubscribe(subscription)
         }
         return stream
+    }
+
+    /// Core Location's own cached last fix, which zones never filter, or nil when it has none. For the
+    /// phone's true position when nothing was recorded in this process yet.
+    @MainActor
+    public func lastKnownPoint() -> Point? {
+        monitor.lastLocation.map { TrackingPipeline.point(from: LocationSample($0)) }
     }
 
     public func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
@@ -209,6 +222,9 @@ final class SystemMonitor {
         manager.startMonitoringVisits()
     }
 
+    /// The manager's cached last fix.
+    var lastLocation: CLLocation? { manager.location }
+
     func stop() {
         manager.stopMonitoringSignificantLocationChanges()
         manager.stopMonitoringVisits()
@@ -232,6 +248,19 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
 
     func unsubscribe(_ id: UUID) {
         _ = subscribers.withLock { $0.removeValue(forKey: id) }
+    }
+
+    /// Returns at the next significant-change fix or visit, or when the task is cancelled.
+    func waitForRelaunchEvent() async {
+        let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(1))
+        let subscription = subscribe(continuation)
+        defer { unsubscribe(subscription) }
+        for await event in stream {
+            switch event {
+            case .sample, .visit: return
+            case .stationary, .blocked: continue
+            }
+        }
     }
 
     private func broadcast(_ event: LocationEvent) {
