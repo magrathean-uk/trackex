@@ -67,7 +67,9 @@ struct MapRoot: View {
                 .environment(\.openedDay, day)
         }
         .onChange(of: model.openedDay) { previous, current in
-            if previous != nil, current == nil { Task { await model.reload() } }
+            // A day may have been deleted there: read again at once. One reload runs at a time, so this
+            // and the foreground refresh below never double the requests.
+            if previous != nil, current == nil { Task { await model.reloadIfStale(maxAge: 0) } }
         }
         .task { await model.load() }
         .task { await model.followZones() }

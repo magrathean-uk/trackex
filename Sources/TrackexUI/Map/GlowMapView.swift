@@ -126,21 +126,21 @@ public struct GlowMapView: UIViewRepresentable {
             fit(routeBounds, on: mapView, animated: true)
         }
 
-        /// True when `rect` lies inside the visible map, less the margins the controls cover.
+        /// True when `rect` lies inside the visible map, less the margins the controls cover. The corners
+        /// are tested in screen points, so a rotated map (whose `visibleMapRect` is the larger bounding
+        /// rectangle of the turned view) does not count an off-screen corner as visible.
         private func isInsideVisibleArea(_ rect: MKMapRect, of mapView: MKMapView) -> Bool {
-            let visible = mapView.visibleMapRect
-            let size = mapView.bounds.size
             let padding = Self.fitPadding
-            guard size.width > padding.left + padding.right, size.height > padding.top + padding.bottom else {
-                return visible.contains(rect)
+            let size = mapView.bounds.size
+            var inner = mapView.bounds
+            if size.width > padding.left + padding.right, size.height > padding.top + padding.bottom {
+                inner = mapView.bounds.inset(by: padding)
             }
-            let pointsPerScreenPoint = visible.width / Double(size.width)
-            let inner = MKMapRect(
-                x: visible.minX + Double(padding.left) * pointsPerScreenPoint,
-                y: visible.minY + Double(padding.top) * pointsPerScreenPoint,
-                width: visible.width - Double(padding.left + padding.right) * pointsPerScreenPoint,
-                height: visible.height - Double(padding.top + padding.bottom) * pointsPerScreenPoint)
-            return inner.contains(rect)
+            let corners = [
+                MKMapPoint(x: rect.minX, y: rect.minY), MKMapPoint(x: rect.maxX, y: rect.minY),
+                MKMapPoint(x: rect.maxX, y: rect.maxY), MKMapPoint(x: rect.minX, y: rect.maxY)
+            ]
+            return corners.allSatisfy { inner.contains(mapView.convert($0.coordinate, toPointTo: mapView)) }
         }
 
         /// The first time there are routes and the view has a size, shows all of them.

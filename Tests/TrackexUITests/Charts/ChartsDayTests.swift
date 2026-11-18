@@ -219,7 +219,8 @@ struct ChartsSpeedChartTests {
         let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
         #expect(model.yLabels == ["0", "25", "50"])
         #expect(model.gridLineCount == 3)
-        #expect(model.xLabels.count == 3)
+        // The route lasts 100 s, so the start and the middle read the same minute and the middle is dropped.
+        #expect(model.xLabels.count == 2)
         #expect(model.xLabels[0].position == 0)
         let zoned = Point(
             timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 60, latitude: 51, longitude: 0,
@@ -246,6 +247,62 @@ struct ChartsSpeedChartTests {
         let sparse = try #require(SpeedChartModel.make(points: far, locale: metric))
         let sparseReadout = try #require(sparse.readout)
         #expect(sparseReadout(1) == nil)
+    }
+
+    @Test("A day that crosses a clock change labels each end and reads each sample in its own UTC offset")
+    func offsetsChangeDuringTheDay() throws {
+        let points = (0...8).map { index -> Point in
+            var point = ChartsFixture.point(Double(index) * 500, east: Double(index) * 20)
+            point.utcOffsetMinutes = index < 4 ? 0 : 60
+            return point
+        }
+        let model = try #require(SpeedChartModel.make(points: points, locale: metric))
+        let end = ChartsFixture.start.addingTimeInterval(4000)
+        #expect(model.xLabels.first?.text == DayFormat.clock(ChartsFixture.start, offsetMinutes: 0, locale: metric))
+        #expect(model.xLabels.count == 3)
+        #expect(model.xLabels.last?.text == DayFormat.clock(end, offsetMinutes: 60, locale: metric))
+        #expect(model.xLabels.last?.text != DayFormat.clock(end, offsetMinutes: 0, locale: metric))
+        let readout = try #require(model.readout)
+        let late = try #require(readout(4000.0 / 3600))
+        #expect(late.hasPrefix(DayFormat.clock(end, offsetMinutes: 60, locale: metric)))
+        let early = try #require(readout(0))
+        #expect(early.hasPrefix(DayFormat.clock(ChartsFixture.start, offsetMinutes: 0, locale: metric)))
+    }
+
+    @Test("Inside a break between two drawn runs a scrub reads nothing; on or next to a line it reads a sample")
+    func noReadingInsideAGap() throws {
+        let first = (0...10).map { ChartsFixture.point(Double($0) * 10, east: Double($0) * 10) }
+        let second = (0...10).map { ChartsFixture.point(1000 + Double($0) * 10, east: 500 + Double($0) * 10) }
+        let model = try #require(SpeedChartModel.make(points: first + second, locale: metric))
+        #expect(model.series[0].runs.count == 2)
+        let readout = try #require(model.readout)
+        #expect(readout(300.0 / 3600) == nil)
+        #expect(readout(500.0 / 3600) == nil)
+        #expect(readout(50.0 / 3600) != nil)
+        #expect(readout(105.0 / 3600) != nil)
+        #expect(readout(1050.0 / 3600) != nil)
+    }
+
+    @Test("A domain of a minute or two never shows the same clock time twice")
+    func shortDomainLabels() throws {
+        let model = try #require(SpeedChartModel.make(
+            points: [ChartsFixture.point(0), ChartsFixture.point(30, east: 30)], locale: metric))
+        let texts = model.xLabels.map(\.text)
+        #expect(Set(texts).count == texts.count)
+        #expect(model.xLabels.first?.position == 0)
+        #expect(model.xLabels.last?.position == model.xDomain.upperBound)
+        let lone = try #require(SpeedChartModel.make(points: [ChartsFixture.point(0)], locale: metric))
+        #expect(Set(lone.xLabels.map(\.text)).count == lone.xLabels.count)
+    }
+
+    @Test("Distances are spoken in words, in the locale's unit")
+    func spokenDistance() {
+        #expect(DayFormat.distanceSpoken(12_400, locale: metric) == "12.4 kilometres")
+        #expect(DayFormat.distanceSpoken(1000, locale: metric) == "1.0 kilometre")
+        #expect(DayFormat.distanceSpoken(250, locale: metric) == "250 metres")
+        #expect(DayFormat.distanceSpoken(12_400, locale: british) == "7.7 miles")
+        #expect(DayFormat.distanceSpoken(40, locale: british) == "44 yards")
+        #expect(DayFormat.distanceSpoken(50, locale: Locale(identifier: "en_US")) == "164 feet")
     }
 
     @Test("Figures are formatted for the screen, in kilometres")

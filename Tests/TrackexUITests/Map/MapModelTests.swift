@@ -215,6 +215,61 @@ struct MapModelTests {
         #expect(!model.isStale)
     }
 
+    @Test("An upload that lands while a read is in flight queues one more read, so its points still show")
+    func uploadDuringReadQueuesRefresh() async {
+        let clock = MapTestClock()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now })
+        await model.load()
+        clock.advance(120)
+
+        await history.holdNextTracks()
+        let foreground = Task { await model.reloadIfStale() }
+        while await !history.isHolding { await Task.yield() }
+        // The read in flight started before the upload; the upload's ack asks for a refresh meanwhile.
+        await history.setDays(MapFixture.days(dates + ["2026-11-14"]), level: 3)
+        await model.reloadIfStale(maxAge: 0)
+        // A plain foreground check during the read adds nothing.
+        await model.reloadIfStale()
+        #expect(await history.trackCalls.count == 2)
+
+        await history.release()
+        await foreground.value
+        #expect(await history.trackCalls.count == 3)
+        #expect(model.allDays.map(\.date.description).contains("2026-11-14"))
+    }
+
+    @Test("A read served from the saved copy does not start the minute's throttle, and an unchanged read does not redraw")
+    func savedCopyIsNotFresh() async {
+        let clock = MapTestClock()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now })
+        await model.load()
+        let fetched = model.lastFetchedAt
+        let revision = model.contentRevision
+
+        // Same days again: nothing changed on screen.
+        clock.advance(120)
+        await model.reload()
+        #expect(model.lastFetchedAt == clock.now)
+        #expect(model.contentRevision == revision)
+
+        // The hub was too slow and the saved copy answered: not counted as fresh.
+        clock.advance(120)
+        await history.setOrigin(.cache)
+        await model.reload()
+        #expect(model.isStale)
+        #expect(model.lastFetchedAt != clock.now)
+        #expect(model.lastFetchedAt != fetched)
+
+        // Changed days do redraw.
+        await history.setOrigin(.hub)
+        await history.setDays(MapFixture.days(dates + ["2026-11-14"]), level: 3)
+        await model.reload()
+        #expect(!model.isStale)
+        #expect(model.contentRevision > revision)
+    }
+
     @Test("A failed first read is not counted as fetched, and the next foreground retries it")
     func failedReadRetries() async {
         let history = MapStubHistory(levels: [3: MapFixture.days(dates)])

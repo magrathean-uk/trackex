@@ -49,7 +49,8 @@ public final class MapModel {
     public private(set) var contentRevision = 0
     /// Bumped whenever the period filter changes, so the map can bring the chosen routes into view.
     public private(set) var fitRequest = 0
-    /// When the last read of the tracks succeeded (from the hub or from the saved copy); nil before.
+    /// When the last read of the tracks was answered by the hub; nil before. A read served from the
+    /// saved copy does not count, so the next reload is never held back by the throttle.
     public private(set) var lastFetchedAt: Date?
     /// Each day's distance from the days list; empty until it has been read.
     public private(set) var distances = MapDistances()
@@ -58,6 +59,9 @@ public final class MapModel {
 
     private var loaded: [Int: HistoryValue<TrackSet>] = [:]
     private var inFlight: Set<Int> = []
+    private var isReloading = false
+    /// An upload landed while a read was running; one more reload follows it.
+    private var refreshQueued = false
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
 
@@ -122,20 +126,36 @@ public final class MapModel {
 
     /// Reads everything again (after returning from a day, where it may have been deleted). The
     /// drawn days stay until the new ones arrive; other levels are fetched again when next needed.
+    /// A call while a reload is running does not start a second read: it queues one more reload
+    /// after the running one, because that read may have started before the change that asked.
     public func reload() async {
-        let level = requestedLevel
-        loaded = loaded.filter { $0.key == displayedLevel }
-        await loadHistoryCircles()
-        await fetch(level, force: true)
-        await loadDistances()
+        guard !isReloading else {
+            refreshQueued = true
+            return
+        }
+        isReloading = true
+        defer { isReloading = false }
+        repeat {
+            refreshQueued = false
+            let level = requestedLevel
+            loaded = loaded.filter { $0.key == displayedLevel }
+            await loadHistoryCircles()
+            await fetch(level, force: true)
+            await loadDistances()
+        } while refreshQueued
     }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
-    /// while the first load is running, while a read is in flight or while a day is open (closing the
-    /// day reloads). Use `maxAge: 0` to refresh whenever possible, for example after an upload.
+    /// while the first load is running or while a day is open (closing the day reloads), and while a
+    /// read is in flight, except that `maxAge: 0` (for example after an upload) queues one more
+    /// reload for when that read ends, so the points it was meant to show are not missed.
     public func reloadIfStale(maxAge: TimeInterval = 60) async {
-        guard phase != .loading, !isFetching, openedDay == nil else { return }
+        guard phase != .loading, openedDay == nil else { return }
+        if isReloading || isFetching {
+            if maxAge == 0 { refreshQueued = true }
+            return
+        }
         if !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
         await reload()
     }
@@ -161,6 +181,8 @@ public final class MapModel {
             show(level)
         } else {
             await fetch(level)
+            // An upload landed during this read: the reload that was queued for it runs now.
+            if refreshQueued, !isReloading { await reload() }
         }
     }
 
@@ -223,21 +245,27 @@ public final class MapModel {
         defer { inFlight.remove(level) }
         do {
             let value = try await history.tracks(period: .all, level: level)
+            let unchanged = loaded[level]?.value == value.value
             loaded[level] = value
-            lastFetchedAt = now()
-            if level == requestedLevel || displayedLevel == nil || displayedLevel == level { show(level) }
+            if value.origin == .hub { lastFetchedAt = now() }
+            if level == requestedLevel || displayedLevel == nil || displayedLevel == level {
+                show(level, redraw: !unchanged)
+            }
         } catch {
             if displayedLevel == nil { phase = .failed("History is unavailable. Check the connection to the hub.") }
         }
     }
 
-    private func show(_ level: Int) {
+    /// `redraw: false` keeps `contentRevision` when the same days are already on screen, so the map does
+    /// not repaint every tile for a read that changed nothing; the stale flag and the phase still update.
+    private func show(_ level: Int, redraw: Bool = true) {
         guard let value = loaded[level] else { return }
+        let levelChanged = displayedLevel != level
         displayedLevel = level
         isStale = value.origin == .cache
         phase = .ready
         if filter.anchor == nil { filter.anchor = value.value.days.map(\.date).max() }
-        contentRevision += 1
+        if redraw || levelChanged { contentRevision += 1 }
     }
 
     /// Reads the days list over the loaded days, in windows of at most ten calendar years so each

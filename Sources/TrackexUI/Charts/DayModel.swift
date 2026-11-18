@@ -73,12 +73,12 @@ public final class DayModel {
     }
 
     /// Finds the neighbouring days with history for the day pill. The hub answers a days list for at
-    /// most 3660 days, so the list is read in windows from 2000 to the end of this year (or of the
-    /// day's own year, if later). A failed read leaves both nil, so the arrows are disabled rather
-    /// than the screen failing.
+    /// most 3660 days, so the list is read in windows from 1970 (or the day's own year, if earlier) to
+    /// the end of this year (or of the day's own year, if later), so imported old days count too.
+    /// A failed read leaves both nil, so the arrows are disabled rather than the screen failing.
     public func loadNeighbours() async {
         let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-        guard let start = LocalDay(year: 2000, month: 1, day: 1),
+        guard let start = LocalDay(year: min(1970, day.year), month: 1, day: 1),
               let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
         else { return }
         var withHistory: [LocalDay] = []

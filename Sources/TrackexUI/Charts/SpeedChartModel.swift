@@ -8,12 +8,14 @@ import TrackexCore
 public enum SpeedChartModel {
     public static let metresPerSecondToKmh = 3.6
 
-    /// A scrub reads the nearest sample only when it is this close, in hours (the segment gap).
-    private static let readoutReachHours = Contract.segmentGapSeconds / 3600
+    /// Off a drawn line, a scrub still reads a sample this close (a lone point is a sample but draws no line).
+    private static let readoutReachHours = 1.0 / 60
 
     private struct Sample: Sendable {
         let hours: Double
         let metresPerSecond: Double
+        /// The point's own UTC offset, so a day that crosses a clock change or a zone reads right.
+        let utcOffsetMinutes: Int
     }
 
     /// Nil when no point has a known speed, so the screen shows an empty state rather than a flat line.
@@ -32,7 +34,7 @@ public enum SpeedChartModel {
                 }
                 let hours = point.timestamp.timeIntervalSince(start) / 3600
                 run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
-                samples.append(Sample(hours: hours, metresPerSecond: speed))
+                samples.append(Sample(hours: hours, metresPerSecond: speed, utcOffsetMinutes: point.utcOffsetMinutes))
             }
             if !run.isEmpty { runs.append(run) }
         }
@@ -40,8 +42,14 @@ public enum SpeedChartModel {
         guard let maxY = known.map(\.y).max(), let maxX = known.map(\.x).max() else { return nil }
         let top = niceCeiling(maxY)
         let xTop = max(maxX, 1.0 / 60)
-        let offset = first.utcOffsetMinutes
         let readable = samples
+        // Where a line is drawn (a run of two or more samples) the scrub reads the nearest sample;
+        // inside a gap between runs it reads nothing.
+        let drawn: [ClosedRange<Double>] = runs.compactMap { run in
+            guard run.count > 1, let low = run.first?.x, let high = run.last?.x, low <= high else { return nil }
+            return low...high
+        }
+        let fallbackOffset = first.utcOffsetMinutes
         return TTSeriesCanvas.Model(
             series: [TTSeriesCanvas.Series(id: "speed", runs: runs, role: .motion)],
             xDomain: 0...xTop,
@@ -51,16 +59,33 @@ public enum SpeedChartModel {
                 format: "Speed over the day, highest %.0f %@ over %.1f hours.", maxY,
                 DayFormat.speedUnitSpoken(locale: locale), maxX),
             yLabels: (0..<3).map { number(top * Double($0) / 2, locale: locale) },
-            xLabels: [0, xTop / 2, xTop].map {
-                TTSeriesCanvas.AxisLabel(
-                    position: $0, text: DayFormat.clock(start.addingTimeInterval($0 * 3600), offsetMinutes: offset, locale: locale))
-            },
+            xLabels: xLabels(
+                domainEnd: xTop, start: start, samples: readable, fallbackOffset: fallbackOffset, locale: locale),
             readout: { hours in
-                guard let near = nearest(to: hours, in: readable), abs(near.hours - hours) <= readoutReachHours else { return nil }
+                guard let near = nearest(to: hours, in: readable),
+                      drawn.contains(where: { $0.contains(hours) }) || abs(near.hours - hours) <= readoutReachHours
+                else { return nil }
                 let time = DayFormat.clock(
-                    start.addingTimeInterval(near.hours * 3600), offsetMinutes: offset, locale: locale)
+                    start.addingTimeInterval(near.hours * 3600), offsetMinutes: near.utcOffsetMinutes, locale: locale)
                 return "\(time), \(DayFormat.speed(near.metresPerSecond, locale: locale))"
             })
+    }
+
+    /// Clock labels at the start, middle and end of the domain, each in the UTC offset of the sample
+    /// nearest to it. On a domain so short that labels repeat, the middle one is dropped first.
+    private static func xLabels(
+        domainEnd: Double, start: Date, samples: [Sample], fallbackOffset: Int, locale: Locale
+    ) -> [TTSeriesCanvas.AxisLabel] {
+        let all = [0, domainEnd / 2, domainEnd].map { position -> TTSeriesCanvas.AxisLabel in
+            let offset = nearest(to: position, in: samples)?.utcOffsetMinutes ?? fallbackOffset
+            let text = DayFormat.clock(start.addingTimeInterval(position * 3600), offsetMinutes: offset, locale: locale)
+            return TTSeriesCanvas.AxisLabel(position: position, text: text)
+        }
+        let (first, middle, last) = (all[0], all[1], all[2])
+        var labels = [first]
+        if middle.text != first.text, middle.text != last.text { labels.append(middle) }
+        if last.text != first.text { labels.append(last) }
+        return labels
     }
 
     /// The next round number above `value` (10, 20, 50, 100 ... in the chart's unit), at least 10.
@@ -114,6 +139,24 @@ public enum DayFormat {
                 ? "\(whole(metres * feetPerMetre, locale)) ft" : "\(whole(metres * yardsPerMetre, locale)) yd"
         }
         return "\(tenths(metres / metresPerMile, locale)) mi"
+    }
+
+    /// `distance` in words, for VoiceOver: "7.7 miles", "250 metres", "1.0 kilometre".
+    public static func distanceSpoken(_ metres: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        func words(_ text: String, _ singular: String, _ plural: String) -> String {
+            "\(text) \(text == "1" || text == "1.0" ? singular : plural)"
+        }
+        guard usesMiles(locale) else {
+            return metres.rounded() < 1000
+                ? words(whole(metres, locale), "metre", "metres")
+                : words(tenths(metres / 1000, locale), "kilometre", "kilometres")
+        }
+        if metres / metresPerMile < 0.1 {
+            return locale.measurementSystem == .us
+                ? words(whole(metres * feetPerMetre, locale), "foot", "feet")
+                : words(whole(metres * yardsPerMetre, locale), "yard", "yards")
+        }
+        return words(tenths(metres / metresPerMile, locale), "mile", "miles")
     }
 
     public static func duration(_ seconds: Double) -> String {

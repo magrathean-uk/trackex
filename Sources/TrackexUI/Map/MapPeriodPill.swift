@@ -50,6 +50,9 @@ struct MapPeriodPill: View {
         .mapFloatingSurface(Capsule())
     }
 
+    /// The chevron's layout width; its tap area is wider (see `chevron`).
+    private static let chevronWidth: CGFloat = 32
+
     private var hasChevrons: Bool { model.filter.period != .allTime }
 
     private func chevron(
@@ -58,7 +61,10 @@ struct MapPeriodPill: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .foregroundStyle(enabled ? Color.textPrimary : Color.textTertiary)
-                .ttMinimumTapTarget()
+                .frame(width: Self.chevronWidth, height: TTLayout.pillHeight)
+                // The tap area is the 44 pt minimum, but it overflows the layout instead of widening the
+                // pill, so a long title does not push the capsule under the status dot.
+                .contentShape(Rectangle().inset(by: (Self.chevronWidth - TTLayout.minimumTapTarget) / 2))
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

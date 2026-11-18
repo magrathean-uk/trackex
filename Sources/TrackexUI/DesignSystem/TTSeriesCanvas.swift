@@ -120,6 +120,9 @@ public struct TTSeriesCanvas: View {
     /// Scrub position in x-domain units. Direct manipulation, the value follows the finger with
     /// no animation, because an animated scrub lags the gesture and reads as sluggishness.
     @Binding public var scrubX: Double?
+    /// Room under the plot for the x labels; it follows the label font's size, so large text is not cut.
+    @ScaledMetric(relativeTo: .caption2) private var bottomInset: CGFloat = Self.baseBottomInset
+    @ScaledMetric(relativeTo: .caption2) private var leftInset: CGFloat = Self.baseLeftInset
 
     public init(model: Model, height: CGFloat = 200, scrubX: Binding<Double?> = .constant(nil)) {
         self.model = model
@@ -130,10 +133,10 @@ public struct TTSeriesCanvas: View {
     public var body: some View {
         GeometryReader { proxy in
             let plot = CGRect(
-                x: Self.leftInset,
+                x: leftInset,
                 y: Self.topInset,
-                width: max(1, proxy.size.width - Self.leftInset - Self.rightInset),
-                height: max(1, proxy.size.height - Self.topInset - Self.bottomInset)
+                width: max(1, proxy.size.width - leftInset - Self.rightInset),
+                height: max(1, proxy.size.height - Self.topInset - bottomInset)
             )
             Canvas { context, _ in
                 draw(context: &context, plot: plot)
@@ -141,7 +144,8 @@ public struct TTSeriesCanvas: View {
             .contentShape(Rectangle())
             .gesture(scrubGesture(plot: plot))
         }
-        .frame(height: height)
+        // The extra room the larger labels need comes on top of the requested height.
+        .frame(height: height + max(0, bottomInset - Self.baseBottomInset))
         // The canvas is opaque to VoiceOver; everything reaches it through the summary.
         .accessibilityHidden(true)
         .overlay {
@@ -152,10 +156,10 @@ public struct TTSeriesCanvas: View {
         }
     }
 
-    private static let leftInset: CGFloat = 44
+    private static let baseLeftInset: CGFloat = 44
     private static let rightInset: CGFloat = 40
     private static let topInset: CGFloat = 10
-    private static let bottomInset: CGFloat = 22
+    private static let baseBottomInset: CGFloat = 22
 
     // MARK: - Draw, decomposed
     //
@@ -204,8 +208,13 @@ public struct TTSeriesCanvas: View {
             context.draw(label(text), at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
         }
         for item in model.xLabels {
+            // The first and last labels hang inside the plot's edges, so the first never meets the
+            // y label '0' at the corner and the last is not cut off by the canvas.
+            let anchor: UnitPoint =
+                item.position <= model.xDomain.lowerBound ? .topLeading
+                : item.position >= model.xDomain.upperBound ? .topTrailing : .top
             context.draw(
-                label(item.text), at: CGPoint(x: x(for: item.position, plot: plot), y: plot.maxY + 4), anchor: .top)
+                label(item.text), at: CGPoint(x: x(for: item.position, plot: plot), y: plot.maxY + 4), anchor: anchor)
         }
     }
 

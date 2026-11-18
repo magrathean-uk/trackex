@@ -192,6 +192,9 @@ struct MapStripCalendar: View {
         let hasData = model.hasData(day)
         let selected = model.filter.period == .day && model.filter.anchor == day
         let share = MapTimeStrip.fraction(model.distances.day(day), of: longest)
+        // A day whose distance has not been read (the days list is still loading, or failed) is spoken
+        // without one, not as zero.
+        let spokenMetres = hasData ? model.distances.byDay[day] : nil
         return Button { model.choose(day: day) } label: {
             VStack(spacing: TTSpace.xs - 1) {
                 Text(String(day.day))
@@ -216,18 +219,17 @@ struct MapStripCalendar: View {
         }
         .buttonStyle(.plain)
         .disabled(!hasData)
-        .accessibilityLabel(Self.spokenLabel(day, metres: hasData ? model.distances.day(day) : nil))
+        .accessibilityLabel(Self.spokenLabel(day, metres: spokenMetres))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("map.strip.day.\(day)")
     }
 
-    /// What VoiceOver reads for a cell: "Tuesday 11 November, 12.4 kilometres", or just the date for a
-    /// day without history.
-    static func spokenLabel(_ day: LocalDay, metres: Double?) -> String {
+    /// What VoiceOver reads for a cell: "Tuesday 11 November, 7.7 miles" (kilometres in a metric
+    /// locale, as on the day screen), or just the date for a day without history or without a distance.
+    static func spokenLabel(_ day: LocalDay, metres: Double?, locale: Locale = .autoupdatingCurrent) -> String {
         let title = spokenDay(day)
         guard let metres else { return title }
-        let kilometres = (metres / 1000).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_GB")))
-        return "\(title), \(kilometres) \(kilometres == "1.0" ? "kilometre" : "kilometres")"
+        return "\(title), \(DayFormat.distanceSpoken(metres, locale: locale))"
     }
 
     private static let spokenCalendar: Calendar = {

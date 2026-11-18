@@ -180,8 +180,13 @@ struct MapStripTests {
     @Test("A calendar cell is spoken as the weekday, date and distance")
     func spokenCellLabel() {
         let day = MapFixture.day("2026-11-11")
-        #expect(MapStripCalendar.spokenLabel(day, metres: 12_400) == "Wednesday 11 November, 12.4 kilometres")
-        #expect(MapStripCalendar.spokenLabel(day, metres: 1000) == "Wednesday 11 November, 1.0 kilometre")
+        let metric = Locale(identifier: "en_IE")
+        let british = Locale(identifier: "en_GB")
+        #expect(MapStripCalendar.spokenLabel(day, metres: 12_400, locale: metric) == "Wednesday 11 November, 12.4 kilometres")
+        #expect(MapStripCalendar.spokenLabel(day, metres: 1000, locale: metric) == "Wednesday 11 November, 1.0 kilometre")
+        // The day screen shows miles in a UK locale; the spoken label follows it.
+        #expect(MapStripCalendar.spokenLabel(day, metres: 12_400, locale: british) == "Wednesday 11 November, 7.7 miles")
+        #expect(MapStripCalendar.spokenLabel(day, metres: 40, locale: british) == "Wednesday 11 November, 44 yards")
         #expect(MapStripCalendar.spokenLabel(day, metres: nil) == "Wednesday 11 November")
     }
 

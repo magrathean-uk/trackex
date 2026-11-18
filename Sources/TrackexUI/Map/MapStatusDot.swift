@@ -64,9 +64,9 @@ public struct MapStatusDotState: Equatable, Sendable {
         var parts: [String] = []
         if !inputs.trackingRuns { parts.append("Tracking stopped") }
         if outbox.quarantinedPoints > 0 {
-            parts.append("\(Self.points(outbox.quarantinedPoints)) quarantined")
+            parts.append("\(Self.points(outbox.quarantinedPoints)) held back")
         } else if outbox.quarantinedOperations > 0 {
-            parts.append("Upload quarantined")
+            parts.append("Upload held back")
         }
         if outbox.pendingPoints > 0 { parts.append("\(Self.points(outbox.pendingPoints)) waiting") }
         if outbox.pendingDeletions > 0 {

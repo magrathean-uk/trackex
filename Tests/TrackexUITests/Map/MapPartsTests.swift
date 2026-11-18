@@ -100,6 +100,20 @@ struct MapHitTestTests {
             == MapFixture.day("2026-09-01"))
     }
 
+    @Test("Zoomed out, days a few tens of metres apart still tie to the newest; zoomed in they do not")
+    func tieSlackScalesWithTolerance() {
+        let days = [
+            DayTrack(date: MapFixture.day("2026-02-01"), lines: [MapFixture.line([(-5000, 0), (5000, 0)])]),
+            DayTrack(date: MapFixture.day("2026-05-01"), lines: [MapFixture.line([(-5000, 20), (5000, 20)])]),
+            DayTrack(date: MapFixture.day("2026-03-01"), lines: [MapFixture.line([(-5000, -15), (5000, -15)])])
+        ]
+        let tap = MapFixture.coordinate(0, -3)
+        // Tolerance 500 m (slack 125 m): the nearest line is 3 m away, the others 12 m and 23 m.
+        #expect(MapHitTest.day(at: tap, toleranceMetres: 500, in: days, clipCircles: []) == MapFixture.day("2026-05-01"))
+        // Tolerance 20 m (slack 5 m): the 23 m line is out of reach and the 12 m line outside the slack.
+        #expect(MapHitTest.day(at: tap, toleranceMetres: 20, in: days, clipCircles: []) == MapFixture.day("2026-02-01"))
+    }
+
     @Test("Beyond the tolerance, inside a clip circle or with no tolerance nothing is hit")
     func misses() {
         let zone = ZoneCircle(centre: MapFixture.coordinate(0, 0), radiusMetres: 50)

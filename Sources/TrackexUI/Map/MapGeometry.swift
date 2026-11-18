@@ -19,7 +19,9 @@ public enum MapSimplification {
 public enum MapHitTest {
     /// Days whose nearest line is within this many metres of the overall nearest count as tied; the
     /// newest of them wins, because repeated trips along one route simplify to slightly different lines.
-    static let tieSlackMetres: Double = 3
+    /// The slack grows with the tap tolerance (a quarter of it, at least 3 m), because that is how far
+    /// the simplified lines of one route drift apart when the map is zoomed out.
+    static func tieSlackMetres(toleranceMetres: Double) -> Double { max(3, toleranceMetres * 0.25) }
 
     /// The day of the line nearest to `coordinate` within `toleranceMetres`, or nil; of days that are
     /// equally near the newest wins. A tap inside a clip circle finds nothing, because nothing is
@@ -36,7 +38,8 @@ public enum MapHitTest {
             if metres <= toleranceMetres { nearest.append((track.date, metres)) }
         }
         guard let best = nearest.map(\.metres).min() else { return nil }
-        return nearest.filter { $0.metres <= best + tieSlackMetres }.map(\.day).max()
+        let slack = tieSlackMetres(toleranceMetres: toleranceMetres)
+        return nearest.filter { $0.metres <= best + slack }.map(\.day).max()
     }
 
     /// Metres from `point` to the nearest part of a polyline, on a local equirectangular plane

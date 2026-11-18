@@ -40,6 +40,8 @@ actor MapStubHistory: HistoryReading {
     private var circles: [ZoneCircle]
     private var origin: HistoryOrigin = .hub
     private var failing = false
+    private var holdNext = false
+    private var held: CheckedContinuation<Void, Never>?
 
     init(levels: [Int: [DayTrack]], circles: [ZoneCircle] = []) {
         sets = levels
@@ -51,6 +53,13 @@ actor MapStubHistory: HistoryReading {
     func setFailing(_ failing: Bool) { self.failing = failing }
     func setSummaries(_ summaries: [DaySummary]) { self.summaries = summaries }
     func setDaysFailing(_ failing: Bool) { daysFailing = failing }
+    /// The next tracks read answers with what is stored now, but only after `release()`.
+    func holdNextTracks() { holdNext = true }
+    var isHolding: Bool { held != nil }
+    func release() {
+        held?.resume()
+        held = nil
+    }
     var callCount: Int { trackCalls.count + clipCalls + dayCalls.count }
 
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
@@ -67,8 +76,13 @@ actor MapStubHistory: HistoryReading {
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
         trackCalls.append((period, level))
         if failing { throw MapStubError() }
-        return HistoryValue(
+        let value = HistoryValue(
             value: TrackSet(period: period, level: level, days: sets[level] ?? []), origin: origin, fetchedAt: Date())
+        if holdNext {
+            holdNext = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return value
     }
 
     func clipCircles() async throws -> [ZoneCircle] {

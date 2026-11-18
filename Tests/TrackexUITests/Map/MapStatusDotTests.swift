@@ -57,7 +57,7 @@ struct MapStatusDotTests {
         #expect(state(OutboxStatus(pendingPoints: 312, queuedOperations: 1), history: saved).accessibilityLabel
             == "312 points waiting, hub unreachable")
         #expect(state(OutboxStatus(quarantinedOperations: 1, quarantinedPoints: 3)).accessibilityLabel
-            == "3 points quarantined")
+            == "3 points held back")
         #expect(state(OutboxStatus(pendingPoints: 1, queuedOperations: 2, pendingDeletions: 1)).accessibilityLabel
             == "1 point waiting, 1 deletion pending")
         #expect(state(OutboxStatus(queuedOperations: 1)).accessibilityLabel == "Upload waiting")

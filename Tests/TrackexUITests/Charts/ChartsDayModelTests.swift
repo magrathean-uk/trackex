@@ -169,6 +169,33 @@ struct ChartsDayModelTests {
         #expect(requests.allSatisfy { ChartsFixture.dayNumber($0.to) - ChartsFixture.dayNumber($0.from) + 1 <= 3660 })
     }
 
+    @Test("A day before 2000 is found, and is a neighbour of the first later day")
+    func neighboursBefore2000() async throws {
+        func summary(_ text: String) -> DaySummary {
+            DaySummary(date: LocalDay(text)!, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: 10)
+        }
+        let list = [summary("1975-06-01"), summary("1999-06-01"), summary("2001-03-05")]
+        let old = ChartsHistory(points: ChartsFixture.steady)
+        await old.setDayList(list)
+        let oldModel = DayModel(day: LocalDay("1999-06-01")!, history: old, deletions: ChartsDeletions(script: []))
+        await oldModel.loadNeighbours()
+        #expect(oldModel.previousDay == LocalDay("1975-06-01"))
+        #expect(oldModel.nextDay == LocalDay("2001-03-05"))
+
+        let later = ChartsHistory(points: ChartsFixture.steady)
+        await later.setDayList(list)
+        let laterModel = DayModel(day: LocalDay("2001-03-05")!, history: later, deletions: ChartsDeletions(script: []))
+        await laterModel.loadNeighbours()
+        #expect(laterModel.previousDay == LocalDay("1999-06-01"))
+
+        let first = ChartsHistory(points: ChartsFixture.steady)
+        await first.setDayList(list)
+        let firstModel = DayModel(day: LocalDay("1975-06-01")!, history: first, deletions: ChartsDeletions(script: []))
+        await firstModel.loadNeighbours()
+        #expect(firstModel.previousDay == nil)
+        #expect(firstModel.nextDay == LocalDay("1999-06-01"))
+    }
+
     @Test("Hidden watch points leave the route and figures but stay in the point count")
     func hiddenPointsAreNotDisplayed() async {
         // Phone every 10 s and a watch fix 5 s after each, 100 m apart in a line: the watch points are hidden.
