@@ -97,7 +97,7 @@ final class WatchStatusModel {
     /// complication stops showing a re-arm that a tap cannot clear and the next launch records no restart.
     func adoptShiftedBoot(currentBoot: TimeInterval = BootRecord.currentBootTime()) {
         guard !tracker.stateLoadPending, let boot = tracker.snapshot.boot,
-              ComplicationRestart.hasShifted(storedBoot: boot.bootTime, currentBoot: currentBoot) else { return }
+              abs(boot.bootTime - currentBoot) > BootRecord.toleranceSeconds else { return }
         let adopted = BootRecord(id: boot.id, bootTime: currentBoot)
         tracker.snapshot.boot = adopted
         BootMirror.write(adopted)
