@@ -46,6 +46,11 @@ class Log:
         self.add(t, "watch", "fix", ts=round(t * 1000), lat=position[0], lon=position[1], speed=speed,
                  accuracy=5.0, kept=kept, full_accuracy=full_accuracy, source=source)
 
+    def summary(self, t, *, gps=0, phone=0, full_in_zone=0, window_s=60.0, demand="full"):
+        self.add(t, "watch", "session", event="fix_summary", fixes=gps + phone, kept=0, full_accuracy=gps + phone,
+                 gps=gps, phone=phone, full_in_zone=full_in_zone, demand=demand, window_s=window_s,
+                 accuracy_median=8.0, accuracy_best=5.0)
+
     def deliver(self, t, times, committed=True, app_state="not_running"):
         self.add(t, "phone", "transfer", direction="received", committed=committed, app_state=app_state,
                  install_id="0f6c2b1e-8d4a-4c55-9a0e-5b2f6e7d8c90", seq=1, count=len(times),
@@ -451,6 +456,102 @@ class ZoneSleepTests(LogDirTest):
         code, out = self.check(log, "zone-sleep")
         self.assertEqual(code, 1)
         self.assertIn("FAIL no zone stay", out)
+
+
+class SummaryLineZoneSleepTests(LogDirTest):
+    """New logs: raw fix lines only for kept points, a per-minute fix_summary line for the rest."""
+
+    def stay(self, log, start, *, in_zone=0, summary=True, exit_m=100.0):
+        log.add(start + 1, "watch", "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        if summary:
+            log.summary(start + 60, gps=3, full_in_zone=in_zone, window_s=59.0)
+        log.add(start + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        log.fix(start + 110, north(PHONE, 200 + exit_m))
+
+    def test_no_full_accuracy_fix_inside_passes(self):
+        log = Log()
+        self.stay(log, T0)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS stay 1", out)
+
+    def test_full_accuracy_fixes_inside_fail_from_the_summary_count(self):
+        log = Log()
+        self.stay(log, T0, in_zone=2)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: GPS sleep: 2 full-accuracy fix(es) inside the zone", out)
+
+    def test_summary_of_another_stay_is_not_counted(self):
+        log = Log()
+        log.summary(T0 - 100, gps=5, full_in_zone=4, window_s=60.0)
+        self.stay(log, T0)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+
+    def test_stay_with_no_summary_line_fails(self):
+        log = Log()
+        log.summary(T0 - 100, gps=5)
+        self.stay(log, T0, summary=False)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1)
+        self.assertIn("FAIL stay 1: GPS sleep: no fix_summary line covers the stay", out)
+
+    def test_raw_fixes_are_ignored_once_summaries_exist(self):
+        log = Log()
+        self.stay(log, T0)
+        log.fix(T0 + 50, north(PHONE, 50), kept=False)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+
+    def test_output_never_prints_a_coordinate(self):
+        log = Log()
+        self.stay(log, T0, in_zone=1)
+        _, out = self.check(log, "zone-sleep")
+        self.assertNotIn(str(PHONE[0]), out)
+
+
+class NewVocabularySummaryTests(LogDirTest):
+    def test_q5_counts_summary_lines_and_not_the_kept_raw_lines_again(self):
+        log = Log()
+        log.add(T0, "watch", "session", event="phase", phase=1, mechanism="A")
+        log.summary(T0 + 10, gps=40, phone=2)
+        log.summary(T0 + 70, gps=30)
+        log.fix(T0 + 20, PHONE)
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Q5: watch fixes by source: gps 70, phone 2", out)
+
+    def test_q5_still_counts_raw_lines_of_old_logs(self):
+        log = Log()
+        log.fix(T0, PHONE)
+        log.fix(T0 + 1, PHONE, source="phone")
+        log.write(self.dir)
+        _, out = run(["summary", self.dir])
+        self.assertIn("Q5: watch fixes by source: gps 1, phone 1", out)
+
+    def test_q2_and_q6_use_presence_lines(self):
+        log = Log()
+        log.add(T0, "watch", "session", event="tracking_start", trigger="auto", touches=0, mechanism="A")
+        log.add(T0 + 1, "watch", "session", event="presence_ping", id="p1", queued=True)
+        log.add(T0 + 2, "watch", "session", event="presence_end", outcome="phone_nearby", waited_s=1.5)
+        log.add(T0 + 3, "watch", "session", event="presence_end", outcome="takeover", waited_s=30.0)
+        log.add(T0 + 4, "phone", "heartbeat", direction="presence_ping", id="p1", age_s=2.0, app_state="not_running")
+        log.deliver(T0 + 5, [], app_state="background")
+        log.write(self.dir)
+        _, out = run(["summary", self.dir])
+        self.assertIn("Q2: 1 automatic tracking starts; presence waits: phone_nearby 1, takeover 1", out)
+        self.assertIn("1 presence pings answered, 1 woke a not-running app", out)
+
+    def test_outing_check_reads_new_events_and_ignores_summary_lines(self):
+        log = Log()
+        log.outing("o1", T0, [T0 + 10, T0 + 30])
+        log.summary(T0 + 20, gps=2, full_in_zone=0)
+        log.add(T0 + 5, "watch", "session", event="dormant_end", reason="phone_absent")
+        code, out = self.check(log, "outing")
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing o1", out)
 
 
 class SummaryTests(LogDirTest):

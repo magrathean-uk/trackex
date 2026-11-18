@@ -48,7 +48,7 @@ private func point(_ seconds: Double, _ source: PointSource, speed: Double = 1) 
     }
 
     @Test func orderIsKeptAndEmptyIsEmpty() {
-        let points = [point(30, .watch), point(10, .overland), point(20, .watch)]
+        let points = [point(30, .watch), point(10, .watch), point(20, .watch)]
         #expect(DisplayedPoints.displayed(points).map(\.timestamp) == points.map(\.timestamp))
         #expect(DisplayedPoints.displayed([]).isEmpty)
     }

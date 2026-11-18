@@ -128,6 +128,17 @@ def session(events, name):
     return [e for e in events if e.kind == "session" and e.f("event") == name]
 
 
+def fix_summaries(events, device="watch"):
+    """The `fix_summary` session lines (one a minute, no position) that replace per-fix lines in new logs."""
+    return [e for e in session(events, "fix_summary") if e.device == device]
+
+
+def count(e, key):
+    """A summary count; an absent or malformed one is 0."""
+    value = number(e.f(key))
+    return int(value) if value is not None and value >= 0 else 0
+
+
 def kept_points(events, device="watch"):
     """Kept points from `fix` lines, one per timestamp (ms), in time order."""
     points = {}
@@ -305,16 +316,28 @@ def check_stay(stay, events):
     radius = number(enter.f("radius_m"))
     if centre is None or radius is None:
         return ["zone: enter line has no lat, lon or radius_m"], facts
-    inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
-              and stay.since < e.t <= stay.until
-              and coords(e.fields) is not None and distance_m(*coords(e.fields), *centre) <= radius]
-    placing = [e for e in inside if e.t <= enter.t] or [e for e in inside if e.t > enter.t][:1]
-    placing_t = placing[-1].t if placing else enter.t
-    extra = [e for e in inside if e.t > placing_t]
-    facts["extra_fixes"] = len(extra)
-    if extra:
-        failures.append(f"GPS sleep: {len(extra)} full-accuracy fix(es) inside the zone after the one that placed "
-                        f"the watch inside (first {extra[0].t - enter.t:.0f} s after entering)")
+    if fix_summaries(events):
+        # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
+        covering = [e for e in fix_summaries(events)
+                    if e.t >= enter.t and e.t > stay.since and e.t - (number(e.f("window_s")) or 0) <= stay.until]
+        if not covering:
+            return ["GPS sleep: no fix_summary line covers the stay"], facts
+        extra_count = sum(count(e, "full_in_zone") for e in covering)
+        facts["extra_fixes"] = extra_count
+        if extra_count:
+            failures.append(f"GPS sleep: {extra_count} full-accuracy fix(es) inside the zone after the one that "
+                            f"placed the watch inside (from fix_summary lines)")
+    else:
+        inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
+                  and stay.since < e.t <= stay.until
+                  and coords(e.fields) is not None and distance_m(*coords(e.fields), *centre) <= radius]
+        placing = [e for e in inside if e.t <= enter.t] or [e for e in inside if e.t > enter.t][:1]
+        placing_t = placing[-1].t if placing else enter.t
+        extra = [e for e in inside if e.t > placing_t]
+        facts["extra_fixes"] = len(extra)
+        if extra:
+            failures.append(f"GPS sleep: {len(extra)} full-accuracy fix(es) inside the zone after the one that "
+                            f"placed the watch inside (first {extra[0].t - enter.t:.0f} s after entering)")
     if exit_ is None:
         failures.append("recovery: no zone exit line")
         return failures, facts
@@ -502,8 +525,11 @@ def measure(events, all_events):
         if start.f("mechanism") == "A":
             pts = outing_points(start, end, all_events)
             firsts.append(first_point_distance(start, pts[0]) if pts else None)
-    if starts or found:
+    pings = Counter(e.f("outcome", "unknown") for e in session(watch, "presence_end"))
+    if starts or found or pings:
         text = f"{len(auto)} automatic tracking starts"
+        if pings:
+            text += "; presence waits: " + ", ".join(f"{k} {v}" for k, v in sorted(pings.items()))
         if firsts:
             measured = [d for d in firsts if d is not None]
             worst = fmt_m(max(measured)) if measured else "none"
@@ -517,7 +543,13 @@ def measure(events, all_events):
     if presses:
         one = sum(number(e.f("touches")) == 1 for e in presses)
         out[4] = f"{one} of {len(presses)} button or complication starts took one press"
-    fixes = Counter(e.f("source", "unknown") for e in watch if e.kind == "fix")
+    fixes = Counter()
+    summaries = fix_summaries(watch)
+    if summaries:
+        fixes.update({"gps": sum(count(e, "gps") for e in summaries), "phone": sum(count(e, "phone") for e in summaries)})
+        fixes = Counter({k: v for k, v in fixes.items() if v})
+    else:
+        fixes.update(e.f("source", "unknown") for e in watch if e.kind == "fix")
     if fixes:
         out[5] = "watch fixes by source: " + ", ".join(f"{k} {v}" for k, v in sorted(fixes.items()))
     received = [e for e in events if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"]
@@ -526,8 +558,14 @@ def measure(events, all_events):
         counts = delivered_counts(all_events)
         kept = [int(number(p.f("ts"))) for p in kept_points(events)]
         once = sum(counts.get(ts, 0) == 1 for ts in kept)
-        out[6] = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
-                  f"delivered exactly once")
+        answered = [e for e in events if e.kind == "heartbeat" and e.device == "phone"
+                    and e.f("direction") == "presence_ping"]
+        text = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
+                f"delivered exactly once")
+        if answered:
+            text += (f"; {len(answered)} presence pings answered, "
+                     f"{sum(e.f('app_state') == 'not_running' for e in answered)} woke a not-running app")
+        out[6] = text
     restarts = [e for e in watch if e.kind == "launch" and e.f("after_restart") is True]
     rearm = Counter(e.f("event") for e in watch if e.kind == "rearm")
     if restarts or rearm:

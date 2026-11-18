@@ -247,7 +247,7 @@ struct ChartsDayModelTests {
         #expect(model.deletion == .confirming)
     }
 
-    @Test("A quarantined deletion reports the code and leaves the day gone on this phone")
+    @Test("A refused deletion says the day is still on the hub and leaves it gone on this phone")
     func quarantined() async {
         let rig = make(script: [.pending(localDeleted: 11), .quarantined(localDeleted: 11, errorCode: "bad_request")])
         let model = rig.model
@@ -255,7 +255,8 @@ struct ChartsDayModelTests {
         await model.load()
         model.askToDelete()
         await model.confirmDelete()
-        #expect(model.deletionBanner?.contains("bad_request") == true)
+        #expect(model.deletionBanner?.contains("still on the hub") == true)
+        #expect(model.deletionBanner?.contains("bad_request") == false)
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)
     }
