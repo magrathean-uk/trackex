@@ -9,15 +9,28 @@ private actor ChartsHistory: HistoryReading {
     var points: [Point]
     var failing = false
     var failClip = false
+    var failDays = false
+    var dayList: [DaySummary] = []
+    private(set) var dayRequests: [(from: LocalDay, to: LocalDay)] = []
     var origin: HistoryOrigin = .hub
     private(set) var invalidated: [DeletionTarget] = []
 
     init(points: [Point]) { self.points = points }
     func setFailing(_ value: Bool) { failing = value }
     func setFailClip(_ value: Bool) { failClip = value }
+    func setFailDays(_ value: Bool) { failDays = value }
+    func setDayList(_ value: [DaySummary]) { dayList = value }
     func setOrigin(_ value: HistoryOrigin) { origin = value }
 
-    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> { throw ChartsStubError() }
+    /// Like the hub: a range over 3660 days is refused (400 invalid_query).
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
+        dayRequests.append((start, end))
+        if failDays || ChartsFixture.dayNumber(end) - ChartsFixture.dayNumber(start) + 1 > 3660 {
+            throw ChartsStubError()
+        }
+        let inRange = dayList.filter { $0.date >= start && $0.date <= end }
+        return HistoryValue(value: inRange, origin: origin, fetchedAt: Date())
+    }
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
         if failing { throw ChartsStubError() }
         return HistoryValue(value: DayDetail(date: date, points: points), origin: origin, fetchedAt: Date())
@@ -67,9 +80,10 @@ struct ChartsDayModelTests {
     private let day = LocalDay("2026-11-13")!
 
     private func make(
-        script: [DeletionState] = [.pending(localDeleted: 11), .confirmed(localDeleted: 11, hubDeleted: 11)]
+        script: [DeletionState] = [.pending(localDeleted: 11), .confirmed(localDeleted: 11, hubDeleted: 11)],
+        points: [Point] = ChartsFixture.steady
     ) -> Rig {
-        let history = ChartsHistory(points: ChartsFixture.steady)
+        let history = ChartsHistory(points: points)
         let deletions = ChartsDeletions(script: script)
         return Rig(model: DayModel(day: day, history: history, deletions: deletions), history: history, deletions: deletions)
     }
@@ -127,11 +141,50 @@ struct ChartsDayModelTests {
     func neighboursFailSoft() async {
         let rig = make()
         let model = rig.model
+        await rig.history.setFailDays(true)
         await model.load()
         await model.loadNeighbours()
         #expect(model.previousDay == nil)
         #expect(model.nextDay == nil)
         #expect(model.phase == .ready)
+    }
+
+    @Test("Neighbours are found with requests the hub accepts, each at most 3660 days")
+    func neighboursWindowed() async {
+        let rig = make()
+        let model = rig.model
+        func summary(_ text: String, points: Int = 10) -> DaySummary {
+            DaySummary(date: LocalDay(text)!, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: points)
+        }
+        // One neighbour in an earlier window (2003), one in the same year, an empty day that is skipped.
+        await rig.history.setDayList([
+            summary("2003-05-01"), summary("2026-11-12", points: 0), summary("2026-11-13"), summary("2026-11-20")
+        ])
+        await model.load()
+        await model.loadNeighbours()
+        #expect(model.previousDay == LocalDay("2003-05-01"))
+        #expect(model.nextDay == LocalDay("2026-11-20"))
+        let requests = await rig.history.dayRequests
+        #expect(requests.count >= 2)
+        #expect(requests.allSatisfy { ChartsFixture.dayNumber($0.to) - ChartsFixture.dayNumber($0.from) + 1 <= 3660 })
+    }
+
+    @Test("Hidden watch points leave the route and figures but stay in the point count")
+    func hiddenPointsAreNotDisplayed() async {
+        // Phone every 10 s and a watch fix 5 s after each, 100 m apart in a line: the watch points are hidden.
+        var points: [Point] = []
+        for index in 0...10 {
+            points.append(ChartsFixture.point(Double(index) * 10, east: Double(index) * 100, speed: 10))
+            points.append(ChartsFixture.point(Double(index) * 10 + 5, east: Double(index) * 100 + 50, speed: 340.5, source: .watch))
+        }
+        let rig = make(points: points)
+        let model = rig.model
+        await model.load()
+        #expect(model.stats.pointCount == points.count)
+        #expect(model.lines.count == 1)
+        #expect(abs(model.stats.distanceMetres - 1000) < 1)
+        #expect(model.stats.maxSpeed == 10)
+        #expect(model.points.count == points.count)
     }
 
     @Test("Delete asks once, deletes the day, shows pending then confirmed and invalidates the cache")

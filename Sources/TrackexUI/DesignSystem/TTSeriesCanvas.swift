@@ -10,20 +10,20 @@ import SwiftUI
 /// Here one `context.stroke` per series replaces N view identities.
 ///
 /// The render model is built **once**, off the main actor, and handed in whole. The body performs
-/// geometry only — no sorting, mapping, bucketing, downsampling or path construction, here or in
+/// geometry only, no sorting, mapping, bucketing, downsampling or path construction, here or in
 /// any computed property reachable from it.
 public struct TTSeriesCanvas: View {
     /// One series, already reduced to plottable points.
     public struct Series: Identifiable, Sendable {
         /// A contiguous run. Optional source data becomes several runs, never one path through
-        /// the holes — a line drawn across missing data presents a guess as a measurement.
+        /// the holes, a line drawn across missing data presents a guess as a measurement.
         public let runs: [[CGPoint]]
         public let role: TTSeriesRole
         public let axis: Axis
         public let lineWidth: CGFloat
         public let dash: [CGFloat]
         /// Draw as a step function rather than interpolating between samples. Required where the
-        /// source step-holds its last known value — interpolating a staircase invents readings.
+        /// source step-holds its last known value, interpolating a staircase invents readings.
         public let isStepped: Bool
         public let id: String
 
@@ -59,6 +59,17 @@ public struct TTSeriesCanvas: View {
         public let color: Color
     }
 
+    /// A label under the plot at an x-domain position.
+    public struct AxisLabel: Sendable, Hashable {
+        public let position: Double
+        public let text: String
+
+        public init(position: Double, text: String) {
+            self.position = position
+            self.text = text
+        }
+    }
+
     /// Everything the body needs, computed once off-main.
     public struct Model: Sendable {
         public let series: [Series]
@@ -68,6 +79,12 @@ public struct TTSeriesCanvas: View {
         public let secondaryDomain: ClosedRange<Double>
         public let gridLineCount: Int
         public let accessibilitySummary: String
+        /// Left-axis labels, bottom grid line first; fewer than the grid lines labels only the lowest ones.
+        public let yLabels: [String]
+        /// Labels under the plot.
+        public let xLabels: [AxisLabel]
+        /// Words for a scrub position in x-domain units (time and value); nil when nothing is near it.
+        public let readout: (@Sendable (Double) -> String?)?
 
         public init(
             series: [Series],
@@ -76,7 +93,10 @@ public struct TTSeriesCanvas: View {
             primaryDomain: ClosedRange<Double>,
             secondaryDomain: ClosedRange<Double>? = nil,
             gridLineCount: Int = 5,
-            accessibilitySummary: String
+            accessibilitySummary: String,
+            yLabels: [String] = [],
+            xLabels: [AxisLabel] = [],
+            readout: (@Sendable (Double) -> String?)? = nil
         ) {
             self.series = series
             self.bands = bands
@@ -85,6 +105,9 @@ public struct TTSeriesCanvas: View {
             self.secondaryDomain = secondaryDomain ?? primaryDomain
             self.gridLineCount = gridLineCount
             self.accessibilitySummary = accessibilitySummary
+            self.yLabels = yLabels
+            self.xLabels = xLabels
+            self.readout = readout
         }
 
         public var isEmpty: Bool {
@@ -94,7 +117,7 @@ public struct TTSeriesCanvas: View {
 
     public let model: Model
     public var height: CGFloat = 200
-    /// Scrub position in x-domain units. Direct manipulation — the value follows the finger with
+    /// Scrub position in x-domain units. Direct manipulation, the value follows the finger with
     /// no animation, because an animated scrub lags the gesture and reads as sluggishness.
     @Binding public var scrubX: Double?
 
@@ -132,7 +155,7 @@ public struct TTSeriesCanvas: View {
     private static let leftInset: CGFloat = 44
     private static let rightInset: CGFloat = 40
     private static let topInset: CGFloat = 10
-    private static let bottomInset: CGFloat = 20
+    private static let bottomInset: CGFloat = 22
 
     // MARK: - Draw, decomposed
     //
@@ -171,6 +194,23 @@ public struct TTSeriesCanvas: View {
             path.addLine(to: CGPoint(x: plot.maxX, y: y))
         }
         context.stroke(path, with: .color(TTChart.gridColor), style: TTChart.gridStroke)
+        drawAxisLabels(context: &context, plot: plot)
+    }
+
+    private func drawAxisLabels(context: inout GraphicsContext, plot: CGRect) {
+        let lines = max(model.gridLineCount - 1, 1)
+        for (index, text) in model.yLabels.enumerated() where index <= lines {
+            let y = plot.maxY - plot.height * CGFloat(index) / CGFloat(lines)
+            context.draw(label(text), at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
+        }
+        for item in model.xLabels {
+            context.draw(
+                label(item.text), at: CGPoint(x: x(for: item.position, plot: plot), y: plot.maxY + 4), anchor: .top)
+        }
+    }
+
+    private func label(_ text: String) -> Text {
+        Text(verbatim: text).font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
     }
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {

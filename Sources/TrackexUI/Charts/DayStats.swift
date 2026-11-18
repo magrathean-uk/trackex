@@ -2,7 +2,9 @@ import Foundation
 import TrackexCore
 
 /// One day's figures, computed from its full-resolution points with the contract's segment rule
-/// (interface 3), so a gap or a break never counts as distance travelled or time moving.
+/// (interface 3), so a gap or a break never counts as distance travelled or time moving. The caller
+/// passes the day's displayed points (`DisplayedPoints.displayed`); `pointCount` is the count given,
+/// so a caller that wants the hub's full count sets it afterwards.
 public struct DayStats: Sendable, Hashable {
     public var distanceMetres: Double
     /// Time inside route segments, in seconds.
@@ -25,7 +27,7 @@ public struct DayStats: Sendable, Hashable {
         }
         distanceMetres = distance
         durationSeconds = duration
-        maxSpeed = points.lazy.map(\.speed).filter { $0 >= 0 }.max()
+        maxSpeed = points.lazy.compactMap(DisplayedPoints.plausibleSpeed(of:)).max()
         meanSpeed = duration > 0 ? distance / duration : nil
         pointCount = points.count
     }
@@ -65,12 +67,17 @@ public enum DayRoute {
             stretches(of: segment).map { stretch in
                 TrackLine(
                     coordinates: stretch.map(\.coordinate), source: stretch[0].source,
-                    meanSpeed: DayStats(points: stretch).meanSpeed, visits: 1)
+                    meanSpeed: meanSpeed(of: stretch), visits: 1)
             }
         }
     }
 
-    /// Runs of consecutive edges of one segment on the same speed stop; empty below two points.
+    /// Stretches shorter than this are merged into a neighbour, so a speed hovering on the edge of a
+    /// colour stop does not flicker along the route.
+    static let minimumStretchSeconds: TimeInterval = 30
+
+    /// Runs of consecutive edges of one segment on the same speed stop, short runs merged into the
+    /// longer neighbour; empty below two points. Neighbouring stretches share their boundary point.
     static func stretches(of segment: [Point]) -> [[Point]] {
         guard segment.count >= 2 else { return [] }
         var result: [[Point]] = []
@@ -86,14 +93,49 @@ public enum DayRoute {
             current.append(b)
         }
         result.append(current)
+        return mergingShortStretches(result)
+    }
+
+    /// Repeatedly folds the shortest stretch under `minimumStretchSeconds` into its longer neighbour,
+    /// until none is short or one stretch is left.
+    private static func mergingShortStretches(_ stretches: [[Point]]) -> [[Point]] {
+        var result = stretches
+        func seconds(_ stretch: [Point]) -> TimeInterval {
+            guard let first = stretch.first, let last = stretch.last else { return 0 }
+            return last.timestamp.timeIntervalSince(first.timestamp)
+        }
+        while result.count > 1,
+              let shortest = result.indices.filter({ seconds(result[$0]) < minimumStretchSeconds })
+                  .min(by: { seconds(result[$0]) < seconds(result[$1]) }) {
+            let before = shortest > 0 ? seconds(result[shortest - 1]) : -1
+            let after = shortest + 1 < result.count ? seconds(result[shortest + 1]) : -1
+            if before >= after {
+                result[shortest - 1] += result[shortest].dropFirst()
+                result.remove(at: shortest)
+            } else {
+                result[shortest + 1] = result[shortest] + result[shortest + 1].dropFirst()
+                result.remove(at: shortest)
+            }
+        }
         return result
+    }
+
+    /// Distance over time of a stretch, metres per second; nil without any duration.
+    private static func meanSpeed(of stretch: [Point]) -> Double? {
+        var distance = 0.0
+        var duration = 0.0
+        for (a, b) in zip(stretch, stretch.dropFirst()) {
+            distance += a.distance(to: b)
+            duration += b.timestamp.timeIntervalSince(a.timestamp)
+        }
+        return duration > 0 ? distance / duration : nil
     }
 
     /// The nearest of the ramp's stops for an edge's speed (distance over time, else the end
     /// point's reported speed); nil when neither is known.
     static func speedBand(from a: Point, to b: Point) -> Int? {
         let seconds = b.timestamp.timeIntervalSince(a.timestamp)
-        let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : (b.speed >= 0 ? b.speed : nil)
+        let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : DisplayedPoints.plausibleSpeed(of: b)
         guard let speed else { return nil }
         return Int((TTRoute.speedPosition(speed) * Double(TTRoute.speedStops.count - 1)).rounded())
     }

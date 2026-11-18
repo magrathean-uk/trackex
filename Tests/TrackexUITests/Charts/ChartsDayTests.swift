@@ -18,6 +18,14 @@ enum ChartsFixture {
             speed: speed, course: -1, source: source, event: event, breakBefore: breakBefore)
     }
 
+    /// Whole days since 1970-01-01 of a local day (for range checks in fakes).
+    static func dayNumber(_ day: LocalDay) -> Int {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let date = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day))!
+        return Int(date.timeIntervalSince1970 / 86_400)
+    }
+
     /// 100 s at 10 m/s: 1000 m.
     static let steady = (0...10).map { point(Double($0) * 10, east: Double($0) * 100, speed: 10) }
 }
@@ -100,6 +108,23 @@ struct ChartsDayStatsTests {
         #expect(TTRoute.speedColour(speeds[0]) != TTRoute.speedColour(speeds[1]))
     }
 
+    @Test("A speed hovering on a colour edge does not cut the route into flickering pieces")
+    func shortStretchesMerge() {
+        // 10 s spacing: 2 m/s walk, then single 12 m/s edges alternating with 2 m/s, then a long walk.
+        var points: [Point] = []
+        var east = 0.0
+        for (index, second) in stride(from: 0.0, through: 300, by: 10).enumerated() {
+            points.append(ChartsFixture.point(second, east: east))
+            east += (10..<20).contains(index) && index % 2 == 0 ? 120 : 20
+        }
+        let lines = DayRoute.lines(of: points)
+        #expect(lines.count < 4)
+        #expect(lines.map(\.coordinates.count).reduce(0, +) == points.count + lines.count - 1)
+        #expect(lines.first?.coordinates.first == points.first?.coordinate)
+        #expect(lines.last?.coordinates.last == points.last?.coordinate)
+        for (a, b) in zip(lines, lines.dropFirst()) { #expect(a.coordinates.last == b.coordinates.first) }
+    }
+
     @Test("A steady speed stays one line, and unknown speeds form their own stretch")
     func steadyStaysOneLine() {
         #expect(DayRoute.lines(of: ChartsFixture.steady).count == 1)
@@ -138,9 +163,12 @@ struct ChartsProjectionTests {
 
 @Suite("Charts speed chart")
 struct ChartsSpeedChartTests {
+    private let metric = Locale(identifier: "en_IE")
+    private let british = Locale(identifier: "en_GB")
+
     @Test("Speed is plotted in km/h against hours since the first point")
     func values() throws {
-        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady))
+        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
         let run = try #require(model.series.first?.runs.first)
         #expect(run.count == 11)
         #expect(abs(run[0].y - 36) < 0.001)
@@ -157,7 +185,7 @@ struct ChartsSpeedChartTests {
             ChartsFixture.point(30, east: 30), ChartsFixture.point(40, east: 40, breakBefore: true),
             ChartsFixture.point(50, east: 50)
         ]
-        let model = try #require(SpeedChartModel.make(points: points))
+        let model = try #require(SpeedChartModel.make(points: points, locale: metric))
         #expect(model.series[0].runs.map(\.count) == [2, 1, 2])
     }
 
@@ -174,13 +202,74 @@ struct ChartsSpeedChartTests {
         #expect(model.primaryDomain.upperBound >= 10)
     }
 
-    @Test("Figures are formatted for the screen")
+    @Test("An implausible stored speed is unknown: no spike on the axis, no maximum")
+    func implausibleSpeed() throws {
+        let points = [
+            ChartsFixture.point(0, speed: 10), ChartsFixture.point(10, east: 100, speed: 4384.29),
+            ChartsFixture.point(20, east: 200, speed: 10)
+        ]
+        #expect(DayStats(points: points).maxSpeed == 10)
+        let model = try #require(SpeedChartModel.make(points: points, locale: metric))
+        #expect(model.primaryDomain == 0...50)
+        #expect(model.series[0].runs.map(\.count) == [1, 1])
+    }
+
+    @Test("The axis is labelled in the locale's unit and in clock time at the point's own offset")
+    func axisLabels() throws {
+        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
+        #expect(model.yLabels == ["0", "25", "50"])
+        #expect(model.gridLineCount == 3)
+        #expect(model.xLabels.count == 3)
+        #expect(model.xLabels[0].position == 0)
+        let zoned = Point(
+            timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 60, latitude: 51, longitude: 0,
+            altitude: nil, horizontalAccuracy: 5, speed: 5, course: -1, source: .phone)
+        let sameClock = DayFormat.clock(Date(timeIntervalSince1970: 0), offsetMinutes: 60, locale: metric)
+        var next = zoned
+        next.timestamp = zoned.timestamp.addingTimeInterval(60)
+        let chart = try #require(SpeedChartModel.make(points: [zoned, next], locale: metric))
+        #expect(chart.xLabels[0].text == sameClock)
+        #expect(sameClock.contains("1:00") || sameClock.contains("01:00"))
+        let miles = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: british))
+        #expect(miles.yLabels == ["0", "25", "50"])
+        #expect(miles.accessibilitySummary.contains("miles per hour"))
+        #expect(model.accessibilitySummary.contains("kilometres per hour"))
+    }
+
+    @Test("Scrubbing reads the nearest sample as a time and a speed, and nothing far from any sample")
+    func scrubReadout() throws {
+        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
+        let readout = try #require(model.readout)
+        let text = try #require(readout(50.0 / 3600))
+        #expect(text.hasSuffix("36 km/h"))
+        let far = [ChartsFixture.point(0), ChartsFixture.point(10, east: 50), ChartsFixture.point(7200, east: 51)]
+        let sparse = try #require(SpeedChartModel.make(points: far, locale: metric))
+        let sparseReadout = try #require(sparse.readout)
+        #expect(sparseReadout(1) == nil)
+    }
+
+    @Test("Figures are formatted for the screen, in kilometres")
     func formats() {
-        #expect(DayFormat.distance(850) == "850 m")
-        #expect(DayFormat.distance(12_345) == "12.3 km")
+        #expect(DayFormat.distance(850, locale: metric) == "850 m")
+        #expect(DayFormat.distance(12_345, locale: metric) == "12.3 km")
         #expect(DayFormat.duration(5_400) == "1 h 30 min")
         #expect(DayFormat.duration(120) == "2 min")
-        #expect(DayFormat.speed(10) == "36 km/h")
-        #expect(DayFormat.speed(nil) == "-")
+        #expect(DayFormat.speed(10, locale: metric) == "36 km/h")
+        #expect(DayFormat.speed(nil, locale: metric) == "-")
+    }
+
+    @Test("Miles locales get miles and mph, with the map legend's rule")
+    func milesLocales() {
+        let american = Locale(identifier: "en_US")
+        #expect(DayFormat.distance(16_093.44, locale: british) == "10.0 mi")
+        #expect(DayFormat.distance(50, locale: british) == "55 yd")
+        #expect(DayFormat.distance(50, locale: american) == "164 ft")
+        #expect(DayFormat.speed(10, locale: british) == "22 mph")
+        #expect(DayFormat.speedUnit(locale: british) == "mph")
+        #expect(DayFormat.speedUnit(locale: metric) == "km/h")
+        for identifier in ["en_GB", "en_US", "en_IE", "de_DE", "fr_FR", "ja_JP"] {
+            let locale = Locale(identifier: identifier)
+            #expect(DayFormat.usesMiles(locale) == (MapSpeedLegend.title(locale: locale) == "Speed, mph"), "\(identifier)")
+        }
     }
 }

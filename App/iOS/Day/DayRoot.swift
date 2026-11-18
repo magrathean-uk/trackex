@@ -37,6 +37,7 @@ struct DayScreen: View {
 struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var expanded = false
+    @State private var scrubX: Double?
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -163,6 +164,10 @@ struct DayMapScreen: View {
     private var handle: some View {
         VStack(spacing: TTSpace.m) {
             Capsule().fill(Color.textTertiary).frame(width: 36, height: 5)
+                .accessibilityElement()
+                .accessibilityLabel(expanded ? "Collapse day details" : "Expand day details")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { toggleExpanded() }
             if model.fromCache {
                 Label("Saved copy, hub unreachable", systemImage: "wifi.slash")
                     .font(TTType.caption).foregroundStyle(Color.textSecondary)
@@ -180,13 +185,17 @@ struct DayMapScreen: View {
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .onTapGesture { withAnimation(TTMotion.swapCurve) { expanded.toggle() } }
+        .onTapGesture { toggleExpanded() }
         .gesture(DragGesture(minimumDistance: 12).onEnded { drag in
             withAnimation(TTMotion.swapCurve) { expanded = drag.translation.height < 0 }
         })
+        // The figures stay separate VoiceOver elements; only the grabber is the expand button.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("day.strip")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(expanded ? "Collapse day details" : "Expand day details")
+    }
+
+    private func toggleExpanded() {
+        withAnimation(TTMotion.swapCurve) { expanded.toggle() }
     }
 
     private var expandedBody: some View {
@@ -194,7 +203,15 @@ struct DayMapScreen: View {
             VStack(alignment: .leading, spacing: TTSpace.s) {
                 Text("Speed over time").font(TTType.cardTitle)
                 if let chart = model.chart {
-                    TTSeriesCanvas(model: chart, height: 140)
+                    HStack {
+                        Text(verbatim: "Speed, " + DayFormat.speedUnit())
+                        Spacer()
+                        Text(scrubX.flatMap { chart.readout?($0) } ?? "Drag across the chart to read it")
+                            .lineLimit(1)
+                            .accessibilityHidden(true)
+                    }
+                    .font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
+                    TTSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
                     HStack(spacing: TTSpace.s) {
                         Text("Slow")
                         LinearGradient(

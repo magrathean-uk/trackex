@@ -59,26 +59,38 @@ public final class DayModel {
             clipCircles = circles
             points = value.value.points
             fromCache = value.origin == .cache
-            stats = DayStats(points: points)
-            lines = DayRoute.lines(of: points)
-            chart = SpeedChartModel.make(points: points)
+            // Hidden points stay in `points` and the count, never in the route or the figures.
+            let shown = DisplayedPoints.displayed(points)
+            var figures = DayStats(points: shown)
+            figures.pointCount = points.count
+            stats = figures
+            lines = DayRoute.lines(of: shown)
+            chart = SpeedChartModel.make(points: shown)
             phase = .ready
         } catch {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         }
     }
 
-    /// Finds the neighbouring days with history for the day pill. A failed read leaves both nil,
-    /// so the arrows are disabled rather than the screen failing.
+    /// Finds the neighbouring days with history for the day pill. The hub answers a days list for at
+    /// most 3660 days, so the list is read in windows from 2000 to the end of this year (or of the
+    /// day's own year, if later). A failed read leaves both nil, so the arrows are disabled rather
+    /// than the screen failing.
     public func loadNeighbours() async {
-        guard let start = LocalDay(year: 2000, month: 1, day: 1), let end = LocalDay(year: 2999, month: 12, day: 31),
-              let value = try? await history.days(from: start, to: end)
-        else {
-            previousDay = nil
-            nextDay = nil
-            return
+        let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
+        guard let start = LocalDay(year: 2000, month: 1, day: 1),
+              let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
+        else { return }
+        var withHistory: [LocalDay] = []
+        for (from, to) in MapDistances.windows(from: start, to: end) {
+            guard let value = try? await history.days(from: from, to: to) else {
+                previousDay = nil
+                nextDay = nil
+                return
+            }
+            withHistory += value.value.filter { $0.pointCount > 0 }.map(\.date)
         }
-        let neighbours = DayNeighbours.around(day, in: value.value.filter { $0.pointCount > 0 }.map(\.date))
+        let neighbours = DayNeighbours.around(day, in: withHistory)
         previousDay = neighbours.previous
         nextDay = neighbours.next
     }
@@ -112,8 +124,9 @@ public final class DayModel {
             case .confirmed:
                 await history.invalidate(after: .day(day))
                 deletion = .confirmed
-            case let .quarantined(_, code):
-                deletion = .failed("The hub refused the deletion (\(code)). The request stays queued and is counted in Settings.")
+            case .quarantined:
+                deletion = .failed(
+                    "The hub refused to delete this day, so it is still on the hub. The refused request is counted in Settings.")
             }
         }
     }
