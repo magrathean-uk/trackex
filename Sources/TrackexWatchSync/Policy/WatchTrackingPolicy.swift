@@ -8,19 +8,20 @@ import Foundation
 ///   full tracking at once: the policy asks for one presence ping (`sendPresencePing`, the ping in
 ///   `activePing`) and waits `presenceWait` seconds. The phone's answer decides (`presenceAnswer`): near
 ///   keeps the watch dormant, far takes over at once. A fresh heartbeat without an answer also counts as
-///   near; no answer at all, with the watch still moving, takes over. A dormant fix that moved away from where
-///   the phone last answered from (`movedFromPhone`) asks again even while the heartbeat is fresh. The
-///   heartbeat returning stops full tracking and flushes, unless an answer put the phone far away
-///   (`farSince`): then only an answer that puts it near does. The first launch after a watch
-///   restart, while armed, enters `needsReArm` and asks for exactly one notification per episode
-///   (the episode ends at the re-arm tap); `reArmTapped` returns to dormant.
+///   near; no answer at all, with the watch still moving, takes over. A dormant fix more than `awayMetres`
+///   plus its accuracy from `presenceAnchor` (where the phone was last heard or answered from) asks again
+///   even while the heartbeat is fresh. At most one ping waits at a time, and pings go out at most once per
+///   `pingInterval`. Full tracking ends when a heartbeat arrives or by the stillness rule. The first launch
+///   after a watch restart, while armed, enters `needsReArm` and asks for exactly one notification per
+///   episode (the episode ends at the re-arm tap); `reArmTapped` returns to dormant.
 /// - B (one press): `startPressed` starts full tracking; while not tracking, the phone going absent
 ///   nudges once per absence; the heartbeat returning stops tracking by itself and flushes.
 /// - Both: inside a zone, tracking sleeps its GPS (`zoneSleep`) and wakes on leaving.
 ///
-/// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old, or an answer
-/// put it far away. Under A, arming starts the heartbeat clock, so a phone never heard from counts as absent
-/// `staleAfter` after arming; before the first heartbeat, and under B, it counts as present.
+/// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old, or while the
+/// watch tracks after a takeover with the heartbeat still fresh, until the next heartbeat (`elsewhereSince`).
+/// Under A, arming starts the heartbeat clock, so a phone never heard from counts as absent `staleAfter`
+/// after arming; before the first heartbeat, and under B, it counts as present.
 public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public enum Event: Sendable, Hashable {
         /// The phone context's mode and `stale_after_s`.
@@ -33,12 +34,11 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case presenceTimeout
         /// A qualifying activity or distance signal.
         case moving
-        /// A: a dormant fix more than the distance threshold from where the phone last answered from; asks
-        /// the phone again even while the heartbeat is fresh.
-        case movedFromPhone
-        /// A: the phone answered the ping `id`; `near` is the verdict of `PresenceAnswer.verdict(watch:)`.
-        /// Matched by id and by the watch's own arrival time, never by the phone's clock.
-        case presenceAnswer(id: UUID, near: Bool)
+        /// A: the watch's position: every dormant fix, and its current position right after a heartbeat.
+        case position(PresenceAnswer.Fix)
+        /// A: the phone answered a ping, with `watch` the watch's current position for the verdict. Matched by
+        /// the ping id and by the watch's own arrival time, never by the phone's clock.
+        case presenceAnswer(PresenceAnswer, watch: PresenceAnswer.Fix?)
         /// A: the motion sensor reports the watch is still; a pending takeover is dropped.
         case stoppedMoving
         /// A point passed the spacing filter during a tracking stretch.
@@ -69,17 +69,6 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case sendPresencePing
     }
 
-    /// How long a pending takeover waits for the phone to answer the presence ping.
-    public static let presenceWait: TimeInterval = 30
-    /// A movement signal at most this old counts as moving.
-    public static let movementWindow: TimeInterval = 120
-    /// Full tracking under A ends after this long without movement.
-    public static let stillAfter: TimeInterval = 600
-    /// An answer counts only this long after its ping was asked for (by the watch's clock).
-    public static let answerWindow: TimeInterval = 600
-    /// An earlier activity report counts as movement again at most this often.
-    public static let activityRefresh: TimeInterval = 60
-
     /// What the location layer should run for the current state.
     public enum LocationDemand: Sendable, Hashable {
         case none, dormant, full, sleeping
@@ -97,9 +86,15 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public private(set) var pendingTakeoverSince: Date?
     /// A: the latest presence ping, kept until it is answered so its answer can be matched.
     public private(set) var activePing: PresencePing?
-    /// A: when an answer put the phone far away, or the watch took over with the heartbeat fresh; nil while
-    /// heartbeats count. Cleared by an answer that puts the phone near, arming, stopping or a mode change.
-    public private(set) var farSince: Date?
+    /// A: when the current tracking stretch began from a far answer, or from no answer while the heartbeat was
+    /// still fresh. The phone counts as absent until a heartbeat from after it; the stretch's end clears it.
+    public private(set) var elsewhereSince: Date?
+    /// A: where the phone was last heard or answered from: the phone's fix from the latest answer, otherwise
+    /// the watch's position at that answer or at the latest fresh heartbeat. Every answer and heartbeat
+    /// replaces it; without a position the next dormant fix while the phone is heard sets it.
+    public private(set) var presenceAnchor: PresenceAnswer.Fix?
+    /// A: when the latest presence ping was asked for.
+    public private(set) var lastPingAt: Date?
     /// A: when arming started the heartbeat clock (used until the first heartbeat).
     public private(set) var armedAt: Date?
     /// A: when the stillness rule last ended full tracking; an activity report from before it is refuted.
@@ -123,7 +118,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public var isTakeoverPending: Bool { pendingTakeoverSince != nil }
 
     public func isPhoneAbsent(at now: Date) -> Bool {
-        farSince != nil || isHeartbeatStale(at: now)
+        elsewhereSince != nil || isHeartbeatStale(at: now)
     }
 
     private func isHeartbeatStale(at now: Date) -> Bool {
@@ -140,14 +135,12 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case let .configure(newMode, newStaleAfter):
             configure(mode: newMode, staleAfter: newStaleAfter)
         case .heartbeat:
-            lastHeartbeat = now
-            // A fresh heartbeat while a ping waits counts as near, unless an answer already put the phone far.
-            if farSince == nil { pendingTakeoverSince = nil }
+            heard(at: now)
         case .tick, .presenceTimeout:
             break
         case .moving, .keptPoint:
             noteMovement(event, at: now)
-        case .movedFromPhone, .presenceAnswer:
+        case .position, .presenceAnswer:
             actions = presence(event, at: now)
         case .stoppedMoving:
             noteStill()
@@ -157,10 +150,11 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             noteMovement(event, at: now)
             setInsideZone(event == .enteredZone)
         case let .launched(newBootID):
-            actions = launched(bootID: newBootID)
+            actions = launched(bootID: newBootID, at: now)
         }
         actions += evaluatePresence(at: now)
         actions += evaluateMotion(at: now)
+        if !isTracking { elsewhereSince = nil }
         return actions
     }
 
@@ -232,7 +226,9 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         if !inside, state == .zoneSleep { state = .full }
     }
 
-    private mutating func launched(bootID newBootID: String) -> [Action] {
+    private mutating func launched(bootID newBootID: String, at now: Date) -> [Action] {
+        // A state armed under A by a build without the arming clock: the clock starts at this launch.
+        if mode == .a, armedAt == nil, lastHeartbeat == nil, state == .dormant || isTracking { armedAt = now }
         let restarted = bootID != nil && bootID != newBootID
         bootID = newBootID
         return restarted ? afterRestart() : []
@@ -247,11 +243,13 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         forgetPresence()
     }
 
-    /// Drops the ping, its wait and a far verdict.
+    /// Drops the ping, its wait, the takeover mark and the anchor.
     private mutating func forgetPresence() {
         pendingTakeoverSince = nil
         activePing = nil
-        farSince = nil
+        lastPingAt = nil
+        elsewhereSince = nil
+        presenceAnchor = nil
     }
 
     private mutating func afterRestart() -> [Action] {
@@ -288,24 +286,6 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
 
 /// Mechanism A's presence ping, its answer and the activity bound.
 extension WatchTrackingPolicy {
-    /// Whether the app should count an earlier activity report as movement again: only under A while dormant,
-    /// within `stillAfter` of the report, never for a report from before the stillness rule last ended full
-    /// tracking (GPS refuted it), and at most once per `activityRefresh`. While tracking, kept points carry
-    /// movement instead.
-    public func countsActivity(reportedAt report: Date?, at now: Date) -> Bool {
-        guard mode == .a, state == .dormant, let report, now >= report,
-              now.timeIntervalSince(report) <= Self.stillAfter else { return false }
-        if let stillSince, report <= stillSince { return false }
-        if let lastMovement, now >= lastMovement, now.timeIntervalSince(lastMovement) < Self.activityRefresh { return false }
-        return true
-    }
-
-    /// Whether an answer to `id` arriving now is matched to the latest ping.
-    public func acceptsAnswer(to id: UUID, at now: Date) -> Bool {
-        guard mode == .a, let activePing, activePing.id == id else { return false }
-        return now.timeIntervalSince(activePing.sentAt) <= Self.answerWindow
-    }
-
     /// Dormant, phone absent: the first movement asks for one presence ping; tracking starts only when
     /// `presenceWait` has passed without an answer or a fresh heartbeat and the watch is still moving.
     private mutating func evaluateTakeover(moving: Bool, at now: Date) -> [Action] {
@@ -315,62 +295,85 @@ extension WatchTrackingPolicy {
         }
         guard now.timeIntervalSince(since) >= Self.presenceWait else { return [] }
         pendingTakeoverSince = nil
-        if moving { takeOver(at: now) }
+        if moving { takeOver(far: false, at: now) }
         return []
     }
 
+    /// One ping at a time, and at most one per `pingInterval`.
     private mutating func startPing(at now: Date) -> [Action] {
+        guard pendingTakeoverSince == nil else { return [] }
+        if let lastPingAt, now >= lastPingAt, now.timeIntervalSince(lastPingAt) < Self.pingInterval { return [] }
         pendingTakeoverSince = now
+        lastPingAt = now
         activePing = PresencePing(sentAt: now)
         return [.sendPresencePing]
     }
 
-    /// Full tracking under A. With the heartbeat still fresh (the ping after `movedFromPhone` went
-    /// unanswered), heartbeats alone must not end it, so the phone counts as far until it answers near.
-    private mutating func takeOver(at now: Date) {
-        if !isHeartbeatStale(at: now), farSince == nil { farSince = now }
+    /// Full tracking under A. With a far answer, or with the heartbeat still fresh, the phone counts as absent
+    /// until the next heartbeat.
+    private mutating func takeOver(far: Bool, at now: Date) {
+        if far || !isHeartbeatStale(at: now) { elsewhereSince = now }
         phoneAbsent = true
         state = trackingState
     }
 
+    /// A heartbeat: a ping that waits counts as answered near, a takeover from before it no longer holds, and
+    /// the anchor moves to the watch's position, which the app reports next (`position`).
+    private mutating func heard(at now: Date) {
+        lastHeartbeat = now
+        pendingTakeoverSince = nil
+        if let elsewhereSince, now >= elsewhereSince { self.elsewhereSince = nil }
+        if mode == .a { presenceAnchor = nil }
+    }
+
     private mutating func presence(_ event: Event, at now: Date) -> [Action] {
         switch event {
-        case .movedFromPhone:
-            return movedFromPhone(at: now)
-        case let .presenceAnswer(id, near):
-            answered(id: id, near: near, at: now)
+        case let .position(fix):
+            return position(fix, at: now)
+        case let .presenceAnswer(answer, watch):
+            answered(answer, watch: watch, at: now)
         default:
             break
         }
         return []
     }
 
-    /// A dormant fix moved away from where the phone answered from: ask again, at once, even with a fresh
-    /// heartbeat, but not while a ping waits for its answer. With the phone already absent the ordinary
-    /// movement rule asks.
-    private mutating func movedFromPhone(at now: Date) -> [Action] {
-        guard mode == .a, state == .dormant else { return [] }
+    /// A dormant fix while the phone is heard: it anchors presence when there is no anchor yet, and asks the
+    /// phone again when it lies more than `awayMetres` plus its accuracy from the anchor. With the phone
+    /// absent the ordinary movement rule asks instead.
+    private mutating func position(_ fix: PresenceAnswer.Fix, at now: Date) -> [Action] {
+        guard mode == .a, state == .dormant, Self.isUsable(watch: fix), !isPhoneAbsent(at: now) else { return [] }
+        guard let presenceAnchor else {
+            if lastHeartbeat != nil { self.presenceAnchor = fix }
+            return []
+        }
+        let slack = fix.horizontalAccuracy + presenceAnchor.horizontalAccuracy
+        guard fix.distance(to: presenceAnchor) > Self.awayMetres + slack else { return [] }
         lastMovement = now
-        if phoneAbsent || isTakeoverPending { return [] }
-        if let activePing, now.timeIntervalSince(activePing.sentAt) < Self.answerWindow { return [] }
         return startPing(at: now)
     }
 
-    /// The phone answered the latest ping. Near: the phone counts as heard now (by the watch's clock), so the
-    /// watch stays dormant or stops tracking. Far: heartbeats no longer count, and a dormant watch that is
-    /// moving takes over at once. An answer to an older ping, or one later than `answerWindow`, changes nothing.
-    private mutating func answered(id: UUID, near: Bool, at now: Date) {
-        guard acceptsAnswer(to: id, at: now) else { return }
+    /// The phone answered the latest ping; the answer anchors presence at the phone's fix, otherwise at the
+    /// watch's position. Near: the phone counts as heard now (by the watch's clock), so the watch stays
+    /// dormant or stops tracking. Far: a dormant watch that is moving takes over at once, like a timeout. An
+    /// answer to an older ping, or one later than `answerWindow`, changes nothing.
+    private mutating func answered(_ answer: PresenceAnswer, watch: PresenceAnswer.Fix?, at now: Date) {
+        guard acceptsAnswer(to: answer.pingID, at: now) else { return }
         activePing = nil
         pendingTakeoverSince = nil
-        if near {
-            farSince = nil
+        let phone = answer.fix.flatMap { $0.isUsable ? $0 : nil }
+        presenceAnchor = phone ?? (Self.isUsable(watch: watch) ? watch : nil)
+        guard answer.verdict(watch: watch) == .far else {
             lastHeartbeat = max(lastHeartbeat ?? now, now)
+            elsewhereSince = nil
             return
         }
-        if farSince == nil { farSince = now }
+        if isTracking {
+            if elsewhereSince == nil { elsewhereSince = now }
+            return
+        }
         guard state == .dormant, let lastMovement, now >= lastMovement,
               now.timeIntervalSince(lastMovement) <= Self.movementWindow else { return }
-        takeOver(at: now)
+        takeOver(far: true, at: now)
     }
 }

@@ -66,11 +66,11 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         #expect(takeover == .takeover && !takeover.withdrawsPing)
 
         var far = pending
-        _ = far.handle(.presenceAnswer(id: id, near: false), at: at(205))
+        _ = far.handle(presenceAnswer(id, near: false), at: at(205))
         #expect(PresenceOutcome.between(pending, far, reason: PresenceOutcome.farReason) == .phoneFar)
 
         var near = pending
-        _ = near.handle(.presenceAnswer(id: id, near: true), at: at(205))
+        _ = near.handle(presenceAnswer(id, near: true), at: at(205))
         #expect(PresenceOutcome.between(pending, near, reason: "phone_near") == .phoneNearby)
 
         // A heartbeat alone: the ping stays, because its answer still shows whether the phone is near.

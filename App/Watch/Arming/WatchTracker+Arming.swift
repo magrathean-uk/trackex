@@ -2,6 +2,7 @@ import Foundation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexWatchSync
+import WatchKit
 
 /// Arming under A (arm, the single re-arm notification after a restart and its tap, and the dead-man
 /// notification that stands in for it when the app stops running) and the press and nudge under B.
@@ -13,13 +14,15 @@ extension WatchTracker {
     static let deadManRefresh: TimeInterval = 5 * 60
 
     /// One press from the Action button or the complication: B starts full tracking; A arms, or re-arms
-    /// after a restart. `via` names the control for the pilot log: `action_button`, `complication` or `app`.
+    /// after a restart; already armed, a success haptic shows the press counted and nothing changes. `via`
+    /// names the control for the pilot log: `action_button`, `complication` or `app`.
     func onePress(via: String = "app") {
         start()
         pressTrigger = via
         defer { pressTrigger = nil }
         switch (policy.mode, policy.state) {
         case (.a, .needsReArm): reArmTapped(via: "press")
+        case (.a, .dormant), (.a, .full), (.a, .zoneSleep): WKInterfaceDevice.current().play(.success)
         case (.a, _):
             motion.start()
             dispatch(.arm, reason: "arm")

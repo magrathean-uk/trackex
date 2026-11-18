@@ -34,13 +34,28 @@ private func fix(north metres: Double, accuracy: Double = 10) -> PresenceAnswer.
         #expect(PresenceAnswer(userInfo: [PresenceAnswer.key: "not an id"]) == nil)
     }
 
-    @Test func nearWithinTwoHundredMetresPlusBothAccuracies() {
+    @Test func nearWithinOneHundredAndFiftyMetresPlusBothAccuracies() {
         let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
         #expect(phone.verdict(watch: fix(north: 150)) == .near)
-        #expect(phone.verdict(watch: fix(north: 215)) == .near)
+        #expect(phone.verdict(watch: fix(north: 165)) == .near)
+        #expect(phone.verdict(watch: fix(north: 175)) == .far)
         #expect(phone.verdict(watch: fix(north: 300)) == .far)
-        #expect(phone.verdict(watch: fix(north: 300, accuracy: 100)) == .near)
+        #expect(phone.verdict(watch: fix(north: 300, accuracy: 150)) == .near)
         #expect(abs((phone.distance(watch: fix(north: 300)) ?? 0) - 300) < 1)
+    }
+
+    /// The phone answers with the newer of its recorded point and Core Location's last fix.
+    @Test func theNewestUsableFixIsChosen() {
+        let older = fix(north: 0)
+        var newer = fix(north: 500)
+        newer.timestamp = older.timestamp.addingTimeInterval(60)
+        var unusable = fix(north: 900, accuracy: -1)
+        unusable.timestamp = older.timestamp.addingTimeInterval(120)
+        #expect(PresenceAnswer.Fix.newest(older, newer) == newer)
+        #expect(PresenceAnswer.Fix.newest(newer, older) == newer)
+        #expect(PresenceAnswer.Fix.newest(older, unusable) == older)
+        #expect(PresenceAnswer.Fix.newest(nil, older) == older)
+        #expect(PresenceAnswer.Fix.newest(nil, nil) == nil)
     }
 
     @Test func nearWhenEitherSideHasNoUsableFix() {

@@ -108,3 +108,18 @@ func watchPoint(_ second: Int, lat: Double = 50.0) -> Point {
         latitude: lat + Double(second) * 0.00001, longitude: 10.2, altitude: 180, horizontalAccuracy: 6, speed: 5,
         course: 0, source: .watch)
 }
+
+/// A synthetic fix `metres` north of an arbitrary origin, for presence tests.
+func northFix(_ metres: Double, accuracy: Double = 10) -> PresenceAnswer.Fix {
+    let metresPerDegree = 2 * Double.pi * Contract.earthRadiusMetres / 360
+    return PresenceAnswer.Fix(
+        latitude: 10 + metres / metresPerDegree, longitude: 20, horizontalAccuracy: accuracy,
+        timestamp: Date(timeIntervalSince1970: 1_781_604_000))
+}
+
+/// An answer to `id` that puts the phone near (no fixes) or far (fixes 1 km apart).
+func presenceAnswer(_ id: UUID, near: Bool) -> WatchTrackingPolicy.Event {
+    near
+        ? .presenceAnswer(PresenceAnswer(pingID: id, fix: nil), watch: nil)
+        : .presenceAnswer(PresenceAnswer(pingID: id, fix: northFix(0)), watch: northFix(1000))
+}

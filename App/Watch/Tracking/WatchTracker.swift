@@ -336,8 +336,6 @@ extension WatchTracker {
 
     private func stretchStarted() {
         spacing.reset()
-        // The phone's own position anchors the dormant stretch it answered in, not the next one.
-        if snapshot.anchorAtPhone { snapshot.anchorAtPhone = false }
     }
 
     private func followReArm(from before: WatchTrackingPolicy) {

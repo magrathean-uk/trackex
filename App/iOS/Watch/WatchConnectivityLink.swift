@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import TrackexCore
 import TrackexWatchSync
@@ -80,11 +81,19 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         lock.withLock { phoneFix = provider }
     }
 
-    /// Queues the answer to `ping`: its id and the phone's last known fix, if there is one.
+    /// Queues the answer to `ping`: its id and the phone's last known fix, if there is one. That is the newer of
+    /// the last recorded point and Core Location's own last fix, because zones drop the recorded points inside
+    /// them, so at home the recorded point can lie at the zone's edge.
     private func answer(_ ping: PresencePing) async throws -> PresenceAnswer {
         let provider = lock.withLock { phoneFix }
         let point = await provider?()
-        let answer = PresenceAnswer(pingID: ping.id, fix: point.map { PresenceAnswer.Fix($0) })
+        let cached = await MainActor.run { () -> PresenceAnswer.Fix? in
+            guard let location = CLLocationManager().location else { return nil }
+            return PresenceAnswer.Fix(
+                latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
+                horizontalAccuracy: location.horizontalAccuracy, timestamp: location.timestamp)
+        }
+        let answer = PresenceAnswer(pingID: ping.id, fix: PresenceAnswer.Fix.newest(point.map { PresenceAnswer.Fix($0) }, cached))
         try lock.withLock {
             guard WCSession.isSupported(), WCSession.default.activationState == .activated else { throw NotActivated() }
             WCSession.default.transferUserInfo(answer.userInfo)

@@ -12,10 +12,10 @@ public struct PresenceAnswer: Sendable, Hashable {
     static let fixAtKey = "fix_at"
 
     /// Two fixes at most this far apart, plus both accuracies, count as the same place.
-    public static let nearMetres: Double = 200
+    public static let nearMetres: Double = 150
 
     /// A position with its horizontal accuracy in metres (negative: unknown) and its time.
-    public struct Fix: Sendable, Hashable {
+    public struct Fix: Sendable, Hashable, Codable {
         public var latitude: Double
         public var longitude: Double
         public var horizontalAccuracy: Double
@@ -48,6 +48,11 @@ public struct PresenceAnswer: Sendable, Hashable {
             let dLon = (other.longitude - longitude) * .pi / 180
             let h = sin(dLat / 2) * sin(dLat / 2) + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
             return 2 * Contract.earthRadiusMetres * asin(min(1, sqrt(h)))
+        }
+
+        /// The newest usable fix of `fixes`, or nil when none is usable.
+        public static func newest(_ fixes: Fix?...) -> Fix? {
+            fixes.compactMap { $0 }.filter(\.isUsable).max { $0.timestamp < $1.timestamp }
         }
     }
 
