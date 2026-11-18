@@ -98,7 +98,7 @@ public struct PresenceAnswer: Sendable, Hashable {
     }
 
     private static func isCurrent(_ time: Date, at arrival: Date) -> Bool {
-        arrival.timeIntervalSince(time) <= currentFor
+        abs(arrival.timeIntervalSince(time)) <= currentFor
     }
 
     /// The `transferUserInfo` dictionary: the ping id, and the fix with its valid-at time when there is one.

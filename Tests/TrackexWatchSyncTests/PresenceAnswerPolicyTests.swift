@@ -153,6 +153,16 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(!policy.isPhoneAbsent(at: at(400 + 170)))
     }
 
+    /// A second ping that gets no reply must not turn the first reply into an ordinary heartbeat.
+    @Test func aLaterPingDoesNotReviveAnExpiredReplyHeartbeat() throws {
+        var (policy, _) = try pinged(at: 200)
+        _ = policy.handle(.heartbeat, at: at(202))
+        #expect(policy.handle(.moving, at: at(265)) == [.sendPresencePing])
+        #expect(policy.heartbeatWasPingReply == true)
+        // Still judged as a reply: absent again, not present for the whole stale-after interval.
+        #expect(policy.isPhoneAbsent(at: at(330)))
+    }
+
     /// The context that comes with a far answer must not end the takeover it caused.
     @Test func aReplyHeartbeatDoesNotEndAFarTakeover() throws {
         var (policy, id) = try pinged(at: 200)

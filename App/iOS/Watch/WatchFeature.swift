@@ -18,9 +18,12 @@ enum WatchFeature: FeatureEntry {
         runtime = WatchRuntime.start(environment, settings: AppModel.shared.settingsStore)
         if let phoneFix { runtime?.link.setPhoneFixProvider(phoneFix) }
         let engine: PhoneTrackingEngine = AppModel.shared.services.engine
-        // A still period or a zone sleep: the phone has not moved since its last fix.
+        let hasLiveFix = AppModel.shared.services.hasLiveFix
+        // A still period or a zone sleep that this process has itself seen a fix in: the phone has not moved
+        // since its last fix. A state only restored at relaunch does not count, the phone may be moving.
         runtime?.link.setPhoneStillProvider {
-            await MainActor.run {
+            guard await hasLiveFix() else { return false }
+            return await MainActor.run {
                 engine.isRunning && ((engine.stay != nil && engine.stay?.movingSince == nil) || engine.isZoneSleeping)
             }
         }

@@ -91,6 +91,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     /// A: when the latest near answer arrived (by the watch's clock); the phone counts as present for
     /// `nearAnswerValidity` from then.
     public private(set) var answeredNearAt: Date?
+    /// True when the last heartbeat was the phone's reply to a ping (decided when it arrived).
+    public private(set) var heartbeatWasPingReply: Bool?
     /// A: when the latest presence ping was asked for.
     public private(set) var lastPingAt: Date?
     /// A: when arming started the heartbeat clock (used until the first heartbeat).
@@ -131,7 +133,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
 
     private func isHeartbeatStale(at now: Date) -> Bool {
         guard let reference = lastHeartbeat ?? (mode == .a ? armedAt : nil) else { return false }
-        let validity = isPingReply(lastHeartbeat) ? min(staleAfter, Self.nearAnswerValidity) : staleAfter
+        let reply = lastHeartbeat != nil && heartbeatWasPingReply == true
+        let validity = reply ? min(staleAfter, Self.nearAnswerValidity) : staleAfter
         return now.timeIntervalSince(reference) > validity
     }
 
@@ -348,9 +351,13 @@ extension WatchTrackingPolicy {
     /// A heartbeat: a ping that waits no longer needs an answer, and a takeover from before the heartbeat's stamp
     /// no longer holds. A stamp from before the takeover leaves the stretch running.
     private mutating func heard(at now: Date) {
+        // Decided against the ping that was current when this heartbeat arrived; a later ping must not
+        // turn an old reply into an ordinary heartbeat.
+        let reply = isPingReply(now)
         lastHeartbeat = now
+        heartbeatWasPingReply = reply
         pendingTakeoverSince = nil
-        if let elsewhereSince, now > elsewhereSince, !isPingReply(now) { self.elsewhereSince = nil }
+        if let elsewhereSince, now > elsewhereSince, !reply { self.elsewhereSince = nil }
     }
 
     /// The phone answered the latest ping. Near: the phone counts as present for `nearAnswerValidity` (by the
