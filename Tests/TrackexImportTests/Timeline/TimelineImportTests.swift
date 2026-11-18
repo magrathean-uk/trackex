@@ -38,6 +38,88 @@ import TrackexStore
         #expect(TimelineParsing.recordPoint(["latitudeE7": 0, "longitudeE7": 0, "timestamp": "yesterday"]) == nil)
     }
 
+    @Test func timesWithoutAZoneAreFiledUnderTheLocalDay() throws {
+        // 23:30 UTC on 1 March is 01:30 on 2 March at UTC+2.
+        let utc = try #require(TimelineParsing.recordPoint(
+            ["latitudeE7": 1, "longitudeE7": 1, "timestamp": "2026-03-01T23:30:00Z"], localOffset: { _ in 120 }))
+        #expect(utc.utcOffsetMinutes == 120 && utc.day.day == 2)
+        let ms = try #require(TimelineParsing.recordPoint(
+            ["latitudeE7": 1, "longitudeE7": 1, "timestampMs": "1772407800000"], localOffset: { _ in 120 }))
+        #expect(ms.utcOffsetMinutes == 120 && ms.day.day == 2)
+        // An offset written in the file stays.
+        let own = try #require(TimelineParsing.recordPoint(
+            ["latitudeE7": 1, "longitudeE7": 1, "timestamp": "2026-03-01T23:30:00-05:00"], localOffset: { _ in 120 }))
+        #expect(own.utcOffsetMinutes == -300)
+    }
+
+    @Test func importerPassesItsOffsetToRecords() async throws {
+        let store = try PhoneStore.inMemory()
+        let report = try await TimelineImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 90 })
+            .importFile(at: TimelineFixtures.records)
+        #expect(report.stored == 9)
+        #expect(try await store.pendingPoints().allSatisfy { $0.utcOffsetMinutes == 90 })
+    }
+
+    @Test func impossibleTimesAreRefusedNotTrapped() {
+        func record(_ time: [String: Any]) -> Point? {
+            let base: [String: Any] = ["latitudeE7": 1, "longitudeE7": 1]
+            return TimelineParsing.recordPoint(base.merging(time) { $1 })
+        }
+        #expect(record(["timestamp": "0000-01-01T00:00:00Z"]) == nil)
+        #expect(record(["timestamp": "1989-12-31T23:59:59Z"]) == nil)
+        #expect(record(["timestamp": "2101-01-01T00:00:00Z"]) == nil)
+        #expect(record(["timestamp": "9999-12-31T23:59:59Z"]) == nil)
+        #expect(record(["timestampMs": 1e17]) == nil)
+        #expect(record(["timestampMs": "1e300"]) == nil)
+        #expect(record(["timestampMs": -1e15]) == nil)
+        #expect(record(["timestamp": "1990-01-01T00:00:00Z"]) != nil)
+        #expect(record(["timestamp": "2100-12-31T23:59:59Z"]) != nil)
+    }
+
+    @Test func poorFixesAreSkippedAndOddValuesBecomeUnknown() throws {
+        let base: [String: Any] = ["latitudeE7": 1, "longitudeE7": 1, "timestamp": "2026-03-01T12:00:00Z"]
+        #expect(TimelineParsing.recordPoint(base.merging(["accuracy": 101]) { $1 }) == nil)
+        #expect(TimelineParsing.recordPoint(base.merging(["accuracy": 1500]) { $1 }) == nil)
+        #expect(TimelineParsing.recordPoint(base.merging(["accuracy": 100]) { $1 })?.horizontalAccuracy == 100)
+        #expect(TimelineParsing.recordPoint(base.merging(["accuracy": -1]) { $1 })?.horizontalAccuracy == -1)
+        #expect(TimelineParsing.recordPoint(base)?.horizontalAccuracy == -1)
+        let odd = try #require(TimelineParsing.recordPoint(
+            base.merging(["heading": 360, "velocity": -4, "altitude": 1e12]) { $1 }))
+        #expect(odd.course == -1 && odd.speed == -1 && odd.altitude == nil)
+    }
+
+    @Test func importCountsSkippedPoorFixes() async throws {
+        let dir = try TempDirectory()
+        let url = try dir.file("poor.json", """
+            {"locations":[
+            {"latitudeE7":1,"longitudeE7":1,"accuracy":20,"timestamp":"2026-03-01T12:00:00Z"},
+            {"latitudeE7":2,"longitudeE7":2,"accuracy":900,"timestamp":"2026-03-01T12:00:05Z"},
+            {"latitudeE7":3,"longitudeE7":3,"timestamp":"0000-01-01T00:00:00Z"}]}
+            """)
+        let sink = CountingSink()
+        let report = try await TimelineImporter(sink: sink).importFile(at: url)
+        #expect(report.pointsRead == 1 && report.unknownEntries == 2 && sink.points == 1)
+    }
+
+    @Test func segmentPathPointsWithImpossibleTimesAreSkipped() {
+        let segment: [String: Any] = ["timelinePath": [
+            ["point": "10.0°, -30.0°", "time": "2026-03-01T12:00:00Z"],
+            ["point": "10.1°, -30.0°", "time": "0000-01-01T00:00:00Z"],
+            ["point": "10.2°, -30.0°", "time": "9999-01-01T00:00:00Z"]
+        ]]
+        let result = TimelineParsing.segmentPoints(segment)
+        #expect(result.points.count == 1 && result.skipped == 2)
+    }
+
+    @Test func importErrorsReadAsPlainSentences() {
+        let all: [TimelineImportError] = [.malformed("x"), .truncated, .noTimelineData]
+        for error in all {
+            let text = error.localizedDescription
+            #expect(!text.contains("TrackexImport") && !text.contains("operation couldn"))
+            #expect(text.hasSuffix("."))
+        }
+    }
+
     @Test func semanticSegmentsImportPathsOnly() async throws {
         let sink = CountingSink()
         let report = try await TimelineImporter(sink: sink).importFile(at: TimelineFixtures.semantic)

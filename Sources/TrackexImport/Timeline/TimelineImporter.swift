@@ -9,7 +9,8 @@ public struct TimelineImportReport: Sendable, Hashable {
     public var droppedInZone = 0
     public var droppedByTombstone = 0
     public var duplicates = 0
-    /// Entries (or path points) that were not usable positions: counted and skipped.
+    /// Entries (or path points) that were skipped: not a usable position, a time outside 1990 to 2100,
+    /// or a known accuracy worse than 100 m.
     public var unknownEntries = 0
 
     public init() {}
@@ -31,10 +32,17 @@ public struct TimelineImporter: Sendable {
 
     private let sink: any PointSink
     private let batchSize: Int
+    private let utcOffsetMinutes: @Sendable (Date) -> Int
 
-    public init(sink: any PointSink, batchSize: Int = TimelineImporter.recordBatchSize) {
+    /// `utcOffsetMinutes` files points whose time carries no zone (`Records.json` times ending in `Z`
+    /// and `timestampMs`) under the owner's local day; offsets written in the file are kept.
+    public init(
+        sink: any PointSink, batchSize: Int = TimelineImporter.recordBatchSize,
+        utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 }
+    ) {
         self.sink = sink
         self.batchSize = max(1, batchSize)
+        self.utcOffsetMinutes = utcOffsetMinutes
     }
 
     /// Imports the file; throws `TimelineImportError` for a file that is not a Timeline export or
@@ -52,7 +60,7 @@ public struct TimelineImporter: Sendable {
         while let (section, bytes) = try stream.next() {
             switch section {
             case .locations:
-                guard let object = decode(bytes), let point = TimelineParsing.recordPoint(object) else {
+                guard let object = decode(bytes), let point = TimelineParsing.recordPoint(object, localOffset: utcOffsetMinutes) else {
                     report.unknownEntries += 1
                     continue
                 }

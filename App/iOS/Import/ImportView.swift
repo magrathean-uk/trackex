@@ -27,16 +27,21 @@ struct ImportView: View {
                                     .font(TTType.caption)
                                     .foregroundStyle(Color.textSecondary)
                             }
+                            Text("Keep Trackex open. The screen stays on until this finishes.")
+                                .font(TTType.caption)
+                                .foregroundStyle(Color.textSecondary)
                         }
                     }
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
-            if let error = model.error {
+            if !model.errors.isEmpty {
                 Section {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TTType.rowTitle)
-                        .foregroundStyle(Color.statusError)
+                    ForEach(model.errors.indices, id: \.self) { index in
+                        Label(model.errors[index], systemImage: "exclamationmark.triangle")
+                            .font(TTType.rowTitle)
+                            .foregroundStyle(Color.statusError)
+                    }
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
@@ -76,7 +81,13 @@ struct ImportView: View {
             TTListSectionHeader("Apple Health")
         } footer: {
             if model.healthAvailable, model.healthAsked {
-                Text("New workout routes are added automatically in the background.").font(TTType.footnote)
+                if model.healthWorked {
+                    Text("New workout routes are added automatically in the background.").font(TTType.footnote)
+                } else {
+                    Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
+                        + "Settings > Health > Data Access & Devices > Trackex.")
+                        .font(TTType.footnote)
+                }
             }
         }
         .listRowBackground(Color.surfaceRaised)
@@ -109,6 +120,7 @@ struct ImportView: View {
         row("Dropped in zones", line.droppedInZone)
         row("Dropped by deletions", line.droppedByTombstone)
         row("Duplicates", line.duplicates)
+        if line.skipped > 0 { row("Skipped (unusable or inaccurate)", line.skipped) }
     }
 
     private func row(_ title: String, _ value: Int) -> some View {

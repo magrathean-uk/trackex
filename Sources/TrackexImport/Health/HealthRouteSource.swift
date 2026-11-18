@@ -40,11 +40,18 @@ public struct HealthRouteBatch: Sendable, Hashable {
     }
 }
 
-public enum HealthImportError: Error, Equatable, Sendable {
+public enum HealthImportError: Error, Equatable, Sendable, LocalizedError {
     /// The Health store cannot be read now (phone locked, protected data unavailable). Retry later.
     case storeInaccessible
     /// Any other read failure; the message is for the log.
     case readFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .storeInaccessible: "Health is locked right now. Unlock the phone and try again."
+        case .readFailed: "Trackex could not read your workout routes from Health."
+        }
+    }
 }
 
 /// Health behind a protocol (HealthKit lives in `HealthKitRouteSource`); tests use a fake.

@@ -1,13 +1,25 @@
 import Foundation
 
 /// Failures of a Timeline file read.
-public enum TimelineImportError: Error, Sendable, Equatable {
+public enum TimelineImportError: Error, Sendable, Equatable, LocalizedError {
     /// The file is not a Timeline export or is not valid JSON; `offset` is the byte position.
     case malformed(String)
     /// The file ended inside a value.
     case truncated
     /// The top level holds neither `locations` nor `semanticSegments` nor an array of segments.
     case noTimelineData
+
+    public var errorDescription: String? {
+        switch self {
+        case .malformed:
+            "This file is damaged or is not a Google Timeline file."
+        case .truncated:
+            "This file ends too early. It may not have finished copying or downloading, so export it again."
+        case .noTimelineData:
+            "This file has no location history in it. Choose Records.json from your Google Takeout, "
+                + "or the Timeline export from your phone."
+        }
+    }
 }
 
 /// A pull parser over a Timeline JSON file. It reads fixed-size chunks and returns the bytes of one

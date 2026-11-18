@@ -43,7 +43,9 @@ struct HealthAccess: @unchecked Sendable {
     }
 }
 
-/// The shared Health import machinery: one coordinator per process, reached from `launch` and the screen.
+/// The shared import machinery: one coordinator and one import screen model per process, so a running
+/// import survives leaving and re-opening the screen. Imports write through the environment's plain
+/// sink (no upload after every commit) and ask for one upload when a file or Health run is done.
 @MainActor
 final class ImportRuntime {
     private static var instance: ImportRuntime?
@@ -52,24 +54,36 @@ final class ImportRuntime {
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
+    /// Starts one outbox flush in the background and returns at once.
+    let requestUpload: @Sendable () -> Void
+    /// The one screen model; the screen shows it whenever it is opened.
+    private(set) lazy var model = ImportModel(runtime: self)
 
     static func shared(for environment: AppEnvironment, defaults: UserDefaults = .standard) -> ImportRuntime {
         if let instance { return instance }
+        let outbox = environment.outbox
+        let requestUpload: @Sendable () -> Void = { Task { await outbox.flush() } }
         let store = HKHealthStore()
         let source = HealthKitRouteSource(store: store)
         let importer = HealthRouteImporter(
-            source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.pointSink)
+            source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
+            requestUpload: requestUpload)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
-            access: HealthAccess(store: store, defaults: defaults), sink: environment.pointSink, defaults: defaults)
+            access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
+            requestUpload: requestUpload)
         instance = created
         return created
     }
 
-    private init(coordinator: HealthImportCoordinator, access: HealthAccess, sink: any PointSink, defaults: UserDefaults) {
+    private init(
+        coordinator: HealthImportCoordinator, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
+        requestUpload: @escaping @Sendable () -> Void
+    ) {
         self.coordinator = coordinator
         self.access = access
         self.sink = sink
         self.defaults = defaults
+        self.requestUpload = requestUpload
     }
 }

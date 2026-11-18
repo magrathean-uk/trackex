@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TrackexCore
 import TrackexImport
+import UIKit
 
 /// One line of the report: what an import read and what became of it.
 struct ImportReportLine: Identifiable, Equatable {
@@ -14,6 +15,8 @@ struct ImportReportLine: Identifiable, Equatable {
     var droppedInZone: Int
     var droppedByTombstone: Int
     var duplicates: Int
+    /// Entries or points left out because they were unusable or too inaccurate.
+    var skipped: Int = 0
 }
 
 @MainActor
@@ -26,11 +29,16 @@ final class ImportModel {
 
     private(set) var phase: Phase = .idle
     private(set) var report: [ImportReportLine] = []
-    private(set) var error: String?
+    /// One line per failure of the latest action; a later file never clears an earlier file's error.
+    private(set) var errors: [String] = []
     private(set) var healthAsked: Bool
     private(set) var healthAvailable: Bool
     private(set) var healthNote: String?
+    /// True once Health has handed over at least one workout route, so reading is known to work.
+    private(set) var healthWorked: Bool
     private(set) var timelineProgress: TimelineImportReport?
+
+    private static let healthWorkedKey = "import.health.worked"
 
     private let runtime: ImportRuntime
 
@@ -38,20 +46,33 @@ final class ImportModel {
         self.runtime = runtime
         healthAsked = runtime.access.asked
         healthAvailable = runtime.access.available
+        healthWorked = runtime.defaults.bool(forKey: Self.healthWorkedKey)
     }
 
     var isRunning: Bool { if case .running = phase { true } else { false } }
 
+    /// Marks an import as running and keeps the screen awake, because a locked phone suspends the import.
+    private func begin(_ text: String) {
+        phase = .running(text)
+        UIApplication.shared.isIdleTimerDisabled = true
+    }
+
+    private func end() {
+        phase = .idle
+        timelineProgress = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
     /// Onboarding and the screen's button: asks once, then imports every Health route.
     func allowHealthAndImport() async {
         guard !isRunning else { return }
-        error = nil
+        errors = []
         healthNote = nil
         let askedBefore = runtime.access.asked
         do {
             try await runtime.access.requestOnce()
         } catch {
-            self.error = "Health access could not be requested: \(error.localizedDescription)"
+            errors.append("Health access could not be requested: \(error.localizedDescription)")
             return
         }
         healthAsked = runtime.access.asked
@@ -61,44 +82,47 @@ final class ImportModel {
 
     func importHealth(firstRun: Bool = false) async {
         guard !isRunning else { return }
-        phase = .running("Importing Health routes")
-        defer { phase = .idle }
+        begin("Importing Health routes")
+        defer { end() }
         let outcome = firstRun ? await runtime.coordinator.launch() : await runtime.coordinator.run(.manual)
         switch outcome {
         case let .imported(r):
             report.insert(
                 ImportReportLine(
                     title: "Health", read: r.routesImported, readUnit: "routes", kept: r.stored,
-                    droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates),
+                    droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
+                    skipped: r.skipped),
                 at: 0)
-            healthNote = r.routesSeen == 0 ? "No workout routes found in Health." : nil
+            if r.routesSeen == 0 {
+                healthNote = "No workout routes found. If you expected some, check that Trackex can read them in "
+                    + "Settings > Health > Data Access & Devices > Trackex."
+            } else {
+                healthNote = nil
+                healthWorked = true
+                runtime.defaults.set(true, forKey: Self.healthWorkedKey)
+            }
         case .deferred:
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
         case let .failed(message):
-            error = "Health import failed: \(message)"
+            errors.append("Health import failed: \(message)")
         }
     }
 
     func importFile(at url: URL) async {
         guard !isRunning else { return }
-        error = nil
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        phase = .running("Importing \(url.lastPathComponent)")
+        begin("Importing \(url.lastPathComponent)")
         timelineProgress = nil
-        defer {
-            phase = .idle
-            timelineProgress = nil
-        }
+        defer { end() }
         do {
             if url.pathExtension.lowercased() == "gpx" {
-                let data = try Data(contentsOf: url)
-                let s = try await GPXImporter(sink: runtime.sink).importFile(data, fileID: url.lastPathComponent)
+                let s = try await GPXImporter(sink: runtime.sink).importFile(at: url, fileID: url.lastPathComponent)
                 report.insert(
                     ImportReportLine(
                         title: url.lastPathComponent, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
                         droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
-                        duplicates: s.receipt.duplicates),
+                        duplicates: s.receipt.duplicates, skipped: s.skippedPoints),
                     at: 0)
             } else {
                 let r = try await TimelineImporter(sink: runtime.sink).importFile(at: url) { [weak self] partial in
@@ -110,20 +134,24 @@ final class ImportModel {
                 report.insert(
                     ImportReportLine(
                         title: url.lastPathComponent, read: r.pointsRead, readUnit: "points", kept: r.stored,
-                        droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates),
+                        droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
+                        skipped: r.unknownEntries),
                     at: 0)
             }
         } catch {
-            self.error = "\(url.lastPathComponent): \(error.localizedDescription)"
+            errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
         }
+        // Points committed before a failure stay, so ask for the upload either way: once per file.
+        runtime.requestUpload()
     }
 
     func fileSelection(_ result: Result<[URL], Error>) async {
+        errors = []
         switch result {
         case let .success(urls):
             for url in urls { await importFile(at: url) }
         case let .failure(failure):
-            error = "The file could not be opened: \(failure.localizedDescription)"
+            errors.append("The file could not be opened: \(failure.localizedDescription)")
         }
     }
 }

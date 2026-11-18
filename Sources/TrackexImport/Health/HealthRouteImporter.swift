@@ -11,6 +11,8 @@ public struct HealthImportReport: Sendable, Hashable {
     public var droppedInZone = 0
     public var droppedByTombstone = 0
     public var duplicates = 0
+    /// Points left out: an impossible position or time, or a known accuracy worse than 100 m.
+    public var skipped = 0
     public var anchorAdvanced = false
 
     public init() {}
@@ -27,19 +29,36 @@ public struct HealthRouteImporter: Sendable {
     private let state: any HealthImportStateStoring
     private let sink: any PointSink
     private let utcOffsetMinutes: @Sendable (Date) -> Int
+    private let requestUpload: (@Sendable () -> Void)?
 
+    /// `requestUpload` is called once at the end of a run that stored points (also when the run stops
+    /// on an error after some routes were stored); it is how a plain, non-flushing `sink` still gets
+    /// the new points sent. It must return at once.
     public init(
         source: any HealthRouteSource, state: any HealthImportStateStoring, sink: any PointSink,
-        utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 }
+        utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 },
+        requestUpload: (@Sendable () -> Void)? = nil
     ) {
         self.source = source
         self.state = state
         self.sink = sink
         self.utcOffsetMinutes = utcOffsetMinutes
+        self.requestUpload = requestUpload
     }
 
     public func run() async throws -> HealthImportReport {
         var report = HealthImportReport()
+        do {
+            try await run(into: &report)
+        } catch {
+            if report.stored > 0 { requestUpload?() }
+            throw error
+        }
+        if report.stored > 0 { requestUpload?() }
+        return report
+    }
+
+    private func run(into report: inout HealthImportReport) async throws {
         let anchor = try await state.healthAnchor()
         let batch = try await source.routes(since: anchor)
         for id in batch.routeIDs {
@@ -48,9 +67,13 @@ public struct HealthRouteImporter: Sendable {
                 report.routesAlreadyImported += 1
                 continue
             }
-            let points = Self.mapped(try await source.points(ofRoute: id), offset: utcOffsetMinutes)
+            let (points, skipped) = Self.sanitised(try await source.points(ofRoute: id), offset: utcOffsetMinutes)
             report.pointsRead += points.count
-            let receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+            report.skipped += skipped
+            var receipt = PointSinkReceipt()
+            if !points.isEmpty {
+                receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+            }
             try await state.markRouteImported(id, source: .health)
             report.routesImported += 1
             report.stored += receipt.stored
@@ -62,17 +85,28 @@ public struct HealthRouteImporter: Sendable {
             try await state.setHealthAnchor(batch.newAnchor)
             report.anchorAdvanced = true
         }
-        return report
     }
 
     static func mapped(_ raw: [HealthRoutePoint], offset: @Sendable (Date) -> Int) -> [Point] {
-        raw.sorted { $0.timestamp < $1.timestamp }.enumerated().map { index, p in
+        sanitised(raw, offset: offset).points
+    }
+
+    /// The route as points, oldest first. A fix with an impossible position or time, or a known
+    /// accuracy worse than 100 m, is left out and counted; unknown values stay unknown.
+    static func sanitised(_ raw: [HealthRoutePoint], offset: @Sendable (Date) -> Int)
+        -> (points: [Point], skipped: Int) {
+        let usable = raw.filter { p in
+            ImportSanity.plausible(p.timestamp) && ImportSanity.validCoordinate(p.latitude, p.longitude)
+                && ImportSanity.accuracy(p.horizontalAccuracy) != nil
+        }
+        let points = usable.sorted { $0.timestamp < $1.timestamp }.enumerated().map { index, p in
             Point(
                 timestamp: p.timestamp, utcOffsetMinutes: offset(p.timestamp), latitude: p.latitude,
-                longitude: p.longitude, altitude: p.altitude,
-                horizontalAccuracy: p.horizontalAccuracy >= 0 ? p.horizontalAccuracy : -1,
-                speed: p.speed >= 0 ? p.speed : -1, course: p.course >= 0 ? p.course : -1,
+                longitude: p.longitude, altitude: ImportSanity.altitude(p.altitude),
+                horizontalAccuracy: ImportSanity.accuracy(p.horizontalAccuracy) ?? -1,
+                speed: ImportSanity.nonNegative(p.speed), course: ImportSanity.course(p.course),
                 source: .health, breakBefore: index == 0)
         }
+        return (points, raw.count - usable.count)
     }
 }

@@ -31,7 +31,7 @@ public actor HealthImportCoordinator {
     private let diagnostics: (any DiagnosticsLog)?
     private let center: NotificationCenter
     private let protectedDataName: Notification.Name
-    private var running = false
+    private var inFlight: Task<HealthImportOutcome, Never>?
     private var rerun: HealthImportTrigger?
     private var observer: (any NSObjectProtocol)?
 
@@ -66,19 +66,30 @@ public actor HealthImportCoordinator {
         return await run(.launch)
     }
 
+    /// A trigger that arrives during a run asks for one more run and returns `.deferred` only once
+    /// that work has finished, so a background delivery is never told "finished" while the import
+    /// it triggered is still queued.
     @discardableResult
     public func run(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
-        if running {
+        if let inFlight {
             rerun = trigger
+            _ = await inFlight.value
             return .deferred
         }
-        running = true
-        defer { running = false }
+        let task = Task { await self.drain(trigger) }
+        inFlight = task
+        return await task.value
+    }
+
+    /// Runs `trigger`, then every queued rerun. Clears `inFlight` with no suspension after the last
+    /// look at `rerun`, so a trigger can never queue behind a run that has already stopped.
+    private func drain(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         var outcome = await runOnce(trigger)
         while let next = rerun {
             rerun = nil
             outcome = await runOnce(next)
         }
+        inFlight = nil
         return outcome
     }
 
@@ -96,7 +107,7 @@ public actor HealthImportCoordinator {
             return .deferred
         } catch {
             log(.wake, trigger, ["result": .string("failed"), "error": .string(String(describing: error))])
-            return .failed(String(describing: error))
+            return .failed(error.localizedDescription)
         }
     }
 

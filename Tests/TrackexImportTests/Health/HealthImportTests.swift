@@ -4,6 +4,13 @@ import TrackexCore
 import TrackexStore
 @testable import TrackexImport
 
+final class UploadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var count: Int { lock.withLock { calls } }
+    func add() { lock.withLock { calls += 1 } }
+}
+
 @Suite struct HealthImportTests {
     @Test func firstRunImportsEveryPointAsHealthAndAdvancesTheAnchor() async throws {
         let store = try PhoneStore.inMemory()
@@ -103,6 +110,54 @@ import TrackexStore
         let raw = [HealthRoutePoint(timestamp: healthStart, latitude: 1, longitude: 2, speed: -1.0, course: -1)]
         let p = HealthRouteImporter.mapped(raw, offset: { _ in 0 })[0]
         #expect(p.speed < 0 && p.course < 0 && p.horizontalAccuracy < 0 && p.altitude == nil)
+    }
+
+    @Test func impossibleAndPoorFixesAreSkippedAndCounted() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        var route = healthRoute()
+        route[1].horizontalAccuracy = 250
+        route[2].latitude = 95
+        route[3].timestamp = Date(timeIntervalSince1970: 0)
+        route[4].course = 400
+        route[4].speed = .infinity
+        health.save(UUID(), route)
+        let report = try await makeImporter(health, store).run()
+        #expect(report.pointsRead == 3 && report.stored == 3 && report.skipped == 3)
+        let points = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        #expect(points.map(\.breakBefore) == [true, false, false])
+        // Kept fixes are routes 0, 4 and 5; route 4 had a course and a speed that cannot be right.
+        #expect(points[1].course == -1 && points[1].speed == -1)
+    }
+
+    @Test func aRouteOfOnlyImpossibleFixesIsStillRecordedAsImported() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let id = UUID()
+        health.save(id, [HealthRoutePoint(timestamp: healthStart, latitude: 99, longitude: 0)])
+        let report = try await makeImporter(health, store).run()
+        #expect(report.routesImported == 1 && report.stored == 0 && report.skipped == 1)
+        #expect(try await store.isRouteImported(id))
+    }
+
+    @Test func uploadIsRequestedOncePerRunThatStoredPoints() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        health.save(UUID(), healthRoute(lat: 21, start: healthStart.addingTimeInterval(86_400)))
+        let calls = UploadCounter()
+        let importer = HealthRouteImporter(
+            source: health, state: store, sink: store.pointSink, utcOffsetMinutes: { _ in 0 },
+            requestUpload: { calls.add() })
+        _ = try await importer.run()
+        #expect(calls.count == 1)
+        _ = try await importer.run()
+        #expect(calls.count == 1)
+    }
+
+    @Test func errorsReadAsPlainSentences() {
+        #expect(HealthImportError.storeInaccessible.localizedDescription.hasPrefix("Health is locked"))
+        #expect(!HealthImportError.readFailed("code 7").localizedDescription.contains("readFailed"))
     }
 }
 

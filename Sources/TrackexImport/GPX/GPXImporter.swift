@@ -7,6 +7,8 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     case notGPX
     case noTrackPoints
     case missingTime(count: Int)
+    /// The file is above `GPXImporter.maximumFileBytes`; `megabytes` is its size, rounded up.
+    case tooLarge(megabytes: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -14,6 +16,9 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
         case .noTrackPoints: "This GPX file has no track points."
         case .missingTime(let count):
             "\(count) track point\(count == 1 ? " has" : "s have") no time, so the file was not imported."
+        case .tooLarge(let megabytes):
+            "This GPX file is \(megabytes) MB, which is too big to import in one go. "
+                + "Split it into files under \(GPXImporter.maximumFileBytes / 1_000_000) MB and import them one at a time."
         }
     }
 }
@@ -23,61 +28,115 @@ public struct GPXImportSummary: Sendable, Hashable {
     public var segments: Int
     public var parsedPoints: Int
     public var receipt: PointSinkReceipt
+    /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
+    public var skippedPoints: Int
 
-    public init(tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt) {
+    public init(tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0) {
         self.tracks = tracks
         self.segments = segments
         self.parsedPoints = parsedPoints
         self.receipt = receipt
+        self.skippedPoints = skippedPoints
     }
 }
 
 /// Imports GPX 1.0 and 1.1 tracks as source `gpx` through `PointSink`, one route per track.
 public struct GPXImporter: Sendable {
-    private let sink: any PointSink
+    /// Files above this size are refused: the XML tree is held in memory, many times the file size.
+    public static let maximumFileBytes = 200_000_000
 
-    public init(sink: any PointSink) {
+    private let sink: any PointSink
+    private let utcOffsetMinutes: @Sendable (Date) -> Int
+
+    /// GPX times carry no zone, so `utcOffsetMinutes` gives each point the owner's local offset (the
+    /// local day it is filed under), as the Health importer does.
+    public init(
+        sink: any PointSink,
+        utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 }
+    ) {
         self.sink = sink
+        self.utcOffsetMinutes = utcOffsetMinutes
+    }
+
+    struct Parsed {
+        var tracks: [[Point]]
+        var segments: Int
+        var skipped: Int
     }
 
     /// Parses `data` into one point list per track. `break_before` is set on the first point of every
     /// segment; speed is the file's when present, else distance over time to the previous point (the
     /// first point of a segment takes its successor's). Throws before returning anything when a
-    /// track point has no time.
-    public static func parse(_ data: Data) throws -> [[Point]] {
+    /// track point has no time. Points with an impossible position or a time outside 1990 to 2100
+    /// are left out.
+    public static func parse(
+        _ data: Data, utcOffsetMinutes: (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 }
+    ) throws -> [[Point]] {
+        try parseCounting(data, utcOffsetMinutes: utcOffsetMinutes).tracks
+    }
+
+    /// `parse` plus the number of non-empty segments and of track points left out.
+    static func parseCounting(_ data: Data, utcOffsetMinutes: (Date) -> Int) throws -> Parsed {
         let tracks = try GPXTrackReader.read(data)
         let missing = tracks.reduce(0) { $0 + $1.reduce(0) { $0 + $1.filter { $0.time == nil }.count } }
         guard tracks.contains(where: { $0.contains { !$0.isEmpty } }) else { throw GPXImportError.noTrackPoints }
         guard missing == 0 else { throw GPXImportError.missingTime(count: missing) }
-        return tracks.map { segments in
-            segments.filter { !$0.isEmpty }.flatMap(Self.points(of:))
+        var segments = 0
+        var skipped = 0
+        let parsed = tracks.map { track in
+            track.filter { !$0.isEmpty }.flatMap { segment -> [Point] in
+                let result = Self.points(of: segment, utcOffsetMinutes: utcOffsetMinutes)
+                skipped += result.skipped
+                if !result.points.isEmpty { segments += 1 }
+                return result.points
+            }
         }.filter { !$0.isEmpty }
+        return Parsed(tracks: parsed, segments: segments, skipped: skipped)
+    }
+
+    /// Reads the file off the main actor, refuses one above `maximumFileBytes`, then imports it.
+    public func importFile(at url: URL, fileID: String) async throws -> GPXImportSummary {
+        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size <= Self.maximumFileBytes else {
+                throw GPXImportError.tooLarge(megabytes: (size + 999_999) / 1_000_000)
+            }
+            return try Data(contentsOf: url, options: .mappedIfSafe)
+        }.value
+        return try await importFile(data, fileID: fileID)
     }
 
     /// Commits every track of the file. `fileID` names the file; routes are `<fileID>#<track index>`.
     public func importFile(_ data: Data, fileID: String) async throws -> GPXImportSummary {
-        let tracks = try Self.parse(data)
+        let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
         var total = PointSinkReceipt()
-        for (index, points) in tracks.enumerated() {
+        for (index, points) in parsed.tracks.enumerated() {
             let r = try await sink.commit(points, origin: .gpx(routeID: "\(fileID)#\(index)"), endOfStream: true)
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone
             total.droppedByTombstone += r.droppedByTombstone
             total.duplicates += r.duplicates
         }
-        let segmentCount = try GPXTrackReader.read(data).reduce(0) { $0 + $1.filter { !$0.isEmpty }.count }
         return GPXImportSummary(
-            tracks: tracks.count, segments: segmentCount, parsedPoints: tracks.reduce(0) { $0 + $1.count },
-            receipt: total)
+            tracks: parsed.tracks.count, segments: parsed.segments,
+            parsedPoints: parsed.tracks.reduce(0) { $0 + $1.count }, receipt: total, skippedPoints: parsed.skipped)
     }
 
-    private static func points(of segment: [GPXFix]) -> [Point] {
-        let raw = segment.enumerated().map { i, fix in
-            Point(
-                timestamp: fix.time ?? Date(timeIntervalSince1970: 0), utcOffsetMinutes: 0,
-                latitude: fix.latitude, longitude: fix.longitude, altitude: fix.elevation,
-                horizontalAccuracy: -1, speed: fix.speed.map { $0 >= 0 ? $0 : -1 } ?? -1,
-                course: fix.course ?? -1, source: .gpx, breakBefore: i == 0)
+    /// One segment as points; fixes with an impossible position or time are dropped first (and counted),
+    /// so the derived speeds only ever see usable neighbours.
+    private static func points(of segment: [GPXFix], utcOffsetMinutes: (Date) -> Int)
+        -> (points: [Point], skipped: Int) {
+        let usable = segment.filter { fix in
+            guard let time = fix.time else { return false }
+            return ImportSanity.plausible(time) && ImportSanity.validCoordinate(fix.latitude, fix.longitude)
+        }
+        let raw = usable.enumerated().map { i, fix in
+            let time = fix.time ?? Date(timeIntervalSince1970: 0)
+            return Point(
+                timestamp: time, utcOffsetMinutes: utcOffsetMinutes(time),
+                latitude: fix.latitude, longitude: fix.longitude, altitude: ImportSanity.altitude(fix.elevation),
+                horizontalAccuracy: -1, speed: ImportSanity.nonNegative(fix.speed),
+                course: ImportSanity.course(fix.course), source: .gpx, breakBefore: i == 0)
         }
         var derived = [Double](repeating: -1, count: raw.count)
         for i in 1..<max(raw.count, 1) {
@@ -85,11 +144,12 @@ public struct GPXImporter: Sendable {
             if dt > 0 { derived[i] = raw[i].distance(to: raw[i - 1]) / dt }
         }
         if derived.count > 1 { derived[0] = derived[1] }
-        return raw.enumerated().map { i, p in
+        let points = raw.enumerated().map { i, p in
             var p = p
-            if segment[i].speed == nil { p.speed = derived[i] }
+            if !(usable[i].speed?.isFinite ?? false) { p.speed = derived[i] }
             return p
         }
+        return (points, segment.count - usable.count)
     }
 }
 

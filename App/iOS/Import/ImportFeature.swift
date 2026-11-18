@@ -13,7 +13,7 @@ enum ImportFeature: FeatureEntry {
     }
 
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {
-        ImportView(model: ImportModel(runtime: ImportRuntime.shared(for: environment)))
+        ImportView(model: ImportRuntime.shared(for: environment).model)
     }
 
     /// Placeholder kept until the shell drops the M00-T01 call shape.

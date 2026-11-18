@@ -3,27 +3,35 @@ import TrackexCore
 
 /// Turns one decoded Timeline element into points. Both functions are pure.
 enum TimelineParsing {
-    /// A legacy Takeout `Records.json` entry; nil when it is not a usable position.
-    static func recordPoint(_ object: [String: Any]) -> Point? {
+    /// A legacy Takeout `Records.json` entry; nil when it is not a usable position: no coordinate, a
+    /// time outside 1990 to 2100, or a known accuracy worse than 100 m. A `timestamp` ending in `Z`
+    /// and `timestampMs` carry no zone of their own, so `localOffset` supplies the offset that files
+    /// the point under the owner's local day; an explicit offset in the text is kept.
+    static func recordPoint(
+        _ object: [String: Any], localOffset: (Date) -> Int = ImportSanity.deviceOffsetMinutes
+    ) -> Point? {
         guard let latE7 = number(object["latitudeE7"]), let lonE7 = number(object["longitudeE7"]) else { return nil }
         let lat = latE7 / 1e7
         let lon = lonE7 / 1e7
         guard validCoordinate(lat, lon) else { return nil }
-        let time: (date: Date, offsetMinutes: Int)
+        let date: Date
+        var explicitOffset: Int?
         if let text = object["timestamp"] as? String, let parsed = parseISO8601(text) {
-            time = parsed
+            date = parsed.date
+            if !text.hasSuffix("Z") { explicitOffset = parsed.offsetMinutes }
         } else if let ms = number(object["timestampMs"]) ?? (object["timestampMs"] as? String).flatMap({ Double($0) }),
                   ms.isFinite {
-            time = (Date(timeIntervalSince1970: ms / 1000), 0)
+            date = Date(timeIntervalSince1970: ms / 1000)
         } else {
             return nil
         }
-        let heading = number(object["heading"]) ?? -1
+        guard ImportSanity.plausible(date), let accuracy = ImportSanity.accuracy(number(object["accuracy"]) ?? -1)
+        else { return nil }
         return Point(
-            timestamp: time.date, utcOffsetMinutes: time.offsetMinutes, latitude: lat, longitude: lon,
-            altitude: number(object["altitude"]), horizontalAccuracy: max(number(object["accuracy"]) ?? -1, -1),
-            speed: max(number(object["velocity"]) ?? -1, -1), course: (0..<360).contains(heading) ? heading : -1,
-            source: .timeline)
+            timestamp: date, utcOffsetMinutes: explicitOffset ?? localOffset(date), latitude: lat, longitude: lon,
+            altitude: ImportSanity.altitude(number(object["altitude"])), horizontalAccuracy: accuracy,
+            speed: ImportSanity.nonNegative(number(object["velocity"])),
+            course: ImportSanity.course(number(object["heading"])), source: .timeline)
     }
 
     /// The points of one `semanticSegments` entry's `timelinePath`, the first with `breakBefore`.
@@ -43,7 +51,7 @@ enum TimelineParsing {
             } else {
                 time = nil
             }
-            guard let time else { continue }
+            guard let time, ImportSanity.plausible(time.date) else { continue }
             points.append(Point(
                 timestamp: time.date, utcOffsetMinutes: time.offsetMinutes, latitude: coordinate.latitude,
                 longitude: coordinate.longitude, altitude: nil, horizontalAccuracy: -1, speed: -1, course: -1,
