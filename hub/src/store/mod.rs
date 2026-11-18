@@ -73,7 +73,10 @@ impl Store {
             return Err(StoreError::NotWal(mode));
         }
         conn.pragma_update(None, "foreign_keys", true)?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // FULL, not NORMAL: in WAL mode NORMAL can lose acknowledged commits on a power loss or
+        // crash of the host, and the phone never resends a batch the hub has acknowledged. The
+        // write volume is a few batches a minute, so the extra sync per commit costs nothing.
+        conn.pragma_update(None, "synchronous", "FULL")?;
         migrations::migrate(&mut conn)?;
         Ok(Self { conn })
     }

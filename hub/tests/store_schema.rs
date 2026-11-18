@@ -87,6 +87,11 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         .pragma_query_value(None, "journal_mode", |row| row.get(0))
         .unwrap();
     assert_eq!(mode, "wal");
+    // 2 is FULL: an acknowledged batch or deletion survives a crash of the host.
+    let synchronous: i64 = conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .unwrap();
+    assert_eq!(synchronous, 2);
     for table in [
         "points",
         "deleted_keys",

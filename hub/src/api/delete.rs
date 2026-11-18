@@ -67,6 +67,7 @@ pub async fn day(
     let deleted = state
         .with_store(move |store| delete_day(store.conn_mut(), &date))
         .await?;
+    eprintln!("trackex-hub: delete day deleted={deleted}");
     Ok(Json(Deleted { deleted }))
 }
 
@@ -83,6 +84,7 @@ pub async fn area(State(state): State<ApiState>, body: Body) -> Result<Json<Dele
     let deleted = state
         .with_store(move |store| delete_area(store.conn_mut(), &circle))
         .await?;
+    eprintln!("trackex-hub: delete area deleted={deleted}");
     Ok(Json(Deleted { deleted }))
 }
 

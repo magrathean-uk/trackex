@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, ApiState};
+use crate::api::{ApiError, ApiState, DeviceTag};
 use crate::store::auth::{self as store_auth, BearerKind, NewDevice, Rotation};
 
 /// Largest `POST /v1/pair` body.
@@ -61,12 +61,15 @@ pub async fn require_bearer(
         .await;
     match found {
         Ok(Some(device)) => {
+            let tag = DeviceTag(device.device_id.clone());
             request.extensions_mut().insert(Device {
                 device_id: device.device_id,
                 kind: device.kind,
                 token,
             });
-            next.run(request).await
+            let mut response = next.run(request).await;
+            response.extensions_mut().insert(tag);
+            response
         }
         Ok(None) => ApiError::unauthorized().into_response(),
         Err(e) => e.into_response(),

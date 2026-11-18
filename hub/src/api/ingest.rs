@@ -12,7 +12,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, ApiState};
+use crate::api::{ApiError, ApiState, device_prefix};
+use crate::auth::Device;
 use crate::store::points::{self, Event, NewPoint, Source};
 use crate::store::{StoreError, geometry};
 
@@ -34,6 +35,7 @@ pub struct IngestOk {
 /// The handler: all or nothing, then `{"result":"ok"}`.
 pub async fn overland(
     State(state): State<ApiState>,
+    axum::Extension(device): axum::Extension<Device>,
     body: Body,
 ) -> Result<Json<IngestOk>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
@@ -44,9 +46,14 @@ pub async fn overland(
         )
     })?;
     let batch = parse_batch(&bytes)?;
-    state
-        .with_store(move |store| store_batch(store.conn_mut(), &batch).map(|_| ()))
+    let received = batch.len();
+    let counts = state
+        .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
         .await?;
+    eprintln!(
+        "trackex-hub: {}",
+        ingest_line(&device_prefix(&device.device_id), received, counts)
+    );
     Ok(Json(IngestOk { result: "ok" }))
 }
 
@@ -106,11 +113,40 @@ pub fn is_deleted(
 /// whose key is stored (earlier or in this batch) is ignored. The cached geometry of every day
 /// that gained a point is cleared so it is rebuilt. Returns the number of points added.
 pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, StoreError> {
+    store_batch_counts(conn, batch).map(|c| c.added)
+}
+
+/// What [`store_batch_counts`] did with a batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchCounts {
+    /// Points stored.
+    pub added: usize,
+    /// Points dropped because their key was deleted (interface 5).
+    pub dropped_deleted: usize,
+}
+
+/// The ingest log line (no coordinates): how many points arrived, were stored, were dropped as
+/// deleted and were ignored as duplicates.
+fn ingest_line(device: &str, received: usize, counts: BatchCounts) -> String {
+    let duplicate = received.saturating_sub(counts.added + counts.dropped_deleted);
+    format!(
+        "ingest device={device} received={received} added={} dropped_deleted={} duplicate={duplicate}",
+        counts.added, counts.dropped_deleted
+    )
+}
+
+/// [`store_batch`] that also reports how many points were dropped as deleted.
+pub fn store_batch_counts(
+    conn: &mut Connection,
+    batch: &[NewPoint],
+) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
     let mut days = BTreeSet::new();
     let mut added = 0;
+    let mut dropped_deleted = 0;
     for p in batch {
         if is_deleted(&tx, &p.device_id, p.ts_ms, p.source)? {
+            dropped_deleted += 1;
             continue;
         }
         if points::insert_point(&tx, p)? {
@@ -122,7 +158,10 @@ pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, S
         geometry::clear_day(&tx, day)?;
     }
     tx.commit()?;
-    Ok(added)
+    Ok(BatchCounts {
+        added,
+        dropped_deleted,
+    })
 }
 
 #[derive(Deserialize)]
@@ -394,5 +433,55 @@ impl<'de> Visitor<'de> for NoDuplicatesVisitor {
             map.next_value::<NoDuplicates>()?;
         }
         Ok(NoDuplicates)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::migrations;
+
+    fn point(ts_ms: i64) -> NewPoint {
+        NewPoint {
+            device_id: "dev".into(),
+            ts_ms,
+            utc_offset_min: 0,
+            lat: 50.0,
+            lon: 10.0,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 1.0,
+            course: -1.0,
+            source: Source::Phone,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+        }
+    }
+
+    #[test]
+    fn batch_counts_separate_added_deleted_and_duplicate_points() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        conn.execute(
+            "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('dev', 2000, 'phone')",
+            [],
+        )
+        .unwrap();
+        let batch = [point(1000), point(2000), point(3000), point(3000)];
+        let counts = store_batch_counts(&mut conn, &batch).unwrap();
+        assert_eq!(
+            counts,
+            BatchCounts {
+                added: 2,
+                dropped_deleted: 1
+            }
+        );
+        assert_eq!(store_batch(&mut conn, &batch).unwrap(), 0);
+        assert_eq!(
+            ingest_line("0123abcd", batch.len(), counts),
+            "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
+        );
     }
 }

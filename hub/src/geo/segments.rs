@@ -77,6 +77,10 @@ pub fn mean_speed(points: &[NewPoint], seg: &[usize]) -> Option<f64> {
     (ms > 0).then(|| round_half_up(segment_distance(points, seg) / (ms as f64 / 1000.0), 2))
 }
 
+/// Point speeds above this, metres per second, are treated as unknown when computing a day's
+/// maximum speed (the phone applies the same number). Stored points are never rewritten.
+pub const MAX_PLAUSIBLE_SPEED_MPS: f64 = 340.0;
+
 /// One `GET /v1/days` entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DaySummary {
@@ -95,7 +99,7 @@ pub fn summary(points: &[NewPoint]) -> DaySummary {
     let max_speed = shown
         .iter()
         .map(|&i| points[i].speed)
-        .filter(|&s| s >= 0.0)
+        .filter(|s| (0.0..=MAX_PLAUSIBLE_SPEED_MPS).contains(s))
         .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
     DaySummary {
         distance_m: round_half_up(distance, 1),
@@ -127,6 +131,27 @@ mod tests {
             break_before: false,
             keep: false,
         }
+    }
+
+    #[test]
+    fn summary_max_speed_ignores_implausible_speeds_without_touching_points() {
+        let mut pts: Vec<NewPoint> = [0, 10, 20, 30]
+            .iter()
+            .map(|&t| pt(t, Source::Phone))
+            .collect();
+        pts[1].speed = 7.5;
+        pts[2].speed = 4384.29;
+        pts[3].speed = 340.01;
+        assert_eq!(summary(&pts).max_speed_mps, Some(7.5));
+        assert_eq!(pts[2].speed, 4384.29);
+        // The limit itself is still plausible.
+        pts[2].speed = MAX_PLAUSIBLE_SPEED_MPS;
+        assert_eq!(summary(&pts).max_speed_mps, Some(340.0));
+        // With nothing plausible left the maximum is unknown.
+        for p in &mut pts {
+            p.speed = 5000.0;
+        }
+        assert_eq!(summary(&pts).max_speed_mps, None);
     }
 
     #[test]

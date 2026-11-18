@@ -33,6 +33,7 @@ The Swift values are `Contract` in `Sources/TrackexCore/Seams/Contract.swift`; t
 - Bodies are UTF-8 JSON (`Content-Type: application/json`). Request bodies above 4 MiB are refused with 413 `payload_too_large`. Duplicate member names and `NaN`/`Infinity` make a body invalid.
 - Every `/v1/` route except `POST /v1/pair` needs `Authorization: Bearer <token>`; a missing, wrong, expired or revoked bearer is 401 `unauthorized` on every such route, whatever else is wrong with the request.
 - Every non-2xx JSON reply uses the error envelope (`error.schema.json`): `{"error":{"code":"<[a-z_]{1,64}>","message":"<text>"}}`. 304 and 204 have no body.
+- Operational log (stderr, so the service journal): one line per `/v1/` request with method, route template, status, error code, duration in ms and the first 8 characters of the device id; one `ingest` line per accepted batch with received, added, dropped_deleted and duplicate counts; one line per deletion with the number removed. Bodies, coordinates, circles, bearers and invitation codes are never logged.
 - Timestamps: ISO 8601. Hub replies and device payloads use UTC with `Z` and at most millisecond precision (`2026-06-14T07:00:00Z`, `2026-06-14T07:00:00.250Z`); Overland input may carry any offset (`+01:00`, `+0100`, `Z`).
 - Dates are local calendar dates `YYYY-MM-DD`. A point's day is the date of `timestamp + utc_offset_min`.
 - Coordinates are WGS84 degrees; GeoJSON order is `[lon, lat]`.
@@ -137,7 +138,7 @@ Inclusive range, `from <= to`, at most 3660 days; at most 366 days per page, asc
 
 - `distance_m`: sum of haversine distances between consecutive points of every segment (full resolution, displayed points), rounded half up to 0.1 m. Consumers compare within 0.1 m.
 - `duration_s`: sum over segments of last minus first timestamp, in milliseconds, divided by 1000 and floored.
-- `max_speed_mps`: the highest known speed of a displayed point, rounded half up to 0.01; null when none is known.
+- `max_speed_mps`: the highest known speed of a displayed point, rounded half up to 0.01; null when none is known. A point speed above 340 m/s is implausible and counts as unknown here (the phone applies the same number); stored points are never rewritten.
 - `point_count`: every stored point of the day, all sources, hidden ones included.
 
 ### `GET /v1/days/{date}`

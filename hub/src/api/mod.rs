@@ -10,9 +10,11 @@ pub mod ingest;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use axum::extract::Request;
 use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router, middleware};
@@ -166,8 +168,88 @@ impl IntoResponse for ApiError {
                 message: &self.message,
             },
         };
-        (self.status, Json(body)).into_response()
+        let mut response = (self.status, Json(body)).into_response();
+        response.extensions_mut().insert(ErrorCode(self.code));
+        response
     }
+}
+
+/// The error code of a reply, kept in its extensions so the request log can name it.
+#[derive(Debug, Clone, Copy)]
+struct ErrorCode(&'static str);
+
+/// The authenticated device of a reply, kept in its extensions so the request log can name it.
+#[derive(Debug, Clone)]
+pub struct DeviceTag(pub String);
+
+/// The first 8 characters of a device id: all the request log says about who called.
+pub fn device_prefix(device_id: &str) -> String {
+    device_id.chars().take(8).collect()
+}
+
+/// The route template of a `/v1/` path, so the log never carries a date or other path value;
+/// anything the router does not know is `unmatched`.
+fn route_template(path: &str) -> &'static str {
+    match path {
+        "/v1/pair" => "/v1/pair",
+        "/v1/device/rotate" => "/v1/device/rotate",
+        "/v1/device/revoke" => "/v1/device/revoke",
+        "/v1/ingest/overland" => "/v1/ingest/overland",
+        "/v1/days" => "/v1/days",
+        "/v1/points/delete-area" => "/v1/points/delete-area",
+        "/v1/tracks" => "/v1/tracks",
+        _ => match path.strip_prefix("/v1/days/") {
+            Some(date) if !date.is_empty() && !date.contains('/') => "/v1/days/{date}",
+            _ => "unmatched",
+        },
+    }
+}
+
+/// One request log line: method, route template, status, error code, duration and device
+/// prefix. It never carries a body, coordinates, a circle, a bearer or an invitation code.
+fn request_line(
+    method: &str,
+    route: &str,
+    status: u16,
+    code: Option<&str>,
+    millis: u128,
+    device: Option<&str>,
+) -> String {
+    format!(
+        "trackex-hub: request {method} {route} {status} code={} {millis}ms device={}",
+        code.unwrap_or("-"),
+        device.unwrap_or("-")
+    )
+}
+
+/// Middleware: writes one stderr line per `/v1/` request, whatever the outcome, including the
+/// 401s answered before a route runs.
+async fn log_request(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    if !(path == "/v1" || path.starts_with("/v1/")) {
+        return next.run(request).await;
+    }
+    let route = route_template(path);
+    let method = request.method().clone();
+    let started = Instant::now();
+    let response = next.run(request).await;
+    let code = response.extensions().get::<ErrorCode>().map(|c| c.0);
+    let device = response
+        .extensions()
+        .get::<DeviceTag>()
+        .map(|d| device_prefix(&d.0));
+    eprintln!(
+        "{}",
+        request_line(
+            method.as_str(),
+            route,
+            response.status().as_u16(),
+            code,
+            started.elapsed().as_millis(),
+            device.as_deref(),
+        )
+    );
+    response
 }
 
 async fn not_found() -> ApiError {
@@ -193,5 +275,57 @@ pub fn router(state: ApiState) -> Router {
             state.clone(),
             auth::require_bearer,
         ))
+        .layer(middleware::from_fn(log_request))
         .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn route_templates_hide_path_values() {
+        assert_eq!(route_template("/v1/days"), "/v1/days");
+        assert_eq!(route_template("/v1/days/2026-06-14"), "/v1/days/{date}");
+        assert_eq!(route_template("/v1/days/"), "unmatched");
+        assert_eq!(route_template("/v1/days/a/b"), "unmatched");
+        assert_eq!(route_template("/v1/ingest/overland"), "/v1/ingest/overland");
+        assert_eq!(route_template("/v1/secret-token-value"), "unmatched");
+    }
+
+    #[test]
+    fn request_line_has_the_agreed_fields_only() {
+        let line = request_line(
+            "POST",
+            "/v1/ingest/overland",
+            400,
+            Some("invalid_body"),
+            12,
+            Some("0123abcd"),
+        );
+        assert_eq!(
+            line,
+            "trackex-hub: request POST /v1/ingest/overland 400 code=invalid_body 12ms device=0123abcd"
+        );
+        let line = request_line("GET", "/v1/days", 200, None, 3, None);
+        assert_eq!(
+            line,
+            "trackex-hub: request GET /v1/days 200 code=- 3ms device=-"
+        );
+    }
+
+    #[test]
+    fn device_prefix_is_eight_characters() {
+        assert_eq!(device_prefix("0123456789abcdef"), "01234567");
+        assert_eq!(device_prefix("abc"), "abc");
+    }
+
+    #[test]
+    fn error_replies_carry_their_code() {
+        let response = ApiError::unauthorized().into_response();
+        assert_eq!(
+            response.extensions().get::<ErrorCode>().map(|c| c.0),
+            Some("unauthorized")
+        );
+    }
 }
