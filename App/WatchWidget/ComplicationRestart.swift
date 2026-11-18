@@ -17,11 +17,41 @@ enum ComplicationRestart {
         mode == "a" && (state == "dormant" || state == "full" || state == "zone-sleep")
     }
 
-    /// True when the watch restarted since the app mirrored `state`, so the armed state it shows is gone.
-    /// Nothing is claimed without a stored boot time (an app version that did not write one yet).
+    /// Tracking under B: the states that a restart ends too, the policy sets them to idle once the app next
+    /// runs, so until then the face must not claim a recording.
+    static func isTrackingUnderB(state: String, mode: String) -> Bool {
+        mode == "b" && (state == "full" || state == "zone-sleep")
+    }
+
+    /// What a restart did to the mirrored state while the app has not run since.
+    enum Outcome: Equatable {
+        /// Nothing is claimed: the same boot, a state a restart does not end, or no stored boot time.
+        case unchanged
+        /// A: the armed state is gone and needs the owner's tap.
+        case reArm
+        /// B: tracking is gone and nothing needs re-arming, so the face reads Idle.
+        case idle
+    }
+
+    /// True when the boot time moved by more than the tolerance: a restart, or (in a running app) a large
+    /// clock correction.
+    static func hasShifted(storedBoot: TimeInterval, currentBoot: TimeInterval) -> Bool {
+        abs(storedBoot - currentBoot) > toleranceSeconds
+    }
+
+    /// What the complication shows for `state` after a possible restart. Nothing is claimed without a stored
+    /// boot time (an app version that did not write one yet).
+    static func outcome(state: String, mode: String, storedBoot: TimeInterval?, currentBoot: TimeInterval) -> Outcome {
+        guard let storedBoot, hasShifted(storedBoot: storedBoot, currentBoot: currentBoot) else { return .unchanged }
+        if isArmedUnderA(state: state, mode: mode) { return .reArm }
+        if isTrackingUnderB(state: state, mode: mode) { return .idle }
+        return .unchanged
+    }
+
+    /// True when the watch restarted since the app mirrored `state`, so the armed state it shows is gone and
+    /// needs a re-arm (A only; under B a restart leaves nothing to re-arm).
     static func needsReArm(state: String, mode: String, storedBoot: TimeInterval?, currentBoot: TimeInterval) -> Bool {
-        guard isArmedUnderA(state: state, mode: mode), let storedBoot else { return false }
-        return abs(storedBoot - currentBoot) > toleranceSeconds
+        outcome(state: state, mode: mode, storedBoot: storedBoot, currentBoot: currentBoot) == .reArm
     }
 
     /// Seconds since 1970 at which the system booted (the same sysctl as `BootRecord.currentBootTime`).

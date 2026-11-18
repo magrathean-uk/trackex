@@ -23,7 +23,11 @@ struct TrackerSnapshot: Codable {
     var nudge = NudgeGate()
     /// A: where the distance signal measures from; set where the phone was last heard, moved by each signal.
     var motionAnchor: MotionAnchor?
-    /// Where the watch was when the last fresh phone heartbeat arrived: where the phone was left.
+    /// A: `motionAnchor` is the phone's own fix from an answer that put it near. A fix that moves away from it
+    /// asks the phone again even while the heartbeat is fresh, and heartbeats do not move it.
+    var anchorAtPhone = false
+    /// Where the phone was left: its own fix from an answer that put it near, or where the watch was when the
+    /// last fresh phone heartbeat arrived.
     var phonePosition: MotionAnchor?
     /// The open pilot outing's identifier, nil between outings.
     var outingID: String?
@@ -32,7 +36,7 @@ struct TrackerSnapshot: Codable {
 
     private enum CodingKeys: String, CodingKey {
         case policy, phoneZones, testZone, testZoneRadius, appliedConfigVersion, boot, zoneSleep, filterState, reArm
-        case nudge, motionAnchor, phonePosition, outingID
+        case nudge, motionAnchor, anchorAtPhone, phonePosition, outingID
     }
 
     init() {}
@@ -50,6 +54,7 @@ struct TrackerSnapshot: Codable {
         reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
         nudge = try c.decodeIfPresent(NudgeGate.self, forKey: .nudge) ?? nudge
         motionAnchor = try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor)
+        anchorAtPhone = try c.decodeIfPresent(Bool.self, forKey: .anchorAtPhone) ?? anchorAtPhone
         phonePosition = try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition)
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
     }
@@ -136,6 +141,10 @@ struct MotionAnchor: Codable, Equatable {
     }
 
     init(_ fix: WatchFix) {
+        self.init(latitude: fix.latitude, longitude: fix.longitude)
+    }
+
+    init(_ fix: PresenceAnswer.Fix) {
         self.init(latitude: fix.latitude, longitude: fix.longitude)
     }
 

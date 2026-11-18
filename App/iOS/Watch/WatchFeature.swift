@@ -10,10 +10,19 @@ import TrackexWatchSync
 /// `acked_seq`, then commits each batch through the environment's `PointSink` before acknowledging it.
 enum WatchFeature: FeatureEntry {
     @MainActor private static var runtime: WatchRuntime?
+    @MainActor private static var phoneFix: (@Sendable () async -> Point?)?
 
     @MainActor static func launch(_ environment: AppEnvironment) {
         guard runtime == nil else { return }
         runtime = WatchRuntime.start(environment, settings: AppModel.shared.settingsStore)
+        if let phoneFix { runtime?.link.setPhoneFixProvider(phoneFix) }
+    }
+
+    /// The phone's last recorded point, which the answer to a watch presence ping carries so the watch can
+    /// tell whether the phone is near. May be set before or after `launch`.
+    @MainActor static func setPhoneFixProvider(_ provider: @escaping @Sendable () async -> Point?) {
+        phoneFix = provider
+        runtime?.link.setPhoneFixProvider(provider)
     }
 
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {
@@ -44,11 +53,27 @@ struct WatchStatusScreen: View {
         Form {
             if let status {
                 Section {
-                    row("State", status.stateWord)
+                    row("State", status.stateText())
                     row("Last contact", status.contactText())
-                    row("Waiting on the watch", status.batchesText)
+                    row(WatchPhoneStatus.batchesTitle, status.batchesText)
                 } header: {
                     TTListSectionHeader("Watch")
+                } footer: {
+                    Text(WatchPhoneStatus.batchesNote)
+                        .font(TTType.footnote)
+                        .foregroundStyle(Color.textTertiary)
+                }
+                if let line = status.staleLine() {
+                    Section {
+                        Label {
+                            Text(line)
+                                .font(TTType.rowTitle)
+                                .foregroundStyle(Color.textPrimary)
+                        } icon: {
+                            Image(systemName: "clock.badge.exclamationmark").foregroundStyle(Color.statusPending)
+                        }
+                    }
+                    .listRowBackground(Color.surfaceRaised)
                 }
                 if status.needsReArm {
                     Section {
@@ -92,14 +117,14 @@ struct WatchStatusScreen: View {
         .listRowBackground(Color.surfaceRaised)
     }
 
-    /// The saved context, with the phone's acknowledged sequence for that watch install (zero when the
-    /// phone's store cannot be read, so the line errs towards saying batches are waiting).
+    /// The saved context, with the phone's acknowledged sequence for that watch install (nil when the phone's
+    /// store cannot be read, which the row says as Unknown rather than as a count).
     private func reload() async {
         guard let context = store.load() else {
             status = nil
             return
         }
-        let acked = (try? await environment.pointSink.ackedSeq(installID: context.installID)) ?? 0
+        let acked = try? await environment.pointSink.ackedSeq(installID: context.installID)
         status = WatchPhoneStatus(context, ackedSeq: acked)
     }
 }

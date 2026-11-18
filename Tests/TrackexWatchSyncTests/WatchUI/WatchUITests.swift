@@ -44,17 +44,34 @@ import TrackexWatchSync
 
     @Test func theControlSaysWhatItDoesToVoiceOver() {
         #expect(status(.dormant).controlAccessibilityLabel == "Stop tracking")
-        #expect(status(.idle).controlAccessibilityLabel == "Arm tracking")
-        #expect(status(.idle, .b).controlAccessibilityLabel == "Start tracking")
+        #expect(status(.idle).controlAccessibilityLabel == "Turn on tracking")
+        #expect(status(.idle, .b).controlAccessibilityLabel == "Turn on tracking")
         #expect(status(.needsReArm).controlAccessibilityLabel == "Re-arm tracking")
+    }
+
+    @Test func startingAndArmingShareOneNameOnTheButton() {
+        #expect(status(.idle).controlTitle == "Turn on tracking")
+        #expect(status(.stopped, .b).controlTitle == "Turn on tracking")
+        #expect(status(.needsReArm).controlTitle == "Re-arm")
+        #expect(status(.dormant).controlTitle == "Stop")
     }
 
     // MARK: Phone line
 
     private func phone(
-        _ status: WatchStatus, absent: Bool, checking: Bool = false, lastHeard: Date? = nil
+        _ status: WatchStatus, absent: Bool, checking: Bool = false, lastHeard: Date? = nil, far: Bool = false
     ) -> String {
-        WatchCaption.phone(status: status, absent: absent, checking: checking, lastHeard: lastHeard, now: now)
+        WatchCaption.phone(status: status, absent: absent, checking: checking, lastHeard: lastHeard, far: far, now: now)
+    }
+
+    @Test func aPhoneThatAnsweredFromFarAwayIsSaidToBeElsewhere() {
+        #expect(phone(status(.full), absent: true, lastHeard: now, far: true) == "Phone is elsewhere")
+        #expect(phone(status(.zoneSleep), absent: true, lastHeard: now, far: true) == "Phone is elsewhere")
+        // Only while the watch tracks because of it.
+        #expect(phone(status(.dormant), absent: false, lastHeard: now, far: true) == "Phone with you")
+        #expect(phone(status(.full, .b), absent: true, lastHeard: now, far: true).hasPrefix("No word from phone since "))
+        // Without the far verdict the older line stands.
+        #expect(phone(status(.full), absent: true, lastHeard: now) == "Phone left behind")
     }
 
     @Test func phoneLeftBehindOnlyWhileTrackingBecauseOfIt() {
@@ -115,6 +132,27 @@ import TrackexWatchSync
 
     @Test func noStoredBootTimeClaimsNothing() {
         #expect(!ComplicationRestart.needsReArm(state: "dormant", mode: "a", storedBoot: nil, currentBoot: 1_781_000_000))
+        #expect(ComplicationRestart.outcome(state: "full", mode: "b", storedBoot: nil, currentBoot: 1_781_000_000) == .unchanged)
+    }
+
+    @Test func aRestartUnderBShowsIdleNotTracking() {
+        let boot = 1_781_000_000.0
+        for state in ["full", "zone-sleep"] {
+            #expect(ComplicationRestart.outcome(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000) == .idle)
+            #expect(!ComplicationRestart.needsReArm(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000))
+        }
+        for state in ["idle", "stopped", "needs-re-arm"] {
+            #expect(ComplicationRestart.outcome(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000) == .unchanged)
+        }
+        // The same boot changes nothing under B either.
+        #expect(ComplicationRestart.outcome(state: "full", mode: "b", storedBoot: boot, currentBoot: boot + 5) == .unchanged)
+        #expect(ComplicationRestart.outcome(state: "dormant", mode: "a", storedBoot: boot, currentBoot: boot + 40_000) == .reArm)
+    }
+
+    @Test func aBootShiftIsTheSameTestInTheRunningApp() {
+        let boot = 1_781_000_000.0
+        #expect(!ComplicationRestart.hasShifted(storedBoot: boot, currentBoot: boot + ComplicationRestart.toleranceSeconds))
+        #expect(ComplicationRestart.hasShifted(storedBoot: boot, currentBoot: boot - 400))
     }
 
     @Test func theToleranceMatchesTheAppsBootRecord() {
@@ -127,14 +165,34 @@ import TrackexWatchSync
         ReceivedWatchContext(installID: UUID(), state: state, lastSeq: lastSeq, receivedAt: now)
     }
 
-    @Test func thePhoneScreenSaysTheStateAndHowManyBatchesWait() {
+    @Test func thePhoneScreenSaysTheStateAndHowManyGroupsOfPointsWait() {
         let armed = WatchPhoneStatus(received(.dormant, lastSeq: 9), ackedSeq: 6)
-        #expect(armed.stateWord == "Armed" && armed.batchesWaiting == 3 && armed.batchesText == "3 batches")
+        #expect(armed.stateWord == "Armed" && armed.batchesWaiting == 3 && armed.batchesText == "3 groups of points")
         #expect(!armed.needsReArm)
-        #expect(WatchPhoneStatus(received(.full, lastSeq: 4), ackedSeq: 3).batchesText == "1 batch")
-        #expect(WatchPhoneStatus(received(.stopped, lastSeq: 4), ackedSeq: 4).batchesText == "None")
+        #expect(WatchPhoneStatus(received(.full, lastSeq: 4), ackedSeq: 3).batchesText == "1 group of points")
+        // None is only what is known: points the watch has not sent are in no group.
+        #expect(WatchPhoneStatus(received(.stopped, lastSeq: 4), ackedSeq: 4).batchesText == "None known")
         // An acknowledgement ahead of the last sequence (a reinstalled watch) never shows a negative count.
         #expect(WatchPhoneStatus(received(.idle, lastSeq: 0), ackedSeq: 12).batchesWaiting == 0)
+    }
+
+    @Test func anUnreadableAcknowledgementIsUnknownNotAFullBacklog() {
+        let unread = WatchPhoneStatus(received(.full, lastSeq: 40), ackedSeq: nil)
+        #expect(unread.batchesWaiting == nil && unread.batchesText == "Unknown")
+    }
+
+    @Test func anOldContactIsMarkedLastKnownAndWarnsWhenTrackingWasPromised() {
+        let armed = WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: 1)
+        let later = now.addingTimeInterval(14 * 3_600 + 60)
+        #expect(!armed.isStale(now: now.addingTimeInterval(3_600)))
+        #expect(armed.stateText(now: now.addingTimeInterval(3_600)) == "Armed")
+        #expect(armed.staleLine(now: now.addingTimeInterval(3_600)) == nil)
+        #expect(armed.stateText(now: later) == "Armed, last known")
+        #expect(armed.staleLine(now: later) == "No word from the watch for 14 hours. It may not be tracking.")
+        // A watch last known to be stopped or idle promised nothing; a restart has its own line.
+        #expect(WatchPhoneStatus(received(.stopped, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)
+        #expect(WatchPhoneStatus(received(.needsReArm, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)
+        #expect(WatchPhoneStatus(received(.full, lastSeq: 1), ackedSeq: 1).staleLine(now: later) != nil)
     }
 
     @Test func thePhoneScreenFlagsARestartedWatch() {

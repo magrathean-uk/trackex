@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TrackexCore
 import TrackexWatchSync
 import WidgetKit
 
@@ -33,6 +34,9 @@ final class WatchStatusModel {
     }
 
     var phoneAbsent: Bool { tracker.policy.phoneAbsent }
+    /// The phone answered the watch's question from far away (or the watch took over without an answer), so its
+    /// heartbeats no longer count.
+    var phoneFar: Bool { tracker.policy.farSince != nil }
     /// The watch has asked the phone whether it is near and is waiting for the answer.
     var checkingForPhone: Bool { tracker.policy.isTakeoverPending }
     var lastHeard: Date? { tracker.policy.lastHeartbeat }
@@ -41,7 +45,8 @@ final class WatchStatusModel {
 
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
-        WatchCaption.firstLine(status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard)
+        WatchCaption.firstLine(
+            status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar)
     }
 
     func perform() {
@@ -56,6 +61,7 @@ final class WatchStatusModel {
     func pressFromComplication() {
         // The launch that opened the app may not have run its start yet; the stored state is the one from before.
         tracker.start()
+        adoptShiftedBoot()
         guard !status.isTracking, status.state != .dormant else { return }
         tracker.onePress(via: "complication")
     }
@@ -70,6 +76,7 @@ final class WatchStatusModel {
             _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
             _ = tracker.policy.phoneAbsent
+            _ = tracker.policy.farSince
             _ = tracker.policy.isTakeoverPending
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -80,8 +87,22 @@ final class WatchStatusModel {
     }
 
     func refresh() {
+        adoptShiftedBoot()
         noteHandover(unacknowledged: Set(tracker.unacknowledgedSeqs))
         ComplicationMirror.write(status: status, waiting: waitingPoints)
+    }
+
+    /// The boot time moved by more than the tolerance while this process has been running: that is a clock
+    /// correction, not a restart (a restart ends the process). The new boot time is adopted, so the
+    /// complication stops showing a re-arm that a tap cannot clear and the next launch records no restart.
+    func adoptShiftedBoot(currentBoot: TimeInterval = BootRecord.currentBootTime()) {
+        guard !tracker.stateLoadPending, let boot = tracker.snapshot.boot,
+              ComplicationRestart.hasShifted(storedBoot: boot.bootTime, currentBoot: currentBoot) else { return }
+        let adopted = BootRecord(id: boot.id, bootTime: currentBoot)
+        tracker.snapshot.boot = adopted
+        BootMirror.write(adopted)
+        tracker.save()
+        tracker.record(.session, ["event": .string("boot_time_shifted")])
     }
 
     /// A batch that left the unacknowledged set was acknowledged by the phone: that is a handover.

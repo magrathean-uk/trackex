@@ -20,7 +20,7 @@ import TrackexWatchSync
         snapshot.appliedConfigVersion = 4
         let data = try JSONEncoder().encode(snapshot)
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        for key in ["phonePosition", "outingID", "motionAnchor", "nudge"] { object.removeValue(forKey: key) }
+        for key in ["phonePosition", "outingID", "motionAnchor", "anchorAtPhone", "nudge"] { object.removeValue(forKey: key) }
         let url = root.appendingPathComponent("tracker-state.json")
         try JSONSerialization.data(withJSONObject: object).write(to: url)
 

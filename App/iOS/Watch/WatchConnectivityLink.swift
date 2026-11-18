@@ -6,6 +6,7 @@ import WatchConnectivity
 /// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and presence ping, and the
 /// watch's application context, to `PhoneWatchReceiver` (which queues them until it runs, so a transfer that
 /// made iOS launch the app is kept; one that arrives before `attach` is held here and handed over on attach),
+/// answers a presence ping with the phone's last known fix (`setPhoneFixProvider`),
 /// keeps the latest watch context for the phone's screens, publishes the phone's context once the session is
 /// activated, and keeps only the newest exported watch log file (`didReceive file`) in `watchLogDirectory`
 /// for the share sheet.
@@ -32,6 +33,11 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private var observers: [any NSObjectProtocol] = []
     /// Called once the session is activated: a context can only be sent from then on.
     private var onActivated: (@Sendable () -> Void)?
+    /// The phone's last recorded point, for the answer to a presence ping; nil until the app provides it.
+    private var phoneFix: (@Sendable () async -> Point?)?
+
+    /// The session is not activated, so the answer to a presence ping cannot be queued.
+    struct NotActivated: Error {}
 
     init(watchLogDirectory: URL, watchContexts: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
         self.watchLogDirectory = watchLogDirectory
@@ -46,6 +52,10 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     func attach(_ receiver: PhoneWatchReceiver) {
         receiver.setAppStateProvider { [weak self] in self?.appState }
+        receiver.setPresenceAnswerSender { [weak self] ping in
+            guard let self else { throw NotActivated() }
+            return try await self.answer(ping)
+        }
         let held = lock.withLock {
             self.receiver = receiver
             defer { early = [] }
@@ -63,6 +73,23 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     func setOnActivated(_ handler: @escaping @Sendable () -> Void) {
         lock.withLock { onActivated = handler }
+    }
+
+    /// Where the answer to a presence ping takes the phone's last known fix from.
+    func setPhoneFixProvider(_ provider: @escaping @Sendable () async -> Point?) {
+        lock.withLock { phoneFix = provider }
+    }
+
+    /// Queues the answer to `ping`: its id and the phone's last known fix, if there is one.
+    private func answer(_ ping: PresencePing) async throws -> PresenceAnswer {
+        let provider = lock.withLock { phoneFix }
+        let point = await provider?()
+        let answer = PresenceAnswer(pingID: ping.id, fix: point.map { PresenceAnswer.Fix($0) })
+        try lock.withLock {
+            guard WCSession.isSupported(), WCSession.default.activationState == .activated else { throw NotActivated() }
+            WCSession.default.transferUserInfo(answer.userInfo)
+        }
+        return answer
     }
 
     /// Publishes the whole phone context as the application context. Before activation it is held and sent

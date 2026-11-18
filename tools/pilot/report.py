@@ -570,7 +570,7 @@ def measure(events, all_events):
     rearm = Counter(e.f("event") for e in watch if e.kind == "rearm")
     if restarts or rearm:
         out[7] = (f"{len(restarts)} launches after restart; {rearm.get('notification_posted', 0)} notifications, "
-                  f"{rearm.get('tapped', 0)} taps, {rearm.get('rearmed', 0)} re-arms")
+                  f"{rearm.get('tapped', 0)} taps, {rearm.get('needs_rearm', 0)} restarts needing re-arm")
     stays = [s for s in zone_stays(all_events) if s.enter in events]
     if stays:
         results = [check_stay(s, all_events) for s in stays]

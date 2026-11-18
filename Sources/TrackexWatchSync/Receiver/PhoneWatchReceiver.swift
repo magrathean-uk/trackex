@@ -13,9 +13,12 @@ public enum WatchInbound: Sendable, Hashable {
     case batch(Data)
     /// The watch's own application context.
     case watchContext(Data)
-    /// A presence ping: the watch asks for a fresh heartbeat.
+    /// A presence ping: the watch asks whether the phone is near.
     case presencePing(PresencePing)
 }
+
+/// Sends the phone's answer to a presence ping (its own `transferUserInfo` message) and returns what it sent.
+public typealias PresenceAnswerSender = @Sendable (PresencePing) async throws -> PresenceAnswer
 
 /// The phone app's state, read when a batch is handled: `not_running`, `background` or `foreground`.
 private final class AppStateSource: @unchecked Sendable {
@@ -24,6 +27,15 @@ private final class AppStateSource: @unchecked Sendable {
 
     func set(_ read: @escaping @Sendable () -> String?) { lock.withLock { self.read = read } }
     func current() -> String? { lock.withLock { read }?() }
+}
+
+/// Where the answer to a presence ping goes; set once by the app before deliveries arrive.
+private final class AnswerSenderSource: @unchecked Sendable {
+    private let lock = NSLock()
+    private var send: PresenceAnswerSender?
+
+    func set(_ send: @escaping PresenceAnswerSender) { lock.withLock { self.send = send } }
+    func current() -> PresenceAnswerSender? { lock.withLock { send } }
 }
 
 /// The phone side of interface 7 over the real store.
@@ -49,6 +61,7 @@ public actor PhoneWatchReceiver {
     private let inbox: AsyncStream<WatchInbound>
     private let inboxInput: AsyncStream<WatchInbound>.Continuation
     private let appState = AppStateSource()
+    private let answerSender = AnswerSenderSource()
 
     public init(
         sink: any PointSink, publisher: PhoneContextPublisher, installs: any WatchInstallStoring,
@@ -70,6 +83,12 @@ public actor PhoneWatchReceiver {
     /// Where the `received` line's `app_state` comes from; set once by the app before deliveries arrive.
     public nonisolated func setAppStateProvider(_ provider: @escaping @Sendable () -> String?) {
         appState.set(provider)
+    }
+
+    /// How the answer to a presence ping is sent; set once by the app before deliveries arrive. Without it the
+    /// phone answers with its context only.
+    public nonisolated func setPresenceAnswerSender(_ send: @escaping PresenceAnswerSender) {
+        answerSender.set(send)
     }
 
     /// Lets `run` return once the queued deliveries are handled.
@@ -158,14 +177,25 @@ public actor PhoneWatchReceiver {
         }
     }
 
-    /// A presence ping: publishes the whole context with a fresh heartbeat at once, so a watch moving beside
-    /// a suspended phone learns it is not alone. One diagnostics line per ping.
+    /// A presence ping: first the answer, which echoes the ping id and carries the phone's last known fix so
+    /// the watch can tell whether the phone is near, then the whole context with a fresh heartbeat. One
+    /// diagnostics line per ping, with no position.
     public func answer(_ ping: PresencePing) async {
         var fields: [String: DiagnosticsValue] = [
             "direction": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
             "age_s": .double(now().timeIntervalSince(ping.sentAt))
         ]
         if let state = appState.current() { fields["app_state"] = .string(state) }
+        if let send = answerSender.current() {
+            do {
+                let sent = try await send(ping)
+                fields["answered"] = .bool(true)
+                fields["phone_fix"] = .bool(sent.fix != nil)
+            } catch {
+                fields["answered"] = .bool(false)
+                fields["answer_error"] = .string("\(error)")
+            }
+        }
         do {
             try await publisher.publish()
         } catch {

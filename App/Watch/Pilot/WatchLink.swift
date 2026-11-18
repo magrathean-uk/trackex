@@ -15,6 +15,8 @@ final class WatchLink: NSObject, WCSessionDelegate {
     var onLogTransferFinished: ((_ id: String, _ error: String?) -> Void)?
     /// A presence ping reached the phone.
     var onPingDelivered: (() -> Void)?
+    /// The phone answered a presence ping.
+    var onPresenceAnswer: ((PresenceAnswer) -> Void)?
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
@@ -52,7 +54,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
         return true
     }
 
-    /// Cancels presence pings WatchConnectivity has not delivered yet: the question is already answered.
+    /// Cancels presence pings WatchConnectivity has not delivered yet: nobody needs their answer any more.
     func cancelPresencePings() {
         guard let session else { return }
         for transfer in session.outstandingUserInfoTransfers where PresencePing(userInfo: transfer.userInfo) != nil {
@@ -94,6 +96,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let answer = PresenceAnswer(userInfo: userInfo) {
+            Task { @MainActor in self.onPresenceAnswer?(answer) }
+            return
+        }
         guard let id = PilotLogMessage.requestID(in: userInfo) else { return }
         Task { @MainActor in self.onLogRequest?(id) }
     }

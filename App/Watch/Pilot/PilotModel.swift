@@ -28,6 +28,11 @@ struct WatchFix: Sendable, Hashable, Codable {
     /// The `ts` of the diagnostics line; the kept point carries the same millisecond.
     var epochMilliseconds: Int { Int((timestamp.timeIntervalSince1970 * 1000).rounded()) }
 
+    /// The fix as a presence answer compares it with the phone's.
+    var presenceFix: PresenceAnswer.Fix {
+        PresenceAnswer.Fix(latitude: latitude, longitude: longitude, horizontalAccuracy: horizontalAccuracy, timestamp: timestamp)
+    }
+
     /// The watch point for this fix, its time cut to the millisecond the wire carries.
     func point(timeZone: TimeZone = .current) -> Point {
         let time = Date(timeIntervalSince1970: Double(epochMilliseconds) / 1000)

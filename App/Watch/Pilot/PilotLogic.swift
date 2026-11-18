@@ -165,6 +165,32 @@ enum SessionTransition: Equatable {
     }
 }
 
+/// How a pending takeover ended, for the `presence_end` line (tools/pilot/README.md).
+enum PresenceOutcome: String, Equatable {
+    case phoneNearby = "phone_nearby"
+    case phoneFar = "phone_far"
+    case takeover
+    case notMoving = "not_moving"
+    case cancelled
+
+    /// The reason `WatchTracker` dispatches a far answer with.
+    static let farReason = "phone_far"
+
+    /// The outcome when the change from `before` to `after` ended a pending takeover, otherwise nil.
+    static func between(_ before: WatchTrackingPolicy, _ after: WatchTrackingPolicy, reason: String) -> PresenceOutcome? {
+        guard before.isTakeoverPending, !after.isTakeoverPending else { return nil }
+        if reason == farReason, after.isTracking { return .phoneFar }
+        if !after.phoneAbsent { return .phoneNearby }
+        if after.isTracking { return .takeover }
+        return after.state == .dormant ? .notMoving : .cancelled
+    }
+
+    /// An undelivered ping is withdrawn only when nobody needs its answer: the watch stopped moving or tracking
+    /// was stopped. After a takeover its late delivery brings the answer that ends tracking, and after a
+    /// heartbeat alone its answer still shows whether the phone is near.
+    var withdrawsPing: Bool { self == .notMoving || self == .cancelled }
+}
+
 /// The numbers behind the fixes of about a minute, for the `fix_summary` line, which carries no position.
 /// A summary holds the fixes of one location demand only.
 struct FixSummary: Equatable {

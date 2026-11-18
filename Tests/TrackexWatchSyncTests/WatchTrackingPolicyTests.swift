@@ -341,7 +341,7 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(current.lastMovement != nil)
         let data = try JSONEncoder().encode(current)
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        object.removeValue(forKey: "lastMovement")
+        for key in ["lastMovement", "activePing", "farSince", "armedAt", "stillSince"] { object.removeValue(forKey: key) }
         let old = try JSONSerialization.data(withJSONObject: object)
         var policy = try JSONDecoder().decode(WatchTrackingPolicy.self, from: old)
         _ = policy.handle(.tick, at: at(300))

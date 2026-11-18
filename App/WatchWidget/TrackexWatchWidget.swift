@@ -30,8 +30,10 @@ struct ComplicationState: Equatable {
         }
         let mode = defaults.string(forKey: "complication.mode") ?? "a"
         let storedBoot = defaults.object(forKey: "complication.bootTime") as? Double
-        if ComplicationRestart.needsReArm(state: state, mode: mode, storedBoot: storedBoot, currentBoot: currentBoot) {
-            return ComplicationState(state: "needs-re-arm", mode: mode)
+        switch ComplicationRestart.outcome(state: state, mode: mode, storedBoot: storedBoot, currentBoot: currentBoot) {
+        case .reArm: return ComplicationState(state: "needs-re-arm", mode: mode)
+        case .idle: return ComplicationState(state: "idle", mode: mode)
+        case .unchanged: break
         }
         return ComplicationState(
             state: state, mode: mode, blocked: defaults.string(forKey: "complication.blocked"),

@@ -101,18 +101,20 @@ struct WatchStatus: Equatable {
 
     var controlTitle: String {
         switch control {
-        case .start: "Start"
-        case .arm: "Arm"
+        case .start, .arm: Self.turnOnTracking
         case .reArm: "Re-arm"
         case .stop: "Stop"
         }
     }
 
-    /// What VoiceOver says for the control, which the one-word title leaves out.
+    /// The one name for starting or arming tracking: the button, VoiceOver, the Action button shortcut and the
+    /// nudge notification all say it.
+    static let turnOnTracking = "Turn on tracking"
+
+    /// What VoiceOver says for the control, which the title may shorten at large text sizes.
     var controlAccessibilityLabel: String {
         switch control {
-        case .start: "Start tracking"
-        case .arm: "Arm tracking"
+        case .start, .arm: Self.turnOnTracking
         case .reArm: "Re-arm tracking"
         case .stop: "Stop tracking"
         }
@@ -123,16 +125,18 @@ struct WatchStatus: Equatable {
 }
 
 /// The screen's one caption: two short lines carrying phone presence, the points waiting and the last
-/// handover ("Phone left behind" / "312 waiting · last 10:42", "All handed over · 10:42", "Never handed
+/// handover ("Phone is elsewhere" / "312 waiting · last 10:42", "All handed over · 10:42", "Never handed
 /// over"). Each line claims only what the watch knows.
 enum WatchCaption {
-    /// What the watch knows about the phone. "Phone left behind" only while the watch is tracking because of it
-    /// (A, with the phone out of touch); with no word from the phone while the watch is not tracking, the phone
-    /// may well be in the next room with its app paused, so the line says when the watch last heard from it.
+    /// What the watch knows about the phone. "Phone is elsewhere" when the phone itself answered from far away
+    /// (`far`) while the watch tracks because of it; "Phone left behind" while the watch is tracking because of
+    /// it (A, with the phone out of touch); with no word from the phone while the watch is not tracking, the
+    /// phone may well be in the next room with its app paused, so the line says when the watch last heard from it.
     static func phone(
-        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, now: Date = Date(),
+        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false, now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
+        if far, status.mode == .a, status.isTracking { return "Phone is elsewhere" }
         if absent, status.mode == .a, status.isTracking { return "Phone left behind" }
         if checking { return "Checking for phone" }
         if absent, let lastHeard { return "No word from phone since \(time(lastHeard, now: now, calendar: calendar))" }
@@ -142,11 +146,13 @@ enum WatchCaption {
 
     /// The first line: the fix when the watch is blocked, otherwise what it knows about the phone.
     static func firstLine(
-        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, now: Date = Date(),
+        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false, now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
         if let blocked = status.blocked { return blocked.fix }
-        return phone(status: status, absent: absent, checking: checking, lastHeard: lastHeard, now: now, calendar: calendar)
+        return phone(
+            status: status, absent: absent, checking: checking, lastHeard: lastHeard, far: far, now: now,
+            calendar: calendar)
     }
 
     /// `waiting` counts every point the phone has not acknowledged, whether or not it has been sent yet.

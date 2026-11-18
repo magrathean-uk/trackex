@@ -6,8 +6,9 @@ import TrackexWatchSync
 /// Arming under A (arm, the single re-arm notification after a restart and its tap, and the dead-man
 /// notification that stands in for it when the app stops running) and the press and nudge under B.
 extension WatchTracker {
-    /// How far ahead the dead-man notification sits while A is armed.
-    static let deadManDelay: TimeInterval = 20 * 60
+    /// How far ahead the dead-man notification sits while A is armed: well beyond the background refresh, which
+    /// watchOS often delivers late, so a suspended but armed app does not raise it.
+    static let deadManDelay: TimeInterval = 60 * 60
     /// How often the running app pushes it forward.
     static let deadManRefresh: TimeInterval = 5 * 60
 
@@ -94,6 +95,13 @@ extension WatchTracker {
             deadManCleared = true
             notifications.cancelDeadMan()
         }
+    }
+
+    /// A dead-man notification shown while the app was suspended is false once the app runs again: removed on
+    /// every tick outside a re-arm episode (in one it is the episode's notification).
+    func removeFalseDeadMan() {
+        guard !stateLoadPending, policy.state != .needsReArm else { return }
+        notifications.removeDeliveredDeadMan()
     }
 
     /// At launch: a dead-man notification that fired while the app was not running is recorded. Outside a

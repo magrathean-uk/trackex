@@ -8,7 +8,7 @@ import WatchKit
 extension WatchTracker {
     /// A phone context: mode and threshold, the heartbeat at its own `heartbeat_at`, zones, then the
     /// acknowledgement, after which unacknowledged batches without an outstanding transfer are sent again. A
-    /// fresh heartbeat also marks where the phone is: the watch's latest position.
+    /// fresh heartbeat also marks where the phone is (`notePhoneHeard`).
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
         let now = Date()
@@ -22,11 +22,10 @@ extension WatchTracker {
         }
         configure(from: context)
         let before = snapshot.policy
-        let outcome = HeartbeatFeed.apply(heartbeatAt: context.heartbeatAt, to: &snapshot.policy, now: now)
-        if outcome.fed, let fix = lastFix {
-            snapshot.phonePosition = MotionAnchor(fix)
-            snapshot.motionAnchor = MotionAnchor(fix)
-        }
+        var updated = before
+        let outcome = HeartbeatFeed.apply(heartbeatAt: context.heartbeatAt, to: &updated, now: now)
+        if updated != before { snapshot.policy = updated }
+        if outcome.fed { notePhoneHeard(at: now) }
         record(.heartbeat, [
             "event": .string("context"), "age_s": .double(now.timeIntervalSince(context.heartbeatAt)),
             "fed": .bool(outcome.fed), "at_launch": .bool(atLaunch), "zones": .int(context.zones.count)
@@ -120,6 +119,7 @@ extension WatchTracker {
     }
 
     func connectivityActivated() {
+        sendHeldPing()
         sendPendingLogs()
         enqueue { tracker in
             await tracker.resend()

@@ -10,13 +10,19 @@ extension WatchTracker {
     /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`;
     /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it. Only a
     /// kept point gets its own `fix` line; every fix counts towards the minute's `fix_summary`, which holds no
-    /// position. The observed snapshot changes only on a zone transition, not on every fix.
+    /// position. The observed snapshot changes only on a zone transition, or once when the fix marks where the
+    /// phone is, not on every fix.
     func received(_ fix: WatchFix) {
         let now = Date()
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
         if policy.mode == .a { checkDistance(fix, at: now) }
         lastFix = fix
+        if snapshot.phonePosition == nil, !snapshot.anchorAtPhone, !policy.isPhoneAbsent(at: now) {
+            // The heartbeat arrived while the watch had no position: the phone is where this fix is.
+            snapshot.phonePosition = MotionAnchor(fix)
+            save()
+        }
         var zoneSleep = snapshot.zoneSleep
         let wasInside = zoneSleep.current != nil
         let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
@@ -44,22 +50,39 @@ extension WatchTracker {
         if let transition { apply(transition) }
     }
 
-    /// A: the distance signal. The anchor is where the phone was last heard (set by each fresh heartbeat, or by
-    /// the first fix); with the phone absent, a fix of 65 m or better more than 150 m from it counts as moving
-    /// and becomes the new anchor, so a watch that stays put stops counting as moving.
+    /// A: the distance signal. The anchor is where the phone was last heard (set by each fresh heartbeat, by a
+    /// near answer's phone fix, or by the first fix). A fix of 65 m or better more than 150 m from it counts:
+    /// with the phone absent as moving, and the fix becomes the new anchor, so a watch that stays put stops
+    /// counting as moving; from a phone fix with the heartbeat fresh as `movedFromPhone`, which asks the phone
+    /// again (an answer over Wi-Fi or Apple's relay does not show it is near) and keeps the anchor for the answer.
     private func checkDistance(_ fix: WatchFix, at now: Date) {
         guard let anchor = snapshot.motionAnchor else {
             snapshot.motionAnchor = MotionAnchor(fix)
             save()
             return
         }
-        guard policy.isPhoneAbsent(at: now), fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 65 else { return }
+        let absent = policy.isPhoneAbsent(at: now)
+        guard absent || snapshot.anchorAtPhone, fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 65 else { return }
         let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
         let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
         guard current.distance(from: origin) > 150 else { return }
+        guard absent else {
+            record(.session, ["event": .string("moving"), "signal": .string("distance_from_phone")])
+            dispatch(.movedFromPhone, at: now, reason: "moved_from_phone")
+            return
+        }
         snapshot.motionAnchor = MotionAnchor(fix)
+        snapshot.anchorAtPhone = false
         save()
         moving(signal: "distance")
+    }
+
+    /// The watch's position now: the latest fix while a location session runs (a still watch gets no new fixes
+    /// under the distance filter), otherwise only a fix from the last two minutes.
+    func currentFix(at now: Date) -> WatchFix? {
+        guard let lastFix else { return nil }
+        if location.demand != .none { return lastFix }
+        return abs(now.timeIntervalSince(lastFix.timestamp)) <= 120 ? lastFix : nil
     }
 
     /// Counts a fix towards the summary; a summary holds one demand and about a minute.
@@ -119,6 +142,19 @@ extension WatchTracker {
         pendingPoints = await queue.pendingPointCount
         unacknowledgedPoints = await queue.unacknowledgedPointCount
         if pendingPoints >= Self.sealThreshold { await flush(reason: "threshold") }
+    }
+
+    /// A tick writes again the inputs a failed write left behind, so they do not wait for the next point or
+    /// flush (a heartbeat may have ended the stretch while writes failed). Once written, a stretch that is over
+    /// is sealed and sent.
+    func retryUnpersisted() {
+        guard !unpersisted.isEmpty, !persistRetryQueued else { return }
+        persistRetryQueued = true
+        enqueue { tracker in
+            tracker.persistRetryQueued = false
+            await tracker.persist(nil)
+            if tracker.unpersisted.isEmpty, !tracker.policy.isTracking { await tracker.flush(reason: "retry") }
+        }
     }
 
     /// Logs the first failure of an outage; later ones only grow `unpersisted`.

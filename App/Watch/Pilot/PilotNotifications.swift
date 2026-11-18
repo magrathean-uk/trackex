@@ -77,7 +77,7 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
         guard !appActive else { return nil }
         let content = UNMutableNotificationContent()
         content.title = "Phone missing?"
-        content.body = "Your phone seems to be away. Press to start tracking."
+        content.body = "Your phone seems to be away. Press the Action button or open Trackex to turn on tracking."
         content.sound = .default
         return await post(Self.nudgeIdentifier, content)
     }

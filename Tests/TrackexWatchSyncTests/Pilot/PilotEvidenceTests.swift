@@ -50,6 +50,44 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         #expect(SessionTransition.between(dormant, answered, reason: "heartbeat", outingOpen: false).isEmpty)
     }
 
+    /// `presence_end` outcomes, and which of them withdraw a ping WatchConnectivity has not delivered yet.
+    @Test func aPingIsWithdrawnOnlyWhenNobodyNeedsItsAnswer() throws {
+        var dormant = armedA()
+        _ = dormant.handle(.arm, at: at(1))
+        var pending = dormant
+        _ = pending.handle(.moving, at: at(200))
+        let id = try #require(pending.activePing).id
+        #expect(PresenceOutcome.between(dormant, pending, reason: "policy") == nil)
+
+        // No answer in time: the queued ping stays, so its late delivery brings the answer that ends tracking.
+        var timedOut = pending
+        _ = timedOut.handle(.presenceTimeout, at: at(230))
+        let takeover = try #require(PresenceOutcome.between(pending, timedOut, reason: "presence_timeout"))
+        #expect(takeover == .takeover && !takeover.withdrawsPing)
+
+        var far = pending
+        _ = far.handle(.presenceAnswer(id: id, near: false), at: at(205))
+        #expect(PresenceOutcome.between(pending, far, reason: PresenceOutcome.farReason) == .phoneFar)
+
+        var near = pending
+        _ = near.handle(.presenceAnswer(id: id, near: true), at: at(205))
+        #expect(PresenceOutcome.between(pending, near, reason: "phone_near") == .phoneNearby)
+
+        // A heartbeat alone: the ping stays, because its answer still shows whether the phone is near.
+        var heard = pending
+        _ = heard.handle(.heartbeat, at: at(205))
+        let nearby = try #require(PresenceOutcome.between(pending, heard, reason: "heartbeat"))
+        #expect(nearby == .phoneNearby && !nearby.withdrawsPing)
+
+        var still = pending
+        _ = still.handle(.stoppedMoving, at: at(205))
+        #expect(PresenceOutcome.between(pending, still, reason: "still")?.withdrawsPing == true)
+        var stopped = pending
+        _ = stopped.handle(.stopPressed, at: at(205))
+        #expect(PresenceOutcome.between(pending, stopped, reason: "stopped") == .cancelled)
+        #expect(PresenceOutcome.cancelled.withdrawsPing)
+    }
+
     @Test func aPressUnderBOpensAndStoppingWithThePhoneBackClosesIt() {
         var idle = WatchTrackingPolicy(mode: .b, staleAfter: 180)
         _ = idle.handle(.heartbeat, at: start)

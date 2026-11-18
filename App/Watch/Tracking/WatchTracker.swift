@@ -33,6 +33,8 @@ final class WatchTracker {
     /// stretch end or flush item. No cap: nothing is dropped while the queue cannot be written.
     @ObservationIgnored var unpersisted: [FilterInput] = []
     @ObservationIgnored var persistFailing = false
+    /// A tick queued a retry of `unpersisted` that has not run yet.
+    @ObservationIgnored var persistRetryQueued = false
     @ObservationIgnored var spacing = PointSpacing()
     @ObservationIgnored var ticker: Task<Void, Never>?
     @ObservationIgnored var connectivityTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
@@ -43,6 +45,8 @@ final class WatchTracker {
     @ObservationIgnored var pendingLogExports: Set<String> = []
     /// Wakes the policy when the presence ping's wait is over.
     @ObservationIgnored var presenceTimer: Task<Void, Never>?
+    /// The presence ping asked for before WatchConnectivity activated; it goes out at activation.
+    @ObservationIgnored var unsentPing: PresencePing?
     @ObservationIgnored var fixSummary = FixSummary()
     /// How the current press reached the app (`action_button`, `complication`, `app`), for `tracking_start`.
     @ObservationIgnored var pressTrigger: String?
@@ -50,7 +54,8 @@ final class WatchTracker {
     @ObservationIgnored var deadManCleared = false
     /// The state file exists but could not be read at launch: saving waits until it has been read.
     @ObservationIgnored var stateLoadPending = false
-    /// Every fix arrives here; only the screens' own fields are observed.
+    /// Every fix arrives here; only the screens' own fields are observed. Cleared when the location session
+    /// stops, so it is where the watch is while a session runs (a still watch gets no new fixes).
     @ObservationIgnored var lastFix: WatchFix?
 
     var logExportStatus: String?
@@ -123,6 +128,12 @@ final class WatchTracker {
             "watch_state": .string(policy.state.rawValue)
         ])
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
+        // A wait saved by an earlier process: its ping goes out again at activation (a repeat is answered
+        // twice, and the second answer is ignored) and the wait keeps its deadline.
+        if policy.isTakeoverPending, presenceTimer == nil {
+            unsentPing = policy.activePing
+            startPresenceTimer()
+        }
         postOwedReArmNotification()
         noteDeadManAtLaunch()
         locationAccessChanged()
@@ -184,6 +195,7 @@ final class WatchTracker {
         link.onActivated = { [weak self] in self?.connectivityActivated() }
         link.onTransferFinished = { [weak self] seq, error in self?.transferFinished(seq: seq, error: error) }
         link.onPingDelivered = { [weak self] in self?.record(.session, ["event": .string("presence_ping_delivered")]) }
+        link.onPresenceAnswer = { [weak self] answer in self?.receivedAnswer(answer) }
         link.onLogRequest = { [weak self] id in self?.exportLogs(requestID: id) }
         link.onLogTransferFinished = { [weak self] id, error in
             guard let self else { return }
@@ -207,14 +219,17 @@ final class WatchTracker {
         }
     }
 
-    /// Every tick: a walk under way counts as movement again (Core Motion reports only changes, so a walk that
-    /// began while the phone was present would otherwise never count), then the heartbeat is evaluated, the
-    /// fix summary written when due and the dead-man notification pushed forward.
+    /// Every tick: a recent walk counts as movement again while dormant (Core Motion reports only changes, so
+    /// a walk that began while the phone was present would otherwise never count; the policy bounds how long
+    /// a report counts), then the heartbeat is evaluated, the fix summary written when due, points a failed
+    /// write left behind written again and the dead-man notification pushed forward.
     func tick(at now: Date = Date()) {
         retryStateLoad()
-        if isArmedA, motion.isMoving { dispatch(.moving, at: now) }
+        if isArmedA, policy.countsActivity(reportedAt: motion.lastMovingAt, at: now) { dispatch(.moving, at: now) }
         dispatch(.tick, at: now)
         if fixSummary.isDue(at: now) { flushFixSummary(at: now) }
+        retryUnpersisted()
+        removeFalseDeadMan()
         refreshDeadMan(at: now)
     }
 
@@ -225,11 +240,16 @@ final class WatchTracker {
 
     // MARK: Policy
 
+    /// The policy is changed on a copy and stored only when it changed, so a tick that changes nothing does not
+    /// touch the observed snapshot.
     func dispatch(_ event: WatchTrackingPolicy.Event, at now: Date = Date(), reason: String = "policy") {
         let before = snapshot.policy
-        let actions = snapshot.policy.handle(event, at: now)
-        if before.mode == .a, before.state == .full, snapshot.policy.state == .dormant,
-           snapshot.policy.phoneAbsent, actions.contains(.flush) {
+        var updated = before
+        let actions = updated.handle(event, at: now)
+        if updated != before { snapshot.policy = updated }
+        if before.mode == .a, before.state == .full, policy.state == .dormant, policy.phoneAbsent, actions.contains(.flush) {
+            // GPS showed no movement for the stillness interval: an earlier activity report no longer counts.
+            motion.clearMoving()
             record(.session, ["event": .string("still")])
         }
         settle(from: before, actions: actions, reason: reason)
@@ -253,14 +273,13 @@ final class WatchTracker {
             ])
         }
         logSessionTransitions(from: before, reason: reason)
-        presenceResolved(from: before)
+        presenceResolved(from: before, reason: reason)
         let stretchEnded = before.isTracking && !policy.isTracking
-        if !before.isTracking, policy.isTracking { spacing.reset() }
+        if !before.isTracking, policy.isTracking { stretchStarted() }
         for action in actions { perform(action) }
-        snapshot.reArm.follow(policy.state)
-        if before.state == .needsReArm, policy.state != .needsReArm { notifications.removeReArm() }
+        followReArm(from: before)
         refreshDeadMan()
-        location.apply(policy.locationDemand)
+        followDemand(from: before)
         if stretchEnded || actions.contains(.flush) {
             enqueue { tracker in
                 if stretchEnded { await tracker.finishStretch() }
@@ -271,21 +290,6 @@ final class WatchTracker {
         }
         // A tick that changes nothing is not written, so the state file is not rewritten every few seconds.
         if before != policy || !actions.isEmpty { save() }
-    }
-
-    private func perform(_ action: WatchTrackingPolicy.Action) {
-        switch action {
-        case .flush:
-            break // handled in `settle`, after the stretch's held point is released
-        case .postReArmNotification:
-            snapshot.reArm.begin()
-            record(.rearm, ["event": .string("needs_rearm")])
-            postOwedReArmNotification()
-        case .nudge:
-            nudge()
-        case .sendPresencePing:
-            sendPresencePing()
-        }
     }
 
     /// Runs `work` after every earlier point or flush item.
@@ -310,5 +314,46 @@ final class WatchTracker {
 
     func record(_ kind: DiagnosticsKind, _ fields: [String: DiagnosticsValue]) {
         log.record(DiagnosticsEvent(kind: kind, fields: fields))
+    }
+}
+
+/// The parts of `settle` that follow a policy change.
+extension WatchTracker {
+    private func perform(_ action: WatchTrackingPolicy.Action) {
+        switch action {
+        case .flush:
+            break // handled in `settle`, after the stretch's held point is released
+        case .postReArmNotification:
+            snapshot.reArm.begin()
+            record(.rearm, ["event": .string("needs_rearm")])
+            postOwedReArmNotification()
+        case .nudge:
+            nudge()
+        case .sendPresencePing:
+            sendPresencePing()
+        }
+    }
+
+    private func stretchStarted() {
+        spacing.reset()
+        // The phone's own position anchors the dormant stretch it answered in, not the next one.
+        if snapshot.anchorAtPhone { snapshot.anchorAtPhone = false }
+    }
+
+    private func followReArm(from before: WatchTrackingPolicy) {
+        var reArm = snapshot.reArm
+        reArm.follow(policy.state)
+        if reArm != snapshot.reArm { snapshot.reArm = reArm }
+        if before.state == .needsReArm, policy.state != .needsReArm { notifications.removeReArm() }
+    }
+
+    /// A summary holds one demand: it is written at the change, even when no further fix arrives. The location
+    /// layer then follows the new demand; when it stops, the last fix no longer says where the watch is.
+    private func followDemand(from before: WatchTrackingPolicy) {
+        if before.locationDemand != policy.locationDemand {
+            flushFixSummary(at: Date())
+            if policy.locationDemand == .none { lastFix = nil }
+        }
+        location.apply(policy.locationDemand)
     }
 }
