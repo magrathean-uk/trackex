@@ -4,13 +4,18 @@ import Testing
 import TrackexCore
 @testable import TrackexWatchSync
 
-/// Synthetic positions only: a fix `metres` north of an arbitrary origin.
-private func fix(north metres: Double, accuracy: Double = 10) -> PresenceAnswer.Fix {
+private let t0 = Date(timeIntervalSince1970: 1_781_604_000)
+
+/// Synthetic positions only: a fix `metres` north of an arbitrary origin, taken `at` seconds after t0.
+private func fix(north metres: Double, accuracy: Double = 10, at seconds: TimeInterval = 0) -> PresenceAnswer.Fix {
     let metresPerDegree = 2 * Double.pi * Contract.earthRadiusMetres / 360
     return PresenceAnswer.Fix(
         latitude: 10 + metres / metresPerDegree, longitude: 20, horizontalAccuracy: accuracy,
-        timestamp: Date(timeIntervalSince1970: 1_781_604_000))
+        timestamp: t0.addingTimeInterval(seconds))
 }
+
+/// The answer arrives 5 s after t0, both fixes taken at t0 unless a test says otherwise.
+private let arrival = t0.addingTimeInterval(5)
 
 /// The phone's answer to a presence ping: its dictionary, and the verdict that says whether the phone is near.
 @Suite struct PresenceAnswerTests {
@@ -19,7 +24,14 @@ private func fix(north metres: Double, accuracy: Double = 10) -> PresenceAnswer.
         let bare = PresenceAnswer(pingID: id, fix: nil)
         #expect(PresenceAnswer(userInfo: bare.userInfo) == bare)
         let full = PresenceAnswer(pingID: id, fix: fix(north: 0))
+        #expect(full.validAt == t0)
         #expect(PresenceAnswer(userInfo: full.userInfo) == full)
+        let vouched = PresenceAnswer(pingID: id, fix: fix(north: 0), validAt: t0.addingTimeInterval(400))
+        #expect(PresenceAnswer(userInfo: vouched.userInfo) == vouched)
+        // A phone build without `valid_at` vouches for the fix at its own time.
+        var legacy = vouched.userInfo
+        legacy.removeValue(forKey: "valid_at")
+        #expect(PresenceAnswer(userInfo: legacy) == full)
     }
 
     @Test func noOtherMessageIsTakenForAnAnswer() {
@@ -34,14 +46,46 @@ private func fix(north metres: Double, accuracy: Double = 10) -> PresenceAnswer.
         #expect(PresenceAnswer(userInfo: [PresenceAnswer.key: "not an id"]) == nil)
     }
 
-    @Test func nearWithinOneHundredAndFiftyMetresPlusBothAccuracies() {
+    @Test func farBeyondOneHundredAndFiftyMetresPlusBothAccuracies() {
         let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
-        #expect(phone.verdict(watch: fix(north: 150)) == .near)
-        #expect(phone.verdict(watch: fix(north: 165)) == .near)
-        #expect(phone.verdict(watch: fix(north: 175)) == .far)
-        #expect(phone.verdict(watch: fix(north: 300)) == .far)
-        #expect(phone.verdict(watch: fix(north: 300, accuracy: 150)) == .near)
+        #expect(phone.verdict(watch: fix(north: 150), at: arrival) == .near)
+        #expect(phone.verdict(watch: fix(north: 165), at: arrival) == .near)
+        #expect(phone.verdict(watch: fix(north: 175), at: arrival) == .far)
+        #expect(phone.verdict(watch: fix(north: 300), at: arrival) == .far)
+        #expect(phone.verdict(watch: fix(north: 300, accuracy: 150), at: arrival) == .near)
         #expect(abs((phone.distance(watch: fix(north: 300)) ?? 0) - 300) < 1)
+    }
+
+    /// A phone fix the phone does not vouch for as current reads near, however far it lies.
+    @Test func aStalePhoneFixReadsNear() {
+        let old = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60))
+        #expect(old.verdict(watch: fix(north: 5000), at: arrival) == .near)
+        // The same fix, vouched for now by a phone whose engine is paused, counts.
+        let paused = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60), validAt: t0)
+        #expect(paused.verdict(watch: fix(north: 5000), at: arrival) == .far)
+        // Valid 31 s before the arrival is too old; 30 s still counts.
+        let edge = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -26), validAt: t0.addingTimeInterval(-25))
+        #expect(edge.verdict(watch: fix(north: 5000, at: -25), at: arrival) == .far)
+        let past = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -26), validAt: t0.addingTimeInterval(-26))
+        #expect(past.verdict(watch: fix(north: 5000, at: -26), at: arrival) == .near)
+    }
+
+    @Test func anOldWatchFixReadsNear() {
+        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: 4), validAt: t0.addingTimeInterval(4))
+        #expect(phone.verdict(watch: fix(north: 5000, at: -26), at: arrival) == .near)
+        #expect(phone.verdict(watch: fix(north: 5000, at: -25), at: arrival) == .far)
+    }
+
+    /// Driving at 30 m/s with the phone, fixes 8 s apart are 240 m apart: the time margin keeps that near.
+    @Test func aDriveWithFixesEightSecondsApartReadsNear() {
+        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -8))
+        #expect(phone.verdict(watch: fix(north: 240), at: arrival) == .near)
+        // Without the time margin the same gap would read far.
+        let sameTime = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
+        #expect(sameTime.verdict(watch: fix(north: 240), at: arrival) == .far)
+        // 8 s apart, far needs more than 150 + 10 + 10 + 320 m.
+        #expect(phone.verdict(watch: fix(north: 489), at: arrival) == .near)
+        #expect(phone.verdict(watch: fix(north: 495), at: arrival) == .far)
     }
 
     /// The phone answers with the newer of its recorded point and Core Location's last fix.
@@ -59,10 +103,12 @@ private func fix(north metres: Double, accuracy: Double = 10) -> PresenceAnswer.
     }
 
     @Test func nearWhenEitherSideHasNoUsableFix() {
-        #expect(PresenceAnswer(pingID: UUID(), fix: nil).verdict(watch: fix(north: 5000)) == .near)
-        #expect(PresenceAnswer(pingID: UUID(), fix: fix(north: 0)).verdict(watch: nil) == .near)
-        #expect(PresenceAnswer(pingID: UUID(), fix: fix(north: 0, accuracy: -1)).verdict(watch: fix(north: 5000)) == .near)
-        #expect(PresenceAnswer(pingID: UUID(), fix: fix(north: 0)).verdict(watch: fix(north: 5000, accuracy: -1)) == .near)
+        #expect(PresenceAnswer(pingID: UUID(), fix: nil).verdict(watch: fix(north: 5000), at: arrival) == .near)
+        #expect(PresenceAnswer(pingID: UUID(), fix: fix(north: 0)).verdict(watch: nil, at: arrival) == .near)
+        let unknown = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, accuracy: -1))
+        #expect(unknown.verdict(watch: fix(north: 5000), at: arrival) == .near)
+        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
+        #expect(phone.verdict(watch: fix(north: 5000, accuracy: -1), at: arrival) == .near)
         #expect(PresenceAnswer(pingID: UUID(), fix: nil).distance(watch: fix(north: 0)) == nil)
     }
 

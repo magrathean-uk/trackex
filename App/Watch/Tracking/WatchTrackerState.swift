@@ -24,7 +24,8 @@ struct TrackerSnapshot: Codable {
     /// A: where the distance signal measures from while the phone is absent; set where the phone was last
     /// heard, moved by each signal.
     var motionAnchor: MotionAnchor?
-    /// Where the phone was left: where the watch was at the last fresh phone heartbeat or near answer.
+    /// Where the phone was left: where the watch was at the last fresh phone heartbeat (the watch's own
+    /// position; no phone position is ever stored).
     var phonePosition: MotionAnchor?
     /// The open pilot outing's identifier, nil between outings.
     var outingID: String?
@@ -137,10 +138,6 @@ struct MotionAnchor: Codable, Equatable {
     }
 
     init(_ fix: WatchFix) {
-        self.init(latitude: fix.latitude, longitude: fix.longitude)
-    }
-
-    init(_ fix: PresenceAnswer.Fix) {
         self.init(latitude: fix.latitude, longitude: fix.longitude)
     }
 

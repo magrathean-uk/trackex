@@ -14,9 +14,13 @@ extension WatchTrackingPolicy {
     public static let activityRefresh: TimeInterval = 60
     /// Presence pings go out at most this often.
     public static let pingInterval: TimeInterval = 60
-    /// A dormant fix this far plus its own accuracy from `presenceAnchor` asks the phone again.
-    public static let awayMetres: Double = 150
-    /// A watch fix with a known accuracy at most this large can anchor presence or start a ping.
+    /// A near answer makes the phone count as present for this long from its arrival (it is not a heartbeat).
+    public static let nearAnswerValidity: TimeInterval = 60
+    /// How far the phone's clock and the watch's may disagree when a heartbeat is matched to a ping.
+    static let clockSlack: TimeInterval = 5
+    /// While the phone is absent, a watch fix this far from the previous distance signal counts as movement.
+    public static let distanceSignalMetres: Double = 150
+    /// A watch fix with a known accuracy at most this large can give the distance signal.
     public static let usableAccuracy: Double = 65
 
     /// Whether the app should count an earlier activity report as movement again: only under A while dormant,
@@ -35,11 +39,5 @@ extension WatchTrackingPolicy {
     public func acceptsAnswer(to id: UUID, at now: Date) -> Bool {
         guard mode == .a, let activePing, activePing.id == id else { return false }
         return now.timeIntervalSince(activePing.sentAt) <= Self.answerWindow
-    }
-
-    /// A watch fix that can anchor presence or start a ping: a known accuracy of `usableAccuracy` or better.
-    static func isUsable(watch fix: PresenceAnswer.Fix?) -> Bool {
-        guard let fix else { return false }
-        return fix.isUsable && fix.horizontalAccuracy <= usableAccuracy
     }
 }

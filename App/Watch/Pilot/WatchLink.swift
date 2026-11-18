@@ -47,9 +47,12 @@ final class WatchLink: NSObject, WCSessionDelegate {
         return sent
     }
 
-    /// Queues a presence ping; false when the session is not activated. iOS wakes the phone app for it.
+    /// Queues a presence ping after cancelling every earlier one not yet delivered (a superseded ping, or a
+    /// copy restored from before a relaunch); false when the session is not activated. iOS wakes the phone app
+    /// for it.
     func sendPresencePing(_ ping: PresencePing) -> Bool {
         guard let session, session.activationState == .activated else { return false }
+        cancelPresencePings()
         session.transferUserInfo(ping.userInfo)
         return true
     }

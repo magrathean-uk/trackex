@@ -34,9 +34,8 @@ final class WatchStatusModel {
     }
 
     var phoneAbsent: Bool { tracker.policy.phoneAbsent }
-    /// This tracking stretch began from a far answer, or from no answer while the heartbeat was still fresh;
-    /// the next heartbeat or the stretch's end clears it.
-    var phoneFar: Bool { tracker.policy.elsewhereSince != nil }
+    /// The watch tracks after a takeover while the phone is in touch, though not heard from since the takeover.
+    var phoneFar: Bool { tracker.policy.isPhoneElsewhere(at: Date()) }
     /// The watch has asked the phone whether it is near and is waiting for the answer.
     var checkingForPhone: Bool { tracker.policy.isTakeoverPending }
     var lastHeard: Date? { tracker.policy.lastHeartbeat }
@@ -77,6 +76,7 @@ final class WatchStatusModel {
             _ = tracker.locationAccess
             _ = tracker.policy.phoneAbsent
             _ = tracker.policy.elsewhereSince
+            _ = tracker.policy.lastHeartbeat
             _ = tracker.policy.isTakeoverPending
         } onChange: { [weak self] in
             Task { @MainActor in

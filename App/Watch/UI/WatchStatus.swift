@@ -128,10 +128,11 @@ struct WatchStatus: Equatable {
 /// handover ("Phone is elsewhere" / "312 waiting · last 10:42", "All handed over · 10:42", "Never handed
 /// over"). Each line claims only what the watch knows.
 enum WatchCaption {
-    /// What the watch knows about the phone. "Phone is elsewhere" when the phone itself answered from far away
-    /// (`far`) while the watch tracks because of it; "Phone left behind" while the watch is tracking because of
-    /// it (A, with the phone out of touch); with no word from the phone while the watch is not tracking, the
-    /// phone may well be in the next room with its app paused, so the line says when the watch last heard from it.
+    /// What the watch knows about the phone. "Phone is elsewhere" when the watch tracks after a takeover and the
+    /// phone is in touch again but not heard from since the takeover (`far`); "Phone left behind" while the
+    /// watch is tracking because of it (A, with the phone out of touch); with no word from the phone while the
+    /// watch is not tracking, the phone may well be in the next room with its app paused, so the line says when
+    /// the watch last heard from it.
     static func phone(
         status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false, now: Date = Date(),
         calendar: Calendar = .current

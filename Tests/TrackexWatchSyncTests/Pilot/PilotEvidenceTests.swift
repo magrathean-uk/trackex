@@ -59,7 +59,7 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         let id = try #require(pending.activePing).id
         #expect(PresenceOutcome.between(dormant, pending, reason: "policy") == nil)
 
-        // No answer in time: the queued ping stays, so its late delivery brings the answer that ends tracking.
+        // No answer in time: the queued ping stays, so its late delivery wakes the phone, whose context ends tracking.
         var timedOut = pending
         _ = timedOut.handle(.presenceTimeout, at: at(230))
         let takeover = try #require(PresenceOutcome.between(pending, timedOut, reason: "presence_timeout"))

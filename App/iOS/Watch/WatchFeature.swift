@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import TrackexCore
+import TrackexTracking
 import TrackexUI
 import TrackexWatchSync
 
@@ -16,6 +17,13 @@ enum WatchFeature: FeatureEntry {
         guard runtime == nil else { return }
         runtime = WatchRuntime.start(environment, settings: AppModel.shared.settingsStore)
         if let phoneFix { runtime?.link.setPhoneFixProvider(phoneFix) }
+        let engine: PhoneTrackingEngine = AppModel.shared.services.engine
+        // A still period or a zone sleep: the phone has not moved since its last fix.
+        runtime?.link.setPhoneStillProvider {
+            await MainActor.run {
+                engine.isRunning && ((engine.stay != nil && engine.stay?.movingSince == nil) || engine.isZoneSleeping)
+            }
+        }
     }
 
     /// The phone's last recorded point, which the answer to a watch presence ping carries so the watch can

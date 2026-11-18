@@ -104,80 +104,125 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(!b.isPhoneAbsent(at: at(10_000)))
     }
 
-    @Test func aNearAnswerKeepsTheWatchDormant() throws {
+    /// A near answer is not a heartbeat: the phone counts as present for a minute from its arrival, then the
+    /// next movement asks again.
+    @Test func aNearAnswerThenSilencePingsAgainAfterAMinuteOfMovement() throws {
         var (policy, id) = try pinged(at: 190)
         #expect(policy.handle(presenceAnswer(id, near: true), at: at(195)) == [])
         #expect(policy.state == .dormant && !policy.isTakeoverPending && !policy.phoneAbsent)
-        #expect(policy.lastHeartbeat == at(195))
-        #expect(policy.activePing == nil)
-        #expect(policy.handle(.presenceTimeout, at: at(221)) == [])
-        #expect(policy.state == .dormant)
+        #expect(policy.lastHeartbeat == t0 && policy.answeredNearAt == at(195) && policy.activePing == nil)
+        #expect(policy.handle(.presenceTimeout, at: at(221)) == [] && policy.state == .dormant)
+        // Moving on, with no heartbeat: nothing is asked while the near answer holds.
+        var pings: [TimeInterval] = []
+        for seconds in stride(from: 200.0, through: 285, by: 5) {
+            let actions = policy.handle(.moving, at: at(seconds))
+            if actions == [.sendPresencePing] { pings.append(seconds) }
+        }
+        #expect(pings == [260])
+        #expect(!policy.isPhoneAbsent(at: at(255)) && policy.isPhoneAbsent(at: at(256)))
+        #expect(policy.state == .dormant && policy.isTakeoverPending)
+        // Unanswered, the second ping takes over.
+        #expect(policy.handle(.presenceTimeout, at: at(290)) == [])
+        #expect(policy.state == .full && policy.elsewhereSince == at(290))
     }
 
-    /// The owner walks with the phone: every answer and heartbeat moves the anchor with them, and pings go
-    /// out at most once a minute however fast they go.
-    @Test func aNearAnswerFromATravellingPhoneMovesTheAnchor() throws {
+    /// A real heartbeat makes the phone present for the whole staleness interval: no ping however the watch moves.
+    @Test func aHeartbeatSuppressesPingsForTheStaleAfterInterval() {
         var policy = armedA()
         _ = policy.handle(.heartbeat, at: at(100))
-        _ = policy.handle(.position(northFix(0)), at: at(100))
-        #expect(policy.presenceAnchor == northFix(0))
-        #expect(policy.handle(.position(northFix(200)), at: at(120)) == [.sendPresencePing])
-        let first = try #require(policy.activePing).id
-        let phone = PresenceAnswer(pingID: first, fix: northFix(190))
-        _ = policy.handle(.presenceAnswer(phone, watch: northFix(200)), at: at(125))
-        #expect(policy.state == .dormant && policy.presenceAnchor == northFix(190) && policy.lastHeartbeat == at(125))
-        // Within 150 m plus the fix's accuracy of the new anchor: nothing to ask.
-        #expect(policy.handle(.position(northFix(300)), at: at(150)) == [])
-        // Far enough, but the last ping went out less than a minute ago.
-        #expect(policy.handle(.position(northFix(400)), at: at(170)) == [])
-        #expect(policy.handle(.position(northFix(420)), at: at(185)) == [.sendPresencePing])
-        // A heartbeat anchors at the watch's position, which the app reports next.
-        _ = policy.handle(.heartbeat, at: at(200))
-        #expect(policy.presenceAnchor == nil && !policy.isTakeoverPending)
-        _ = policy.handle(.position(northFix(450)), at: at(200))
-        #expect(policy.presenceAnchor == northFix(450))
-
-        // Ten minutes at 5 m/s with a fix every 10 s, each ping answered near from where the watch is.
-        var walk = armedA()
-        _ = walk.handle(.heartbeat, at: at(100))
         var pings: [TimeInterval] = []
-        for step in 0...60 {
-            let seconds = 100 + TimeInterval(step) * 10
-            let here = northFix(Double(step) * 50)
-            if walk.handle(.position(here), at: at(seconds)) == [.sendPresencePing] {
-                pings.append(seconds)
-                let id = try #require(walk.activePing).id
-                _ = walk.handle(.presenceAnswer(PresenceAnswer(pingID: id, fix: here), watch: here), at: at(seconds + 5))
-            }
+        for seconds in stride(from: 100.0, through: 310, by: 10) {
+            let actions = policy.handle(.moving, at: at(seconds))
+            if actions == [.sendPresencePing] { pings.append(seconds) }
         }
-        #expect(walk.state == .dormant && !pings.isEmpty && pings.count <= 11)
-        #expect(zip(pings, pings.dropFirst()).allSatisfy { $1 - $0 >= WatchTrackingPolicy.pingInterval })
+        #expect(pings == [290])
+        #expect(policy.state == .dormant && policy.isTakeoverPending)
+    }
+
+    /// The phone publishes a context whenever a ping wakes it. That heartbeat keeps the phone present for a
+    /// minute only, so an owner who walks away from a phone that answered at the door is asked about again.
+    @Test func aHeartbeatSentInReplyToAPingCountsForAMinuteOnly() throws {
+        var (policy, _) = try pinged(at: 200)
+        _ = policy.handle(.heartbeat, at: at(202))
+        #expect(!policy.isTakeoverPending)
+        #expect(!policy.isPhoneAbsent(at: at(250)))
+        #expect(policy.isPhoneAbsent(at: at(263)))
+        #expect(policy.handle(.moving, at: at(263)) == [.sendPresencePing])
+        // A heartbeat the phone sends on its own keeps the full interval.
+        _ = policy.handle(.heartbeat, at: at(400))
+        #expect(!policy.isPhoneAbsent(at: at(400 + 170)))
+    }
+
+    /// The context that comes with a far answer must not end the takeover it caused.
+    @Test func aReplyHeartbeatDoesNotEndAFarTakeover() throws {
+        var (policy, id) = try pinged(at: 200)
+        _ = policy.handle(presenceAnswer(id, near: false), at: at(202))
+        #expect(policy.state == .full)
+        _ = policy.handle(.heartbeat, at: at(203))
+        #expect(policy.state == .full)
+        _ = policy.handle(.heartbeat, at: at(400))
+        #expect(policy.state == .dormant)
     }
 
     @Test func aFarAnswerTakesOverAtOnce() throws {
         var (policy, id) = try pinged(at: 190)
         #expect(policy.handle(presenceAnswer(id, near: false), at: at(195)) == [])
         #expect(policy.state == .full && policy.elsewhereSince == at(195) && policy.phoneAbsent)
-        #expect(policy.presenceAnchor == northFix(0))
     }
 
-    /// Tracking after a far verdict is ordinary tracking: a heartbeat from after it ends it, so does stillness.
-    @Test func trackingAfterAFarAnswerEndsOnAHeartbeatOrStillness() throws {
+    @Test func noAnswerInTimeTakesOver() throws {
+        var (policy, _) = try pinged(at: 190)
+        #expect(policy.handle(.presenceTimeout, at: at(219)) == [] && policy.state == .dormant)
+        #expect(policy.handle(.presenceTimeout, at: at(220)) == [])
+        #expect(policy.state == .full && policy.elsewhereSince == at(220) && policy.phoneAbsent)
+        #expect(!policy.isPhoneElsewhere(at: at(220)))
+    }
+
+    /// Tracking after a takeover is ordinary tracking: a heartbeat stamped after it ends it, so does stillness;
+    /// one stamped before it does not.
+    @Test func trackingAfterATakeoverEndsOnALaterHeartbeatOrStillness() throws {
         var (policy, id) = try pinged(at: 190)
         _ = policy.handle(presenceAnswer(id, near: false), at: at(195))
         // The context the phone published with its answer was stamped before the answer arrived.
         #expect(policy.handle(.heartbeat, at: at(194)) == [])
-        #expect(policy.state == .full)
+        #expect(policy.state == .full && policy.elsewhereSince == at(195) && policy.isPhoneElsewhere(at: at(200)))
         #expect(policy.handle(.heartbeat, at: at(260)) == [.flush])
         #expect(policy.state == .dormant && policy.elsewhereSince == nil && !policy.phoneAbsent)
 
         var still = try pinged(at: 190)
-        _ = still.0.handle(presenceAnswer(still.1, near: false), at: at(195))
+        _ = still.0.handle(.presenceTimeout, at: at(220))
         _ = still.0.handle(.keptPoint, at: at(300))
+        #expect(still.0.handle(.tick, at: at(899)) == [])
         #expect(still.0.handle(.tick, at: at(900)) == [.flush])
         #expect(still.0.state == .dormant && still.0.elsewhereSince == nil)
         // The heartbeat is stale, so movement asks again.
         #expect(still.0.handle(.moving, at: at(910)) == [.sendPresencePing])
+    }
+
+    /// Nothing of a stretch outlives it: the takeover mark, its ping and a near answer are gone, so a late answer
+    /// to the ping that led to it is no longer matched.
+    @Test func noPresenceStateSurvivesTheStretch() throws {
+        var (policy, id) = try pinged(at: 190)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        #expect(policy.state == .full && policy.activePing?.id == id)
+        #expect(policy.handle(.heartbeat, at: at(240)) == [.flush])
+        #expect(policy.state == .dormant && !policy.isTakeoverPending)
+        #expect(policy.elsewhereSince == nil && policy.activePing == nil && policy.answeredNearAt == nil)
+        #expect(!policy.acceptsAnswer(to: id, at: at(250)))
+        let after = policy
+        _ = policy.handle(presenceAnswer(id, near: false), at: at(250))
+        #expect(policy == after)
+    }
+
+    /// While the watch tracks, a late answer, near or far, neither ends the stretch nor moves the takeover time.
+    @Test func aLateAnswerDuringTheStretchChangesNothing() throws {
+        for near in [true, false] {
+            var (policy, id) = try pinged(at: 190)
+            _ = policy.handle(.presenceTimeout, at: at(220))
+            #expect(policy.handle(presenceAnswer(id, near: near), at: at(230)) == [])
+            #expect(policy.state == .full && policy.elsewhereSince == at(220) && policy.answeredNearAt == nil)
+            #expect(policy.activePing == nil && policy.phoneAbsent)
+        }
     }
 
     @Test func zoneSleepAfterATakeoverEndsOnAHeartbeat() throws {
@@ -189,13 +234,13 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .dormant && policy.elsewhereSince == nil)
     }
 
-    @Test func aFarAnswerAfterTheHeartbeatSaidNearStillTakesOver() throws {
+    @Test func aFarAnswerAfterAHeartbeatStillTakesOver() throws {
         // The phone's context can arrive before its answer: the ping is still matched.
         var (policy, id) = try pinged(at: 190)
         _ = policy.handle(.heartbeat, at: at(192))
         #expect(!policy.isTakeoverPending && policy.state == .dormant)
         _ = policy.handle(presenceAnswer(id, near: false), at: at(194))
-        #expect(policy.state == .full)
+        #expect(policy.state == .full && policy.elsewhereSince == at(194))
 
         // Long after the movement it takes nothing over and leaves no mark; the next movement asks again.
         var late = try pinged(at: 190)
@@ -203,14 +248,6 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         _ = late.0.handle(presenceAnswer(late.1, near: false), at: at(260))
         #expect(late.0.state == .dormant && late.0.elsewhereSince == nil)
         #expect(late.0.handle(.moving, at: at(270)) == [.sendPresencePing])
-    }
-
-    @Test func aLateNearAnswerAfterTheTakeoverReturnsToDormant() throws {
-        var (policy, id) = try pinged(at: 190)
-        _ = policy.handle(.presenceTimeout, at: at(220))
-        #expect(policy.state == .full && policy.elsewhereSince == nil)
-        #expect(policy.handle(presenceAnswer(id, near: true), at: at(300)) == [.flush])
-        #expect(policy.state == .dormant)
     }
 
     @Test func anAnswerToAnOldPingOrTooLateChangesNothing() throws {
@@ -238,45 +275,6 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(b.state == .idle && b.elsewhereSince == nil)
     }
 
-    /// Dormant with a fresh heartbeat, a fix far from the anchor asks again; no answer takes over, and the
-    /// next heartbeat ends that tracking.
-    @Test func aFixFarFromTheAnchorAsksEvenWithAFreshHeartbeat() throws {
-        var policy = armedA()
-        _ = policy.handle(.heartbeat, at: at(100))
-        #expect(policy.handle(.position(northFix(200)), at: at(100)) == [])
-        #expect(policy.presenceAnchor == northFix(200))
-        // Not far enough once the fix's own accuracy counts, or not accurate enough to count.
-        #expect(policy.handle(.position(northFix(400, accuracy: 60)), at: at(105)) == [])
-        #expect(policy.handle(.position(northFix(1000, accuracy: 100)), at: at(106)) == [])
-        #expect(policy.handle(.position(northFix(400)), at: at(120)) == [.sendPresencePing])
-        #expect(policy.isTakeoverPending && policy.state == .dormant && !policy.phoneAbsent)
-        #expect(policy.handle(.position(northFix(600)), at: at(130)) == [])
-        // No answer in time: the watch takes over at once although the heartbeat is fresh.
-        #expect(policy.handle(.presenceTimeout, at: at(150)) == [])
-        #expect(policy.state == .full && policy.elsewhereSince == at(150) && policy.phoneAbsent)
-        #expect(policy.handle(.tick, at: at(160)) == [])
-        #expect(policy.state == .full)
-        #expect(policy.handle(.heartbeat, at: at(170)) == [.flush])
-        #expect(policy.state == .dormant)
-
-        // A heartbeat while the ping waits counts as near.
-        var heard = armedA()
-        _ = heard.handle(.heartbeat, at: at(100))
-        _ = heard.handle(.position(northFix(0)), at: at(100))
-        _ = heard.handle(.position(northFix(400)), at: at(120))
-        _ = heard.handle(.heartbeat, at: at(125))
-        #expect(!heard.isTakeoverPending && heard.state == .dormant)
-        #expect(heard.handle(.presenceTimeout, at: at(150)) == [] && heard.state == .dormant)
-
-        // Only a dormant watch under A, and only with an anchor from a heartbeat.
-        var b = idleB()
-        #expect(b.handle(.position(northFix(0)), at: at(10)) == [] && b.presenceAnchor == nil)
-        var never = WatchTrackingPolicy(mode: .a, staleAfter: 180)
-        _ = never.handle(.arm, at: at(0))
-        _ = never.handle(.position(northFix(0)), at: at(10))
-        #expect(never.presenceAnchor == nil)
-    }
-
     /// A state armed by the build without the arming clock: the clock starts when it is loaded.
     @Test func aLegacyArmedStateGetsAnArmingClockAtLaunch() throws {
         var armed = WatchTrackingPolicy(mode: .a, staleAfter: 180)
@@ -301,11 +299,26 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(heard.armedAt == nil)
     }
 
+    /// A state file from the build with the presence anchor: the anchor (a phone position) is dropped on decode
+    /// and the rest of the state carries on.
+    @Test func oldPersistedPresenceFieldsAreIgnoredOnDecode() throws {
+        let (policy, _) = try pinged(at: 190)
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(policy)) as? [String: Any])
+        object["presenceAnchor"] = ["latitude": 10.0, "longitude": 20.0, "horizontalAccuracy": 5.0, "timestamp": 0.0]
+        object.removeValue(forKey: "answeredNearAt")
+        var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONSerialization.data(withJSONObject: object))
+        #expect(restored == policy)
+        let saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as? [String: Any])
+        #expect(saved["presenceAnchor"] == nil)
+        _ = restored.handle(.presenceTimeout, at: at(220))
+        #expect(restored.state == .full)
+    }
+
     @Test func stoppingOrRearmingForgetsTheVerdict() throws {
         var (policy, id) = try pinged(at: 190)
         _ = policy.handle(presenceAnswer(id, near: false), at: at(195))
         _ = policy.handle(.stopPressed, at: at(200))
-        #expect(policy.elsewhereSince == nil && policy.activePing == nil && policy.presenceAnchor == nil)
+        #expect(policy.elsewhereSince == nil && policy.activePing == nil && policy.answeredNearAt == nil)
         _ = policy.handle(.arm, at: at(210))
         _ = policy.handle(.heartbeat, at: at(211))
         #expect(!policy.phoneAbsent && policy.armedAt == at(210))

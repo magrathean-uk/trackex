@@ -8,7 +8,7 @@ import WatchKit
 extension WatchTracker {
     /// A phone context: mode and threshold, the heartbeat at its own `heartbeat_at`, zones, then the
     /// acknowledgement, after which unacknowledged batches without an outstanding transfer are sent again. A
-    /// fresh heartbeat also marks where the phone is (`notePhoneHeard`, `reportPosition`).
+    /// fresh heartbeat also marks where the phone is (`notePhoneHeard`).
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
         let now = Date()
@@ -31,7 +31,6 @@ extension WatchTracker {
             "fed": .bool(outcome.fed), "at_launch": .bool(atLaunch), "zones": .int(context.zones.count)
         ])
         settle(from: before, actions: outcome.actions, reason: "heartbeat")
-        if outcome.fed { reportPosition(at: now) }
         if context.zones != snapshot.phoneZones {
             snapshot.phoneZones = context.zones
             zonesChanged()

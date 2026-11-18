@@ -6,8 +6,9 @@ import TrackexWatchSync
 /// Mechanism A's presence ping and answer, and the pilot's session lines.
 extension WatchTracker {
     /// The policy asks the phone whether it is near: `activePing` as a queued transfer that wakes the phone
-    /// app, which answers with its last known fix and a fresh heartbeat. Before WatchConnectivity activates
-    /// the ping is held and goes out at activation. The policy is woken when the wait is over.
+    /// app, which answers with its last known fix and a fresh heartbeat. An earlier ping WatchConnectivity has
+    /// not delivered is cancelled first. Before WatchConnectivity activates the ping is held and goes out at
+    /// activation. The policy is woken when the wait is over.
     func sendPresencePing() {
         guard let ping = policy.activePing else { return }
         let queued = link.sendPresencePing(ping)
@@ -64,43 +65,42 @@ extension WatchTracker {
         ])
     }
 
-    /// The phone answered a ping. The verdict compares the phone's fix with the watch's current one; the
-    /// policy takes it only for the latest ping and anchors presence there. Near: the phone counts as heard
-    /// where the watch is. The line carries the distance, never a position.
+    /// The phone answered a ping. The verdict compares the phone's fix with the watch's current one at the
+    /// answer's arrival; the policy gets only the verdict, and only for the latest ping. The phone's fix is
+    /// dropped with the answer. The line carries the distance, the two fix ages and accuracies, never a position.
     func receivedAnswer(_ answer: PresenceAnswer) {
         start()
         let now = Date()
         let watch = currentFix(at: now)?.presenceFix
-        let verdict = answer.verdict(watch: watch)
+        let verdict = answer.verdict(watch: watch, at: now)
         let matched = policy.acceptsAnswer(to: answer.pingID, at: now)
         var fields: [String: DiagnosticsValue] = [
             "event": .string("presence_answer"), "id": .string(answer.pingID.uuidString.lowercased()),
-            "verdict": .string(verdict.rawValue), "matched": .bool(matched),
-            "phone_fix": .bool(answer.fix?.isUsable ?? false), "watch_fix": .bool(watch?.isUsable ?? false)
+            "verdict": .string(verdict.rawValue), "matched": .bool(matched)
         ]
         if let distance = answer.distance(watch: watch) { fields["distance_m"] = .double(distance.rounded()) }
+        if let fix = answer.fix, let validAt = answer.validAt {
+            fields["phone_fix_age_s"] = .double(now.timeIntervalSince(validAt).rounded())
+            fields["phone_accuracy_m"] = .double(fix.horizontalAccuracy.rounded())
+        }
+        if let watch {
+            fields["watch_fix_age_s"] = .double(now.timeIntervalSince(watch.timestamp).rounded())
+            fields["watch_accuracy_m"] = .double(watch.horizontalAccuracy.rounded())
+        }
         record(.session, fields)
         if matched {
-            let near = verdict == .near
-            if near { notePhoneHeard(at: now) }
-            dispatch(.presenceAnswer(answer, watch: watch), at: now, reason: near ? "phone_near" : PresenceOutcome.farReason)
-            if near { save() }
+            let reason = verdict == .near ? "phone_near" : PresenceOutcome.farReason
+            dispatch(.presenceAnswer(pingID: answer.pingID, verdict: verdict), at: now, reason: reason)
         }
         completeConnectivityTasksIfIdle()
     }
 
-    /// A fresh heartbeat or a near answer marks where the phone is: the watch's current position, or nothing
-    /// when the watch has none (the next fix while the phone is present sets it). Never the phone's own fix.
+    /// A fresh heartbeat marks where the phone was left: the watch's current position, or nothing when the
+    /// watch has none (the next fix while the heartbeat is fresh sets it). Never the phone's own fix.
     func notePhoneHeard(at now: Date) {
         let here = currentFix(at: now).map { MotionAnchor($0) }
         if snapshot.phonePosition != here { snapshot.phonePosition = here }
         if snapshot.motionAnchor != here { snapshot.motionAnchor = here }
-    }
-
-    /// After a fresh heartbeat: the policy anchors presence at the watch's current position.
-    func reportPosition(at now: Date) {
-        guard policy.mode == .a, let fix = currentFix(at: now) else { return }
-        dispatch(.position(fix.presenceFix), at: now, reason: "heartbeat")
     }
 
     /// The session lines `tools/pilot/report.py` reads, for the change from `before` to the current policy.
@@ -131,8 +131,8 @@ extension WatchTracker {
         }
     }
 
-    /// Opens an outing where the phone was last heard (the watch's position at the last fresh heartbeat or near
-    /// answer), with the zone around that place if there is one.
+    /// Opens an outing where the phone was last heard (the watch's position at the last fresh heartbeat), with
+    /// the zone around that place if there is one.
     private func startOuting() {
         let outing = UUID().uuidString.lowercased()
         snapshot.outingID = outing

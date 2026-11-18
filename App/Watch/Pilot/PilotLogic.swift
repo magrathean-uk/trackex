@@ -185,9 +185,9 @@ enum PresenceOutcome: String, Equatable {
         return after.state == .dormant ? .notMoving : .cancelled
     }
 
-    /// An undelivered ping is withdrawn only when nobody needs its answer: the watch stopped moving or tracking
-    /// was stopped. After a takeover its late delivery brings the answer that ends tracking, and after a
-    /// heartbeat alone its answer still shows whether the phone is near.
+    /// An undelivered ping is withdrawn only when nobody needs it: the watch stopped moving or tracking was
+    /// stopped. After a takeover its late delivery wakes the phone, whose context then ends tracking, and after
+    /// a heartbeat alone its answer still shows whether the phone is near.
     var withdrawsPing: Bool { self == .notMoving || self == .cancelled }
 }
 

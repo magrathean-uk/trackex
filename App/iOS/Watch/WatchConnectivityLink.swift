@@ -7,7 +7,8 @@ import WatchConnectivity
 /// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and presence ping, and the
 /// watch's application context, to `PhoneWatchReceiver` (which queues them until it runs, so a transfer that
 /// made iOS launch the app is kept; one that arrives before `attach` is held here and handed over on attach),
-/// answers a presence ping with the phone's last known fix (`setPhoneFixProvider`),
+/// answers a presence ping with the phone's last known fix (`setPhoneFixProvider`) and the time it vouches for
+/// that fix (`setPhoneStillProvider`),
 /// keeps the latest watch context for the phone's screens, publishes the phone's context once the session is
 /// activated, and keeps only the newest exported watch log file (`didReceive file`) in `watchLogDirectory`
 /// for the share sheet.
@@ -36,6 +37,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private var onActivated: (@Sendable () -> Void)?
     /// The phone's last recorded point, for the answer to a presence ping; nil until the app provides it.
     private var phoneFix: (@Sendable () async -> Point?)?
+    /// Whether the phone's tracking engine is paused or asleep in a zone; until the app provides it, not paused.
+    private var phoneStill: (@Sendable () async -> Bool)?
 
     /// The session is not activated, so the answer to a presence ping cannot be queued.
     struct NotActivated: Error {}
@@ -81,11 +84,17 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         lock.withLock { phoneFix = provider }
     }
 
+    /// Whether the phone's tracking engine is paused or asleep in a zone, so it has not moved since its last fix.
+    func setPhoneStillProvider(_ provider: @escaping @Sendable () async -> Bool) {
+        lock.withLock { phoneStill = provider }
+    }
+
     /// Queues the answer to `ping`: its id and the phone's last known fix, if there is one. That is the newer of
     /// the last recorded point and Core Location's own last fix, because zones drop the recorded points inside
-    /// them, so at home the recorded point can lie at the zone's edge.
+    /// them, so at home the recorded point can lie at the zone's edge. The fix is valid now while the engine is
+    /// paused or asleep in a zone (the phone has not moved since), otherwise at its own time.
     private func answer(_ ping: PresencePing) async throws -> PresenceAnswer {
-        let provider = lock.withLock { phoneFix }
+        let (provider, stillProvider) = lock.withLock { (phoneFix, phoneStill) }
         let point = await provider?()
         let cached = await MainActor.run { () -> PresenceAnswer.Fix? in
             guard let location = CLLocationManager().location else { return nil }
@@ -93,7 +102,9 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
                 latitude: location.coordinate.latitude, longitude: location.coordinate.longitude,
                 horizontalAccuracy: location.horizontalAccuracy, timestamp: location.timestamp)
         }
-        let answer = PresenceAnswer(pingID: ping.id, fix: PresenceAnswer.Fix.newest(point.map { PresenceAnswer.Fix($0) }, cached))
+        let fix = PresenceAnswer.Fix.newest(point.map { PresenceAnswer.Fix($0) }, cached)
+        let still = await stillProvider?() ?? false
+        let answer = PresenceAnswer(pingID: ping.id, fix: fix, validAt: still ? Date() : fix?.timestamp)
         try lock.withLock {
             guard WCSession.isSupported(), WCSession.default.activationState == .activated else { throw NotActivated() }
             WCSession.default.transferUserInfo(answer.userInfo)

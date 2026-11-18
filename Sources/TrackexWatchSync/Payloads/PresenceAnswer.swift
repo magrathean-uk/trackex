@@ -3,16 +3,23 @@ import TrackexCore
 
 /// Phone to watch answer to a `PresencePing`, queued with `transferUserInfo` under its own key. WatchConnectivity
 /// also travels over Wi-Fi and Apple's relay, so an answer alone does not show that the phone is near: it
-/// echoes the ping's id and carries the phone's last known fix, and the watch compares that with its own.
+/// echoes the ping's id and carries the phone's last known fix with the time the phone vouches for it
+/// (`validAt`), and the watch compares that with its own fix (`verdict`). The watch keeps neither beyond
+/// handling the answer.
 public struct PresenceAnswer: Sendable, Hashable {
     public static let key = "presence_answer"
     static let latitudeKey = "lat"
     static let longitudeKey = "lon"
     static let accuracyKey = "accuracy"
     static let fixAtKey = "fix_at"
+    static let validAtKey = "valid_at"
 
-    /// Two fixes at most this far apart, plus both accuracies, count as the same place.
-    public static let nearMetres: Double = 150
+    /// Far needs the two fixes more than this far apart, plus both accuracies and the time margin.
+    public static let farMetres: Double = 150
+    /// Metres added for every second between the two fixes' times (a fast trip moves this far).
+    public static let metresPerSecond: Double = 40
+    /// Each fix counts only when its time is at most this long before the answer arrived.
+    public static let currentFor: TimeInterval = 30
 
     /// A position with its horizontal accuracy in metres (negative: unknown) and its time.
     public struct Fix: Sendable, Hashable, Codable {
@@ -64,16 +71,24 @@ public struct PresenceAnswer: Sendable, Hashable {
     public var pingID: UUID
     /// The phone's last known fix; nil when it has none.
     public var fix: Fix?
+    /// When the phone says it was still at `fix`: now when its tracking engine is paused or asleep in a zone
+    /// (it has not moved since), otherwise the fix's own time. Nil exactly when `fix` is nil.
+    public var validAt: Date?
 
-    public init(pingID: UUID, fix: Fix?) {
+    public init(pingID: UUID, fix: Fix?, validAt: Date? = nil) {
         self.pingID = pingID
         self.fix = fix
+        self.validAt = fix == nil ? nil : validAt ?? fix?.timestamp
     }
 
-    /// Near when either side has no usable fix, or the two lie within `nearMetres` plus both accuracies.
-    public func verdict(watch: Fix?) -> Verdict {
-        guard let gap = distance(watch: watch), let fix, let watch else { return .near }
-        return gap <= Self.nearMetres + fix.horizontalAccuracy + watch.horizontalAccuracy ? .near : .far
+    /// Far only when the phone's fix is current (vouched for at most `currentFor` before `arrival`), the watch's
+    /// own fix is at most `currentFor` old, and the two lie more than `farMetres` plus both accuracies plus
+    /// `metresPerSecond` for every second between their times apart. Anything else is near.
+    public func verdict(watch: Fix?, at arrival: Date) -> Verdict {
+        guard let gap = distance(watch: watch), let fix, let validAt, let watch,
+              Self.isCurrent(validAt, at: arrival), Self.isCurrent(watch.timestamp, at: arrival) else { return .near }
+        let margin = Self.metresPerSecond * abs(validAt.timeIntervalSince(watch.timestamp))
+        return gap > Self.farMetres + fix.horizontalAccuracy + watch.horizontalAccuracy + margin ? .far : .near
     }
 
     /// Metres between the phone's fix and the watch's, when both are usable.
@@ -82,7 +97,11 @@ public struct PresenceAnswer: Sendable, Hashable {
         return fix.distance(to: watch)
     }
 
-    /// The `transferUserInfo` dictionary: the ping id, and the fix when there is one.
+    private static func isCurrent(_ time: Date, at arrival: Date) -> Bool {
+        arrival.timeIntervalSince(time) <= currentFor
+    }
+
+    /// The `transferUserInfo` dictionary: the ping id, and the fix with its valid-at time when there is one.
     public var userInfo: [String: Any] {
         var info: [String: Any] = [Self.key: pingID.uuidString.lowercased()]
         if let fix {
@@ -90,22 +109,26 @@ public struct PresenceAnswer: Sendable, Hashable {
             info[Self.longitudeKey] = fix.longitude
             info[Self.accuracyKey] = fix.horizontalAccuracy
             info[Self.fixAtKey] = fix.timestamp.timeIntervalSince1970
+            info[Self.validAtKey] = (validAt ?? fix.timestamp).timeIntervalSince1970
         }
         return info
     }
 
-    /// The answer in a received dictionary, or nil when the dictionary is anything else.
+    /// The answer in a received dictionary, or nil when the dictionary is anything else. An answer from a phone
+    /// build without `valid_at` vouches for the fix at its own time.
     public init?(userInfo: [String: Any]) {
         guard let text = userInfo[Self.key] as? String, let id = UUID(uuidString: text) else { return nil }
-        switch userInfo.count {
-        case 1:
+        let validSeconds = userInfo[Self.validAtKey] as? Double
+        switch (userInfo.count, validSeconds) {
+        case (1, _):
             self.init(pingID: id, fix: nil)
-        case 5:
+        case (5, nil), (6, .some):
             guard let lat = userInfo[Self.latitudeKey] as? Double, let lon = userInfo[Self.longitudeKey] as? Double,
                   let accuracy = userInfo[Self.accuracyKey] as? Double, let seconds = userInfo[Self.fixAtKey] as? Double,
-                  lat.isFinite, lon.isFinite, accuracy.isFinite, seconds.isFinite else { return nil }
+                  lat.isFinite, lon.isFinite, accuracy.isFinite, seconds.isFinite,
+                  (validSeconds ?? seconds).isFinite else { return nil }
             let fix = Fix(latitude: lat, longitude: lon, horizontalAccuracy: accuracy, timestamp: Date(timeIntervalSince1970: seconds))
-            self.init(pingID: id, fix: fix)
+            self.init(pingID: id, fix: fix, validAt: Date(timeIntervalSince1970: validSeconds ?? seconds))
         default:
             return nil
         }

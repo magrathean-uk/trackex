@@ -16,12 +16,9 @@ extension WatchTracker {
         let now = Date()
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
-        if policy.mode == .a {
-            if takenUnder == .dormant { askIfAway(fix, at: now) }
-            checkDistance(fix, at: now)
-        }
+        if policy.mode == .a { checkDistance(fix, at: now) }
         lastFix = fix
-        if snapshot.phonePosition == nil, !policy.isPhoneAbsent(at: now) {
+        if snapshot.phonePosition == nil, heartbeatIsFresh(at: now) {
             // The heartbeat arrived while the watch had no position: the phone is where this fix is.
             snapshot.phonePosition = MotionAnchor(fix)
             save()
@@ -53,21 +50,16 @@ extension WatchTracker {
         if let transition { apply(transition) }
     }
 
-    /// A: every dormant fix goes to the policy, which asks the phone again when the fix lies far from where the
-    /// phone was last heard or answered from, even while the heartbeat is fresh (an answer or a heartbeat over
-    /// Wi-Fi or Apple's relay does not show the phone is near).
-    private func askIfAway(_ fix: WatchFix, at now: Date) {
-        let before = policy.activePing
-        dispatch(.position(fix.presenceFix), at: now, reason: "moved_from_phone")
-        if policy.activePing != before, policy.isTakeoverPending {
-            record(.session, ["event": .string("moving"), "signal": .string("distance_from_phone")])
-        }
+    /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.
+    private func heartbeatIsFresh(at now: Date) -> Bool {
+        guard let heard = policy.lastHeartbeat, !policy.isPhoneAbsent(at: now) else { return false }
+        return now.timeIntervalSince(heard) <= policy.staleAfter
     }
 
-    /// A: the distance signal while the phone is absent. The anchor is where the phone was last heard (set by
-    /// each fresh heartbeat and near answer, or by the first fix). A fix of 65 m or better more than 150 m from
-    /// it counts as moving, and the fix becomes the new anchor, so a watch that stays put stops counting as
-    /// moving.
+    /// A: the distance signal while the phone is absent. The anchor is the watch's own position where the phone
+    /// was last heard (set by each fresh heartbeat, or by the first fix). A fix of 65 m or better more than
+    /// 150 m from it counts as moving, and the fix becomes the new anchor, so a watch that stays put stops
+    /// counting as moving.
     private func checkDistance(_ fix: WatchFix, at now: Date) {
         guard let anchor = snapshot.motionAnchor else {
             snapshot.motionAnchor = MotionAnchor(fix)
@@ -78,7 +70,7 @@ extension WatchTracker {
               fix.horizontalAccuracy <= WatchTrackingPolicy.usableAccuracy else { return }
         let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
         let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
-        guard current.distance(from: origin) > WatchTrackingPolicy.awayMetres else { return }
+        guard current.distance(from: origin) > WatchTrackingPolicy.distanceSignalMetres else { return }
         snapshot.motionAnchor = MotionAnchor(fix)
         save()
         moving(signal: "distance")

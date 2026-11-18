@@ -128,8 +128,9 @@ final class WatchTracker {
             "watch_state": .string(policy.state.rawValue)
         ])
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
-        // A wait saved by an earlier process: its ping goes out again at activation (a repeat is answered
-        // twice, and the second answer is ignored) and the wait keeps its deadline.
+        // A wait saved by an earlier process: its ping goes out again at activation (an undelivered copy is
+        // cancelled first; a delivered one is answered twice, and the second answer is ignored) and the wait
+        // keeps its deadline.
         if policy.isTakeoverPending, presenceTimer == nil {
             unsentPing = policy.activePing
             startPresenceTimer()
