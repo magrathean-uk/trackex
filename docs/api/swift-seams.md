@@ -56,7 +56,7 @@ public protocol LocationSampleSource: Sendable {
 }
 ```
 
-Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beginSessions` creates the service and background activity sessions, also synchronously within a background relaunch; `updates` yields `.sample`, `.stationary`, `.visit(.arrived | .left, sample)` and `.blocked`; cancelling the consuming task stops it. `waitUntilOutside` stops full-accuracy updates and returns once the device has left every given zone (zone sleep), throwing `CancellationError` when cancelled. Tests drive the engine with a scripted conformer.
+Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beginSessions` creates the Always service session and starts the relaunch monitoring, also synchronously within a background relaunch; no background activity session is held, so nothing stays in the Dynamic Island (DEC-049); `updates` yields `.sample`, `.stationary`, `.visit(.arrived | .left, sample)` and `.blocked`; cancelling the consuming task stops it. `waitUntilOutside` stops full-accuracy updates and returns once the device has left every given zone (zone sleep), throwing `CancellationError` when cancelled. Tests drive the engine with a scripted conformer.
 
 ## `PointSink`: transaction semantics (interfaces 7 and 8)
 

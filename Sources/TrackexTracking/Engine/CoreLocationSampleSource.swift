@@ -7,10 +7,13 @@ import TrackexCore
 /// The iOS `LocationSampleSource` (engine v1 M01-T04, zone sleep M03-T04), following Apple's rules
 /// for `CLLocationUpdate.liveUpdates` (WWDC23 session 10180, plan evidence section 1, iOS):
 ///
-/// - `beginSessions` creates a `CLBackgroundActivitySession` and a `CLServiceSession` and holds them
-///   in the returned handle for the whole recording, and starts significant-change and visit
-///   monitoring, which relaunch a terminated app. The shell calls it (through
-///   `PhoneTrackingEngine.start`) from `didFinishLaunching`, so a background relaunch recreates both.
+/// - `beginSessions` creates a `CLServiceSession` requiring Always and holds it in the returned handle
+///   for the whole recording, and starts significant-change and visit monitoring, which relaunch a
+///   terminated app. The shell calls it (through `PhoneTrackingEngine.start`) from
+///   `didFinishLaunching`, so a background relaunch retakes the session. No `CLBackgroundActivitySession`
+///   is held (DEC-049): it exists for When-In-Use apps and shows the location indicator in the Dynamic
+///   Island for as long as it is held; with Always, the service session is what keeps liveUpdates and
+///   `CLMonitor` events flowing while the app is not in use.
 ///   It also recreates the zone `CLMonitor` by name, which receives the event of a relaunch by a zone
 ///   exit and clears the conditions a process that ended asleep left behind.
 /// - `updates` runs liveUpdates and forwards the significant-change and visit callbacks. Cancelling the
@@ -64,14 +67,11 @@ public struct CoreLocationSampleSource: LocationSampleSource {
 
     @MainActor
     public func beginSessions() -> any LocationSessionHandle {
-        let handle = CoreLocationSessions(
-            background: CLBackgroundActivitySession(),
-            service: CLServiceSession(authorization: .always),
-            monitor: monitor)
+        let service = CLServiceSession(authorization: .always)
         monitor.start()
         let zoneExits = zoneExits
         Task { await zoneExits.prepare() }
-        return handle
+        return HeldLocationSessions([service.invalidate, monitor.stop])
     }
 
     public func updates() -> AsyncStream<LocationEvent> {
@@ -189,28 +189,6 @@ extension LocationSample {
     }
 }
 
-/// The sessions one recording holds; invalidating them also stops the relaunch monitoring.
-@MainActor
-final class CoreLocationSessions: LocationSessionHandle {
-    private var background: CLBackgroundActivitySession?
-    private var service: CLServiceSession?
-    private let monitor: SystemMonitor
-
-    init(background: CLBackgroundActivitySession, service: CLServiceSession, monitor: SystemMonitor) {
-        self.background = background
-        self.service = service
-        self.monitor = monitor
-    }
-
-    func invalidate() {
-        background?.invalidate()
-        background = nil
-        service?.invalidate()
-        service = nil
-        monitor.stop()
-    }
-}
-
 /// Owns the `CLLocationManager` behind significant-change and visit monitoring. Created on the main
 /// thread, so its delegate callbacks arrive on the main run loop.
 @MainActor
@@ -220,6 +198,9 @@ final class SystemMonitor {
     init(relay: LocationRelay) {
         manager.delegate = relay
         manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
+        // The default, stated because the app has Always authorisation and nothing may show
+        // permanently in the Dynamic Island (DEC-049).
+        manager.showsBackgroundLocationIndicator = false
     }
 
     func start() {

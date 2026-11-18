@@ -351,8 +351,8 @@ final class AppModel {
         exitArmed = false
     }
 
-    /// For the device checks: stops the engine, which ends the background activity session, the
-    /// service session and the significant-change and visit monitoring that would relaunch the app, waits
+    /// For the device checks: stops the engine, which ends the service session and the
+    /// significant-change and visit monitoring that would relaunch the app, waits
     /// for its last commit, logs and exits. The watchdog's monitored circle stays registered with iOS.
     func stopRelaunchServicesAndExit() {
         let engine = services.engine, log = services.log

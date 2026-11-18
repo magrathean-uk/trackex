@@ -68,7 +68,8 @@ public protocol LocationSessionHandle: AnyObject {
 /// `#if os(iOS) || os(watchOS)`; tests feed a scripted source on the macOS host.
 public protocol LocationSampleSource: Sendable {
     func authorization() -> LocationAuthorization
-    /// Creates the sessions a recording keeps (service and background activity). Called before
+    /// Creates the sessions a recording keeps (the Always service session; no background activity
+    /// session, DEC-049). Called before
     /// `updates()` and synchronously within a background relaunch.
     @MainActor
     func beginSessions() -> any LocationSessionHandle

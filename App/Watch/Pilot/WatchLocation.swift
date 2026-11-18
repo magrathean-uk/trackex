@@ -3,8 +3,11 @@ import Foundation
 import TrackexWatchSync
 
 /// Core Location on the watch, driven by the policy's `locationDemand`. No workout session is used anywhere:
-/// every demand is a plain location session (background mode `location`) held with a
-/// `CLBackgroundActivitySession`.
+/// every demand is a plain background location session (background mode `location`,
+/// `allowsBackgroundLocationUpdates`, started in the foreground) with a `CLServiceSession` requiring Always
+/// held beside it. No `CLBackgroundActivitySession` (DEC-049): it exists for When-In-Use apps and keeps the
+/// location indicator on screen for as long as it is held. With Always authorisation the service session is
+/// what keeps `CLLocationUpdate.liveUpdates` (`oneFix` in a background refresh) available while not in use.
 ///
 /// - dormant (A, phone present): 100 m accuracy with a 50 m distance filter, enough to keep the session and
 ///   the app alive so a stale heartbeat is noticed, and to know where the phone was left.
@@ -14,7 +17,7 @@ import TrackexWatchSync
 @MainActor
 final class WatchLocation: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var background: CLBackgroundActivitySession?
+    private var service: CLServiceSession?
     private(set) var demand: WatchTrackingPolicy.LocationDemand = .none
 
     var onFix: ((WatchFix) -> Void)?
@@ -44,8 +47,8 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
         switch newDemand {
         case .none:
             manager.stopUpdatingLocation()
-            background?.invalidate()
-            background = nil
+            service?.invalidate()
+            service = nil
         case .dormant:
             run(accuracy: kCLLocationAccuracyHundredMeters, distanceFilter: 50)
         case .full:
@@ -65,7 +68,7 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
     }
 
     private func run(accuracy: CLLocationAccuracy, distanceFilter: CLLocationDistance) {
-        if background == nil { background = CLBackgroundActivitySession() }
+        if service == nil { service = CLServiceSession(authorization: .always) }
         manager.allowsBackgroundLocationUpdates = true
         manager.desiredAccuracy = accuracy
         manager.distanceFilter = distanceFilter

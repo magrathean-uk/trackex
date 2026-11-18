@@ -7,7 +7,7 @@ import TrackexCore
 /// - Launch: the shell calls `start(launch:)` from `didFinishLaunching` on every launch, background
 ///   relaunches (significant change, visit, zone exit) included. `start` logs `launch` with the
 ///   `reason` and the `cause` (`LaunchCause`: user, reboot or OS termination) and creates the source's
-///   sessions and its update stream synchronously, so on iOS the background activity session and
+///   sessions and its update stream synchronously, so on iOS the service session and
 ///   liveUpdates restart inside `didFinishLaunching`, as Apple requires for a relaunch.
 /// - Outage: a stream that ends on its own (the live stream gave up after its bounded restarts) makes
 ///   the engine report not running, so the shell's foreground check and the watchdog's region-exit
