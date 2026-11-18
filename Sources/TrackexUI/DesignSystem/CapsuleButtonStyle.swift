@@ -17,10 +17,10 @@ public struct CapsuleButtonStyle: ButtonStyle {
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(TTType.bodyEmphasized)
-            .foregroundStyle(kind == .accent ? Color.onFill : Color.textPrimary)
+            .foregroundStyle(isEnabled ? (kind == .accent ? Color.onFill : Color.textPrimary) : Color.textSecondary)
             .frame(maxWidth: .infinity, minHeight: height)
-            .background(kind == .accent ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
+            .background(isEnabled && kind == .accent ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
             .contentShape(Capsule())
-            .opacity(isEnabled ? (configuration.isPressed ? TTOpacity.activeControl : 1) : TTOpacity.reference)
+            .opacity(isEnabled && configuration.isPressed ? TTOpacity.activeControl : 1)
     }
 }

@@ -135,7 +135,9 @@ struct DayMapScreen: View {
         Button {
             if let target { step(target) }
         } label: {
-            Image(systemName: symbol).frame(width: TTLayout.minimumTapTarget, height: TTLayout.pillHeight)
+            Image(systemName: symbol)
+                .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
+                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.pillHeight)
         }
         .disabled(target == nil)
         .accessibilityLabel(label)

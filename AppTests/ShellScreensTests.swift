@@ -35,8 +35,9 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 
     @Test func theQueueCountsItemsNotOperations() {
-        #expect(SyncText.queue(OutboxStatus(queuedOperations: 1)) == "1 item")
-        #expect(SyncText.queue(OutboxStatus(queuedOperations: 3)) == "3 items")
+        #expect(SyncText.queue(OutboxStatus(queuedOperations: 1)) == "1 item, 0 points")
+        #expect(SyncText.queue(OutboxStatus(queuedOperations: 3)) == "3 items, 0 points")
+        #expect(SyncText.queue(OutboxStatus()) == "0 items, 0 points")
         #expect(SettingsText.queue(OutboxStatus(pendingPoints: 40, queuedOperations: 2)) == "2 items, 40 points")
     }
 }
