@@ -174,4 +174,83 @@ struct MapModelTests {
         #expect(model.open(at: MapFixture.coordinate(300, 1020), toleranceMetres: 50) == nil)
         #expect(model.open(at: MapFixture.coordinate(300, 1490), toleranceMetres: 50) == MapFixture.day("2026-11-13"))
     }
+
+    @Test("A foreground reload waits for a minute unless the saved copy is showing or the last read failed")
+    func reloadIfStale() async {
+        let clock = MapTestClock()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now })
+        #expect(model.lastFetchedAt == nil)
+        await model.load()
+        #expect(model.lastFetchedAt == clock.now)
+        #expect(await history.trackCalls.count == 1)
+
+        clock.advance(30)
+        await model.reloadIfStale()
+        #expect(await history.trackCalls.count == 1)
+
+        clock.advance(31)
+        await model.reloadIfStale()
+        #expect(await history.trackCalls.count == 2)
+        #expect(model.lastFetchedAt == clock.now)
+
+        // After an upload the throttle is skipped.
+        await model.reloadIfStale(maxAge: 0)
+        #expect(await history.trackCalls.count == 3)
+
+        // A day that is open reloads when it closes, so nothing happens meanwhile.
+        model.openedDay = MapFixture.day("2026-11-13")
+        clock.advance(120)
+        await model.reloadIfStale()
+        #expect(await history.trackCalls.count == 3)
+        model.openedDay = nil
+
+        // While the saved copy shows, every foreground tries the hub again.
+        await history.setOrigin(.cache)
+        clock.advance(120)
+        await model.reloadIfStale()
+        #expect(model.isStale)
+        await history.setOrigin(.hub)
+        await model.reloadIfStale()
+        #expect(!model.isStale)
+    }
+
+    @Test("A failed first read is not counted as fetched, and the next foreground retries it")
+    func failedReadRetries() async {
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        await history.setFailing(true)
+        let model = MapModel(history: history, zones: nil)
+        await model.load()
+        #expect(model.lastFetchedAt == nil)
+        await history.setFailing(false)
+        await model.reloadIfStale()
+        #expect(model.phase == .ready)
+        #expect(model.lastFetchedAt != nil)
+    }
+
+    @Test("Only a change of the period filter asks the map to bring the routes into view")
+    func fitRequestFollowsFilter() async {
+        let (model, _) = await loadedModel()
+        let first = model.fitRequest
+        model.colourBySpeed = true
+        #expect(model.fitRequest == first)
+        model.selectPeriod(.month)
+        #expect(model.fitRequest > first)
+        let second = model.fitRequest
+        model.step(-1)
+        #expect(model.fitRequest > second)
+        let third = model.fitRequest
+        model.selectPeriod(.month)
+        #expect(model.fitRequest == third)
+    }
+}
+
+/// A clock the tests move by hand.
+final class MapTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_800_000_000)
+
+    var now: Date { lock.withLock { current } }
+
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
 }

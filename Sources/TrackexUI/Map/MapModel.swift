@@ -21,7 +21,11 @@ public final class MapModel {
     }
 
     public var filter = MapPeriodFilter() {
-        didSet { if filter != oldValue { contentRevision += 1 } }
+        didSet {
+            guard filter != oldValue else { return }
+            contentRevision += 1
+            fitRequest += 1
+        }
     }
 
     public var colourBySpeed = false {
@@ -43,6 +47,10 @@ public final class MapModel {
     public private(set) var isStale = false
     /// Bumped on every change of what is drawn.
     public private(set) var contentRevision = 0
+    /// Bumped whenever the period filter changes, so the map can bring the chosen routes into view.
+    public private(set) var fitRequest = 0
+    /// When the last read of the tracks succeeded (from the hub or from the saved copy); nil before.
+    public private(set) var lastFetchedAt: Date?
     /// Each day's distance from the days list; empty until it has been read.
     public private(set) var distances = MapDistances()
     /// True while a level of tracks is being fetched.
@@ -55,10 +63,14 @@ public final class MapModel {
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
+    private let now: @Sendable () -> Date
 
-    public init(history: any HistoryReading, zones: (any ZoneStoring)?) {
+    public init(
+        history: any HistoryReading, zones: (any ZoneStoring)?, now: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.history = history
         self.zones = zones
+        self.now = now
     }
 
     // MARK: What is drawn
@@ -116,6 +128,16 @@ public final class MapModel {
         await loadHistoryCircles()
         await fetch(level, force: true)
         await loadDistances()
+    }
+
+    /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
+    /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
+    /// while the first load is running, while a read is in flight or while a day is open (closing the
+    /// day reloads). Use `maxAge: 0` to refresh whenever possible, for example after an upload.
+    public func reloadIfStale(maxAge: TimeInterval = 60) async {
+        guard phase != .loading, !isFetching, openedDay == nil else { return }
+        if !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
+        await reload()
     }
 
     /// Follows the phone's zones for as long as the caller's task runs.
@@ -202,6 +224,7 @@ public final class MapModel {
         do {
             let value = try await history.tracks(period: .all, level: level)
             loaded[level] = value
+            lastFetchedAt = now()
             if level == requestedLevel || displayedLevel == nil || displayedLevel == level { show(level) }
         } catch {
             if displayedLevel == nil { phase = .failed("History is unavailable. Check the connection to the hub.") }

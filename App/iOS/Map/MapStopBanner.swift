@@ -66,7 +66,7 @@ struct MapStopBanner: View {
                     .padding(.horizontal, TTSpace.l)
                     .padding(.vertical, TTSpace.s)
                     .background(Color.statusError, in: Capsule())
-                    .contentShape(Capsule())
+                    .ttMinimumTapTarget()
             }
             .buttonStyle(.plain)
             .accessibilityHint("Opens Settings")

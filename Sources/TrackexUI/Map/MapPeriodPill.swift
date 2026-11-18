@@ -23,6 +23,12 @@ struct MapPeriodPill: View {
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint(model.isStripOpen ? "Closes the time strip" : "Opens the time strip")
                     .accessibilityAction { model.isStripOpen.toggle() }
+                    .accessibilityActions {
+                        // A single day can be opened without finding its line on the map.
+                        if model.filter.period == .day, let anchor = model.filter.anchor {
+                            Button("Open day") { model.openedDay = anchor }
+                        }
+                    }
                     .accessibilityIdentifier("map.period")
                 Text(Self.dayCountText(model.visibleDays.count))
                     .font(TTType.mapPillDetail)
@@ -52,8 +58,7 @@ struct MapPeriodPill: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .foregroundStyle(enabled ? Color.textPrimary : Color.textTertiary)
-                .frame(width: TTLayout.pillHeight - TTSpace.s, height: TTLayout.pillHeight - TTSpace.s)
-                .contentShape(Rectangle())
+                .ttMinimumTapTarget()
         }
         .buttonStyle(.plain)
         .disabled(!enabled)

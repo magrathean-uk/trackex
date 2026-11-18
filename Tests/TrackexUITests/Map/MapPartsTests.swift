@@ -81,6 +81,25 @@ struct MapHitTestTests {
             == MapFixture.day("2026-01-02"))
     }
 
+    @Test("Days that are equally near tie to the newest day, whatever the order they arrive in")
+    func newestWinsTies() {
+        let same = [(-500.0, 0.0), (500.0, 0.0)]
+        let nearlySame = [(-500.0, 2.0), (500.0, 2.0)]
+        let farther = [(-500.0, 40.0), (500.0, 40.0)]
+        let days = [
+            DayTrack(date: MapFixture.day("2026-02-01"), lines: [MapFixture.line(same)]),
+            DayTrack(date: MapFixture.day("2026-05-01"), lines: [MapFixture.line(nearlySame)]),
+            DayTrack(date: MapFixture.day("2026-09-01"), lines: [MapFixture.line(farther)])
+        ]
+        let tap = MapFixture.coordinate(0, 0)
+        #expect(MapHitTest.day(at: tap, toleranceMetres: 60, in: days, clipCircles: []) == MapFixture.day("2026-05-01"))
+        #expect(MapHitTest.day(at: tap, toleranceMetres: 60, in: Array(days.reversed()), clipCircles: [])
+            == MapFixture.day("2026-05-01"))
+        // A day clearly nearer than the rest still beats a newer, further one.
+        #expect(MapHitTest.day(at: MapFixture.coordinate(0, 39), toleranceMetres: 60, in: days, clipCircles: [])
+            == MapFixture.day("2026-09-01"))
+    }
+
     @Test("Beyond the tolerance, inside a clip circle or with no tolerance nothing is hit")
     func misses() {
         let zone = ZoneCircle(centre: MapFixture.coordinate(0, 0), radiusMetres: 50)

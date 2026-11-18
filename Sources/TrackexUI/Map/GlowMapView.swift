@@ -69,6 +69,9 @@ public struct GlowMapView: UIViewRepresentable {
         private let glowRenderer: GlowOverlayRenderer
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
+        private var seenFitRequest = 0
+        /// Space the map's own controls cover, so a fitted route is not hidden under them.
+        private static let fitPadding = UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32)
 
         init(model: MapModel, renderer: any GlowRendering) {
             self.model = model
@@ -104,23 +107,57 @@ public struct GlowMapView: UIViewRepresentable {
                 routeBounds = content.bounds
             }
             fitRoutesOnce(on: mapView)
+            fitForFilterChange(on: mapView)
+        }
+
+        /// After the period filter changed, moves the camera to the chosen routes, but only when they are
+        /// not already inside the visible map, so a zoom and pan the owner chose is not fought.
+        private func fitForFilterChange(on mapView: MKMapView) {
+            guard model.fitRequest != seenFitRequest else { return }
+            // Until the first fit has happened the first fit shows the routes.
+            guard didFitRoutes else {
+                seenFitRequest = model.fitRequest
+                return
+            }
+            seenFitRequest = model.fitRequest
+            guard !routeBounds.isNull, mapView.bounds.width > 0, !isInsideVisibleArea(routeBounds, of: mapView) else {
+                return
+            }
+            fit(routeBounds, on: mapView, animated: true)
+        }
+
+        /// True when `rect` lies inside the visible map, less the margins the controls cover.
+        private func isInsideVisibleArea(_ rect: MKMapRect, of mapView: MKMapView) -> Bool {
+            let visible = mapView.visibleMapRect
+            let size = mapView.bounds.size
+            let padding = Self.fitPadding
+            guard size.width > padding.left + padding.right, size.height > padding.top + padding.bottom else {
+                return visible.contains(rect)
+            }
+            let pointsPerScreenPoint = visible.width / Double(size.width)
+            let inner = MKMapRect(
+                x: visible.minX + Double(padding.left) * pointsPerScreenPoint,
+                y: visible.minY + Double(padding.top) * pointsPerScreenPoint,
+                width: visible.width - Double(padding.left + padding.right) * pointsPerScreenPoint,
+                height: visible.height - Double(padding.top + padding.bottom) * pointsPerScreenPoint)
+            return inner.contains(rect)
         }
 
         /// The first time there are routes and the view has a size, shows all of them.
         private func fitRoutesOnce(on mapView: MKMapView) {
             guard !didFitRoutes, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
             didFitRoutes = true
-            fit(routeBounds, on: mapView)
+            seenFitRequest = model.fitRequest
+            fit(routeBounds, on: mapView, animated: false)
         }
 
-        private func fit(_ rect: MKMapRect, on mapView: MKMapView) {
+        private func fit(_ rect: MKMapRect, on mapView: MKMapView, animated: Bool) {
             // A single point or a short route still gets a readable neighbourhood around it.
             let minimum = MKMapPointsPerMeterAtLatitude(rect.origin.coordinate.latitude) * 1_000
             let width = max(rect.width, minimum)
             let height = max(rect.height, minimum)
             let padded = MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
-            mapView.setVisibleMapRect(
-                padded, edgePadding: UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32), animated: false)
+            mapView.setVisibleMapRect(padded, edgePadding: Self.fitPadding, animated: animated)
         }
 
         /// Metres of ground per screen point at the centre of the view.

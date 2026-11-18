@@ -179,7 +179,7 @@ struct MapStripCalendar: View {
         LazyVGrid(columns: columns, spacing: TTSpace.xs) {
             // Distinct ids across the three groups, so the lazy grid never sees one twice.
             ForEach(Array(Self.weekdayInitials(calendar).enumerated()), id: \.offset) { _, initial in
-                Text(initial).foregroundStyle(Color.textTertiary)
+                Text(initial).foregroundStyle(Color.textTertiary).accessibilityHidden(true)
             }
             ForEach((0..<blanks).map { "blank\($0)" }, id: \.self) { _ in Color.clear.frame(height: Self.cellHeight) }
             ForEach(days, id: \.self) { day in
@@ -216,9 +216,34 @@ struct MapStripCalendar: View {
         }
         .buttonStyle(.plain)
         .disabled(!hasData)
-        .accessibilityLabel(String(day.day))
+        .accessibilityLabel(Self.spokenLabel(day, metres: hasData ? model.distances.day(day) : nil))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("map.strip.day.\(day)")
+    }
+
+    /// What VoiceOver reads for a cell: "Tuesday 11 November, 12.4 kilometres", or just the date for a
+    /// day without history.
+    static func spokenLabel(_ day: LocalDay, metres: Double?) -> String {
+        let title = spokenDay(day)
+        guard let metres else { return title }
+        let kilometres = (metres / 1000).formatted(.number.precision(.fractionLength(1)).locale(Locale(identifier: "en_GB")))
+        return "\(title), \(kilometres) \(kilometres == "1.0" ? "kilometre" : "kilometres")"
+    }
+
+    private static let spokenCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    private static let spokenStyle = Date.VerbatimFormatStyle(
+        format: "\(weekday: .wide) \(day: .defaultDigits) \(month: .wide)",
+        locale: Locale(identifier: "en_GB"), timeZone: .gmt, calendar: spokenCalendar)
+
+    /// "Tuesday 11 November": the cell's month and year are already announced by the strip.
+    static func spokenDay(_ day: LocalDay) -> String {
+        let date = spokenCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
+        return (date ?? .distantPast).formatted(spokenStyle)
     }
 
     /// Every day of the month.

@@ -71,8 +71,20 @@ struct MapRoot: View {
         }
         .task { await model.load() }
         .task { await model.followZones() }
-        .onAppear { readTracking() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { readTracking() } }
+        .onAppear {
+            readTracking()
+            Task { await model.reloadIfStale() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            readTracking()
+            Task { await model.reloadIfStale() }
+        }
+        .onChange(of: shellStatus.outbox?.lastUploadAt) {
+            // New points reached the hub: show them, without waiting for the next foreground.
+            guard scenePhase == .active else { return }
+            Task { await model.reloadIfStale(maxAge: 0) }
+        }
         .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
     }
 
@@ -98,6 +110,13 @@ struct MapRoot: View {
             return TTLayout.mapEdgeInset + (TTLayout.floatingButton + TTSpace.s) * 2
         }
         return TTLayout.mapChromeTop + TTLayout.floatingButton + TTSpace.s + (model.isStale ? staleClearance : 0)
+    }
+
+    /// Shown over the empty map: the design's caption, or a note that the first points are still on the phone.
+    private var emptyCaption: String {
+        (shellStatus.outbox?.pendingPoints ?? 0) > 0
+            ? "Your first points are waiting to upload."
+            : "No routes yet. Trackex records as you move."
     }
 
     private var menu: some View {
@@ -132,7 +151,16 @@ struct MapRoot: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready:
-            EmptyView()
+            if model.allDays.isEmpty {
+                Text(emptyCaption)
+                    .font(TTType.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, TTSpace.screenPadding)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("map.empty")
+            }
         }
     }
 }

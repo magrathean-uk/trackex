@@ -17,22 +17,26 @@ public enum MapSimplification {
 
 /// Finds the day of the line under a tap.
 public enum MapHitTest {
-    /// The day of the line nearest to `coordinate` within `toleranceMetres`, or nil. A tap inside a
-    /// clip circle finds nothing, because nothing is drawn there.
+    /// Days whose nearest line is within this many metres of the overall nearest count as tied; the
+    /// newest of them wins, because repeated trips along one route simplify to slightly different lines.
+    static let tieSlackMetres: Double = 3
+
+    /// The day of the line nearest to `coordinate` within `toleranceMetres`, or nil; of days that are
+    /// equally near the newest wins. A tap inside a clip circle finds nothing, because nothing is
+    /// drawn there.
     public static func day(
         at coordinate: Coordinate, toleranceMetres: Double, in days: [DayTrack], clipCircles: [ZoneCircle]
     ) -> LocalDay? {
         guard toleranceMetres > 0,
               !clipCircles.contains(where: { distance(coordinate, $0.centre) < $0.radiusMetres })
         else { return nil }
-        var best: (day: LocalDay, metres: Double)?
+        var nearest: [(day: LocalDay, metres: Double)] = []
         for track in days {
-            for line in track.lines {
-                let metres = distance(from: coordinate, to: line.coordinates)
-                if metres <= toleranceMetres, metres < best?.metres ?? .infinity { best = (track.date, metres) }
-            }
+            let metres = track.lines.map { distance(from: coordinate, to: $0.coordinates) }.min() ?? .infinity
+            if metres <= toleranceMetres { nearest.append((track.date, metres)) }
         }
-        return best?.day
+        guard let best = nearest.map(\.metres).min() else { return nil }
+        return nearest.filter { $0.metres <= best + tieSlackMetres }.map(\.day).max()
     }
 
     /// Metres from `point` to the nearest part of a polyline, on a local equirectangular plane

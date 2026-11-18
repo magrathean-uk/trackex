@@ -177,6 +177,14 @@ struct MapStripTests {
         #expect(MapTimeStrip.monthSymbols(locale: Locale(identifier: "en_GB")).count == 12)
     }
 
+    @Test("A calendar cell is spoken as the weekday, date and distance")
+    func spokenCellLabel() {
+        let day = MapFixture.day("2026-11-11")
+        #expect(MapStripCalendar.spokenLabel(day, metres: 12_400) == "Wednesday 11 November, 12.4 kilometres")
+        #expect(MapStripCalendar.spokenLabel(day, metres: 1000) == "Wednesday 11 November, 1.0 kilometre")
+        #expect(MapStripCalendar.spokenLabel(day, metres: nil) == "Wednesday 11 November")
+    }
+
     @Test("The pill's day count reads 1 day, n days, grouped")
     func dayCount() {
         let gb = Locale(identifier: "en_GB")

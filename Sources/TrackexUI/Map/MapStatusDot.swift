@@ -115,9 +115,7 @@ public struct MapStatusDot: View {
         if state.level != .hidden {
             Button(action: action) {
                 HStack(spacing: TTSpace.xs) {
-                    Circle()
-                        .fill(state.level == .error ? Color.statusError : Color.statusPending)
-                        .frame(width: TTLayout.statusDot, height: TTLayout.statusDot)
+                    marker
                     if let count = state.waitingCount {
                         Text(count.formatted())
                             .font(TTType.stripLabel)
@@ -135,6 +133,22 @@ public struct MapStatusDot: View {
             .accessibilityHint("Opens Sync")
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("map.statusDot")
+        }
+    }
+
+    /// A plain amber dot while something waits; red with an exclamation mark for an error, so the two
+    /// differ by shape and not by colour alone.
+    @ViewBuilder private var marker: some View {
+        if state.level == .error {
+            Image(systemName: "exclamationmark.circle.fill")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(Color.statusError)
+                .frame(width: TTLayout.statusDot * 2, height: TTLayout.statusDot * 2)
+        } else {
+            Circle()
+                .fill(Color.statusPending)
+                .frame(width: TTLayout.statusDot, height: TTLayout.statusDot)
         }
     }
 }
