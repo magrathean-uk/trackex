@@ -34,8 +34,12 @@ final class ImportModel {
     private(set) var healthAsked: Bool
     private(set) var healthAvailable: Bool
     private(set) var healthNote: String?
-    /// True once Health has handed over at least one workout route (by any trigger), so reading is known to work.
-    var healthWorked: Bool { runtime.defaults.bool(forKey: DefaultsHealthState.workedKey) }
+    /// True once Health has handed over at least one workout route (by any trigger), so reading is known to
+    /// work. A stored Health anchor proves it too, for routes imported before the flag was kept.
+    var healthWorked: Bool {
+        runtime.defaults.bool(forKey: DefaultsHealthState.workedKey)
+            || runtime.defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
+    }
     private(set) var timelineProgress: TimelineImportReport?
 
     private let runtime: ImportRuntime

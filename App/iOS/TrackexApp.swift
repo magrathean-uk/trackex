@@ -62,9 +62,9 @@ enum LaunchGateText {
 }
 
 /// The concrete services built once per process: the `AppEnvironment` the feature entries receive plus
-/// the few concrete handles the shell itself drives (log, outbox, engine). `lastPhonePoint` reads the last
-/// phone point this process recorded (nil until the first one), for anything that needs the phone's last
-/// known fix.
+/// the few concrete handles the shell itself drives (log, outbox, engine). `lastPhonePoint` is where the phone
+/// is: its last raw fix seen in this process (stored or not, so inside an excluded zone too), else Core
+/// Location's cached last fix, else nil. Never a stored or synthetic point.
 @MainActor
 struct AppServices {
     let environment: AppEnvironment
@@ -138,7 +138,12 @@ struct AppServices {
         let outbox = StoreOutbox(
             store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
             runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
-        let history = HistoryStore(hub: hub, store: store, cacheDirectory: try historyCacheDirectory(in: root))
+        // The history cache is derived data: a folder that cannot be set up must not stop tracking, and the
+        // cache copes with a missing folder (it just stays empty), so the build carries on without it.
+        let history = HistoryStore(
+            hub: hub, store: store,
+            cacheDirectory: (try? historyCacheDirectory(in: root))
+                ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
         let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
@@ -153,7 +158,8 @@ struct AppServices {
         regionMonitor.start { [weak watchdog] event in await watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
             source: location, sink: RecordingPointSink(
-                base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) }), zones: zones,
+                base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) },
+                seen: { await tracking.noteFix($0) }), zones: zones,
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults))
         tracking.engine = engine
         let environment = AppEnvironment(
@@ -164,8 +170,8 @@ struct AppServices {
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
             supportDirectory: root,
             lastPhonePoint: {
-                if let point = await tracking.lastPoint { return point }
-                return try? await store.latestPhonePoint()
+                if let point = await tracking.lastFix { return point }
+                return await location.lastKnownPoint()
             })
     }
 }

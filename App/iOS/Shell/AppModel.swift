@@ -110,8 +110,8 @@ final class AppModel {
     private(set) var exitArmed = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
-    @ObservationIgnored private var rotation: Task<Void, Never>?
-    @ObservationIgnored private var changingPairing = false
+    @ObservationIgnored var rotation: Task<Void, Never>?
+    @ObservationIgnored var changingPairing = false
     /// True from `launch` until its first flush starts; session events arriving then wait for that flush.
     @ObservationIgnored private var firstFlushPending = false
     @ObservationIgnored private var pendingSessionEvents: [SessionEvents] = []
@@ -168,6 +168,8 @@ final class AppModel {
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
                 self.outboxStatus = status
+                // A flush that changed something in a live process also retries a due bearer refresh.
+                Task { await self.rotateBearerIfDue() }
             }
         }
     }
@@ -239,6 +241,7 @@ final class AppModel {
         let handled = await services.outbox.handleBackgroundSessionEvents(
             identifier: events.identifier, completionHandler: events.completion)
         if !handled { events.completion() }
+        await rotateBearerIfDue()
     }
 
     // MARK: Onboarding and pairing
@@ -287,48 +290,6 @@ final class AppModel {
     }
 
     func finishOnboarding() { router.finishOnboarding() }
-
-    /// Refreshes the hub bearer while paired when `BearerRotation` says it is due, inside a background-time
-    /// grant so a suspension does not cut the reply off, then the router. Never while unpaired or while the
-    /// pairing is being changed. A refused bearer shows as `.expiredOrRevoked` and another certificate as
-    /// `.certificateChanged`; a call that got no usable reply is marked unconfirmed and retried soon.
-    private func rotateBearerIfDue() async {
-        guard rotation == nil, !changingPairing, case let .paired(credential)? = router.pairing,
-              BearerRotation(defaults: .standard).isDue(now: Date()) else { return }
-        let task = Task { await rotateBearer(pin: credential.tlsPin) }
-        rotation = task
-        await task.value
-        rotation = nil
-    }
-
-    private func rotateBearer(pin: String) async {
-        let schedule = BearerRotation(defaults: .standard)
-        schedule.noteAttempt(at: Date())
-        let hub = services.hub
-        let outcome: String
-        do {
-            try await BackgroundTimeGrant.run(named: "trackex.rotate") { _ = try await hub.rotate() }
-            schedule.noteSuccess(at: Date())
-            router.clearCertificateChanged()
-            outcome = "rotated"
-        } catch HubError.pinMismatch {
-            router.noteCertificateChanged(pin: pin)
-            outcome = "certificate_changed"
-        } catch HubError.unauthorized {
-            outcome = "refused"
-        } catch HubError.notPaired {
-            outcome = "not_paired"
-        } catch HubError.rejected(_, _, _) {
-            outcome = "rejected"
-        } catch {
-            schedule.noteUnconfirmed()
-            outcome = "unconfirmed"
-        }
-        services.log.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("pairing_refresh"), "outcome": .string(outcome)
-        ]))
-        await router.refresh()
-    }
 
     static func message(for error: any Error) -> String {
         PairingMessage.text(for: error)

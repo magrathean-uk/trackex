@@ -22,9 +22,11 @@ enum InstallIdentity {
 /// When to refresh the hub bearer (`HubClient.rotate`), which moves the stored expiry forward and, in the
 /// last month before the hub's limit, flags that a re-pair is due. At most once every 7 days after a
 /// success. A call that got no usable reply (offline, timeout, 5xx, a malformed reply) may have been applied
-/// by the hub, which honours the replaced bearer for one day only: it is marked unconfirmed and retried at
-/// every launch and activation, at most every 10 minutes, until one succeeds. After a refusal or another
-/// definite answer, at most once an hour. A new pairing counts as a success; removing it clears the record.
+/// by the hub, which honours the replaced bearer for one day only. The mark is set before the request is
+/// sent and cleared by any definite answer, so a call cut off by the process ending counts too: it is
+/// retried at every launch, activation, background-session wake and flush, at most every 10 minutes, until
+/// one succeeds. After a refusal or another definite answer, at most once an hour. A new pairing counts
+/// as a success; removing it clears the record.
 struct BearerRotation {
     static let successKey = "shell.rotate.lastSuccess"
     static let attemptKey = "shell.rotate.lastAttempt"
@@ -55,7 +57,12 @@ struct BearerRotation {
         defaults.removeObject(forKey: Self.unconfirmedKey)
     }
 
+    /// Set before the request is sent: the hub may apply it whatever happens to the reply or the process.
     func noteUnconfirmed() { defaults.set(true, forKey: Self.unconfirmedKey) }
+
+    /// The hub gave a definite answer other than success (refusal, another certificate, no pairing): the
+    /// call was not applied, so nothing is left to confirm.
+    func noteDefiniteAnswer() { defaults.removeObject(forKey: Self.unconfirmedKey) }
 
     /// A new pairing carries a fresh bearer.
     func notePaired(at now: Date) {
@@ -84,10 +91,14 @@ struct RecordingPointSink: PointSink {
     let watchdog: any Watchdog
     let lastFix: @Sendable (Coordinate) async -> Void
     var recorded: @Sendable (Point) async -> Void = { _ in }
+    /// Every phone fix the engine hands over, stored or not (inside an excluded zone nothing is stored).
+    var seen: @Sendable (Point) async -> Void = { _ in }
 
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
-        if receipt.stored > 0, let last = points.last(where: { $0.source == .phone }) {
+        let last = points.last(where: { $0.source == .phone })
+        if let last { await seen(last) }
+        if receipt.stored > 0, let last {
             await watchdog.didRecord(last)
             await recorded(last)
             await lastFix(last.coordinate)
@@ -107,8 +118,14 @@ final class WatchdogTrackingState {
     private let defaults: UserDefaults
     weak var engine: PhoneTrackingEngine?
     private(set) var lastPoint: Point?
+    /// Where the phone last was, stored or not; in memory only, and never written anywhere.
+    private(set) var lastFix: Point?
 
     init(defaults: UserDefaults) { self.defaults = defaults }
+
+    func noteFix(_ point: Point) {
+        if lastFix.map({ point.timestamp > $0.timestamp }) ?? true { lastFix = point }
+    }
 
     var lastRecordedAt: Date? { defaults.object(forKey: Self.key) as? Date }
     var isRunning: Bool { engine?.isRunning == true }

@@ -1,4 +1,5 @@
 import Observation
+import TrackexHubClient
 import TrackexTracking
 import UIKit
 import UserNotifications
@@ -18,14 +19,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     /// Hands the events to the model at once when it exists, so a launch's first flush installs the system's
-    /// completion before it opens the upload session. Otherwise waits at most `sessionEventsWait` for the
-    /// build, then calls the completion and leaves the unsettled batches for the next wake.
+    /// completion before it opens the upload session. Otherwise waits for the build. The system's completion
+    /// handler is called at the latest `sessionEventsWait` after this call, however long the build, a
+    /// settlement or the flush after it takes; unsettled batches stay pending for the next wake.
     func application(
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
         nonisolated(unsafe) let completion = completionHandler
-        let deliver: @Sendable () -> Void = { Task { @MainActor in completion() } }
+        let bounded = BoundedCompletion(
+            limit: ShellLauncher.sessionEventsWait, handler: { Task { @MainActor in completion() } })
+        let deliver: @Sendable () -> Void = { bounded.call() }
         let launcher = ShellLauncher.shared
         if let model = launcher.modelIfBuildable() {
             model.handleBackgroundSession(identifier: identifier, completion: deliver)
@@ -33,7 +37,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         }
         Task {
             guard let model = await launcher.ready(within: ShellLauncher.sessionEventsWait) else {
-                completion()
+                bounded.call()
                 return
             }
             model.handleBackgroundSession(identifier: identifier, completion: deliver)

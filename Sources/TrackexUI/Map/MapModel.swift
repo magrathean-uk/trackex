@@ -122,6 +122,8 @@ public final class MapModel {
         if historyCircles.isEmpty { await loadHistoryCircles() }
         await fetch(requestedLevel)
         if distances.isEmpty { await loadDistances() }
+        // An upload landed during this load: the reload that was queued for it runs now.
+        if refreshQueued, !isReloading { await reload() }
     }
 
     /// Reads everything again (after returning from a day, where it may have been deleted). The
@@ -147,12 +149,12 @@ public final class MapModel {
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
-    /// while the first load is running or while a day is open (closing the day reloads), and while a
-    /// read is in flight, except that `maxAge: 0` (for example after an upload) queues one more
-    /// reload for when that read ends, so the points it was meant to show are not missed.
+    /// while a day is open (closing the day reloads), and while the first load or another read is in
+    /// flight, except that `maxAge: 0` (for example after an upload) queues one more reload for when
+    /// that read ends, so the points it was meant to show are not missed.
     public func reloadIfStale(maxAge: TimeInterval = 60) async {
-        guard phase != .loading, openedDay == nil else { return }
-        if isReloading || isFetching {
+        guard openedDay == nil else { return }
+        if phase == .loading || isReloading || isFetching {
             if maxAge == 0 { refreshQueued = true }
             return
         }
