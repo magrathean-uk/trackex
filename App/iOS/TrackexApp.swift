@@ -75,6 +75,8 @@ struct AppServices {
     let engine: PhoneTrackingEngine
     let supportDirectory: URL
     let lastPhonePoint: @Sendable () async -> Point?
+    /// True once the engine has handed over a real fix in this process (not only a restored state).
+    let hasLiveFix: @Sendable () async -> Bool
 
     static func supportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -99,6 +101,17 @@ struct AppServices {
     /// Creates `directory` if needed and leaves it out of iCloud and computer backups. For derived or
     /// diagnostic data only (logs, cached history, upload bodies), which the app or the hub can rebuild.
     @discardableResult
+    /// The location source with the shell's two callbacks: a change of location access, and a
+    /// significant-change or visit event that arrives while no recording is running.
+    static func locationSource(
+        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void, relaunchEvent: @escaping @Sendable () -> Void
+    ) -> CoreLocationSampleSource {
+        let location = CoreLocationSampleSource()
+        location.setAuthorizationChangeHandler(authorizationChanged)
+        location.setUnheardEventHandler(relaunchEvent)
+        return location
+    }
+
     nonisolated static func backupExcludedDirectory(_ directory: URL) -> URL {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? excludeFromBackup(directory)
@@ -119,7 +132,8 @@ struct AppServices {
     /// folder already exists then; it is created only on a fresh install).
     static func make(
         defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
-        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in }
+        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in },
+        relaunchEvent: @escaping @Sendable () -> Void = {}
     ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -129,7 +143,7 @@ struct AppServices {
         let log = JSONLinesDiagnosticsLog(
             directory: backupExcludedDirectory(root.appendingPathComponent("diagnostics", isDirectory: true)),
             identity: identity)
-        backupExcludedDirectory(watchLogDirectory())
+        _ = backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain)
         let uploader = BackgroundBatchUploader(
@@ -147,8 +161,7 @@ struct AppServices {
         let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
-        let location = CoreLocationSampleSource()
-        location.setAuthorizationChangeHandler(authorizationChanged)
+        let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
         let tracking = WatchdogTrackingState(defaults: defaults)
         let regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
@@ -172,7 +185,7 @@ struct AppServices {
             lastPhonePoint: {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()
-            })
+            }, hasLiveFix: { await tracking.lastFix != nil })
     }
 }
 

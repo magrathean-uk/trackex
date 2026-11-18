@@ -130,7 +130,8 @@ final class AppModel {
             lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
             authorizationChanged: { authorization in
                 Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
-            })
+            },
+            relaunchEvent: { Task { @MainActor in ShellLauncher.shared.model?.reviveTracking() } })
         return AppModel(services: services)
     }
 
@@ -178,6 +179,12 @@ final class AppModel {
     func startTrackingIfAllowed() {
         guard permissions.locationAnswer() != .notAsked else { return }
         services.engine.start(launch: .user)
+    }
+
+    /// A significant-change or visit event arrived while recording had ended (after a location outage).
+    func reviveTracking() {
+        guard !services.engine.isRunning, permissions.locationAnswer() != .notAsked else { return }
+        services.engine.start(launch: .location)
     }
 
     /// The app came to the front: restarts a recording that ended, checks location access, retries the

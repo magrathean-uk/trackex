@@ -44,6 +44,13 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         relay.setAuthorizationHandler(handler)
     }
 
+    /// Sets the callback for a significant-change or visit event that arrives while no stream is open
+    /// (the live stream gave up after an outage and the engine is not running). The shell restarts
+    /// recording from it. Pass nil to remove it.
+    public func setUnheardEventHandler(_ handler: (@Sendable () -> Void)?) {
+        relay.setUnheardHandler(handler)
+    }
+
     static func authorization(of manager: CLLocationManager) -> LocationAuthorization {
         switch manager.authorizationStatus {
         case .notDetermined: return .notDetermined
@@ -72,7 +79,9 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         let relay = relay
         let subscription = relay.subscribe(continuation)
         let live = Task {
-            var stationary = false
+            // Unknown at first, so every new stream reports its first value: a restarted stream must
+            // tell a pipeline that was left in a still period when the phone is already moving.
+            var stationary: Bool?
             var block: LocationBlock?
             var restarts = LiveRestartPolicy()
             // liveUpdates is meant to run until cancelled. If it ends or throws anyway, say so once (a
@@ -89,7 +98,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
                         block = newBlock
                         if update.stationary != stationary {
                             stationary = update.stationary
-                            continuation.yield(.stationary(stationary))
+                            continuation.yield(.stationary(update.stationary))
                         }
                         if let location = update.location { continuation.yield(.sample(LocationSample(location))) }
                     }
@@ -232,8 +241,14 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
     private let subscribers = Mutex<[UUID: AsyncStream<LocationEvent>.Continuation]>([:])
     private let authorizationHandler = Mutex<(@Sendable (LocationAuthorization) -> Void)?>(nil)
 
+    private let unheardHandler = Mutex<(@Sendable () -> Void)?>(nil)
+
     func setAuthorizationHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
         authorizationHandler.withLock { $0 = handler }
+    }
+
+    func setUnheardHandler(_ handler: (@Sendable () -> Void)?) {
+        unheardHandler.withLock { $0 = handler }
     }
 
     func subscribe(_ continuation: AsyncStream<LocationEvent>.Continuation) -> UUID {
@@ -247,7 +262,9 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
     }
 
     private func broadcast(_ event: LocationEvent) {
-        for continuation in subscribers.withLock({ Array($0.values) }) { continuation.yield(event) }
+        let open = subscribers.withLock { Array($0.values) }
+        for continuation in open { continuation.yield(event) }
+        if open.isEmpty, let handler = unheardHandler.withLock({ $0 }) { handler() }
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
