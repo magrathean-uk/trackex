@@ -58,12 +58,15 @@ struct ZoneEditorView: View {
         } message: { offer in
             Text(offer.summary)
         }
+        // The zone is captured when the dialog opens (`presenting`): a tap on a button also dismisses the
+        // dialog, which clears `pendingDelete` before a Task started by the button would read it.
         .confirmationDialog(
-            "Delete \(model.pendingDelete?.name ?? "this zone")?", isPresented: deleteBinding, titleVisibility: .visible
-        ) {
-            Button("Delete zone", role: .destructive) { Task { await model.confirmDelete() } }
-            Button("Cancel", role: .cancel) { model.cancelDelete() }
-        } message: {
+            "Delete \(model.pendingDelete?.name ?? "this zone")?", isPresented: deleteBinding, titleVisibility: .visible,
+            presenting: model.pendingDelete
+        ) { zone in
+            Button("Delete zone", role: .destructive) { Task { await model.delete(zone) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
             Text("Points you chose to keep inside it will show on the map again.")
         }
     }
@@ -82,8 +85,9 @@ struct ZoneEditorView: View {
         if model.draft == nil {
             Button { addZoneHere() } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "plus").foregroundStyle(Color.trackexAccent)
-                    Text("Add zone here").foregroundStyle(Color.textPrimary)
+                    if canAddHere { Image(systemName: "plus").foregroundStyle(Color.trackexAccent) }
+                    Text(canAddHere ? "Add zone here" : "Move the map to the place first")
+                        .foregroundStyle(canAddHere ? Color.textPrimary : Color.textSecondary)
                 }
                 .font(TTType.bannerBody)
                 .padding(.horizontal, TTSpace.m)
@@ -92,15 +96,25 @@ struct ZoneEditorView: View {
                 .ttMinimumTapTarget()
             }
             .buttonStyle(.plain)
-            .disabled((mapCentre ?? start) == nil)
+            .disabled(!canAddHere)
             .padding(.bottom, TTSpace.s)
-            .accessibilityHint("Adds a zone at the centre of the map")
+            .accessibilityHint(canAddHere ? "Adds a zone at the centre of the map" : "Move the map to the place, then add the zone")
             .accessibilityIdentifier("zones.addHere")
         }
     }
 
+    /// Whether "Add zone here" has a real place to use: the phone's last position, or a map the owner has
+    /// moved. Without either, the map shows an arbitrary default view and a zone there would be wrong.
+    private var canAddHere: Bool {
+        Self.canAddZoneHere(start: start, centre: mapCentre, movedByOwner: position.positionedByUser)
+    }
+
+    static func canAddZoneHere(start: Coordinate?, centre: Coordinate?, movedByOwner: Bool) -> Bool {
+        start != nil || (centre != nil && movedByOwner)
+    }
+
     private func addZoneHere() {
-        guard let centre = mapCentre ?? start else { return }
+        guard canAddHere, let centre = mapCentre ?? start else { return }
         model.beginNew(at: centre)
     }
 

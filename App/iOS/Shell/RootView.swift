@@ -70,10 +70,13 @@ private struct MainStack: View {
 }
 
 /// Over the cached map while the pairing is lost: why, and a Pair button. It stops short of the
-/// map's round buttons at the right, so the menu stays reachable.
+/// map's round buttons at the right, so the menu stays reachable, and sits above the speed legend, which
+/// the map draws in the same corner while speed colouring is on (the shell cannot see that switch).
 private struct PairingCard: View {
     let loss: PairingLoss
     let pair: () -> Void
+    /// The legend's height and its gap, growing with the text size as the legend does.
+    @ScaledMetric(relativeTo: .caption) private var legendClearance = TTSpace.xl * 4
 
     var body: some View {
         VStack(alignment: .leading, spacing: TTSpace.m) {
@@ -88,7 +91,7 @@ private struct PairingCard: View {
         .padding(TTSpace.cardPadding)
         .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .padding(.leading, TTLayout.mapEdgeInset)
-        .padding(.bottom, TTLayout.mapEdgeInset)
+        .padding(.bottom, TTLayout.mapEdgeInset + legendClearance)
         .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pairing.card")

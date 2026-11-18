@@ -59,7 +59,7 @@ Floating surfaces (pill, round buttons, time strip, legend, day strip, banner ba
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on any accent or status fill |
 | `routeGlow` | `RouteGlow` | `#FF9E33` | the all-time glow colour, drawn additively by `GlowRenderCore` |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
-| `statusError` | `StatusError` | `#FF6159` | tracking stopped, quarantined points, re-arm needed, destructive actions |
+| `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, destructive actions |
 | `statusOK` | `StatusOK` | `#5FD49B` | "everything is on the hub" in the Sync sheet, Health background import on; nowhere else |
 
 Zone rings on the Zones screen: stroke `trackexAccent`, fill `trackexAccent` at `TTOpacity.light` (selected or draft: `TTOpacity.medium` fill and the thicker stroke).
@@ -129,13 +129,13 @@ Keep `TTSpace` and `TTMotion` as they are. Additions:
 
 Full-bleed `GlowMapView` under the status bar, the muted dark map configuration it already uses. No tab bar: the map is the root of one `NavigationStack`, and Zones, Import, Sync and Settings are reached from the menu button.
 
-- **Top left: status dot.** A `floatingButton`-sized circle on `floatingSurface` holding a `statusDot` (`statusPending` or `statusError`) and, when the hub is unreachable, the waiting point count. Hidden when all of these hold: the last upload attempt succeeded, no deletion is pending, no point is quarantined, the map is not showing cached history, notifications are allowed, tracking runs. Amber for any of the first four failing (or notifications off); red when points are held back or tracking stopped. Tap opens the Sync sheet.
+- **Top left: status dot.** A `floatingButton`-sized circle on `floatingSurface` holding a `statusDot` (`statusPending` or `statusError`) and, when the hub is unreachable, the waiting point count. Hidden when all of these hold: the last upload attempt succeeded, no deletion is pending, no point is held back, the map is not showing cached history, notifications are allowed, tracking runs. Amber for any of the first four failing (or notifications off); red when points are held back or tracking stopped. Tap opens the Sync sheet.
 - **Top centre: period pill.** `floatingSurface` capsule, `pillHeight`: chevron, title (`mapPill`), day count (`mapPillDetail`), chevron. "All time · 1,284 days" has no chevrons. "2026 · 214 days", "November 2026 · 12 days", "Tue 11 Nov 2026". Chevrons step to the previous or next period and are disabled at the ends. Tap the title to open the time strip. Accessibility identifiers `map.period`, `map.previous`, `map.next` and `map.dayCount` move here.
 - **Time strip.** Drops from the pill, full width minus `mapEdgeInset`, `floatingSurface`, `TTRadius.floating`. Row 1: "All time" then one chip per year with history, each chip a label over a small bar whose height is that year's distance (max `stripBarMaxHeight`). Choosing a year adds row 2: twelve month chips with bars. Choosing a month adds row 3: a seven-column calendar of that month with a dot per day, dot opacity by distance, days without history in `textTertiary`. Every choice applies at once (the map redraws from the cache) and updates the pill. The selected chip has a `trackexAccent` outline and label. Tapping the map or swiping up closes it. Data: the `GET /v1/days` list already carries per-day distance.
 - **Bottom right: round buttons.** `floatingButton` circles on `floatingSurface`, `TTSpace.s` apart: speed (`speedometer` glyph; on: `trackexAccent` fill with `onFill` glyph; identifier `map.speed`) and menu (`ellipsis`): Zones, Import, Sync, Settings.
 - **Bottom left: speed legend** (speed mode only). `floatingSurface`, `legendWidth`: "Speed" (`stripLabel`, `textSecondary`), a 6 pt capsule of the ramp, ticks at 5, 20, 50, 100 km/h at their ramp positions. Identifier `map.speedLegend`.
 - **Stop banner.** Under the top row, full width minus `mapEdgeInset`, `TTRadius.floating`: `floatingSurface` with a `statusError` tint at `TTOpacity.medium` and a `statusError` border. `location.slash.fill` glyph, "Tracking stopped" (`bannerTitle`), the cause (`bannerBody`): "Location is set to While Using", "Location is off", "Precise location is off". Trailing "Fix" capsule (`statusError` fill, `onFill` text): re-arm, or open iOS Settings when a permission must change. It stays until tracking runs again. It reads the permission state the shell already has (`Permissions`), so the `Watchdog` seam does not change.
-- **Loading**: a 2 pt indeterminate `trackexAccent` line under the pill. **Pairing lost** (never paired, expired or revoked, or the hub's certificate changed, after first-run onboarding): the map stays, with a `surfaceRaised` card at the bottom left, clear of the round buttons: "Pair with your hub to see your history.", "Your pairing expired or was revoked. Pair again." or "The hub's certificate has changed. Pair again.", and "Pair" (accent), which opens the pairing screen as a sheet with "Not now". Onboarding is never shown again. Settings has a "Pair again" row. **No history yet**: centred `textSecondary` caption "No routes yet. Trackex records as you move." **Hub unreachable on first load with no cache**: the same card with "Try again".
+- **Loading**: a 2 pt indeterminate `trackexAccent` line under the pill. **Pairing lost** (never paired, expired or revoked, or the hub's certificate changed, after first-run onboarding): the map stays, with a `surfaceRaised` card at the bottom left, clear of the round buttons and lifted above the speed legend: "Pair with your hub to see your history.", "Your pairing expired or was revoked. Pair again." or "The hub's certificate has changed. Pair again.", and "Pair" (accent), which opens the pairing screen as a sheet with "Not now". Onboarding is never shown again. Settings has a "Pair again" row. **No history yet**: centred `textSecondary` caption "No routes yet. Trackex records as you move." **Hub unreachable on first load with no cache**: the same card with "Try again".
 - Tapping a route opens its day (unchanged hit testing).
 
 ### Day view
@@ -151,7 +151,7 @@ Pushed from a tapped route. Full-bleed dark map fitted to the day's route with p
 
 Pushed from the menu. The map opens on the phone's last known position, about 1 km across, with the user dot; a long press still adds a zone.
 
-- Top: the same muted dark map configuration as the main map (`.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll)`, dark), routes not drawn. The map runs up behind a transparent navigation bar and ends `TTLayout.zonesMapHeight` (372 pt) below it; the camera pulls back no further than 60 km, past which MapKit shows coloured land cover and city pins instead of the muted map. Zone rings `trackexAccent` per the colour section; the draft ring selected. A small cross marks the map centre and a `floatingSurface` chip, "Add zone here", puts a new zone there, while no draft is open.
+- Top: the same muted dark map configuration as the main map (`.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll)`, dark), routes not drawn. The map runs up behind a transparent navigation bar and ends `TTLayout.zonesMapHeight` (372 pt) below it; the camera pulls back no further than 60 km, past which MapKit shows coloured land cover and city pins instead of the muted map. Zone rings `trackexAccent` per the colour section; the draft ring selected. A small cross marks the map centre and a `floatingSurface` chip, "Add zone here", puts a new zone there, while no draft is open. Until the phone has a position or the owner has moved the map, the chip is disabled and reads "Move the map to the place first", so a zone is never placed at the map's arbitrary default view.
 - Below: a `surfaceRaised` panel. No draft: the zone list (name, radius in `caption` tabular), tapping a row centres the map and opens it as a draft. Draft: name field, "Radius 150 m" (`label`, tabular), slider 10 m to 5000 m in 10 m steps on a `surfaceControl` track with `trackexAccent` fill (spoken as "Radius, N metres"), then Cancel (plain), Delete (`statusError`, existing zones only), Save (`trackexAccent` capsule with `onFill`), each at least 44 pt. The draft panel scrolls at large text sizes. Delete asks first: "Points you chose to keep inside it will show on the map again."
 - Purge offer: the alert ("Remove points inside this zone?", Remove / Keep), which says that removal also deletes from the hub and cannot be undone. Afterwards a line in the panel: `statusPending` dot, "Removed 312 here. Waiting for the hub.", turning to `statusOK` "Removed 312 here and 309 on the hub." when the hub answers.
 
@@ -159,10 +159,10 @@ Pushed from the menu. The map opens on the phone's last known position, about 1 
 
 Opened from the status dot and from the menu. Sheet with medium and large detents on `surfaceBase`, with no title bar: the header line is the top.
 
-- **Header**: glyph and line in `bannerTitle`: `checkmark.circle.fill` `statusOK` "Everything is on the hub"; `arrow.up.circle` `statusPending` "312 points waiting"; `wifi.slash` `statusPending` "Hub unreachable"; `exclamationmark.triangle.fill` `statusError` "3 points held back". While tracking is stopped the header comes first: `location.slash.fill` `statusError` "Tracking stopped", with the cause under it and an "Open Settings" button. The header sits above the list, with no gap under it. Otherwise a `caption` line with the last upload time.
+- **Header**: glyph and line in `bannerTitle`: `checkmark.circle.fill` `statusOK` "Everything is on the hub"; `arrow.up.circle` `statusPending` "312 points waiting"; `wifi.slash` `statusPending` "Hub unreachable"; `exclamationmark.triangle.fill` `statusError` "3 points held back"; while the pairing is lost `link.badge.plus` `statusPending` "Not paired", "Pairing expired" or "Hub certificate changed" (instead of "Hub unreachable"), with the card's line under it and a "Pair" button that opens the pairing sheet; with notifications refused and nothing else pending `bell.slash` `statusPending` "Notifications are off". The headline agrees with the status dot: it is green only while the dot is hidden. While tracking is stopped, including before Location was ever answered ("Location is not set up") the header comes first: `location.slash.fill` `statusError` "Tracking stopped", with the cause under it and an "Open Settings" button. The header sits above the list, with no gap under it. Otherwise a `caption` line with the last upload time.
 - **Upload**: Waiting points, Queue ("1 item", "3 items"), Last upload, Held back points (value in `statusError` when above zero, with the footnote "The hub did not accept some of what this phone sent. It stays on this phone and is not sent again."). These are the same rows and `SettingsText` formatting Settings already shows.
 - **Deletions**: Pending deletions count, `statusPending` when above zero, footnote "A deletion shows as pending until the hub confirms it."
-- **Map**: "History updated 10:42" or "Showing saved history, hub unreachable".
+- **Map**: "History updated 10:42", "Showing saved history, hub unreachable", or just "Showing saved history" while the pairing is lost.
 - **Alerts**: when notifications are refused, the existing "Notifications are off" card with "Open Settings".
 - No upload actions: the outbox flushes on its own and also retries each time the app is opened.
 
@@ -183,8 +183,9 @@ Pushed from the menu. Dark grouped list (`surfaceBase` background, `surfaceRaise
 ### Settings, pairing, onboarding
 
 - Settings: the same dark grouped list. The notifications-off card at the top uses `statusPending` for its glyph and title. Sections and rows as before (they satisfy M03-T09), with Quarantined points now Held back points and a "Pair again" row under the pairing line; the build line in `footnote` `textTertiary`.
-- Pairing: dark screen, the invitation field in `code`, Paste, Scan (live camera QR scan) and Picture (photo picker, the fallback where the camera cannot scan) as `surfaceControl` buttons, Pair as the accent capsule. Camera access is asked on the first Scan. A pairing sheet also shows why pairing was lost and "Not now".
+- Pairing: dark screen, the invitation field in `code`, Paste, Scan (live camera QR scan) and Picture (photo picker, the fallback where the camera cannot scan) as `surfaceControl` buttons, Pair as the accent capsule. Camera access is asked on the first Scan. The scanner accepts only a code that reads as a trackex invitation; any other QR code is ignored and a line under the camera says so. A camera restricted by Screen Time says that Settings cannot help. A pairing sheet also shows why pairing was lost and "Not now".
 - Onboarding: one dark page per step. A large glyph in `trackexAccent` (`heroSymbol`: `location.fill`, `bell.badge.fill`, `link`, `heart.fill` for the Health import step), title (`pageTitle`), two or three lines of `bodyText` in `textSecondary`, one accent capsule button at `TTLayout.buttonHeight`, page dots at the bottom. The text scrolls at large sizes while the buttons stay in view. Four steps: Location (when it is not Always and precise, a note naming the cause and an Open Settings button; the step moves on by itself when Location is fixed), notifications, pairing (with "Not now"), then places to leave out (one plain line and a button to Zones) above the Health import. The phone asks for no Motion access: it records from location alone.
+- Watch (Settings): a read-only list from the last word the phone received from the watch. State (marked ", last known" when the last contact is over 12 hours old), Last contact, and "Sent, not yet saved" ("None known", "1 group of points", "Unknown" when the phone cannot read its own record), with the footnote that recent points may still be on the watch. A `statusPending` line, "No word from the watch for 14 hours. It may not be tracking.", appears when the last state was Armed or Tracking and the contact is that old; the restart line ("Open Trackex on the watch and tap Re-arm") shows when the watch restarted.
 - The iPhone app is portrait only.
 
 ### Watch app
@@ -192,17 +193,18 @@ Pushed from the menu. Dark grouped list (`surfaceBase` background, `surfaceRaise
 A tracker, not a display. One screen, no scrolling on the 49 mm Ultra 2, black (`surfaceBase`) background.
 
 - Centred glyph (`watchGlyph`) over the state word (`watchState`), both in the state colour.
-- One caption (`watchCaption`, `textSecondary`), two short lines: the phone ("Phone with you" / "Phone left behind") and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space.
-- One full-width capsule control at the bottom (`watchControl`): Stop on `surfaceControl` with `textPrimary`; Start and Arm on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onFill`.
+- One caption (`watchCaption`, `textSecondary`), two short lines: the phone and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space. The phone line claims only what the watch knows: "Phone with you" (a recent heartbeat), "Checking for phone" (the watch has asked the phone and waits for its answer), "Phone is elsewhere" (the phone answered from far away, or the watch took over without an answer, while A is tracking), "Phone left behind" (A is tracking because the phone is out of touch), "No word from phone since 10:42" or "No word from phone" (quiet while the watch is not tracking: the phone may be in the next room). When the watch cannot record, the line is the fix instead: "Allow location in Settings" or "Turn on Precise Location".
+- One full-width capsule control at the bottom (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onFill`.
 
 | state | glyph | colour | word | control |
 |---|---|---|---|---|
 | full | `location.fill` | `trackexAccent` | Tracking | Stop |
 | zoneSleep | `moon.fill` | `trackexAccent` | In a zone | Stop |
 | dormant (A, normal) | `location` | `textSecondary` | Armed | Stop |
-| idle (B, normal) | `location` | `textSecondary` | Idle | Start |
-| idle (A) | `location.slash` | `statusPending` | Not armed | Arm |
-| stopped | `location.slash` | `textSecondary` | Stopped | Start or Arm |
+| idle (B, normal) | `location` | `textSecondary` | Idle | Turn on tracking |
+| idle (A) | `location.slash` | `statusPending` | Not armed | Turn on tracking |
+| stopped | `location.slash` | `textSecondary` | Stopped | Turn on tracking |
+| blocked (armed or tracking, location off or not precise) | `location.slash` | `statusError` | Location off or Precise off | Stop |
 | needsReArm | `exclamationmark.circle.fill` | `statusError` | Re-arm | Re-arm |
 
 ### Complication
@@ -211,8 +213,9 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 
 - **Circular**: the glyph alone, large.
 - **Corner**: the glyph, with a curved label of the waiting count when points wait, otherwise the state word.
-- **Rectangular**: glyph and state word on the first line (`watchState`), the caption's first useful line on the second ("Phone left behind" or "312 waiting").
+- **Rectangular**: glyph and state word on the first line (`watchState`), a second line only when there is something to act on: the fix when the watch cannot record ("Allow location in Settings", "Turn on Precise Location"), "Tap to restore tracking" after a restart under A, or "312 waiting". It never repeats the phone line.
 - **Inline**: "Trackex · Tracking".
+- **After a restart** the complication looks again about every 15 minutes, without the app running. Under A an armed or tracking state from an earlier boot reads "Re-arm"; under B a tracking state from an earlier boot reads "Idle", because nothing needs re-arming and nothing is recording. A boot time that moves while the app runs is a clock correction and is adopted, not shown as a restart.
 - Tap opens the app as now (and under mechanism B starts tracking).
 
 ## Day route speed colour
@@ -225,7 +228,7 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 - Every tap target is at least `TTLayout.minimumTapTarget` (44 pt).
 - Status is always glyph plus words; colour is never the only signal.
 - Reduce Transparency: floating surfaces become opaque `surfaceRaised`. Reduce Motion: strips fade instead of sliding.
-- VoiceOver: the status dot reads its state ("312 points waiting, hub unreachable"), the pill reads "Period: 2026, 214 days", the legend reads its range.
+- VoiceOver: the status dot reads its state ("312 points waiting, hub unreachable"; held-back points read "held back"), the pill reads "Period: 2026, 214 days", the legend reads its range.
 
 ## Proposed implementation tasks
 

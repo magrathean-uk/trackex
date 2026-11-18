@@ -9,6 +9,8 @@ import TrackexImport
 struct DefaultsHealthState: HealthImportStateStoring, @unchecked Sendable {
     static let anchorKey = "import.health.anchor"
     static let routesKey = "import.health.routes"
+    /// Set when any trigger (launch, background delivery or the button) imports a route: reading works.
+    static let workedKey = "import.health.worked"
     let defaults: UserDefaults
 
     func healthAnchor() async throws -> Data? { defaults.data(forKey: Self.anchorKey) }
@@ -23,6 +25,7 @@ struct DefaultsHealthState: HealthImportStateStoring, @unchecked Sendable {
         var all = defaults.stringArray(forKey: Self.routesKey) ?? []
         if !all.contains(uuid.uuidString) { all.append(uuid.uuidString) }
         defaults.set(all, forKey: Self.routesKey)
+        defaults.set(true, forKey: Self.workedKey)
     }
 }
 

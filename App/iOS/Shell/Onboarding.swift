@@ -258,6 +258,9 @@ struct OnboardingView: View {
             VStack(spacing: TTSpace.l) {
                 Button {
                     model.finishOnboarding()
+                    // "Continue anyway" promised a reminder: the check is skipped until onboarding is
+                    // finished, so run it now instead of waiting for the next foreground.
+                    model.checkLocationAccess()
                 } label: {
                     Text("Finish")
                 }

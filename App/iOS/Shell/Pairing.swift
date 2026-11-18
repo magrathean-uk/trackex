@@ -39,6 +39,13 @@ enum InvitationInput {
         return invitation
     }
 
+    /// Whether a scanned code is a trackex invitation. Only its shape counts: an expired invitation is still
+    /// accepted here, so Pair then says it has expired, rather than the scanner ignoring it.
+    static func isInvitation(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (try? HubInvitation(invitationJSON: Data(trimmed.utf8))) != nil
+    }
+
     /// The text of the first QR code in an image.
     static func qrText(in imageData: Data) throws -> String {
         guard let image = CIImage(data: imageData),
@@ -67,6 +74,14 @@ enum PairingMessage {
             "Pairing did not work. Try again."
         }
     }
+
+    static let cameraRestricted = "The camera is restricted on this iPhone, so trackex cannot scan. Paste the invitation instead."
+
+    /// Why the live scanner could not start.
+    static func cameraText(for error: any Error) -> String {
+        if (error as? DataScannerViewController.ScanningUnavailable) == .cameraRestricted { return cameraRestricted }
+        return "The camera could not start. Paste the invitation instead."
+    }
 }
 
 extension PairingLoss {
@@ -76,6 +91,15 @@ extension PairingLoss {
         case .notPaired: "Pair with your hub to see your history."
         case .expiredOrRevoked: "Your pairing expired or was revoked. Pair again."
         case .certificateChanged: "The hub's certificate has changed. Pair again."
+        }
+    }
+
+    /// The Sync sheet's headline while the pairing is lost.
+    var headline: String {
+        switch self {
+        case .notPaired: "Not paired"
+        case .expiredOrRevoked: "Pairing expired"
+        case .certificateChanged: "Hub certificate changed"
         }
     }
 
@@ -101,6 +125,7 @@ struct PairingView: View {
     @State private var error: String?
     @State private var cameraBlocked = false
     @State private var scanning = false
+    @State private var scanIgnoredOther = false
     @State private var busy = false
 
     init(model: AppModel, reason: PairingLoss? = nil, notNow: (() -> Void)? = nil, paired: @escaping () async -> Void) {
@@ -176,12 +201,21 @@ struct PairingView: View {
         }
         .sheet(isPresented: $scanning) {
             NavigationStack {
-                QRScannerView { code in
-                    text = code
-                    error = nil
-                    scanning = false
-                }
+                QRScannerView(
+                    accepts: InvitationInput.isInvitation,
+                    ignored: { scanIgnoredOther = true },
+                    found: { code in
+                        text = code
+                        error = nil
+                        scanning = false
+                    },
+                    failed: { failure in
+                        error = PairingMessage.cameraText(for: failure)
+                        scanning = false
+                    }
+                )
                 .ignoresSafeArea()
+                .safeAreaInset(edge: .bottom) { scanHint }
                 .navigationTitle("Scan the invitation")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -190,6 +224,20 @@ struct PairingView: View {
             }
             .preferredColorScheme(.dark)
         }
+    }
+
+    /// Under the camera: what to point at, and after another kind of code, that it was ignored.
+    private var scanHint: some View {
+        Text(scanIgnoredOther
+            ? "That is not a trackex invitation. Point the camera at the QR code from `trackex-hub invite`."
+            : "Point the camera at the QR code from `trackex-hub invite`.")
+            .font(TTType.bodyText)
+            .foregroundStyle(Color.textPrimary)
+            .multilineTextAlignment(.center)
+            .padding(TTSpace.cardPadding)
+            .frame(maxWidth: .infinity)
+            .background(Color.surfaceBase.opacity(0.85))
+            .accessibilityIdentifier("pairing.scanHint")
     }
 
     /// Paste, the camera where the device has a scanner, and the photo picker as the fallback.
@@ -236,8 +284,12 @@ struct PairingView: View {
             switch AVCaptureDevice.authorizationStatus(for: .video) {
             case .notDetermined:
                 guard await AVCaptureDevice.requestAccess(for: .video) else { return blockCamera() }
-            case .denied, .restricted:
+            case .denied:
                 return blockCamera()
+            case .restricted:
+                // Screen Time or a device profile: the Settings page cannot change it.
+                error = PairingMessage.cameraRestricted
+                return
             default:
                 break
             }
@@ -246,6 +298,7 @@ struct PairingView: View {
                 return
             }
             error = nil
+            scanIgnoredOther = false
             scanning = true
         }
     }
@@ -283,56 +336,6 @@ struct PairingView: View {
                 await paired()
             }
             busy = false
-        }
-    }
-}
-
-/// The live camera view that reads the first QR code it sees (VisionKit); only shown where
-/// `DataScannerViewController.isSupported` and the camera is allowed.
-private struct QRScannerView: UIViewControllerRepresentable {
-    let found: (String) -> Void
-
-    func makeUIViewController(context: Context) -> DataScannerViewController {
-        let scanner = DataScannerViewController(
-            recognizedDataTypes: [.barcode(symbologies: [.qr])], recognizesMultipleItems: false)
-        scanner.delegate = context.coordinator
-        return scanner
-    }
-
-    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
-        if !scanner.isScanning { try? scanner.startScanning() }
-    }
-
-    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
-        scanner.stopScanning()
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
-
-    @MainActor
-    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        private let found: (String) -> Void
-        private var delivered = false
-
-        init(found: @escaping (String) -> Void) { self.found = found }
-
-        func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
-            deliver(addedItems)
-        }
-
-        func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
-            deliver([item])
-        }
-
-        private func deliver(_ items: [RecognizedItem]) {
-            guard !delivered else { return }
-            for case let .barcode(code) in items {
-                if let text = code.payloadStringValue {
-                    delivered = true
-                    found(text)
-                    return
-                }
-            }
         }
     }
 }

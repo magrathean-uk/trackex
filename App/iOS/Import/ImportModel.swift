@@ -34,11 +34,9 @@ final class ImportModel {
     private(set) var healthAsked: Bool
     private(set) var healthAvailable: Bool
     private(set) var healthNote: String?
-    /// True once Health has handed over at least one workout route, so reading is known to work.
-    private(set) var healthWorked: Bool
+    /// True once Health has handed over at least one workout route (by any trigger), so reading is known to work.
+    var healthWorked: Bool { runtime.defaults.bool(forKey: DefaultsHealthState.workedKey) }
     private(set) var timelineProgress: TimelineImportReport?
-
-    private static let healthWorkedKey = "import.health.worked"
 
     private let runtime: ImportRuntime
 
@@ -46,7 +44,6 @@ final class ImportModel {
         self.runtime = runtime
         healthAsked = runtime.access.asked
         healthAvailable = runtime.access.available
-        healthWorked = runtime.defaults.bool(forKey: Self.healthWorkedKey)
     }
 
     var isRunning: Bool { if case .running = phase { true } else { false } }
@@ -82,6 +79,8 @@ final class ImportModel {
 
     func importHealth(firstRun: Bool = false) async {
         guard !isRunning else { return }
+        errors = []
+        healthNote = nil
         begin("Importing Health routes")
         defer { end() }
         let outcome = firstRun ? await runtime.coordinator.launch() : await runtime.coordinator.run(.manual)
@@ -93,13 +92,14 @@ final class ImportModel {
                     droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
                     skipped: r.skipped),
                 at: 0)
-            if r.routesSeen == 0 {
+            if r.routesSeen > 0 {
+                healthNote = nil
+                runtime.defaults.set(true, forKey: DefaultsHealthState.workedKey)
+            } else if healthWorked {
+                healthNote = "No new workout routes since the last import."
+            } else {
                 healthNote = "No workout routes found. If you expected some, check that Trackex can read them in "
                     + "Settings > Health > Data Access & Devices > Trackex."
-            } else {
-                healthNote = nil
-                healthWorked = true
-                runtime.defaults.set(true, forKey: Self.healthWorkedKey)
             }
         case .deferred:
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."

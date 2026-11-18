@@ -9,10 +9,15 @@ import TrackexUI
 struct SyncSheet: View {
     let model: AppModel
     let history: HistoryFreshness?
-    @State private var location: LocationSetting?
+    /// Read when the sheet is made, so the first frame already shows whether tracking runs.
+    @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
+    @State private var showPairing = false
     @Environment(\.scenePhase) private var scenePhase
 
     private var stopped: MapStopCause? { location.flatMap(MapStopCause.init) }
+    /// The map's status dot is red whenever Location is not Always and precise, including before it was asked.
+    private var trackingStopped: Bool { location.map { !$0.allowsTracking } ?? false }
+    private var pairingLoss: PairingLoss? { model.router.pairingLoss }
 
     var body: some View {
         let status = model.outboxStatus
@@ -20,12 +25,21 @@ struct SyncSheet: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: TTSpace.m) {
                 SyncHeader(
-                    headline: SyncHeadline(status, history: history, stopped: stopped),
-                    caption: stopped?.message ?? SyncText.lastUpload(status))
-                if stopped != nil {
+                    headline: SyncHeadline(
+                        status, history: history, stopped: stopped, trackingStopped: trackingStopped,
+                        pairingLoss: pairingLoss, notificationsAllowed: model.notificationAnswer != .refused),
+                    caption: SyncText.caption(
+                        status, stopMessage: stopped?.message ?? (trackingStopped ? SyncText.notSetUp : nil),
+                        pairingLoss: pairingLoss))
+                if trackingStopped {
                     Button("Open Settings") { PermissionRequester.openSystemSettings() }
                         .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
                         .accessibilityIdentifier("sync.openSettings")
+                }
+                if pairingLoss != nil {
+                    Button("Pair") { showPairing = true }
+                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .accessibilityIdentifier("sync.pair")
                 }
             }
             .padding(.horizontal, TTSpace.xl + TTSpace.xs)
@@ -56,7 +70,9 @@ struct SyncSheet: View {
                 } header: {
                     TTListSectionHeader("Deletions and map")
                 } footer: {
-                    if let note = SyncText.deletionsNote(status, history: history) { Text(note).font(TTType.footnote) }
+                    if let note = SyncText.deletionsNote(status, history: history, pairingLoss: pairingLoss) {
+                        Text(note).font(TTType.footnote)
+                    }
                 }
 
                 Section {
@@ -69,6 +85,7 @@ struct SyncSheet: View {
             .scrollContentBackground(.hidden)
         }
         .background(Color.surfaceBase)
+        .pairingSheet(isPresented: $showPairing, model: model)
         .toolbar(.hidden, for: .navigationBar)
         .task {
             location = PermissionRequester.currentLocationSetting()
@@ -121,8 +138,9 @@ private struct SyncHeader: View {
     }
 }
 
-/// The header line, most pressing first: tracking stopped, held-back points, an unreachable hub, waiting
-/// points, a waiting deletion or operation, then "Everything is on the hub".
+/// The header line, most pressing first: tracking stopped, held-back points, a lost pairing, an
+/// unreachable hub, waiting points, a waiting deletion or operation, notifications off, then "Everything
+/// is on the hub". It follows the map's status dot: it is green only while the dot is hidden.
 struct SyncHeadline: Equatable {
     enum Tone: Equatable { case ok, pending, error, neutral }
 
@@ -130,8 +148,11 @@ struct SyncHeadline: Equatable {
     let title: String
     let tone: Tone
 
-    init(_ status: OutboxStatus?, history: HistoryFreshness?, stopped: MapStopCause? = nil) {
-        if stopped != nil {
+    init(
+        _ status: OutboxStatus?, history: HistoryFreshness?, stopped: MapStopCause? = nil, trackingStopped: Bool = false,
+        pairingLoss: PairingLoss? = nil, notificationsAllowed: Bool = true
+    ) {
+        if stopped != nil || trackingStopped {
             (symbol, title, tone) = ("location.slash.fill", "Tracking stopped", .error)
             return
         }
@@ -143,6 +164,9 @@ struct SyncHeadline: Equatable {
             let title = status.quarantinedPoints > 0
                 ? "\(SyncText.points(status.quarantinedPoints)) held back" : "An upload was held back"
             (symbol, self.title, tone) = ("exclamationmark.triangle.fill", title, .error)
+        } else if let pairingLoss {
+            // The saved copy is on screen because there is no pairing, not because the hub is down.
+            (symbol, title, tone) = ("link.badge.plus", pairingLoss.headline, .pending)
         } else if history?.isSavedCopy == true {
             (symbol, title, tone) = ("wifi.slash", "Hub unreachable", .pending)
         } else if status.pendingPoints > 0 {
@@ -152,6 +176,8 @@ struct SyncHeadline: Equatable {
             (symbol, title, tone) = ("arrow.up.circle", "\(status.pendingDeletions) \(noun) waiting", .pending)
         } else if status.queuedOperations > 0 {
             (symbol, title, tone) = ("arrow.up.circle", "Upload waiting", .pending)
+        } else if !notificationsAllowed {
+            (symbol, title, tone) = ("bell.slash", "Notifications are off", .pending)
         } else if history == nil {
             // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
             (symbol, title, tone) = ("arrow.triangle.2.circlepath", "Nothing waiting to upload", .neutral)
@@ -189,6 +215,14 @@ enum SyncText {
         }
     }
 
+    /// Shown under the headline when tracking cannot start because Location was never answered.
+    static let notSetUp = "Location is not set up"
+
+    /// The line under the headline: why tracking stopped, else what a lost pairing needs, else the last upload.
+    static func caption(_ status: OutboxStatus?, stopMessage: String?, pairingLoss: PairingLoss?) -> String {
+        stopMessage ?? pairingLoss?.cardText ?? lastUpload(status)
+    }
+
     static func lastUpload(_ status: OutboxStatus?, now: Date = .now, calendar: Calendar = .current) -> String {
         guard let status else { return "Last upload unknown" }
         guard let date = status.lastUploadAt else { return "No upload yet" }
@@ -210,10 +244,12 @@ enum SyncText {
         return nil
     }
 
-    static func deletionsNote(_ status: OutboxStatus?, history: HistoryFreshness?) -> String? {
+    static func deletionsNote(_ status: OutboxStatus?, history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
         var notes: [String] = []
         if (status?.pendingDeletions ?? 0) > 0 { notes.append("A deletion shows as pending until the hub confirms it.") }
-        if history?.isSavedCopy == true { notes.append("Showing saved history, hub unreachable.") }
+        if history?.isSavedCopy == true {
+            notes.append(pairingLoss == nil ? "Showing saved history, hub unreachable." : "Showing saved history.")
+        }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 
