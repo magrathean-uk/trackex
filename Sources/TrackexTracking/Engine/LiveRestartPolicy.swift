@@ -1,13 +1,12 @@
 import Foundation
 
 /// How the live location stream is started again when it ends on its own (TRK-5, RB-2). It pauses for
-/// a growing time between restarts and stops after `maximumRestarts` in a row with no update in
-/// between. The source then keeps its significant-change and visit monitoring and starts the live
-/// stream again with a fresh policy at the next such event.
+/// a growing time between restarts and gives up after `maximumRestarts` in a row with no update in
+/// between, so the stream ends and the engine, the foreground restart and the watchdog see it.
 struct LiveRestartPolicy: Sendable, Equatable {
     /// The pause before the first restart, doubling to the second value.
     static let backoffSeconds: ClosedRange<Double> = 5...60
-    /// Restarts in a row, without an update between, before the source waits for a relaunch event instead.
+    /// Restarts in a row, without an update between, before the stream is allowed to end.
     static let maximumRestarts = 5
 
     private(set) var backoff = backoffSeconds.lowerBound

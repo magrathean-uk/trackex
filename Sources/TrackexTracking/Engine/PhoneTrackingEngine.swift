@@ -9,6 +9,10 @@ import TrackexCore
 ///   `reason` and the `cause` (`LaunchCause`: user, reboot or OS termination) and creates the source's
 ///   sessions and its update stream synchronously, so on iOS the background activity session and
 ///   liveUpdates restart inside `didFinishLaunching`, as Apple requires for a relaunch.
+/// - Outage: a stream that ends on its own (the live stream gave up after its bounded restarts) makes
+///   the engine report not running, so the shell's foreground check and the watchdog's region-exit
+///   restart call `start` again. The sessions, and so the significant-change and visit monitors, stay
+///   registered meanwhile; `start` reuses them and only `stop` invalidates them.
 /// - Markers: a still period gives one `arrived` and one `left` marker and no points (see
 ///   `TrackingPipeline`); the open stay is persisted through `EngineStateStoring`.
 /// - Zone sleep: a usable fix inside an excluded zone is committed without `endOfStream` (the sink drops
@@ -95,6 +99,7 @@ public final class PhoneTrackingEngine {
             state: UserDefaultsEngineStateStore(), now: now)
     }
 
+    /// False once the stream ended on its own, even though the monitors stay registered.
     public var isRunning: Bool { runner != nil }
 
     /// The open still period, if any.
@@ -105,7 +110,9 @@ public final class PhoneTrackingEngine {
         let authorization = source.authorization()
         recordLaunch(reason, authorization: authorization)
         guard runner == nil else { return }
-        sessions = source.beginSessions()
+        // After a stream that ended on its own the sessions are still held, with their monitors
+        // registered: a restart reuses them instead of registering the monitors a second time.
+        if sessions == nil { sessions = source.beginSessions() }
         let stream = source.updates()
         var started = TrackingPipeline.session("started", at: now())
         started.fields["launch"] = .string(reason.rawValue)
@@ -131,7 +138,12 @@ public final class PhoneTrackingEngine {
     /// Stops recording: ends the update stream or the zone sleep, invalidates the sessions and
     /// releases the held point.
     public func stop() {
-        guard let task = runner else { return }
+        guard let task = runner else {
+            // Not recording: only the sessions a stream that ended on its own left behind.
+            sessions?.invalidate()
+            sessions = nil
+            return
+        }
         runner = nil
         task.cancel()
         pump?.cancel()
@@ -242,15 +254,16 @@ public final class PhoneTrackingEngine {
         return true
     }
 
-    /// The source finished its stream on its own: release the held point and the sessions.
+    /// The source finished its stream on its own (the live stream gave up after its bounded restarts):
+    /// release the held point and report not running, so a foreground activation or the watchdog's
+    /// region-exit restart starts it again. The sessions stay, and with them the significant-change and
+    /// visit monitors, which relaunch the app; `start` reuses them and `stop` ends them.
     private func streamEnded(generation ended: Int) async {
         guard runner != nil, generation == ended else { return }
         runner = nil
         pump = nil
         zoneWatcher?.cancel()
         zoneWatcher = nil
-        sessions?.invalidate()
-        sessions = nil
         let finish = enqueueCommit([], endOfStream: true)
         var line = TrackingPipeline.session("ended", at: now())
         line.fields["points"] = .int(emittedCount)

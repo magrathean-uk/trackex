@@ -40,7 +40,9 @@ import TrackexCore
 
         source.exitZones()
         await rig.engine.finished()
-        #expect(source.calls.suffix(2) == [.updates, .invalidate])
+        // A stream that ends on its own keeps the sessions and the relaunch monitors; only a stop ends them.
+        #expect(source.calls.last == .updates)
+        #expect(!source.calls.contains(.invalidate))
         #expect(!rig.engine.isZoneSleeping)
         #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40, 100, 110].map(Fix.time))
         #expect(rig.diagnostics.events(.zone).map { $0.fields["transition"] } == [.string("enter"), .string("exit")])

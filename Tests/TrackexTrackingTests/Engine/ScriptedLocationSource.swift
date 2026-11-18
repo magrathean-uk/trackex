@@ -16,14 +16,17 @@ final class ScriptedLocationSource: LocationSampleSource {
     let holdsOpen: Bool
     let grant: LocationAuthorization
     let exitsAtOnce: Bool
+    /// Finishes every stream once its segment is delivered, not only the last one.
+    let endsEachStream: Bool
     private let log = Mutex<[Call]>([])
     private let nextSegment = Mutex(0)
     private let waiter = Mutex<(continuation: CheckedContinuation<Void, any Error>?, exits: Int)>((nil, 0))
 
     init(
         segments: [[LocationEvent]], holdsOpen: Bool = false, authorization: LocationAuthorization = .always,
-        exitsAtOnce: Bool = false
+        exitsAtOnce: Bool = false, endsEachStream: Bool = false
     ) {
+        self.endsEachStream = endsEachStream
         self.segments = segments
         self.holdsOpen = holdsOpen
         self.grant = authorization
@@ -61,7 +64,7 @@ final class ScriptedLocationSource: LocationSampleSource {
         }
         let events = index < segments.count ? segments[index] : []
         for event in events { continuation.yield(event) }
-        if !holdsOpen, index >= segments.count - 1 { continuation.finish() }
+        if !holdsOpen, endsEachStream || index >= segments.count - 1 { continuation.finish() }
         return stream
     }
 

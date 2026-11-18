@@ -164,13 +164,17 @@ import TrackexCore
         #expect(rig.diagnostics.states() == ["started", "stopped"], "a second stop logs nothing")
     }
 
-    @Test func aStreamThatEndsReleasesTheSessions() async {
+    @Test func aStreamThatEndsReportsNotRunningAndKeepsTheSessions() async {
         let rig = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0)]))
         _ = await rig.run()
         #expect(!rig.engine.isRunning)
-        #expect(rig.source.calls == [.authorization, .beginSessions, .updates, .invalidate])
+        #expect(rig.source.calls == [.authorization, .beginSessions, .updates], "the monitors stay registered")
         #expect(rig.diagnostics.events(.session).last?.fields == ["state": .string("ended"), "points": .int(1)])
         #expect(rig.sink.commits.last?.endOfStream == true)
+        rig.engine.stop()
+        #expect(rig.source.calls.last == .invalidate, "stop ends the sessions a finished stream left")
+        rig.engine.stop()
+        #expect(rig.source.calls.filter { $0 == .invalidate }.count == 1)
     }
 
     @Test func restartAfterStopKeepsTheNewRecording() async {

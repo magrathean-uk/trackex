@@ -77,9 +77,9 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             var restarts = LiveRestartPolicy()
             // liveUpdates is meant to run until cancelled. If it ends or throws anyway, say so once (a
             // `session blocked` line) and start it again after a growing pause. After a few restarts with
-            // no update it stops retrying but the stream stays open, with significant-change and visit
-            // monitoring still registered; their next event starts the live stream again, so a Core
-            // Location outage that outlasts the retries does not leave recording off for good.
+            // no update it gives up and ends the stream, so the engine reports itself not running; a
+            // foreground activation or the watchdog's region-exit restart then starts it again. The
+            // engine keeps the sessions, so significant-change and visit monitoring stay registered.
             while !Task.isCancelled {
                 do {
                     for try await update in CLLocationUpdate.liveUpdates(.default) {
@@ -101,12 +101,8 @@ public struct CoreLocationSampleSource: LocationSampleSource {
                     block = .unavailable
                     continuation.yield(.blocked(.unavailable))
                 }
-                if let pause = restarts.nextPause() {
-                    try? await Task.sleep(for: .seconds(pause))
-                } else {
-                    await relay.waitForRelaunchEvent()
-                    restarts = LiveRestartPolicy()
-                }
+                guard let pause = restarts.nextPause() else { break }
+                try? await Task.sleep(for: .seconds(pause))
             }
             continuation.finish()
         }
@@ -248,19 +244,6 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
 
     func unsubscribe(_ id: UUID) {
         _ = subscribers.withLock { $0.removeValue(forKey: id) }
-    }
-
-    /// Returns at the next significant-change fix or visit, or when the task is cancelled.
-    func waitForRelaunchEvent() async {
-        let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(1))
-        let subscription = subscribe(continuation)
-        defer { unsubscribe(subscription) }
-        for await event in stream {
-            switch event {
-            case .sample, .visit: return
-            case .stationary, .blocked: continue
-            }
-        }
     }
 
     private func broadcast(_ event: LocationEvent) {
