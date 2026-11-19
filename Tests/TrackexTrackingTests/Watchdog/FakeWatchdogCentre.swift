@@ -9,11 +9,13 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var pending: [String: WatchdogNotification] = [:]
         var delivered: [WatchdogNotification] = []
         var scheduledIdentifiers: [String] = []
+        var removedIdentifiers: [String] = []
     }
 
     private let state = Mutex(State())
     var delivered: [WatchdogNotification] { state.withLock { $0.delivered } }
     var scheduledIdentifiers: [String] { state.withLock { $0.scheduledIdentifiers } }
+    var removedIdentifiers: [String] { state.withLock { $0.removedIdentifiers } }
     func pending(_ id: String) -> WatchdogNotification? { state.withLock { $0.pending[id] } }
 
     func schedule(_ notification: WatchdogNotification) async {
@@ -28,6 +30,7 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     func remove(identifiers: [String]) async {
         state.withLock { state in
             for id in identifiers {
+                state.removedIdentifiers.append(id)
                 state.pending[id] = nil
                 state.delivered.removeAll { $0.identifier == id }
             }

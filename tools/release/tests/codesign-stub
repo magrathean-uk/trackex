@@ -3,3 +3,10 @@
 printf 'codesign %s\n' "$*" >> "$STUB_LOG"
 echo "Identifier=com.magrathean.trackex" >&2
 echo "TeamIdentifier=${STUB_TEAM:-NPSQV9WYS5}" >&2
+# The team line comes first and is followed by far more output than a pipe holds, so a checker that stops
+# reading at the first match (`grep -q` under pipefail) kills this writer with SIGPIPE and fails the pipeline.
+i=0
+while [ "$i" -lt 4000 ]; do
+  echo "Authority=padding line $i to fill the pipe well past its buffer, after the team line was printed" >&2
+  i=$((i + 1))
+done

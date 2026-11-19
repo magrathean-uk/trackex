@@ -14,6 +14,7 @@ public actor PhoneWatchdog: Watchdog {
     private let engineRunning: @Sendable () async -> Bool
     private let restart: @Sendable () async -> Void
     private let wait: @Sendable (Duration) async throws -> Void
+    private let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
     private var armedCircle: ZoneCircle?
     private var lastPoint: Point?
     private var checkingExit = false
@@ -28,7 +29,8 @@ public actor PhoneWatchdog: Watchdog {
         engineRunning: @escaping @Sendable () async -> Bool = { false },
         restart: @escaping @Sendable () async -> Void = {},
         log: (any DiagnosticsLog)? = nil, clock: @escaping @Sendable () -> Date = { Date() },
-        wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
     ) {
         self.centre = centre
         self.settings = settings
@@ -40,6 +42,7 @@ public actor PhoneWatchdog: Watchdog {
         self.log = log
         self.clock = clock
         self.wait = wait
+        self.holdTime = holdTime
     }
 
     public func appDidLaunch(authorization: LocationAuthorization) async {
@@ -75,8 +78,11 @@ public actor PhoneWatchdog: Watchdog {
             recoveryTask?.cancel()
             record("self_restarted", ["distance_m": .double(WatchdogGeometry.distance(recovery.circle.centre, point.coordinate))])
         }
-        episode.setStoppedEpisodeOpen(false)
-        await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
+        // Only an open episode has an alert to take back.
+        if episode.isStoppedEpisodeOpen() {
+            episode.setStoppedEpisodeOpen(false)
+            await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
+        }
         let radius = currentRadius()
         if let armed = armedCircle, armed.radiusMetres == radius,
            WatchdogGeometry.distance(armed.centre, point.coordinate) < radius * WatchdogDefaults.moveThresholdFraction {
@@ -115,7 +121,9 @@ public actor PhoneWatchdog: Watchdog {
             await self.recoveryExpired(id)
         }
         recoveryTask = task
-        await task.value
+        // iOS may suspend the app during the wait, which would stop the alert posting; `holdTime` keeps
+        // a background task open until the wait is over (the app passes `BackgroundTimeGrant`).
+        await holdTime { await task.value }
     }
 
     public func handleTap(_ reason: WatchdogReason) async -> WatchdogAction {
