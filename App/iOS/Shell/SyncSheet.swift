@@ -43,7 +43,7 @@ struct SyncSheet: View {
                 }
             }
             .padding(.horizontal, TTSpace.xl + TTSpace.xs)
-            .padding(.top, TTSpace.s)
+            .padding(.top, TTSpace.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
             List {
                 if model.notificationAnswer == .refused {
@@ -66,11 +66,18 @@ struct SyncSheet: View {
                 Section {
                     row("Pending deletions", SyncText.count(status?.pendingDeletions),
                         highlight: pendingColour(status?.pendingDeletions))
+                } header: {
+                    TTListSectionHeader("Deletions")
+                } footer: {
+                    if let note = SyncText.deletionsNote(status) { Text(note).font(TTType.footnote) }
+                }
+
+                Section {
                     row("History", SyncText.history(history))
                 } header: {
-                    TTListSectionHeader("Deletions and map")
+                    TTListSectionHeader("Map")
                 } footer: {
-                    if let note = SyncText.deletionsNote(status, history: history, pairingLoss: pairingLoss) {
+                    if let note = SyncText.mapNote(history: history, pairingLoss: pairingLoss) {
                         Text(note).font(TTType.footnote)
                     }
                 }
@@ -239,13 +246,13 @@ enum SyncText {
         return nil
     }
 
-    static func deletionsNote(_ status: OutboxStatus?, history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
-        var notes: [String] = []
-        if (status?.pendingDeletions ?? 0) > 0 { notes.append("A deletion shows as pending until the hub confirms it.") }
-        if history?.isSavedCopy == true {
-            notes.append(pairingLoss == nil ? "Showing saved history, hub unreachable." : "Showing saved history.")
-        }
-        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    static func deletionsNote(_ status: OutboxStatus?) -> String? {
+        (status?.pendingDeletions ?? 0) > 0 ? "A deletion shows as pending until the hub confirms it." : nil
+    }
+
+    static func mapNote(history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
+        guard history?.isSavedCopy == true else { return nil }
+        return pairingLoss == nil ? "Showing saved history, hub unreachable." : "Showing saved history."
     }
 
     /// "9:38" today, "yesterday 18:12", otherwise the abbreviated date and time.

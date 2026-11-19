@@ -23,8 +23,8 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 
     @Test func aLostPairingNeverSaysTheHubIsUnreachable() {
-        #expect(SyncText.deletionsNote(OutboxStatus(), history: savedCopy) == "Showing saved history, hub unreachable.")
-        #expect(SyncText.deletionsNote(OutboxStatus(), history: savedCopy, pairingLoss: .notPaired) == "Showing saved history.")
+        #expect(SyncText.mapNote(history: savedCopy) == "Showing saved history, hub unreachable.")
+        #expect(SyncText.mapNote(history: savedCopy, pairingLoss: .notPaired) == "Showing saved history.")
         #expect(SyncText.caption(OutboxStatus(), stopMessage: nil, pairingLoss: .expiredOrRevoked) == PairingLoss.expiredOrRevoked.cardText)
         #expect(SyncText.caption(OutboxStatus(), stopMessage: "Location is off", pairingLoss: .notPaired) == "Location is off")
     }

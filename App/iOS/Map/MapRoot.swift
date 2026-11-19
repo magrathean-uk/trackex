@@ -15,8 +15,6 @@ struct MapRoot: View {
     @State private var model: MapModel
     @State private var freshness: HistoryFreshnessBox
     @State private var location: LocationSetting?
-    /// How far the banner moves down while the offline note shows under the pill.
-    @ScaledMetric(relativeTo: .caption) private var staleClearance = TTSpace.l * 2
     @Environment(\.openMapMenuItem) private var openMenuItem
     @Environment(\.mapShellStatus) private var shellStatus
     @Environment(\.reportHistoryFreshness) private var reportFreshness
@@ -34,7 +32,11 @@ struct MapRoot: View {
         ZStack(alignment: .top) {
             GlowMapView(model: model, renderer: GlowRenderCore())
                 .ignoresSafeArea()
-            MapControls(model: model)
+            MapControls(model: model) {
+                if let cause = stopCause {
+                    MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
+                }
+            }
                 .padding(.horizontal, TTSpace.screenPadding)
                 .padding(.top, TTLayout.mapPillTop)
             if model.colourBySpeed {
@@ -46,12 +48,6 @@ struct MapRoot: View {
                 }
             }
             status
-            if let cause = stopCause {
-                MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
-                    .padding(.horizontal, TTLayout.mapEdgeInset)
-                    .padding(model.isStripOpen ? .bottom : .top, bannerInset)
-                    .frame(maxHeight: .infinity, alignment: model.isStripOpen ? .bottom : .top)
-            }
         }
         .overlay(alignment: .topLeading) {
             MapStatusDot(state: dotState) { openMenuItem(.sync) }
@@ -104,15 +100,6 @@ struct MapRoot: View {
     private var trackingRuns: Bool { location?.allowsTracking ?? true }
 
     private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
-
-    /// Under the status dot and the pill, and under the offline note when it shows. While the time strip
-    /// is open it takes the top, so the banner stays and moves above the speed and menu buttons instead.
-    private var bannerInset: CGFloat {
-        if model.isStripOpen {
-            return TTLayout.mapEdgeInset + (TTLayout.floatingButton + TTSpace.s) * 2
-        }
-        return TTLayout.mapChromeTop + TTLayout.floatingButton + TTSpace.s + (model.isStale ? staleClearance : 0)
-    }
 
     /// Shown over the empty map: the design's caption, or a note that the first points are still on the phone.
     private var emptyCaption: String {

@@ -136,19 +136,11 @@ public struct MapStatusDot: View {
         }
     }
 
-    /// A plain amber dot while something waits; red with an exclamation mark for an error, so the two
-    /// differ by shape and not by colour alone.
-    @ViewBuilder private var marker: some View {
-        if state.level == .error {
-            Image(systemName: "exclamationmark.circle.fill")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(Color.statusError)
-                .frame(width: TTLayout.statusDot * 2, height: TTLayout.statusDot * 2)
-        } else {
-            Circle()
-                .fill(Color.statusPending)
-                .frame(width: TTLayout.statusDot, height: TTLayout.statusDot)
-        }
+    /// A 10 pt dot (docs/design/DESIGN.md): `statusPending` while something waits, `statusError` for an error.
+    /// The 44 pt button around it is the tap target; VoiceOver carries the state in words.
+    private var marker: some View {
+        Circle()
+            .fill(state.level == .error ? Color.statusError : Color.statusPending)
+            .frame(width: TTLayout.statusDot, height: TTLayout.statusDot)
     }
 }
