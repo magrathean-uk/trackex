@@ -7,6 +7,10 @@ import TrackexStore
 
 @Suite("Outbox background uploads: the in-process rescue of a stale task", .serialized)
 struct OutboxStaleRescueTests {
+    @Test func theStaleAgeIsShortEnoughForADeferredCellularTaskToBeRescuedPromptly() {
+        #expect(StoreOutbox.staleUploadAge <= 30, "the 19 Nov walk lost about 2 minutes per batch at 120 s")
+    }
+
     @Test func aStaleBackgroundTaskIsSentInProcessAcknowledgedAndThenCancelled() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
