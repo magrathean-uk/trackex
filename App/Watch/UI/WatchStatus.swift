@@ -124,6 +124,28 @@ struct WatchStatus: Equatable {
     var complicationText: String { label }
 }
 
+/// The watch's notification permission as short strings for the diagnostics (`authorization`: "authorized",
+/// "provisional", "denied", "notDetermined", "ephemeral" or "unknown"; `alert`: "enabled", "disabled" or
+/// "notSupported"). Turning Trackex off in the iPhone Watch app leaves `add` succeeding silently, so the
+/// screen warns when alerts could not be seen.
+struct NotificationAccess: Equatable {
+    let authorization: String
+    let alert: String
+
+    /// Whether a posted alert can appear: authorised (provisionally too) and the alert setting not disabled.
+    var alertsEnabled: Bool {
+        (authorization == "authorized" || authorization == "provisional") && alert != "disabled"
+    }
+
+    /// The "Notifications off" warning applies while A is armed or waiting to be re-armed and alerts are off.
+    /// Nothing is claimed before the setting has been read (`access` nil).
+    static func warns(mode: WatchMode, state: WatchState, access: NotificationAccess?) -> Bool {
+        guard let access, mode == .a else { return false }
+        let armed = state == .dormant || state == .full || state == .zoneSleep || state == .needsReArm
+        return armed && !access.alertsEnabled
+    }
+}
+
 /// The screen's one caption: two short lines carrying phone presence, the points waiting and the last
 /// handover ("Phone is elsewhere" / "312 waiting · last 10:42", "All handed over · 10:42", "Never handed
 /// over"). Each line claims only what the watch knows.
@@ -145,12 +167,14 @@ enum WatchCaption {
         return "Phone with you"
     }
 
-    /// The first line: the fix when the watch is blocked, otherwise what it knows about the phone.
+    /// The first line: the fix when the watch is blocked, then "Notifications off" when the re-arm alert could not
+    /// be seen, otherwise what it knows about the phone.
     static func firstLine(
-        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false, now: Date = Date(),
-        calendar: Calendar = .current
+        status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false,
+        notificationsOff: Bool = false, now: Date = Date(), calendar: Calendar = .current
     ) -> String {
         if let blocked = status.blocked { return blocked.fix }
+        if notificationsOff { return "Notifications off" }
         return phone(
             status: status, absent: absent, checking: checking, lastHeard: lastHeard, far: far, now: now,
             calendar: calendar)

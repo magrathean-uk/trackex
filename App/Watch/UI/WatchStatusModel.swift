@@ -45,7 +45,9 @@ final class WatchStatusModel {
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
         WatchCaption.firstLine(
-            status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar)
+            status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar,
+            notificationsOff: NotificationAccess.warns(
+                mode: tracker.policy.mode, state: tracker.policy.state, access: tracker.notificationAccess))
     }
 
     func perform() {
@@ -74,6 +76,7 @@ final class WatchStatusModel {
             _ = tracker.unacknowledgedPoints
             _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
+            _ = tracker.notificationAccess
             _ = tracker.policy.phoneAbsent
             _ = tracker.policy.elsewhereSince
             _ = tracker.policy.lastHeartbeat

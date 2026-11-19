@@ -46,6 +46,25 @@ extension WatchTracker {
         dispatch(.configure(mode: mode, staleAfter: policy.staleAfter), reason: "mode_change")
     }
 
+    /// Reads the watch notification permission and logs a `notification_access` line when it differs from the
+    /// last read (so once per launch, and again if G changes it). The status screen warns from it.
+    func refreshNotificationAccess() {
+        Task {
+            let access = await notifications.accessNow()
+            guard access != notificationAccess else { return }
+            notificationAccess = access
+            record(.session, Self.accessFields(access, event: "notification_access"))
+        }
+    }
+
+    static func accessFields(_ access: NotificationAccess, event: String? = nil) -> [String: DiagnosticsValue] {
+        var fields: [String: DiagnosticsValue] = [
+            "notification_authorization": .string(access.authorization), "notification_alert": .string(access.alert)
+        ]
+        if let event { fields["event"] = .string(event) }
+        return fields
+    }
+
     /// Posts the episode's one re-arm notification if it is still owed (it failed or the process ended
     /// before it was posted); nothing while one is being posted or once it has been.
     func postOwedReArmNotification() {
@@ -54,6 +73,10 @@ extension WatchTracker {
         Task {
             defer { postingReArm = false }
             var fields: [String: DiagnosticsValue] = ["event": .string("notification_posted")]
+            // Posting succeeds with alerts off, so the setting is logged beside the result.
+            let access = await notifications.accessNow()
+            notificationAccess = access
+            fields.merge(Self.accessFields(access)) { current, _ in current }
             if await notifications.deadManDelivered() {
                 // The dead-man notification already told G while the app was not running: it is the one.
                 fields["via"] = .string("dead_man")
@@ -90,8 +113,14 @@ extension WatchTracker {
             if let last = deadManScheduled, now.timeIntervalSince(last) < Self.deadManRefresh { return }
             deadManScheduled = now
             Task {
-                guard let error = await notifications.scheduleDeadMan(after: Self.deadManDelay) else { return }
-                record(.alert, ["type": .string("dead_man_not_scheduled"), "error": .string(error)])
+                let error = await notifications.scheduleDeadMan(after: Self.deadManDelay)
+                let access = await notifications.accessNow()
+                notificationAccess = access
+                guard let error else { return }
+                var fields = Self.accessFields(access)
+                fields["type"] = .string("dead_man_not_scheduled")
+                fields["error"] = .string(error)
+                record(.alert, fields)
             }
         } else if deadManScheduled != nil || !deadManCleared {
             deadManScheduled = nil

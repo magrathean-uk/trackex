@@ -66,6 +66,8 @@ final class WatchTracker {
     /// Points the phone has not acknowledged yet, pending or in sent batches.
     var unacknowledgedPoints = 0
     var locationAccess = LocationAccess.unknown
+    /// The watch notification permission; nil until first read.
+    var notificationAccess: NotificationAccess?
     var started = false
 
     init() {
@@ -138,6 +140,7 @@ final class WatchTracker {
         postOwedReArmNotification()
         noteDeadManAtLaunch()
         locationAccessChanged()
+        refreshNotificationAccess()
     }
 
     /// Reads a state file that could not be read at launch (before the first unlock); once read, it replaces
@@ -162,6 +165,7 @@ final class WatchTracker {
         start()
         location.requestAuthorization()
         notifications.requestAuthorization()
+        refreshNotificationAccess()
         // A session the background launch could not start begins now that the app is in the foreground.
         location.restartSession()
         dispatch(.tick)

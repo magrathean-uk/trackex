@@ -200,4 +200,29 @@ import TrackexWatchSync
         #expect(restarted.needsReArm && restarted.stateWord == "Needs re-arming")
         #expect(restarted.glyph == "exclamationmark.circle.fill")
     }
+
+    @Test func notificationsOffWarnsOnlyWhenArmedAndAlertsUnseen() {
+        let off = NotificationAccess(authorization: "denied", alert: "disabled")
+        let muted = NotificationAccess(authorization: "authorized", alert: "disabled")
+        let on = NotificationAccess(authorization: "authorized", alert: "enabled")
+        #expect(NotificationAccess.warns(mode: .a, state: .dormant, access: off))
+        #expect(NotificationAccess.warns(mode: .a, state: .needsReArm, access: muted))
+        let undecided = NotificationAccess(authorization: "notDetermined", alert: "notSupported")
+        #expect(NotificationAccess.warns(mode: .a, state: .full, access: undecided))
+        #expect(!NotificationAccess.warns(mode: .a, state: .dormant, access: on))
+        #expect(!NotificationAccess.warns(mode: .a, state: .dormant, access: nil))
+        #expect(!NotificationAccess.warns(mode: .a, state: .stopped, access: off))
+        #expect(!NotificationAccess.warns(mode: .b, state: .full, access: off))
+    }
+
+    @Test func notificationsOffReplacesPhoneLineButNotTheLocationFix() {
+        let armed = status(.dormant)
+        let line = WatchCaption.firstLine(
+            status: armed, absent: false, checking: false, lastHeard: now, notificationsOff: true, now: now)
+        #expect(line == "Notifications off")
+        let blocked = status(.full, blocked: .locationOff)
+        let fix = WatchCaption.firstLine(
+            status: blocked, absent: false, checking: false, lastHeard: now, notificationsOff: true, now: now)
+        #expect(fix == WatchStatus.Blocked.locationOff.fix)
+    }
 }
