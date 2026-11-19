@@ -50,10 +50,10 @@ public actor StoreOutbox: Outbox {
 
     /// How long a background upload task may wait before a running flush sends its batch itself. The
     /// 19 Nov walk showed the system holding tasks on cellular for 2 minutes while the app ran, yet
-    /// the same body sent in process took 0.5 s; healthy tasks finish well inside this. A rescue
+    /// the same body sent in process took 0.5 s; Wi-Fi tasks took 9 to 58 s, so 30 s keeps most of them. A rescue
     /// that races a task that was about to land is harmless: ingest is idempotent and the batch is
     /// acknowledged once, then the task cancelled.
-    static let staleUploadAge: TimeInterval = 15
+    static let staleUploadAge: TimeInterval = 30
     var attached = false
 
     var running: Task<Void, Never>?
