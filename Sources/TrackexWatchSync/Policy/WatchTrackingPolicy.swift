@@ -63,8 +63,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case postReArmNotification
         /// B: haptic nudge, the phone seems missing and tracking is off.
         case nudge
-        /// A: send `activePing` to the phone through a queued transfer that wakes its app; it answers with a
-        /// `PresenceAnswer` and a fresh heartbeat.
+        /// A: send `activePing` to the phone (`PresenceReach.Route`); it answers with a `PresenceAnswer` and a
+        /// fresh heartbeat once its app runs.
         case sendPresencePing
     }
 

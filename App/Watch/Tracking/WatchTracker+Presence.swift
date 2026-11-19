@@ -5,18 +5,39 @@ import TrackexWatchSync
 
 /// Mechanism A's presence ping and answer, and the pilot's session lines.
 extension WatchTracker {
-    /// The policy asks the phone whether it is near: `activePing` as a queued transfer that wakes the phone
-    /// app, which answers with its last known fix and a fresh heartbeat. An earlier ping WatchConnectivity has
-    /// not delivered is cancelled first. Before WatchConnectivity activates the ping is held and goes out at
-    /// activation. The policy is woken when the wait is over.
+    /// The policy asks the phone whether it is near: `activePing` as a message that wakes the phone app while
+    /// the phone is reachable, otherwise as a queued transfer (`PresenceReach.Route`); the app answers with its
+    /// last known fix and a fresh heartbeat. An earlier ping WatchConnectivity has not delivered is cancelled
+    /// first. Before WatchConnectivity activates the ping is held and goes out at activation. The policy is
+    /// woken when the wait is over.
     func sendPresencePing() {
         guard let ping = policy.activePing else { return }
-        let queued = link.sendPresencePing(ping)
-        unsentPing = queued ? nil : ping
-        record(.session, [
-            "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()), "queued": .bool(queued)
-        ])
+        let route = link.sendPresencePing(ping)
+        unsentPing = route == nil ? ping : nil
+        var fields: [String: DiagnosticsValue] = [
+            "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
+            "queued": .bool(route != nil)
+        ]
+        if let route { fields["route"] = .string(route.rawValue) }
+        record(.session, fields)
         startPresenceTimer()
+    }
+
+    /// The message did not reach the phone: while the watch still waits for this ping's answer it is queued.
+    func pingMessageFailed(_ ping: PresencePing, error: String) {
+        let waiting = policy.isTakeoverPending && policy.activePing?.id == ping.id
+        let queued = waiting && link.queuePresencePing(ping)
+        record(.session, [
+            "event": .string("presence_ping_message_failed"), "id": .string(ping.id.uuidString.lowercased()),
+            "error": .string(error), "queued": .bool(queued)
+        ])
+    }
+
+    /// The queued ping reached the phone, though not yet its app, which runs to answer only when iOS next lets it.
+    func pingDelivered(_ ping: PresencePing) {
+        record(.session, [
+            "event": .string("presence_ping_delivered"), "id": .string(ping.id.uuidString.lowercased())
+        ])
     }
 
     /// Wakes the policy when the wait is over, measured from when the ping was asked for, so a ping held until
@@ -40,11 +61,11 @@ extension WatchTracker {
             unsentPing = nil
             return
         }
-        guard link.sendPresencePing(ping) else { return }
+        guard let route = link.sendPresencePing(ping) else { return }
         unsentPing = nil
         record(.session, [
             "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()), "queued": .bool(true),
-            "held": .bool(true)
+            "held": .bool(true), "route": .string(route.rawValue)
         ])
     }
 

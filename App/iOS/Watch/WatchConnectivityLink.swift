@@ -4,9 +4,10 @@ import TrackexCore
 import TrackexWatchSync
 import WatchConnectivity
 
-/// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and presence ping, and the
-/// watch's application context, to `PhoneWatchReceiver` (which queues them until it runs, so a transfer that
-/// made iOS launch the app is kept; one that arrives before `attach` is held here and handed over on attach),
+/// The WatchConnectivity side of the phone: hands each `transferUserInfo` batch and presence ping (queued, or
+/// as a message that woke the app), and the watch's application context, to `PhoneWatchReceiver` (which queues
+/// them until it runs, so a delivery that made iOS launch the app is kept; one that arrives before `attach` is
+/// held here and handed over on attach),
 /// answers a presence ping with the phone's last known fix (`setPhoneFixProvider`) and the time it vouches for
 /// that fix (`setPhoneStillProvider`),
 /// keeps the latest watch context for the phone's screens, publishes the phone's context once the session is
@@ -205,6 +206,13 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         }
         guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return }
         hand(.batch(body))
+    }
+
+    /// A presence ping sent as a message: the watch woke this app for it. It takes the same path as a queued
+    /// ping, and the answer goes back as a queued transfer.
+    func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let ping = PresencePing(userInfo: message) else { return }
+        hand(.presencePing(ping))
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
