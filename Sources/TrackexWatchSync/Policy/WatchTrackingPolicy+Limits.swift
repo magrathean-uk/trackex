@@ -35,6 +35,13 @@ extension WatchTrackingPolicy {
         return true
     }
 
+    /// The delivery mark after `id` reached the phone: only a delivery of the latest ping during its wait while
+    /// dormant counts, and it marks that ping when the watch was near the phone's place, otherwise nothing.
+    func deliveryMark(for id: UUID, near: Bool, at now: Date) -> UUID? {
+        guard isTakeoverPending, state == .dormant, acceptsAnswer(to: id, at: now) else { return deliveredNearPingID }
+        return near ? id : nil
+    }
+
     /// Whether an answer to `id` arriving now is matched to the latest ping.
     public func acceptsAnswer(to id: UUID, at now: Date) -> Bool {
         guard mode == .a, let activePing, activePing.id == id else { return false }

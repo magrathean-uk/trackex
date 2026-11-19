@@ -9,7 +9,8 @@ import Foundation
 ///   `activePing`) and waits `presenceWait` seconds. The verdict on the phone's answer decides
 ///   (`presenceAnswer`): near makes the phone count as present for `nearAnswerValidity` only, far takes over
 ///   at once. A heartbeat without an answer ends the wait; no answer at all, with the watch still moving,
-///   takes over. At most one ping waits at a time, and pings go out at most once per `pingInterval`. A
+///   takes over, unless the ping reached the phone near where it was last heard (`presenceDelivered`), which
+///   counts as near. At most one ping waits at a time, and pings go out at most once per `pingInterval`. A
 ///   takeover records its time once (`elsewhereSince`); full tracking then ends on a heartbeat stamped after
 ///   it or by the stillness rule. The first launch after a watch restart, while armed, enters `needsReArm`
 ///   and asks for exactly one notification per episode (the episode ends at the re-arm tap); `reArmTapped`
@@ -33,6 +34,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case tick
         /// A: the wait for an answer to the presence ping is over (evaluated like a tick).
         case presenceTimeout
+        /// A: the queued ping reached the phone; `nearPhonePlace` is `PresenceReach.isNearPhonePlace` then.
+        case presenceDelivered(pingID: UUID, nearPhonePlace: Bool)
         /// A qualifying activity or distance signal.
         case moving
         /// A: the phone answered a ping, with the verdict the app took from it (`PresenceAnswer.verdict`).
@@ -63,8 +66,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case postReArmNotification
         /// B: haptic nudge, the phone seems missing and tracking is off.
         case nudge
-        /// A: send `activePing` to the phone through a queued transfer that wakes its app; it answers with a
-        /// `PresenceAnswer` and a fresh heartbeat.
+        /// A: send `activePing` to the phone (`PresenceReach.Route`); it answers with a `PresenceAnswer` and a
+        /// fresh heartbeat once its app runs.
         case sendPresencePing
     }
 
@@ -88,6 +91,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     /// A: when the watch took over (a far answer, or no answer in time), recorded once per tracking stretch.
     /// The phone counts as absent until a heartbeat stamped after it; the stretch's end clears it.
     public private(set) var elsewhereSince: Date?
+    /// A: the latest ping when WatchConnectivity delivered it while the watch was near the phone's place.
+    public private(set) var deliveredNearPingID: UUID?
     /// A: when the latest near answer arrived (by the watch's clock); the phone counts as present for
     /// `nearAnswerValidity` from then.
     public private(set) var answeredNearAt: Date?
@@ -163,6 +168,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             noteMovement(event, at: now)
         case let .presenceAnswer(pingID, verdict):
             answered(pingID, verdict: verdict, at: now)
+        case let .presenceDelivered(pingID, near):
+            deliveredNearPingID = deliveryMark(for: pingID, near: near, at: now)
         case .stoppedMoving:
             noteStill()
         case .arm, .reArmTapped, .startPressed, .stopPressed:
@@ -278,6 +285,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     private mutating func forgetPresence() {
         pendingTakeoverSince = nil
         activePing = nil
+        deliveredNearPingID = nil
         lastPingAt = nil
         elsewhereSince = nil
         answeredNearAt = nil
@@ -326,6 +334,12 @@ extension WatchTrackingPolicy {
         }
         guard now.timeIntervalSince(since) >= Self.presenceWait else { return [] }
         pendingTakeoverSince = nil
+        if let delivered = deliveredNearPingID, delivered == activePing?.id {
+            deliveredNearPingID = nil
+            answeredNearAt = now
+            phoneAbsent = false
+            return []
+        }
         if moving { takeOver(at: now) }
         return []
     }
@@ -337,6 +351,7 @@ extension WatchTrackingPolicy {
         pendingTakeoverSince = now
         lastPingAt = now
         activePing = PresencePing(sentAt: now)
+        deliveredNearPingID = nil
         return [.sendPresencePing]
     }
 
@@ -367,6 +382,7 @@ extension WatchTrackingPolicy {
     private mutating func answered(_ pingID: UUID, verdict: PresenceAnswer.Verdict, at now: Date) {
         guard acceptsAnswer(to: pingID, at: now) else { return }
         activePing = nil
+        deliveredNearPingID = nil
         guard !isTracking else { return }
         pendingTakeoverSince = nil
         guard verdict == .far else {

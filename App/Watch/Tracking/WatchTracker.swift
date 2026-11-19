@@ -199,7 +199,8 @@ final class WatchTracker {
         link.onContext = { [weak self] body, atLaunch in self?.receivedContext(body, atLaunch: atLaunch) }
         link.onActivated = { [weak self] in self?.connectivityActivated() }
         link.onTransferFinished = { [weak self] seq, error in self?.transferFinished(seq: seq, error: error) }
-        link.onPingDelivered = { [weak self] in self?.record(.session, ["event": .string("presence_ping_delivered")]) }
+        link.onPingDelivered = { [weak self] ping in self?.pingDelivered(ping) }
+        link.onPingMessageFailed = { [weak self] ping, error in self?.pingMessageFailed(ping, error: error) }
         link.onPresenceAnswer = { [weak self] answer in self?.receivedAnswer(answer) }
         link.onLogRequest = { [weak self] id in self?.exportLogs(requestID: id) }
         link.onLogTransferFinished = { [weak self] id, error in

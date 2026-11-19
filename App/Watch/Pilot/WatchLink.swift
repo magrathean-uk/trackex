@@ -3,8 +3,8 @@ import TrackexWatchSync
 import WatchConnectivity
 
 /// WatchConnectivity on the watch (interface 7): receives the phone's application context, sends sequenced
-/// batches and presence pings with `transferUserInfo` and publishes the watch's own application context. The
-/// bodies are encoded and decoded only by `WatchPayloadCodec`.
+/// batches with `transferUserInfo` and presence pings by the route `PresenceReach` chooses, and publishes the
+/// watch's own application context. The bodies are encoded and decoded only by `WatchPayloadCodec`.
 @MainActor
 final class WatchLink: NSObject, WCSessionDelegate {
     /// A phone context body arrived; `atLaunch` is true for the one WatchConnectivity held from before.
@@ -13,8 +13,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
     var onTransferFinished: ((_ seq: Int?, _ error: String?) -> Void)?
     var onLogRequest: ((String) -> Void)?
     var onLogTransferFinished: ((_ id: String, _ error: String?) -> Void)?
-    /// A presence ping reached the phone.
-    var onPingDelivered: (() -> Void)?
+    /// A queued presence ping reached the phone (not yet its app).
+    var onPingDelivered: ((PresencePing) -> Void)?
+    /// A presence ping sent as a message did not reach the phone, with the error.
+    var onPingMessageFailed: ((PresencePing, String) -> Void)?
     /// The phone answered a presence ping.
     var onPresenceAnswer: ((PresenceAnswer) -> Void)?
 
@@ -47,10 +49,30 @@ final class WatchLink: NSObject, WCSessionDelegate {
         return sent
     }
 
-    /// Queues a presence ping after cancelling every earlier one not yet delivered (a superseded ping, or a
-    /// copy restored from before a relaunch); false when the session is not activated. iOS wakes the phone app
-    /// for it.
-    func sendPresencePing(_ ping: PresencePing) -> Bool {
+    /// Sends a presence ping after cancelling every earlier queued one not yet delivered (a superseded ping, or a
+    /// copy restored from before a relaunch). While the phone is reachable it goes as a message, which wakes the
+    /// phone app in the background (a failure is reported to `onPingMessageFailed`); otherwise it is queued,
+    /// which iOS hands to the phone app only when the app next runs. Nil when the session is not activated.
+    func sendPresencePing(_ ping: PresencePing) -> PresenceReach.Route? {
+        guard let session,
+              let route = PresenceReach.route(
+                  activated: session.activationState == .activated, reachable: session.isReachable) else { return nil }
+        cancelPresencePings()
+        switch route {
+        case .message:
+            // Called on a WatchConnectivity queue, so the handler must not inherit the main actor.
+            session.sendMessage(ping.userInfo, replyHandler: nil) { @Sendable [weak self] error in
+                let message = "\(error)"
+                Task { @MainActor in self?.onPingMessageFailed?(ping, message) }
+            }
+        case .transfer:
+            session.transferUserInfo(ping.userInfo)
+        }
+        return route
+    }
+
+    /// Queues a presence ping whatever the phone's reachability: the fallback after a failed message.
+    func queuePresencePing(_ ping: PresencePing) -> Bool {
         guard let session, session.activationState == .activated else { return false }
         cancelPresencePings()
         session.transferUserInfo(ping.userInfo)
@@ -116,9 +138,9 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish userInfoTransfer: WCSessionUserInfoTransfer, error: (any Error)?) {
-        if PresencePing(userInfo: userInfoTransfer.userInfo) != nil {
+        if let ping = PresencePing(userInfo: userInfoTransfer.userInfo) {
             // A cancelled ping also ends here, with an error; only a delivery is worth a line.
-            if error == nil { Task { @MainActor in self.onPingDelivered?() } }
+            if error == nil { Task { @MainActor in self.onPingDelivered?(ping) } }
             return
         }
         let seq = Self.seq(of: userInfoTransfer.userInfo)
