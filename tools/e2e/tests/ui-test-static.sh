@@ -492,7 +492,7 @@ xsetup '[{"testIdentifier":"TrackexAppUITests/testMapPeriodsSpeedDayAndDeletion(
   {"exportedFileName":"a.png","suggestedHumanReadableName":"design-map_0_'"$U1"'.png","isAssociatedWithFailure":false},
   {"exportedFileName":"b.png","suggestedHumanReadableName":"design-day_1_'"$U2"'.png","isAssociatedWithFailure":false},
   {"exportedFileName":"c.txt","suggestedHumanReadableName":"log_2_'"$U1"'.txt","isAssociatedWithFailure":false}]},
-  {"testIdentifier":"TrackexAppUITests/testStopBannerForWhileUsingAndOff()","attachments":[
+  {"testIdentifier":"TrackexAppUITests/testStopBannerForEachLocationSetting()","attachments":[
   {"exportedFileName":"d.png","suggestedHumanReadableName":"odd name.png","isAssociatedWithFailure":false}]}]'
 xrun
 expect "export_shots asks xcresulttool for the run's attachments" \

@@ -105,7 +105,7 @@ final class TrackexAppUITests: XCTestCase {
     /// stopped meanwhile; with Location set to Always and precise the banner is gone. Each launch sets the
     /// Location setting through the app's UI-test launch argument, so the test never drives iOS Settings; with
     /// Location off it also opens the time strip and checks that Fix brings Settings to the front.
-    func testStopBannerForWhileUsingAndOff() throws {
+    func testStopBannerForEachLocationSetting() throws {
         let app = XCUIApplication()
         for (state, cause) in [
             ("whileUsing", "Location is set to While Using"), ("off", "Location is off"),
@@ -176,6 +176,8 @@ final class TrackexAppUITests: XCTestCase {
     /// Launches the app with Location set to `location` (the app's UI-test launch argument) and waits for
     /// the map, pairing first when an earlier test has not.
     private func launchOnMap(_ app: XCUIApplication, location: String) throws {
+        // The literal must equal `LocationSetting.uiTestArgument` (App/iOS/Shell/Permissions.swift), which the app
+        // reads; the UI test target cannot import app code.
         app.launchArguments = ["-trackexUITestLocation", location]
         app.launch()
         let menu = app.buttons["map.menu"]

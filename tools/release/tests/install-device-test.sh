@@ -19,6 +19,16 @@ cp "$here/xcrun-stub" "$work/bin/xcrun"
 for tool in xcodegen xcodebuild codesign security; do
   cp "$here/$tool-stub" "$work/bin/$tool"
 done
+# openssl prints the subject, then far more than a pipe holds, as the codesign stub does: the OU check must
+# read to the end instead of stopping at its match (SIGPIPE under pipefail).
+real_openssl="$(command -v openssl)"
+cat >"$work/bin/openssl" <<EOF
+#!/bin/sh
+"$real_openssl" "\$@" || exit \$?
+case "\$*" in
+  *-subject*) i=0; while [ "\$i" -lt 4000 ]; do echo "padding line \$i after the subject, well past the pipe buffer"; i=\$((i + 1)); done ;;
+esac
+EOF
 printf '#!/bin/sh\nprintf "sleep %%s\\n" "$*" >> "$STUB_LOG"\n' >"$work/bin/sleep"
 chmod +x "$work/bin/"*
 # The script must reach Apple only through these stubs.

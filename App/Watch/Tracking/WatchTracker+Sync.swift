@@ -142,7 +142,13 @@ extension WatchTracker {
         do {
             try PilotLogTransfer.sendPending(&pending, snapshot: {
                 let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
-                return try log.exportFile(into: directory)
+                do {
+                    return try log.exportFile(into: directory)
+                } catch {
+                    // exportFile creates the directory before it can fail; do not leave it behind.
+                    try? FileManager.default.removeItem(at: directory)
+                    throw error
+                }
             }, send: { url, id in link.sendLog(url, requestID: id) })
             logExportStatus = pending.isEmpty ? "Sending logs to phone" : "Waiting for phone connection"
         } catch {

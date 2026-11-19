@@ -206,7 +206,7 @@ EOF
   /usr/bin/unzip -qq "$ipa" -d "$out/ipa" || fail "cannot unpack $ipa"
   check_bundle "$out/ipa/Payload/Trackex.app" "$bundle" "$build" "$commit"
   check_bundle "$out/ipa/Payload/Trackex.app/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
-  codesign -dvv "$out/ipa/Payload/Trackex.app" 2>&1 | grep -q "^TeamIdentifier=$team\$" \
+  codesign -dvv "$out/ipa/Payload/Trackex.app" 2>&1 | grep "^TeamIdentifier=$team\$" >/dev/null \
     || fail "the exported app is not signed by team $team"
 
   say "uploading $ipa"

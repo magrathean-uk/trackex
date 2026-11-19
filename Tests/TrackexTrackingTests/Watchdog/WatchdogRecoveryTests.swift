@@ -119,6 +119,37 @@ import TrackexCore
         #expect(store.isStoppedEpisodeOpen())
     }
 
+    @Test func recoveryWaitRunsInsideTheHeldBackgroundTime() async {
+        let centre = FakeWatchdogCentre(), delay = WatchdogDelay(), date = now
+        let held = Mutex([String]())
+        let dog = PhoneWatchdog(
+            centre: centre, recentPoint: { date.addingTimeInterval(-121) }, clock: { date },
+            wait: { try await delay.wait($0) },
+            holdTime: { body in
+                held.withLock { $0.append("begin") }
+                await body()
+                held.withLock { $0.append("end") }
+            })
+        let task = Task { await dog.regionDidExit(exit) }
+        await settle { await delay.durations == [.seconds(60)] }
+        #expect(held.withLock { $0 } == ["begin"])
+        await delay.expire()
+        await task.value
+        #expect(held.withLock { $0 } == ["begin", "end"])
+        #expect(centre.delivered.map(\.title) == ["Tracking has stopped"])
+    }
+
+    @Test func stoppedAlertIsRemovedOnlyWhenItsEpisodeWasOpen() async {
+        let centre = FakeWatchdogCentre(), store = InMemoryWatchdogEpisodeStore(), date = now
+        let dog = PhoneWatchdog(centre: centre, episode: store, clock: { date }, wait: { _ in })
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
+        #expect(!centre.removedIdentifiers.contains(WatchdogIdentifiers.stoppedAlert))
+        store.setStoppedEpisodeOpen(true)
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 1, at: 1))
+        #expect(centre.removedIdentifiers.filter { $0 == WatchdogIdentifiers.stoppedAlert }.count == 1)
+        #expect(!store.isStoppedEpisodeOpen())
+    }
+
     @Test func newPhonePointEndsEpisodeButWatchAndOldPointsDoNot() async {
         let centre = FakeWatchdogCentre(), date = now, store = InMemoryWatchdogEpisodeStore()
         let dog = PhoneWatchdog(centre: centre, episode: store, clock: { date }, wait: { _ in })

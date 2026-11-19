@@ -100,6 +100,7 @@ struct RecordingPointSink: PointSink {
         // A zone-rim or visit marker is not where the phone is, so only a real fix counts as seen.
         if let fix = points.last(where: { $0.source == .phone && !$0.synthetic && $0.event == nil }) { await seen(fix) }
         if receipt.stored > 0, let last {
+            // Order matters: the watchdog ends its episode and re-arms before the last fix moves.
             await watchdog.didRecord(last)
             await recorded(last)
             await lastFix(last.coordinate)
