@@ -8,12 +8,16 @@ import TrackexCore
 ///
 /// The map screen insets this view by `TTSpace.screenPadding` at the sides; the chrome sits
 /// `TTLayout.mapEdgeInset` from the safe area, so the sides are widened back by the difference.
-public struct MapControls: View {
+public struct MapControls<Below: View>: View {
     @Bindable var model: MapModel
+    private let below: Below
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(model: MapModel) {
+    /// `below` shows under the pill, the time strip and the offline note, so it keeps its place while the
+    /// strip opens (the stop banner).
+    public init(model: MapModel, @ViewBuilder below: () -> Below) {
         self.model = model
+        self.below = below()
     }
 
     public var body: some View {
@@ -35,6 +39,7 @@ public struct MapControls: View {
                         .mapFloatingSurface(Capsule())
                         .accessibilityIdentifier("map.stale")
                 }
+                below
             }
             .animation(TTMotion.animation(TTMotion.swapCurve, reduceMotion: reduceMotion), value: model.isStripOpen)
 
@@ -47,6 +52,12 @@ public struct MapControls: View {
 
     private var stripTransition: AnyTransition {
         reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity)
+    }
+}
+
+public extension MapControls where Below == EmptyView {
+    init(model: MapModel) {
+        self.init(model: model) { EmptyView() }
     }
 }
 

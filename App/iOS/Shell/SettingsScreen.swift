@@ -34,8 +34,8 @@ struct SettingsScreen: View {
                     Text(model.router.pairingLoss == .notPaired ? "Pair" : "Pair again")
                         .font(TTType.rowTitle)
                         .foregroundStyle(Color.trackexAccent)
-                        .ttMinimumTapTarget()
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .listRowBackground(Color.surfaceRaised)
                 .accessibilityIdentifier("settings.pairAgain")

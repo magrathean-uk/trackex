@@ -97,7 +97,7 @@ struct ZoneEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canAddHere)
-            .padding(.bottom, TTSpace.s)
+            .padding(.bottom, TTSpace.xl + TTSpace.m)
             .accessibilityHint(canAddHere ? "Adds a zone at the centre of the map" : "Move the map to the place, then add the zone")
             .accessibilityIdentifier("zones.addHere")
         }
