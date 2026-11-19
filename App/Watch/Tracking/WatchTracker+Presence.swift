@@ -33,17 +33,11 @@ extension WatchTracker {
         ])
     }
 
-    /// The queued ping reached the phone, though its app may not run to answer it. The policy learns whether the
-    /// watch is near where the phone was last heard; the line carries that verdict, never a position.
+    /// The queued ping reached the phone, though not yet its app, which runs to answer only when iOS next lets it.
     func pingDelivered(_ ping: PresencePing) {
-        let now = Date()
-        let near = PresenceReach.isNearPhonePlace(
-            watch: currentFix(at: now)?.presenceFix, phonePlace: snapshot.phonePosition?.coordinate)
         record(.session, [
-            "event": .string("presence_ping_delivered"), "id": .string(ping.id.uuidString.lowercased()),
-            "near_phone_place": .bool(near)
+            "event": .string("presence_ping_delivered"), "id": .string(ping.id.uuidString.lowercased())
         ])
-        dispatch(.presenceDelivered(pingID: ping.id, nearPhonePlace: near), at: now, reason: "presence_delivered")
     }
 
     /// Wakes the policy when the wait is over, measured from when the ping was asked for, so a ping held until
