@@ -26,6 +26,8 @@ import TrackexCore
 ///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. A
 ///   stay, `stop` and the end of the stream commit with `endOfStream`, so the point `ZoneFiltering`
 ///   holds back is released; a `stop` during a zone sleep does not (nothing is held then).
+/// - Pause region (n20): a pause sets a leave region at the latest fix (`PauseRegionKeeper`); its exit
+///   (`pauseRegionDidExit(at:)`) starts a stopped engine or, while paused, opens a new update stream.
 @MainActor
 public final class PhoneTrackingEngine {
     public typealias Output = @Sendable ([Point]) async -> Void
@@ -65,6 +67,9 @@ public final class PhoneTrackingEngine {
     private var unsent: [Commit] = []
     /// Identifies the current recording, so a stream that ends after a restart is not mistaken for it.
     private var generation = 0
+    private var pause: PauseRegionKeeper
+    /// The pump was cancelled to open a new update stream, not to end the recording.
+    private var reopenPending = false
 
     /// Points handed to the sink since this engine was made.
     public private(set) var emittedCount = 0
@@ -74,10 +79,12 @@ public final class PhoneTrackingEngine {
     public init(
         source: any LocationSampleSource, sink: any PointSink, zones: any ZoneStoring,
         diagnostics: any DiagnosticsLog, state: any EngineStateStoring,
+        pauseRegion: (any PauseRegionMonitoring)? = nil,
         bootTime: @escaping @Sendable () -> TimeInterval = { BootClock.currentBootTime() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.source = source
+        pause = PauseRegionKeeper(monitor: pauseRegion)
         self.sink = sink
         zoneStore = zones
         self.diagnostics = diagnostics
@@ -110,6 +117,7 @@ public final class PhoneTrackingEngine {
         let authorization = source.authorization()
         recordLaunch(reason, authorization: authorization)
         guard runner == nil else { return }
+        reopenPending = false
         // After a stream that ended on its own the sessions are still held, with their monitors
         // registered: a restart reuses them instead of registering the monitors a second time.
         if sessions == nil { sessions = source.beginSessions() }
@@ -145,6 +153,7 @@ public final class PhoneTrackingEngine {
             return
         }
         runner = nil
+        reopenPending = false
         task.cancel()
         pump?.cancel()
         pump = nil
@@ -180,12 +189,16 @@ public final class PhoneTrackingEngine {
         snapshot.bootTime = boot
         snapshot.stay = pipeline.stay
         state.save(snapshot)
-        diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: [
+        var fields: [String: DiagnosticsValue] = [
             "reason": .string(reason.rawValue),
             "cause": .string(launch.cause.rawValue),
             "after_reboot": .bool(launch.afterReboot),
-            "authorization": .string(TrackingPipeline.name(of: authorization))
-        ]))
+            "authorization": .string(TrackingPipeline.name(of: authorization)),
+            "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
+        ]
+        fields.merge(pause.regionFields()) { $1 }
+        pause.noteLaunch(reason)
+        diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: fields))
     }
 
     // MARK: Recording
@@ -195,8 +208,13 @@ public final class PhoneTrackingEngine {
         while true {
             let outcome = await pumpTask.value
             guard !Task.isCancelled, current == generation else { return }
-            guard case .sleep(let circles) = outcome else { break }
-            guard await sleep(until: circles), !Task.isCancelled, current == generation else { return }
+            if case .sleep(let circles) = outcome {
+                guard await sleep(until: circles), !Task.isCancelled, current == generation else { return }
+            } else if case .cancelled = outcome, reopenPending {
+                reopenPending = false
+            } else {
+                break
+            }
             let stream = source.updates()
             pumpTask = Task { await self.drain(stream) }
             pump = pumpTask
@@ -214,9 +232,14 @@ public final class PhoneTrackingEngine {
         var sleepZones: [ZoneCircle]?
         for await event in stream {
             guard sleepZones == nil, !Task.isCancelled else { continue }
+            pause.note(event)
             let stayBefore = pipeline.stay
+            let wasStationary = pipeline.isStationary
             let step = pipeline.handle(event, now: now(), zones: zones)
             for line in step.diagnostics { diagnostics.record(line) }
+            if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
+                diagnostics.record(line)
+            }
             if pipeline.stay != stayBefore { saveStay() }
             if !step.points.isEmpty || step.endsStream {
                 await enqueueCommit(step.points, endOfStream: step.endsStream).value
@@ -312,6 +335,36 @@ public final class PhoneTrackingEngine {
         var snapshot = state.load() ?? EngineSnapshot()
         snapshot.stay = pipeline.stay
         state.save(snapshot)
+    }
+}
+
+extension PhoneTrackingEngine {
+    /// The pause region reported an exit (`coordinate`: Core Location's recent fix, if any). Not running
+    /// (an iOS relaunch, or a stream that ended): starts recording. Paused: ends the pause and opens a new
+    /// update stream, so live updates resume. Logs `wake` `pause_exit` with the `action` taken.
+    public func pauseRegionDidExit(at coordinate: Coordinate? = nil) {
+        pause.noteExit(at: coordinate)
+        let action: PauseExitAction = runner == nil ? .started
+            : isZoneSleeping ? .zoneSleep : pipeline.isStationary ? .resumed : .running
+        diagnostics.record(pause.exitLine(action, at: now()))
+        switch action {
+        case .started:
+            start(launch: .location)
+        case .resumed:
+            pipeline.resume(at: now())
+            pause.reset()
+            diagnostics.record(TrackingPipeline.session("resumed", at: now()))
+            reopenPending = true
+            pump?.cancel()
+        case .zoneSleep, .running:
+            break
+        }
+    }
+
+    /// Stops monitoring the pause region, so it no longer relaunches the app (the Diagnostics screen's
+    /// "Stop relaunch services and exit").
+    public func stopPauseRegion() {
+        pause.monitor?.stopPause()
     }
 }
 

@@ -23,20 +23,6 @@ public struct TrackingStep: Sendable, Hashable {
     public var endsStream: Bool { points.last?.event == .arrived }
 }
 
-/// Why the engine logged a `wake` line.
-public enum WakeTrigger: String, Sendable, Hashable, CaseIterable {
-    /// The source reported movement after a stationary period (liveUpdates resumed).
-    case motion
-    /// A visit arrival or departure was delivered.
-    case visit
-    /// A fix arrived at least `TrackingPipeline.wakeGapSeconds` after the previous one.
-    case gap
-    /// The shell reports the app came to the foreground.
-    case foreground
-    /// The device left the zones the engine slept in, so location updates resume.
-    case zoneExit = "zone_exit"
-}
-
 /// An open still period: where G stays and when its `arrived` marker was stamped. The engine persists
 /// it, so a relaunch during a long stay neither repeats the `arrived` marker nor loses the `left` one.
 public struct Stay: Sendable, Hashable, Codable {
@@ -182,10 +168,16 @@ public struct TrackingPipeline: Sendable {
         }
     }
 
-    /// Called when the engine wakes from a zone sleep: the new update stream starts moving.
-    public mutating func resume() {
+    /// Called when the engine wakes from a zone sleep or leaves its pause region: the new update stream
+    /// starts moving. With `now`, an open stay records it as `movingSince`, as `stationary(false)` does,
+    /// so the `left` marker is not placed back at the stay's last sighting.
+    public mutating func resume(at now: Date? = nil) {
         isStationary = false
         pendingArrival = nil
+        if let now, var open = stay {
+            open.movingSince = now
+            stay = open
+        }
     }
 
     // MARK: Events

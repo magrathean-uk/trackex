@@ -352,11 +352,12 @@ final class AppModel {
     }
 
     /// For the device checks: stops the engine, which ends the service session and the
-    /// significant-change and visit monitoring that would relaunch the app, waits
+    /// significant-change and visit monitoring that would relaunch the app, and the pause region, waits
     /// for its last commit, logs and exits. The watchdog's monitored circle stays registered with iOS.
     func stopRelaunchServicesAndExit() {
         let engine = services.engine, log = services.log
         engine.stop()
+        engine.stopPauseRegion()
         Task {
             await engine.finished()
             recordSession("stop_relaunch_services_exit", withFix: false)

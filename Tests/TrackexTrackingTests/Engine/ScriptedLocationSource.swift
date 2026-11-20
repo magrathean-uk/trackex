@@ -239,7 +239,7 @@ struct EngineRig {
 
     init(
         _ source: ScriptedLocationSource, zones: [ZoneCircle] = [], state: MemoryEngineState = MemoryEngineState(),
-        bootTime: TimeInterval = Fix.bootTime
+        bootTime: TimeInterval = Fix.bootTime, pauseRegion: (any PauseRegionMonitoring)? = nil
     ) {
         self.source = source
         self.state = state
@@ -247,7 +247,7 @@ struct EngineRig {
         sink = RecordingPointSink(zones: zones)
         engine = PhoneTrackingEngine(
             source: source, sink: sink, zones: self.zones, diagnostics: diagnostics, state: state,
-            bootTime: { bootTime }, now: { Fix.start })
+            pauseRegion: pauseRegion, bootTime: { bootTime }, now: { Fix.start })
     }
 
     /// Starts, waits for the scripted stream to end, and returns the points the sink received.
