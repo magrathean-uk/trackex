@@ -203,8 +203,16 @@ public final class MapModel {
         let sleep = sleep
         trailingRefresh = Task { [weak self] in
             do { try await sleep(.seconds(max(delay, 0))) } catch { return }
-            await self?.backgroundRefresh()
+            await self?.runTrailingRefresh()
         }
+    }
+
+    /// The trailing refresh itself: it clears its own handle rather than cancelling it, so its history
+    /// read is not cancelled midway.
+    private func runTrailingRefresh() async {
+        trailingRefresh = nil
+        lastBackgroundRefreshAt = now()
+        await reloadIfStale(maxAge: 0)
     }
 
     /// Follows the phone's zones for as long as the caller's task runs.

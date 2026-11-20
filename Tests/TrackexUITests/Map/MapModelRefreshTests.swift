@@ -100,7 +100,8 @@ struct MapModelRefreshTests {
 
         clock.advance(40)
         await gate.open()
-        while await history.trackCalls.count < 3 { await Task.yield() }
+        // Wait for the trailing refresh to be applied, not only requested.
+        for _ in 0..<1000 where !model.allDays.map(\.date.description).contains("2026-11-14") { await Task.yield() }
         #expect(model.allDays.map(\.date.description).contains("2026-11-14"))
         #expect(await history.trackCalls.count == 3)
     }
