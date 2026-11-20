@@ -1,6 +1,6 @@
 # Acceptance protocol
 
-This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the release-candidate TestFlight build. It gives phases and conditions only. There are no durations or schedules: G decides when a phase has produced enough to judge, and moves on, repeats it or skips it.
+This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the release-candidate on-device build (installed directly with `tools/release/install-device.sh`, DEC-015; TestFlight is not used). It gives phases and conditions only. There are no durations or schedules: G decides when a phase has produced enough to judge, and moves on, repeats it or skips it.
 
 Each phase names the master-plan success criteria it shows (SC1 to SC13, listed at the end). Tracking is mechanism A: the watch takes over by itself, with no touch.
 
