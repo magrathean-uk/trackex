@@ -62,11 +62,16 @@ public actor PhoneWatchReceiver {
     private let inboxInput: AsyncStream<WatchInbound>.Continuation
     private let appState = AppStateSource()
     private let answerSender = AnswerSenderSource()
+    private let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
 
+    /// `holdTime` runs the whole answer to a presence ping (the send, the context and the diagnostics line); the
+    /// app passes a background-time grant so iOS cannot suspend it midway. By default the body runs directly.
     public init(
         sink: any PointSink, publisher: PhoneContextPublisher, installs: any WatchInstallStoring,
-        diagnostics: (any DiagnosticsLog)? = nil, now: @escaping @Sendable () -> Date = { Date() }
+        diagnostics: (any DiagnosticsLog)? = nil, now: @escaping @Sendable () -> Date = { Date() },
+        holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
     ) {
+        self.holdTime = holdTime
         self.sink = sink
         self.publisher = publisher
         self.installs = installs
@@ -181,6 +186,10 @@ public actor PhoneWatchReceiver {
     /// the watch can tell whether the phone is near, then the whole context with a fresh heartbeat. One
     /// diagnostics line per ping, with no position.
     public func answer(_ ping: PresencePing) async {
+        await holdTime { await self.performAnswer(ping) }
+    }
+
+    private func performAnswer(_ ping: PresencePing) async {
         var fields: [String: DiagnosticsValue] = [
             "direction": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
             "age_s": .double(now().timeIntervalSince(ping.sentAt))
