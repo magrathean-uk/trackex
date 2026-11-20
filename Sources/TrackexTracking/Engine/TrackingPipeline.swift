@@ -23,20 +23,6 @@ public struct TrackingStep: Sendable, Hashable {
     public var endsStream: Bool { points.last?.event == .arrived }
 }
 
-/// Why the engine logged a `wake` line.
-public enum WakeTrigger: String, Sendable, Hashable, CaseIterable {
-    /// The source reported movement after a stationary period (liveUpdates resumed).
-    case motion
-    /// A visit arrival or departure was delivered.
-    case visit
-    /// A fix arrived at least `TrackingPipeline.wakeGapSeconds` after the previous one.
-    case gap
-    /// The shell reports the app came to the foreground.
-    case foreground
-    /// The device left the zones the engine slept in, so location updates resume.
-    case zoneExit = "zone_exit"
-}
-
 /// An open still period: where G stays and when its `arrived` marker was stamped. The engine persists
 /// it, so a relaunch during a long stay neither repeats the `arrived` marker nor loses the `left` one.
 public struct Stay: Sendable, Hashable, Codable {

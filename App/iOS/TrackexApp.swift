@@ -158,7 +158,6 @@ struct AppServices {
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
-        let deletions = OutboxDeletionCoordinator(store: store, outbox: outbox)
         let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
         let zones = store.zoneStore
         let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
@@ -174,12 +173,13 @@ struct AppServices {
             source: location, sink: RecordingPointSink(
                 base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) },
                 seen: { await tracking.noteFix($0) }), zones: zones,
-            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults))
+            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor)
+        regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         let environment = AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
-            outbox: outbox, deletions: deletions, hub: hub, history: history, watchdog: watchdog,
-            renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
+            outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
             supportDirectory: root,

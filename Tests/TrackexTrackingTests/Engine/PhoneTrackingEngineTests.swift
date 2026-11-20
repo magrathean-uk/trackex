@@ -100,7 +100,8 @@ import TrackexCore
         #expect(rig.source.calls == [.authorization, .beginSessions, .updates])
         #expect(rig.diagnostics.events(.launch).map(\.fields) == [[
             "reason": .string(reason.rawValue), "authorization": .string("always"),
-            "cause": .string(reason == .user ? "user" : "reboot"), "after_reboot": .bool(reason != .user)
+            "cause": .string(reason == .user ? "user" : "reboot"), "after_reboot": .bool(reason != .user),
+            "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
         ]])
         #expect(rig.diagnostics.events(.session).first?.fields == [
             "state": .string("started"), "launch": .string(reason.rawValue), "tier_m": .int(10)
