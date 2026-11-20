@@ -3,13 +3,14 @@
 #   tools/e2e/watch-shots.sh <output directory>
 # Builds the Watch app (scheme TrackexWatch, unsigned) for the watchOS simulator under
 # $CLEAN_DEV_BUILDS/trackex, boots one watch simulator, installs and launches the app, and writes
-#   design-watch.png         the watch screen (`simctl io screenshot`)
-#   design-complication.png  the watch face once the app is closed
+#   design-watch.png                    the watch status screen (`simctl io screenshot`), launched with the
+#                                       debug-only -trackex-skip-permission-prompts so no prompt covers it
+#   design-complication-<family>.png    the complication views (circular, corner, rectangular, inline), rendered
+#                                       by the app itself (-trackex-render-complications) and copied out
 # into the output directory (created if missing).
 #
-# Complication: simctl has no command to choose a watch face or place a complication on it, so the script
-# cannot place the trackex complication without manual steps and says so in its output. The device is never
-# erased, so a complication placed by hand once on that simulator stays and shows in design-complication.png.
+# Complication: simctl cannot choose a watch face or place a complication, so the widget extension's views are
+# rendered on a dark face stand-in instead; the device is never erased.
 #
 # Shared simulator (DEC-023, the gate of tools/e2e/ui-test.sh): immediately before `simctl boot` the script
 # waits until no simulator other than its own device is booted and the 1-minute load is at most
@@ -210,19 +211,27 @@ while :; do
 done
 echo "watch-shots: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
-# 5. Install, launch and take the watch screen; then close the app and take the watch face.
+# 5. Install, launch and take the watch screen; then render the complication views.
+#    Both launches pass debug-only arguments (App/Watch): `-trackex-skip-permission-prompts` leaves the
+#    location and notification prompts unasked, which simctl cannot answer; `-trackex-render-complications`
+#    makes the app write design-complication-<family>.png into its Documents folder.
 xcrun simctl install "$udid" "$app" || fail "could not install $app"
-xcrun simctl launch "$udid" "$WATCH_ID" >/dev/null || fail "could not launch $WATCH_ID"
+xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts >/dev/null \
+  || fail "could not launch $WATCH_ID"
 pause 10
 xcrun simctl io "$udid" screenshot "$OUT/design-watch.png" >/dev/null || fail "could not take the watch screen"
 [ -s "$OUT/design-watch.png" ] || fail "design-watch.png is empty"
 echo "watch-shots: wrote $OUT/design-watch.png"
 xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
-pause 5
-xcrun simctl io "$udid" screenshot "$OUT/design-complication.png" >/dev/null || fail "could not take the watch face"
-[ -s "$OUT/design-complication.png" ] || fail "design-complication.png is empty"
-echo "watch-shots: wrote $OUT/design-complication.png"
-echo "watch-shots: complication not placed: simctl cannot choose a watch face or place a complication" \
-  "without manual steps; design-complication.png shows the watch face of $SIM_NAME as it is, with the" \
-  "trackex complication only if it was placed there by hand"
+xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-render-complications >/dev/null \
+  || fail "could not launch $WATCH_ID to render the complications"
+pause 10
+data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data)" || fail "could not find the app data folder"
+for family in circular corner rectangular inline; do
+  f="$data/Documents/design-complication-$family.png"
+  [ -s "$f" ] || fail "the app did not render the $family complication"
+  cp "$f" "$OUT/design-complication-$family.png"
+  echo "watch-shots: wrote $OUT/design-complication-$family.png"
+done
+xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
 ok=1

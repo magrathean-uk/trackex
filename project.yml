@@ -51,6 +51,9 @@ targets:
     sources:
       - path: App/Watch
         excludes: [Info.plist, TrackexWatch.entitlements]
+      # The complication views, also compiled here so debug builds can render them to PNG (ComplicationShots).
+      - path: App/WatchWidget/ComplicationViews.swift
+      - path: App/WatchWidget/ComplicationRestart.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp
