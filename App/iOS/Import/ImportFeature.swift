@@ -9,7 +9,12 @@ enum ImportFeature: FeatureEntry {
     @MainActor static func launch(_ environment: AppEnvironment) {
         let runtime = ImportRuntime.shared(for: environment)
         guard runtime.access.asked else { return }
-        Task { await runtime.coordinator.launch() }
+        let model = runtime.model
+        Task {
+            // The handler goes in first, so a long first run shows its progress from the start.
+            await model.attachProgress()
+            await runtime.coordinator.launch()
+        }
     }
 
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {

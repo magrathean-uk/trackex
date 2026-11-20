@@ -38,7 +38,9 @@ final class ImportModel {
     /// work. A stored anchor alone does not prove it: an empty first query saves one too.
     var healthWorked: Bool { runtime.defaults.bool(forKey: DefaultsHealthState.workedKey) }
     /// Progress of the Health run in flight (any trigger); nil when none is running.
-    private(set) var healthProgress: HealthImportProgress?
+    var healthProgress: HealthImportProgress? { tracker.shown }
+    private var tracker = HealthProgressTracker()
+    private var progressAttached = false
 
     private let runtime: ImportRuntime
 
@@ -46,18 +48,15 @@ final class ImportModel {
         self.runtime = runtime
         healthAsked = runtime.access.asked
         healthAvailable = runtime.access.available
-        let coordinator = runtime.coordinator
-        Task {
-            await coordinator.setProgressHandler { [weak self] progress in
-                Task { @MainActor in self?.show(progress) }
-            }
-        }
     }
 
-    /// Updates arrive on separate tasks, so one that is older than the shown state is ignored.
-    private func show(_ progress: HealthImportProgress) {
-        if let shown = healthProgress, shown.total == progress.total, shown.done > progress.done { return }
-        healthProgress = progress.done < progress.total ? progress : nil
+    /// Installs the coordinator's progress handler; called before any run starts so the first run shows.
+    func attachProgress() async {
+        guard !progressAttached else { return }
+        progressAttached = true
+        await runtime.coordinator.setProgressHandler { [weak self] update in
+            Task { @MainActor in self?.tracker.apply(update) }
+        }
     }
 
     var isRunning: Bool { if case .running = phase { true } else { false } }
@@ -70,7 +69,6 @@ final class ImportModel {
 
     private func end() {
         phase = .idle
-        healthProgress = nil
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
@@ -97,6 +95,7 @@ final class ImportModel {
         healthNote = nil
         begin("Importing Health routes")
         defer { end() }
+        await attachProgress()
         let outcome = firstRun ? await runtime.coordinator.launch() : await runtime.coordinator.run(.manual)
         switch outcome {
         case let .imported(r):
