@@ -17,6 +17,7 @@ public enum HubConnectionState: Sendable, Hashable {
 public actor HubClient: HubAPI {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
+    private let contact = HubContact()
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
@@ -30,6 +31,8 @@ public actor HubClient: HubAPI {
         self.requestTimeout = requestTimeout
         self.diagnostics = diagnostics
     }
+
+    public func contactCount() async -> Int { contact.count }
 
     private func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
         var fields = fields
@@ -280,7 +283,7 @@ public actor HubClient: HubAPI {
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout).send(urlRequest)
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout, contact: contact).send(urlRequest)
     }
 
     private func decode<Value>(_ body: () throws -> Value) throws -> Value {

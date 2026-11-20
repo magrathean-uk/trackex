@@ -11,7 +11,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::Connection;
 
-use super::{ApiError, ApiState};
+use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::{Line, cached_lines, push_coordinates, vertex_count};
 use crate::geo::segments::summary;
@@ -172,12 +172,12 @@ fn days_page(
             sum.point_count,
         ));
     }
-    if !computed.is_empty() {
-        let tx = conn.unchecked_transaction()?;
-        for (day, generation, stored) in &computed {
-            geometry::put_summary(&tx, day, *generation, stored)?;
-        }
-        tx.commit()?;
+    // The stored summaries are only a cache: the page is already computed, so a failed write is
+    // logged and the next read sums those days again.
+    if !computed.is_empty()
+        && let Err(e) = store_summaries(conn, &computed)
+    {
+        log_stderr(&format!("trackex-hub: day summary cache write failed: {e}"));
     }
     s.push_str("],\"cursor\":");
     let key = format!("days|{from}|{to}");
@@ -188,6 +188,18 @@ fn days_page(
     );
     s.push('}');
     Ok(s)
+}
+
+fn store_summaries(
+    conn: &Connection,
+    computed: &[(&str, i64, StoredSummary)],
+) -> Result<(), StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    for (day, generation, stored) in computed {
+        geometry::put_summary(&tx, day, *generation, stored)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, StoreError> {

@@ -39,6 +39,10 @@ final class ImportModel {
     var healthWorked: Bool { runtime.defaults.bool(forKey: DefaultsHealthState.workedKey) }
     /// Progress of the Health run in flight (any trigger); nil when none is running.
     var healthProgress: HealthImportProgress? { tracker.shown }
+    /// Import runs that have ended: Health runs from any trigger (launch, background delivery, button) and
+    /// file imports. The map reads the history again when this changes.
+    var finishedRuns: Int { tracker.finishedRuns + finishedFiles }
+    private var finishedFiles = 0
     private var tracker = HealthProgressTracker()
     private var progressAttached = false
 
@@ -140,6 +144,7 @@ final class ImportModel {
         }
         // Points committed before a failure stay, so ask for the upload either way: once per file.
         runtime.requestUpload()
+        finishedFiles += 1
     }
 
     func fileSelection(_ result: Result<[URL], Error>) async {

@@ -91,6 +91,42 @@ async fn history_days_page_by_366_with_query_bound_cursors() {
 }
 
 #[tokio::test]
+async fn history_days_reply_survives_a_failing_summary_cache_write() {
+    let hub = Hub::start("days-cache-write").await;
+    let points: Vec<Point> = (0..3).flat_map(|d| short_day(d, 47.5, 19.0)).collect();
+    insert_direct(&mut hub.db(), &points, "p");
+    // The optional cache cannot be written; the reply is still computed and returned.
+    hub.db()
+        .execute_batch(
+            "DELETE FROM day_summary;
+             CREATE TRIGGER no_summary BEFORE INSERT ON day_summary
+             BEGIN SELECT RAISE(ABORT, 'summary cache is read only'); END;",
+        )
+        .unwrap();
+    let path = "/v1/days?from=2020-01-01&to=2020-01-31";
+    let reply = hub.get(path).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let days: Days = reply.json();
+    assert_eq!(days.days.len(), 3);
+    assert_eq!(days.days[0].point_count, 2);
+    assert_eq!(days.days[0].distance_m, 100.0);
+    let stored: i64 = hub
+        .db()
+        .query_row("SELECT COUNT(*) FROM day_summary", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // Once the cache accepts writes again the same read fills it.
+    hub.db().execute_batch("DROP TRIGGER no_summary").unwrap();
+    assert_eq!(hub.get(path).await.status, 200);
+    let stored: i64 = hub
+        .db()
+        .query_row("SELECT COUNT(*) FROM day_summary", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 3);
+}
+
+#[tokio::test]
 async fn history_day_detail_pages_by_5000_in_contract_order() {
     let hub = Hub::start("detail-paging").await;
     let mut points: Vec<Point> = (0..12_000)

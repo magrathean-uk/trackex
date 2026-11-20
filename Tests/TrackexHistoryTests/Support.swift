@@ -113,6 +113,8 @@ actor ScriptedHub: HubAPI {
     private var stalling = false
     private var delays: [String: Duration] = [:]
     private var notModifiedAlways = false
+    private var contacts = 0
+    private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
@@ -150,6 +152,10 @@ actor ScriptedHub: HubAPI {
 
     /// Makes every history reply wait (cancellably) for a minute, as a hub behind a dead tunnel does.
     func stall() { stalling = true }
+
+    /// Makes requests reach no hub: nothing connects, so none counts as contact (a dead network that
+    /// never fails fast).
+    func goSilent() { silent = true }
 
     /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
     func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
@@ -203,6 +209,7 @@ actor ScriptedHub: HubAPI {
         _ route: String, _ script: [String?: (page: Page, etag: String)], cursor: String?, ifNoneMatch: String?
     ) async throws -> HubResult<Page> {
         requests.append(Request(route: route, cursor: cursor, ifNoneMatch: ifNoneMatch))
+        if !silent { contacts += 1 }
         if holding {
             await withCheckedContinuation { continuation in
                 parked.append(continuation)
@@ -222,6 +229,8 @@ actor ScriptedHub: HubAPI {
         }
         return notModifiedAlways || reply.etag == ifNoneMatch ? .notModified : .fresh(reply.page, etag: reply.etag)
     }
+
+    func contactCount() async -> Int { contacts }
 
     // MARK: Not used by history
 

@@ -83,9 +83,10 @@ struct MapRoot: View {
             guard scenePhase == .active else { return }
             Task { await model.refreshAfterUpload() }
         }
-        .onChange(of: ImportRuntime.shared(for: environment).model.isRunning) { was, running in
-            // A finished import run reads the history once; its upload ticks are coalesced above.
-            if was, !running { Task { await model.refreshAfterImport() } }
+        .onChange(of: ImportRuntime.shared(for: environment).model.finishedRuns) {
+            // Any finished import run (Health from launch, background delivery or the button, or a file)
+            // reads the history once; its upload ticks are coalesced above.
+            Task { await model.refreshAfterImport() }
         }
         .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
     }

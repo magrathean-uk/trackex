@@ -6,14 +6,20 @@ import TrackexCore
 public struct HistoryFreshness: Equatable, Sendable {
     public var origin: HistoryOrigin
     public var fetchedAt: Date
+    /// Why the saved copy is showing; nil while the hub's answer is.
+    public var cause: HistoryCacheCause?
 
-    public init(origin: HistoryOrigin, fetchedAt: Date) {
+    public init(origin: HistoryOrigin, fetchedAt: Date, cause: HistoryCacheCause? = nil) {
         self.origin = origin
         self.fetchedAt = fetchedAt
+        self.cause = cause
     }
 
-    /// True while the map shows the saved copy because the hub was unreachable.
+    /// True while the map shows the saved copy instead of the hub's answer.
     public var isSavedCopy: Bool { origin == .cache }
+
+    /// True while the saved copy shows because the hub is slow, not because it cannot be reached.
+    public var hubIsCatchingUp: Bool { isSavedCopy && cause == .slow }
 }
 
 /// Everything the status dot reads (docs/design/DESIGN.md, the map's status dot).
@@ -76,7 +82,7 @@ public struct MapStatusDotState: Equatable, Sendable {
         if outbox.pendingPoints == 0, outbox.pendingDeletions == 0, outbox.queuedOperations > 0 {
             parts.append("Upload waiting")
         }
-        if unreachable { parts.append("hub unreachable") }
+        if unreachable { parts.append(inputs.history?.hubIsCatchingUp == true ? "hub catching up" : "hub unreachable") }
         if !inputs.notificationsAllowed { parts.append("notifications off") }
 
         if !inputs.trackingRuns || quarantined {

@@ -29,6 +29,29 @@ final class UpdateLog: @unchecked Sendable {
         #expect(tracker.shown?.done == 1)
     }
 
+    @Test func everyFinishedRunIsCountedWhateverStartedIt() async throws {
+        var tracker = HealthProgressTracker()
+        #expect(tracker.finishedRuns == 0)
+        tracker.apply(Self.step(1, 3))
+        #expect(tracker.finishedRuns == 0)
+        tracker.apply(HealthImportUpdate(run: 1, finished: true))
+        tracker.apply(HealthImportUpdate(run: 2, finished: true))
+        #expect(tracker.finishedRuns == 2)
+
+        // A launch run (no screen involved) reaches a handler as a finished update, so it is counted.
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        health.save(UUID(), healthRoute())
+        let log = UpdateLog()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), center: NotificationCenter())
+        await coordinator.setProgressHandler { log.add($0) }
+        await coordinator.launch()
+        var launched = HealthProgressTracker()
+        for update in log.all { launched.apply(update) }
+        #expect(launched.finishedRuns == 1)
+    }
+
     @Test func stepsNeverGoBackWithinARunAndAnOlderRunNeverReplacesANewerOne() {
         var tracker = HealthProgressTracker()
         tracker.apply(Self.step(2, 5))

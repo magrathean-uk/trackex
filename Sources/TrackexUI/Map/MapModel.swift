@@ -72,12 +72,17 @@ public final class MapModel {
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
+    /// The one pending refresh for acknowledgements that arrived inside the throttle window.
+    private var trailingRefresh: Task<Void, Never>?
 
     public init(
-        history: any HistoryReading, zones: (any ZoneStoring)?, now: @escaping @Sendable () -> Date = { Date() }
+        history: any HistoryReading, zones: (any ZoneStoring)?, now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.history = history
         self.zones = zones
+        self.sleep = sleep
         self.now = now
     }
 
@@ -166,18 +171,40 @@ public final class MapModel {
         await reload()
     }
 
-    /// An upload landed: show its points, but at most one such refresh a minute, so a long upload or
-    /// import does not ask the hub for the history after every batch.
+    /// An upload or deletion was acknowledged: show its effect, but at most one such refresh a minute, so
+    /// a long upload or import does not ask the hub for the history after every batch. Acknowledgements
+    /// inside the window are not lost: one trailing refresh runs when the window ends, so the last one
+    /// never leaves the map stale.
     public func refreshAfterUpload(minimumInterval: TimeInterval = 60) async {
-        if let last = lastBackgroundRefreshAt, now().timeIntervalSince(last) < minimumInterval { return }
-        lastBackgroundRefreshAt = now()
-        await reloadIfStale(maxAge: 0)
+        if let last = lastBackgroundRefreshAt {
+            let elapsed = now().timeIntervalSince(last)
+            if elapsed < minimumInterval {
+                scheduleTrailingRefresh(after: minimumInterval - elapsed)
+                return
+            }
+        }
+        await backgroundRefresh()
     }
 
     /// An import run finished: read the history once, whatever the minute's throttle says.
     public func refreshAfterImport() async {
+        await backgroundRefresh()
+    }
+
+    private func backgroundRefresh() async {
+        trailingRefresh?.cancel()
+        trailingRefresh = nil
         lastBackgroundRefreshAt = now()
         await reloadIfStale(maxAge: 0)
+    }
+
+    private func scheduleTrailingRefresh(after delay: TimeInterval) {
+        guard trailingRefresh == nil else { return }
+        let sleep = sleep
+        trailingRefresh = Task { [weak self] in
+            do { try await sleep(.seconds(max(delay, 0))) } catch { return }
+            await self?.backgroundRefresh()
+        }
     }
 
     /// Follows the phone's zones for as long as the caller's task runs.

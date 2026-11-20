@@ -33,6 +33,9 @@ public struct HealthImportUpdate: Sendable, Hashable {
 /// own task): nothing of a run that has finished, and never a step back within a run.
 public struct HealthProgressTracker: Sendable, Hashable {
     public private(set) var shown: HealthImportProgress?
+    /// How many runs have ended (imported, deferred or failed), whatever started them: the signal for
+    /// screens that must read the new data once a run is over.
+    public private(set) var finishedRuns = 0
     private var shownRun = 0
     private var finishedRun = 0
 
@@ -40,6 +43,7 @@ public struct HealthProgressTracker: Sendable, Hashable {
 
     public mutating func apply(_ update: HealthImportUpdate) {
         if update.finished {
+            finishedRuns += 1
             finishedRun = max(finishedRun, update.run)
             if shownRun <= finishedRun { shown = nil }
             return

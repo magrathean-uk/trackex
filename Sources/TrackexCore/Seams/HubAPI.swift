@@ -181,4 +181,12 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    /// How many connections to the hub have been verified (TLS handshake accepted against the pin) since
+    /// launch. A read that is still waiting for its first reply while this has risen did reach the hub,
+    /// which is therefore slow rather than unreachable. Defaults to 0 for a hub that cannot tell.
+    func contactCount() async -> Int
+}
+
+extension HubAPI {
+    public func contactCount() async -> Int { 0 }
 }

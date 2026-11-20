@@ -25,7 +25,7 @@ struct HistoryFreshnessRecorder: HistoryReading {
 
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
         let value = try await base.tracks(period: period, level: level)
-        let freshness = HistoryFreshness(origin: value.origin, fetchedAt: value.fetchedAt)
+        let freshness = HistoryFreshness(origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause)
         await MainActor.run { box.value = freshness }
         return value
     }

@@ -77,4 +77,82 @@ struct MapModelRefreshTests {
         await model.reload()
         #expect(model.staleCause == nil)
     }
+
+    @Test("An acknowledgement inside the window gets one trailing refresh at its end, however many arrive")
+    func suppressedAcknowledgementsGetATrailingRefresh() async {
+        let clock = MapTestClock()
+        let gate = SleepGate()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now }, sleep: { try await gate.wait($0) })
+        await model.load()
+        await model.refreshAfterUpload()
+        #expect(await history.trackCalls.count == 2)
+
+        // The last acknowledgements land inside the minute: nothing yet, one refresh scheduled.
+        clock.advance(10)
+        await history.setDays(MapFixture.days(dates + ["2026-11-14"]), level: 3)
+        await model.refreshAfterUpload()
+        clock.advance(10)
+        await model.refreshAfterUpload()
+        #expect(await history.trackCalls.count == 2)
+        await gate.waitForSleepers(1)
+        #expect(await gate.requested == [.seconds(50)])
+
+        clock.advance(40)
+        await gate.open()
+        while await history.trackCalls.count < 3 { await Task.yield() }
+        #expect(model.allDays.map(\.date.description).contains("2026-11-14"))
+        #expect(await history.trackCalls.count == 3)
+    }
+
+    @Test("An import run's end cancels the pending trailing refresh, which it makes redundant")
+    func importEndCancelsTheTrailingRefresh() async {
+        let clock = MapTestClock()
+        let gate = SleepGate()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now }, sleep: { try await gate.wait($0) })
+        await model.load()
+        await model.refreshAfterUpload()
+        clock.advance(5)
+        await model.refreshAfterUpload()
+        await gate.waitForSleepers(1)
+        await model.refreshAfterImport()
+        await gate.open()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await history.trackCalls.count == 3)
+    }
+}
+
+/// Parks every `sleep` the model asks for until `open()`; the trailing refresh task then wakes.
+private actor SleepGate {
+    private(set) var requested: [Duration] = []
+    private var waiters: [CheckedContinuation<Void, any Error>] = []
+    private var sleeperWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    func wait(_ duration: Duration) async throws {
+        requested.append(duration)
+        let ready = sleeperWaiters.filter { requested.count >= $0.0 }
+        sleeperWaiters.removeAll { requested.count >= $0.0 }
+        ready.forEach { $0.1.resume() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { waiters.append($0) }
+        } onCancel: {
+            Task { await self.cancelAll() }
+        }
+    }
+
+    func waitForSleepers(_ count: Int) async {
+        if requested.count >= count { return }
+        await withCheckedContinuation { sleeperWaiters.append((count, $0)) }
+    }
+
+    func open() {
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+
+    private func cancelAll() {
+        waiters.forEach { $0.resume(throwing: CancellationError()) }
+        waiters = []
+    }
 }

@@ -52,6 +52,16 @@ struct MapStatusDotTests {
         #expect(state(history: saved).waitingCount == nil)
     }
 
+    @Test("A slow hub is read as catching up, not unreachable")
+    func catchingUp() {
+        let slow = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_700_000_000), cause: .slow)
+        let dot = state(OutboxStatus(pendingPoints: 5, queuedOperations: 1), history: slow)
+        #expect(dot.accessibilityLabel == "5 points waiting, hub catching up")
+        #expect(dot.level == .pending)
+        #expect(slow.hubIsCatchingUp)
+        #expect(!saved.hubIsCatchingUp)
+    }
+
     @Test("VoiceOver reads the state in words")
     func accessibility() {
         #expect(state(OutboxStatus(pendingPoints: 312, queuedOperations: 1), history: saved).accessibilityLabel

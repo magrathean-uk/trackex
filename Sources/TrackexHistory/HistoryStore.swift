@@ -141,13 +141,16 @@ public actor HistoryStore: HistoryReading {
         var cause: HistoryCacheCause?
         do {
             if let cached {
+                let contactBefore = await hub.contactCount()
                 if let pages = try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline) {
                     entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
                     origin = .hub
                 } else {
                     entry = cached
                     origin = .cache
-                    cause = .slow
+                    // Slow only when a connection to the hub was verified meanwhile; a silent network
+                    // failure that outlasts the deadline stays "offline".
+                    cause = await hub.contactCount() > contactBefore ? .slow : .unreachable
                 }
             } else {
                 let pages = try await fetchAll(cached: [], fetch: fetch)
