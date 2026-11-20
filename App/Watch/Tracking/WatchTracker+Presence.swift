@@ -16,7 +16,7 @@ extension WatchTracker {
         unsentPing = route == nil ? ping : nil
         var fields: [String: DiagnosticsValue] = [
             "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
-            "queued": .bool(route != nil)
+            "queued": .bool(route == .transfer)
         ]
         if let route { fields["route"] = .string(route.rawValue) }
         record(.session, fields)
@@ -64,8 +64,8 @@ extension WatchTracker {
         guard let route = link.sendPresencePing(ping) else { return }
         unsentPing = nil
         record(.session, [
-            "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()), "queued": .bool(true),
-            "held": .bool(true), "route": .string(route.rawValue)
+            "event": .string("presence_ping"), "id": .string(ping.id.uuidString.lowercased()),
+            "queued": .bool(route == .transfer), "held": .bool(true), "route": .string(route.rawValue)
         ])
     }
 

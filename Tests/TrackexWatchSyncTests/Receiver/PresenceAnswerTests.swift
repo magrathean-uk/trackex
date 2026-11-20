@@ -139,6 +139,33 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(line.fields["lat"] == nil && line.fields["lon"] == nil)
     }
 
+    /// The send, the context and the diagnostics line all happen inside the injected background-time closure.
+    @Test func theWholeAnswerRunsInsideTheHeldTime() async throws {
+        let h = try await ReceiverHarness()
+        let log = RecordingLog()
+        let link = h.link
+        let publisher = PhoneContextPublisher(send: { try link.send($0, pending: 0) })
+        let inside = Mutex(false)
+        let seen = Mutex<[String]>([])
+        let receiver = PhoneWatchReceiver(
+            sink: h.phone.sink, publisher: publisher, installs: h.installs, diagnostics: log,
+            holdTime: { body in
+                inside.withLock { $0 = true }
+                await body()
+                inside.withLock { $0 = false }
+            })
+        receiver.setPresenceAnswerSender { ping in
+            seen.withLock { $0.append(inside.withLock { $0 } ? "send inside" : "send outside") }
+            return PresenceAnswer(pingID: ping.id, fix: nil)
+        }
+        receiver.deliver(.presencePing(PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))))
+        receiver.finishInbox()
+        await receiver.run(zones: nil)
+        #expect(seen.withLock { $0 } == ["send inside"])
+        #expect(!inside.withLock { $0 })
+        #expect(log.events.contains { $0.fields["direction"] == .string("presence_ping") })
+    }
+
     @Test func aFailedAnswerStillPublishesTheContext() async throws {
         let h = try await ReceiverHarness()
         let log = RecordingLog()

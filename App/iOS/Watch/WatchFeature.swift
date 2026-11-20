@@ -167,7 +167,8 @@ struct WatchRuntime {
             zoneStore: environment.zones, settings: settings, send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
-            installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics)
+            installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
+            holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.presence", body) })
         link.attach(receiver)
         let zones = environment.zones
         // A context sent before activation fails; once activated, the launch context goes out again.
