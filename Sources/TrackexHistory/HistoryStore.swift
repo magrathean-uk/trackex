@@ -2,21 +2,6 @@ import Foundation
 import TrackexCore
 import TrackexStore
 
-/// Why a read was served from the disk cache.
-public enum HistoryCacheCause: Sendable, Hashable {
-    /// No connection, a failing hub or no first reply within the deadline: connectivity may return.
-    case unreachable
-    /// The hub refused the bearer (401): the device needs pairing again.
-    case unauthorized
-    /// The hub's certificate no longer matches the pinned one: the device needs pairing again.
-    case pinMismatch
-    /// No credential is stored: the device is not paired.
-    case notPaired
-
-    /// True when only pairing again can restore the connection.
-    public var needsPairing: Bool { self != .unreachable }
-}
-
 /// `HistoryReading` over the hub and the phone store (interfaces 4 and 8).
 ///
 /// Each read requests every cursor page in order, sending the cached page's `ETag` as
@@ -25,7 +10,7 @@ public enum HistoryCacheCause: Sendable, Hashable {
 /// unreachable, failing (5xx), refusing the pairing (401) or presenting a changed certificate, the
 /// cached reply is returned with `origin == .cache`; the same when the pairing is gone. When a
 /// cached reply exists the hub is given `cacheDeadline` to send its first reply; past it, with
-/// nothing received, the cached reply is returned and the request is cancelled, so an unreachable
+/// nothing received, the cached reply is returned (cause `.slow`) and the request is cancelled, so an unreachable
 /// hub never keeps the owner waiting for a request timeout. Once the first page has arrived the
 /// read waits for the rest, so a refresh that needs many pages still completes and updates the cache.
 ///
@@ -49,7 +34,7 @@ public actor HistoryStore: HistoryReading {
 
     public init(
         hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
-        cacheDeadline: Duration = .seconds(3)
+        cacheDeadline: Duration = .seconds(8)
     ) {
         self.cacheDeadline = cacheDeadline
         self.hub = hub
@@ -66,8 +51,8 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.days.map(DaySummaryRecord.init), next: page.cursor), etag: etag)
             }
         }
-        let (entry, origin) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
-        return HistoryValue(value: entry.items.map(\.value), origin: origin, fetchedAt: entry.fetchedAt)
+        let (entry, served) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
+        return HistoryValue(value: entry.items.map(\.value), origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
     public func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
@@ -78,12 +63,12 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.points, next: page.cursor), etag: etag)
             }
         }
-        let (entry, origin) = try await read(.day(date), scrubAll: { $0.detail($1) }, fetch: fetch)
+        let (entry, served) = try await read(.day(date), scrubAll: { $0.detail($1) }, fetch: fetch)
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
         let pending = scrub.pending(try await store.pendingPoints(on: date))
         return HistoryValue(
             value: DayDetail(date: date, points: Self.merge(entry.items, pending: pending)),
-            origin: origin, fetchedAt: entry.fetchedAt)
+            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
     public func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
@@ -95,10 +80,10 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.days.map(DayTrackRecord.init), next: page.cursor), etag: etag)
             }
         }
-        let (entry, origin) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
+        let (entry, served) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
         return HistoryValue(
             value: TrackSet(period: period, level: level, days: entry.items.map(\.value)),
-            origin: origin, fetchedAt: entry.fetchedAt)
+            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
     /// The stored zones, then every area tombstone's circle.
@@ -130,20 +115,26 @@ public actor HistoryStore: HistoryReading {
         var next: String?
     }
 
+    /// Where a read came from and, when from the cache, why.
+    struct Served {
+        var origin: HistoryOrigin
+        var cause: HistoryCacheCause?
+    }
+
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
         -> HubResult<Fetched<Item>>
 
     private func read<Item>(
         _ key: CacheKey, scrub: @escaping (TombstoneScrub, PageRecord<Item>) -> PageRecord<Item>,
         fetch: @escaping PageFetch<Item>
-    ) async throws -> (CacheEntry<Item>, HistoryOrigin) {
+    ) async throws -> (CacheEntry<Item>, Served) {
         try await read(key, scrubAll: { scrubber, pages in pages.map { scrub(scrubber, $0) } }, fetch: fetch)
     }
 
     private func read<Item>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>
-    ) async throws -> (CacheEntry<Item>, HistoryOrigin) {
+    ) async throws -> (CacheEntry<Item>, Served) {
         let cached: CacheEntry<Item>? = cache.load(key)
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
@@ -156,7 +147,7 @@ public actor HistoryStore: HistoryReading {
                 } else {
                     entry = cached
                     origin = .cache
-                    cause = .unreachable
+                    cause = .slow
                 }
             } else {
                 let pages = try await fetchAll(cached: [], fetch: fetch)
@@ -174,7 +165,7 @@ public actor HistoryStore: HistoryReading {
         let scrubber = TombstoneScrub(tombstones: try await store.historyTombstones())
         entry.pages = scrubAll(scrubber, entry.pages)
         cache.save(entry)
-        return (entry, origin)
+        return (entry, Served(origin: origin, cause: cause))
     }
 
     /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with

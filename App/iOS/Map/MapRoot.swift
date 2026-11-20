@@ -81,7 +81,11 @@ struct MapRoot: View {
         .onChange(of: shellStatus.outbox?.lastUploadAt) {
             // New points reached the hub: show them, without waiting for the next foreground.
             guard scenePhase == .active else { return }
-            Task { await model.reloadIfStale(maxAge: 0) }
+            Task { await model.refreshAfterUpload() }
+        }
+        .onChange(of: ImportRuntime.shared(for: environment).model.isRunning) { was, running in
+            // A finished import run reads the history once; its upload ticks are coalesced above.
+            if was, !running { Task { await model.refreshAfterImport() } }
         }
         .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
     }

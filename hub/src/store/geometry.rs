@@ -81,6 +81,14 @@ fn point_from_row(row: &Row<'_>) -> rusqlite::Result<NewPoint> {
     })
 }
 
+/// The query of [`day_points_page`]: `?1` day, `?2` limit, `?3` offset.
+pub fn day_points_sql() -> String {
+    format!(
+        "SELECT {POINT_COLUMNS} FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}
+         LIMIT ?2 OFFSET ?3"
+    )
+}
+
 /// Every point of the local day `day`, all sources, in interface 3 rule 2 order.
 pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreError> {
     day_points_page(conn, day, 0, i64::MAX)
@@ -93,28 +101,29 @@ pub fn day_points_page(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<NewPoint>, StoreError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {POINT_COLUMNS} FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}
-         LIMIT ?2 OFFSET ?3"
-    ))?;
+    let mut stmt = conn.prepare_cached(&day_points_sql())?;
     let rows = stmt.query_map(params![day, limit, offset], point_from_row)?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Up to `limit` distinct days with points in `from..=to` that sort after `after`, ascending.
-pub fn days_between(
-    conn: &Connection,
-    from: &str,
-    to: &str,
-    after: Option<&str>,
-    limit: i64,
-) -> Result<Vec<String>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT DISTINCT day FROM points WHERE day >= ?1 AND day <= ?2 AND day > ?3
-         ORDER BY day LIMIT ?4",
-    )?;
-    let rows = stmt.query_map(params![from, to, after.unwrap_or(""), limit], |r| r.get(0))?;
-    Ok(rows.collect::<Result<_, _>>()?)
+/// The lower end of a day range `from..` read after the cursor position `after`, as a comparison
+/// and its operand. One bound only: given `day >= ?` and `day > ?` together, SQLite seeks the
+/// index with one of them and tests the other row by row, which turns every cursor step into a
+/// scan from the start of the range.
+pub fn lower_bound<'a>(from: &'a str, after: Option<&'a str>) -> (&'static str, &'a str) {
+    match after {
+        Some(a) if a >= from => (">", a),
+        _ => (">=", from),
+    }
+}
+
+/// The query of [`next_day`] with the lower-bound comparison `op` (`>` or `>=`): `?1` lower
+/// bound, `?2` to.
+pub fn next_day_sql(op: &str) -> String {
+    format!(
+        "SELECT day FROM day_index WHERE day {op} ?1 AND day <= ?2 AND point_count > 0
+         ORDER BY day LIMIT 1"
+    )
 }
 
 /// The first day with points in `from..=to` after `after`.
@@ -124,68 +133,107 @@ pub fn next_day(
     to: &str,
     after: Option<&str>,
 ) -> Result<Option<String>, StoreError> {
+    let (op, lower) = lower_bound(from, after);
     Ok(conn
-        .prepare_cached(
-            "SELECT day FROM points WHERE day >= ?1 AND day <= ?2 AND day > ?3
-             ORDER BY day LIMIT 1",
-        )?
-        .query_row(params![from, to, after.unwrap_or("")], |r| r.get(0))
+        .prepare_cached(&next_day_sql(op))?
+        .query_row(params![lower, to], |r| r.get(0))
         .optional()?)
 }
 
-/// Calls `f` with every stored point and its day, ordered by day.
-pub fn scan_points(conn: &Connection, mut f: impl FnMut(&str, NewPoint)) -> Result<(), StoreError> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {POINT_COLUMNS}, day FROM points ORDER BY day"
-    ))?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let day: String = row.get(14)?;
-        f(&day, point_from_row(row)?);
-    }
+/// One stored `GET /v1/days` entry.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StoredSummary {
+    pub distance_m: f64,
+    pub duration_s: i64,
+    pub max_speed_mps: Option<f64>,
+    pub point_count: i64,
+}
+
+/// A day with points, its generation and its stored summary when that is current.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DayRow {
+    pub day: String,
+    pub generation: i64,
+    pub summary: Option<StoredSummary>,
+}
+
+/// The query of [`day_rows`] with the lower-bound comparison `op` (`>` or `>=`): `?1` lower
+/// bound, `?2` to, `?3` limit.
+pub fn day_rows_sql(op: &str) -> String {
+    format!(
+        "SELECT d.day, d.generation, s.distance_m, s.duration_s, s.max_speed_mps, s.point_count
+         FROM day_index d
+         LEFT JOIN day_summary s ON s.day = d.day AND s.generation = d.generation
+         WHERE d.day {op} ?1 AND d.day <= ?2 AND d.point_count > 0
+         ORDER BY d.day LIMIT ?3"
+    )
+}
+
+/// Up to `limit` days with points in `from..=to` that sort after `after`, ascending, each with
+/// its stored summary when that was computed at the day's current generation.
+pub fn day_rows(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    after: Option<&str>,
+    limit: i64,
+) -> Result<Vec<DayRow>, StoreError> {
+    let (op, lower) = lower_bound(from, after);
+    let mut stmt = conn.prepare_cached(&day_rows_sql(op))?;
+    let rows = stmt.query_map(params![lower, to, limit], |r| {
+        let distance_m: Option<f64> = r.get(2)?;
+        let duration_s: Option<i64> = r.get(3)?;
+        let point_count: Option<i64> = r.get(5)?;
+        let summary = match (distance_m, duration_s, point_count) {
+            (Some(distance_m), Some(duration_s), Some(point_count)) => Some(StoredSummary {
+                distance_m,
+                duration_s,
+                max_speed_mps: r.get(4)?,
+                point_count,
+            }),
+            _ => None,
+        };
+        Ok(DayRow {
+            day: r.get(0)?,
+            generation: r.get(1)?,
+            summary,
+        })
+    })?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Stores the summary of `day` computed at `generation`.
+pub fn put_summary(
+    conn: &Connection,
+    day: &str,
+    generation: i64,
+    s: &StoredSummary,
+) -> Result<(), StoreError> {
+    conn.prepare_cached(
+        "INSERT INTO day_summary
+             (day, generation, distance_m, duration_s, max_speed_mps, point_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (day) DO UPDATE SET generation = excluded.generation,
+             distance_m = excluded.distance_m, duration_s = excluded.duration_s,
+             max_speed_mps = excluded.max_speed_mps, point_count = excluded.point_count",
+    )?
+    .execute(params![
+        day,
+        generation,
+        s.distance_m,
+        s.duration_s,
+        s.max_speed_mps,
+        s.point_count
+    ])?;
     Ok(())
 }
 
-/// A summary of the stored points that changes with every insert or deletion, and with every
-/// content change that can move the displayed points (time, offset, position and source).
-///
-/// `points.id` has no AUTOINCREMENT, so deleting the newest points and inserting new ones can
-/// reuse their ids: the count and id sums alone would then stay the same. Integer sums are taken
-/// modulo a prime so they cannot overflow.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PointsFingerprint {
-    count: i64,
-    max_id: i64,
-    id_sum: i64,
-    ts_sum: i64,
-    offset_sum: i64,
-    source_sum: i64,
-    lat_total: f64,
-    lon_total: f64,
-}
-
-/// The [`PointsFingerprint`] of the stored points.
-pub fn points_fingerprint(conn: &Connection) -> Result<PointsFingerprint, StoreError> {
-    Ok(conn.query_row(
-        "SELECT count(*), coalesce(max(id), 0), coalesce(sum(id), 0),
-                coalesce(sum(ts_ms % 1000000007), 0), coalesce(sum(utc_offset_min), 0),
-                coalesce(sum(unicode(source) * 16 + length(source)), 0),
-                total(lat), total(lon)
-         FROM points",
-        [],
-        |r| {
-            Ok(PointsFingerprint {
-                count: r.get(0)?,
-                max_id: r.get(1)?,
-                id_sum: r.get(2)?,
-                ts_sum: r.get(3)?,
-                offset_sum: r.get(4)?,
-                source_sum: r.get(5)?,
-                lat_total: r.get(6)?,
-                lon_total: r.get(7)?,
-            })
-        },
-    )?)
+/// Every day that has ever held points: its generation and its current point count.
+pub fn day_generations(conn: &Connection) -> Result<Vec<(String, i64, i64)>, StoreError> {
+    let mut stmt =
+        conn.prepare_cached("SELECT day, generation, point_count FROM day_index ORDER BY day")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// The vertex count of `day` at `level`, if built.

@@ -45,6 +45,8 @@ public final class MapModel {
     public private(set) var displayedLevel: Int?
     /// True while the drawn history came from the disk cache because the hub was unreachable.
     public private(set) var isStale = false
+    /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
+    public private(set) var staleCause: HistoryCacheCause?
     /// Bumped on every change of what is drawn.
     public private(set) var contentRevision = 0
     /// Bumped whenever the period filter changes, so the map can bring the chosen routes into view.
@@ -62,6 +64,8 @@ public final class MapModel {
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
     private var refreshQueued = false
+    /// When a background refresh (upload or import) last ran; uploads within a minute of it are skipped.
+    private var lastBackgroundRefreshAt: Date?
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
 
@@ -160,6 +164,20 @@ public final class MapModel {
         }
         if !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
         await reload()
+    }
+
+    /// An upload landed: show its points, but at most one such refresh a minute, so a long upload or
+    /// import does not ask the hub for the history after every batch.
+    public func refreshAfterUpload(minimumInterval: TimeInterval = 60) async {
+        if let last = lastBackgroundRefreshAt, now().timeIntervalSince(last) < minimumInterval { return }
+        lastBackgroundRefreshAt = now()
+        await reloadIfStale(maxAge: 0)
+    }
+
+    /// An import run finished: read the history once, whatever the minute's throttle says.
+    public func refreshAfterImport() async {
+        lastBackgroundRefreshAt = now()
+        await reloadIfStale(maxAge: 0)
     }
 
     /// Follows the phone's zones for as long as the caller's task runs.
@@ -265,6 +283,7 @@ public final class MapModel {
         let levelChanged = displayedLevel != level
         displayedLevel = level
         isStale = value.origin == .cache
+        staleCause = isStale ? (value.cacheCause ?? .unreachable) : nil
         phase = .ready
         if filter.anchor == nil { filter.anchor = value.value.days.map(\.date).max() }
         if redraw || levelChanged { contentRevision += 1 }

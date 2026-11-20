@@ -31,7 +31,8 @@ public struct MapControls<Below: View>: View {
                     MapLoadingLine()
                 }
                 if model.isStale {
-                    Label("Offline: showing cached history", systemImage: "wifi.slash")
+                    let cause = model.staleCause ?? .unreachable
+                    Label(cause.mapCaption, systemImage: cause == .slow ? "clock.arrow.circlepath" : "wifi.slash")
                         .font(TTType.caption)
                         .foregroundStyle(Color.textSecondary)
                         .padding(.horizontal, TTSpace.m)

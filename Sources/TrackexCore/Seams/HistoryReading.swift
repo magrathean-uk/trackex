@@ -10,8 +10,11 @@ public struct HistoryValue<Value: Sendable>: Sendable {
     public var value: Value
     public var origin: HistoryOrigin
     public var fetchedAt: Date
+    /// Why the value came from the cache; nil when it came from the hub.
+    public var cacheCause: HistoryCacheCause?
 
-    public init(value: Value, origin: HistoryOrigin, fetchedAt: Date) {
+    public init(value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil) {
+        self.cacheCause = cacheCause
         self.value = value
         self.origin = origin
         self.fetchedAt = fetchedAt

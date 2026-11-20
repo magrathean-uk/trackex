@@ -98,6 +98,8 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         "devices",
         "invitations",
         "day_geometry",
+        "day_index",
+        "day_summary",
     ] {
         assert!(!columns(conn, table).is_empty(), "missing table {table}");
     }
@@ -415,4 +417,156 @@ fn store_geometry_is_per_day_and_level() {
     assert!(geometry::put(conn, "2026-06-14", 4, "{}", 0).is_err());
     assert_eq!(geometry::clear_day(conn, "2026-06-14").unwrap(), 2);
     assert_eq!(geometry::get(conn, "2026-06-14", 0).unwrap(), None);
+}
+
+/// `day_index` as `(day, point_count)`, and the same counted from the points.
+fn day_counts(conn: &Connection) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
+    let rows = |sql: &str| -> Vec<(String, i64)> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    (
+        rows("SELECT day, point_count FROM day_index WHERE point_count > 0 ORDER BY day"),
+        rows("SELECT day, count(*) FROM points GROUP BY day ORDER BY day"),
+    )
+}
+
+fn generation(conn: &Connection, day: &str) -> i64 {
+    conn.query_row(
+        "SELECT generation FROM day_index WHERE day = ?1",
+        [day],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn store_day_index_follows_every_point_change() {
+    let db = TempDb::new("day-index");
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    // 2026-06-14 09:00 local and the next day.
+    let (d1, d2) = (1_781_420_400_000, 1_781_506_800_000);
+    for t in [d1, d1 + 5000, d2] {
+        assert!(insert_point(conn, &point(t)).unwrap());
+    }
+    let (index, counted) = day_counts(conn);
+    assert_eq!(index, counted);
+    assert_eq!(
+        index,
+        vec![("2026-06-14".to_owned(), 2), ("2026-06-15".to_owned(), 1)]
+    );
+
+    // A duplicate key adds no row and leaves the generation alone.
+    let g = generation(conn, "2026-06-14");
+    assert!(!insert_point(conn, &point(d1)).unwrap());
+    assert_eq!(generation(conn, "2026-06-14"), g);
+
+    // A flag update raises the generation; moving a point moves its count.
+    conn.execute("UPDATE points SET keep = 1 WHERE ts_ms = ?1", [d1])
+        .unwrap();
+    assert!(generation(conn, "2026-06-14") > g);
+    conn.execute(
+        "UPDATE points SET day = '2026-06-15' WHERE ts_ms = ?1",
+        [d1 + 5000],
+    )
+    .unwrap();
+    let (index, counted) = day_counts(conn);
+    assert_eq!(index, counted);
+
+    // Emptying a day keeps its row at count 0 with a higher generation, so a later point on that
+    // day never repeats an earlier generation.
+    let g = generation(conn, "2026-06-15");
+    conn.execute("DELETE FROM points WHERE day = '2026-06-15'", [])
+        .unwrap();
+    assert_eq!(day_counts(conn).0, vec![("2026-06-14".to_owned(), 1)]);
+    assert!(generation(conn, "2026-06-15") > g);
+    let g = generation(conn, "2026-06-15");
+    assert!(insert_point(conn, &point(d2)).unwrap());
+    assert!(generation(conn, "2026-06-15") > g);
+    let (index, counted) = day_counts(conn);
+    assert_eq!(index, counted);
+}
+
+#[test]
+fn store_migration_3_indexes_the_days_already_stored() {
+    let db = TempDb::new("migrate-3");
+    {
+        let conn = Connection::open(&db.0).unwrap();
+        for (i, sql) in migrations::MIGRATIONS[..2].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        for t in [1_781_420_400_000, 1_781_420_405_000, 1_781_506_800_000] {
+            insert_point(&conn, &point(t)).unwrap();
+        }
+    }
+    let store = Store::open(&db.0).unwrap();
+    let (index, counted) = day_counts(store.conn());
+    assert_eq!(index, counted);
+    assert_eq!(index.len(), 2);
+}
+
+fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> String {
+    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+    stmt.query_map(params, |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[test]
+fn store_history_queries_use_their_indexes() {
+    let db = TempDb::new("plans");
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert_eq!(
+        geometry::lower_bound("2020-01-01", None),
+        (">=", "2020-01-01")
+    );
+    assert_eq!(
+        geometry::lower_bound("2020-01-01", Some("2019-12-31")),
+        (">=", "2020-01-01")
+    );
+    assert_eq!(
+        geometry::lower_bound("2020-01-01", Some("2021-03-04")),
+        (">", "2021-03-04")
+    );
+    // EXPLAIN writes either lower bound as `day>?`.
+    for op in [">", ">="] {
+        let rows = plan(
+            conn,
+            &geometry::day_rows_sql(op),
+            ("2020-01-01", "2029-12-31", 367),
+        );
+        assert!(
+            rows.contains("SEARCH d USING PRIMARY KEY (day>? AND day<?)"),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("SEARCH s USING PRIMARY KEY (day=?)"),
+            "{rows}"
+        );
+        assert!(!rows.contains("points"), "{rows}");
+        let next = plan(
+            conn,
+            &geometry::next_day_sql(op),
+            ("2020-01-01", "2029-12-31"),
+        );
+        assert!(
+            next.contains("SEARCH day_index USING PRIMARY KEY (day>? AND day<?)"),
+            "{next}"
+        );
+    }
+    let points = plan(conn, &geometry::day_points_sql(), ("2026-06-14", 5001, 0));
+    assert!(
+        points.contains("SEARCH points USING INDEX points_by_day (day=?)"),
+        "{points}"
+    );
+    assert!(!points.contains("SCAN points"), "{points}");
 }

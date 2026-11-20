@@ -8,6 +8,7 @@ use super::StoreError;
 pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_initial.sql"),
     include_str!("../../migrations/0002_hub_secret.sql"),
+    include_str!("../../migrations/0003_day_index.sql"),
 ];
 
 /// The schema version this build writes and reads.

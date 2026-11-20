@@ -73,6 +73,7 @@ import TrackexStore
             #expect(served.value == first.value)
             #expect(await rig.history.lastCacheCause == cause)
             #expect(cause.needsPairing == (cause != .unreachable))
+            #expect(served.cacheCause == cause)
         }
         await rig.hub.setFailure(nil)
         #expect(try await rig.history.days(from: day1, to: day10).origin == .hub)
@@ -90,6 +91,24 @@ import TrackexStore
         #expect(slow.origin == .cache)
         #expect(slow.value == first.value)
         #expect(slow.fetchedAt == first.fetchedAt)
+    }
+
+    @Test func aHubThatAnswersAfterTheDeadlineIsSlowNotUnreachable() async throws {
+        let rig = try Rig(cacheDeadline: .milliseconds(50))
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        _ = try await rig.history.days(from: day1, to: day10)
+        await rig.hub.delayReplies(to: nil, by: .milliseconds(400))
+        let slow = try await rig.history.days(from: day1, to: day10)
+        #expect(slow.origin == .cache)
+        #expect(slow.cacheCause == .slow)
+        #expect(!HistoryCacheCause.slow.needsPairing)
+        #expect(HistoryCacheCause.slow.mapCaption == "Showing saved map while the hub catches up")
+
+        await rig.hub.delayReplies(to: nil, by: .zero)
+        await rig.hub.setFailure(.unreachable)
+        let down = try await rig.history.days(from: day1, to: day10)
+        #expect(down.cacheCause == .unreachable)
+        #expect(HistoryCacheCause.unreachable.mapCaption == "Offline: showing cached history")
     }
 
     @Test func aNotPairedHubWithoutACacheThrows() async throws {
@@ -127,7 +146,8 @@ import TrackexStore
         let slow = try await rig.history.days(from: day1, to: day10)
         #expect(slow.origin == .cache)
         #expect(slow.value == first.value)
-        #expect(await rig.history.lastCacheCause == .unreachable)
+        #expect(await rig.history.lastCacheCause == .slow)
+        #expect(slow.cacheCause == .slow)
         #expect(ContinuousClock.now - started < .seconds(5))
     }
 

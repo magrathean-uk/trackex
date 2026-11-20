@@ -18,7 +18,7 @@ use crate::geo::segments::summary;
 use crate::geo::visits::VisitCache;
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
 use crate::store::StoreError;
-use crate::store::geometry;
+use crate::store::geometry::{self, StoredSummary};
 use crate::store::points::NewPoint;
 
 /// Days per `GET /v1/days` page.
@@ -138,26 +138,54 @@ fn days_page(
     to: &str,
     after: Option<&str>,
 ) -> Result<String, StoreError> {
-    let mut days = geometry::days_between(conn, from, to, after, DAYS_PER_PAGE as i64 + 1)?;
+    let mut days = geometry::day_rows(conn, from, to, after, DAYS_PER_PAGE as i64 + 1)?;
     let more = days.len() > DAYS_PER_PAGE;
     days.truncate(DAYS_PER_PAGE);
+    // Days whose stored summary is missing or stale are summed from their points and stored in
+    // one transaction, so a cold read costs one commit, not one per day.
+    let mut computed = Vec::new();
     let mut s = String::from(r#"{"days":["#);
-    for (i, day) in days.iter().enumerate() {
-        let sum = summary(&geometry::day_points(conn, day)?);
+    for (i, row) in days.iter().enumerate() {
+        let sum = match row.summary {
+            Some(sum) => sum,
+            None => {
+                let sum = summary(&geometry::day_points(conn, &row.day)?);
+                let stored = StoredSummary {
+                    distance_m: sum.distance_m,
+                    duration_s: sum.duration_s,
+                    max_speed_mps: sum.max_speed_mps,
+                    point_count: i64::try_from(sum.point_count).unwrap_or(i64::MAX),
+                };
+                computed.push((row.day.as_str(), row.generation, stored));
+                stored
+            }
+        };
         if i > 0 {
             s.push(',');
         }
         s.push_str(&format!(
-            r#"{{"date":"{day}","distance_m":{},"duration_s":{},"max_speed_mps":{},"point_count":{}}}"#,
+            r#"{{"date":"{}","distance_m":{},"duration_s":{},"max_speed_mps":{},"point_count":{}}}"#,
+            row.day,
             json_number(sum.distance_m),
             sum.duration_s,
             sum.max_speed_mps.map_or("null".to_owned(), json_number),
             sum.point_count,
         ));
     }
+    if !computed.is_empty() {
+        let tx = conn.unchecked_transaction()?;
+        for (day, generation, stored) in &computed {
+            geometry::put_summary(&tx, day, *generation, stored)?;
+        }
+        tx.commit()?;
+    }
     s.push_str("],\"cursor\":");
     let key = format!("days|{from}|{to}");
-    push_cursor(&mut s, &key, more.then(|| days.last().cloned()).flatten());
+    push_cursor(
+        &mut s,
+        &key,
+        more.then(|| days.last().map(|r| r.day.clone())).flatten(),
+    );
     s.push('}');
     Ok(s)
 }

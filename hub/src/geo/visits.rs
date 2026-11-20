@@ -1,11 +1,12 @@
 //! The interface 4 `visits` count: the number of distinct days with a displayed point within
 //! `VISIT_RADIUS_M` of a line's first vertex and one within that radius of its last vertex.
 //!
-//! The index holds every displayed point in a grid of about 55 m cells and is rebuilt when the
-//! stored points change ([`geometry::PointsFingerprint`]: inserts, deletions and changes of
-//! time, position or source move it; flag updates do not change which points are displayed).
+//! The index holds every displayed point in a grid of about 55 m cells. It is kept per day: a
+//! read re-indexes only the days whose generation in `day_index` moved since the last read (every
+//! insert, update or deletion of a point raises its day's generation), so an upload during an
+//! import costs the days it touched, not a scan of every point.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rusqlite::Connection;
@@ -15,7 +16,7 @@ use crate::store::geometry;
 use crate::store::points::NewPoint;
 
 use super::segments::displayed;
-use super::{EARTH_RADIUS_M, VISIT_RADIUS_M, haversine_m};
+use super::{EARTH_RADIUS_M, VISIT_RADIUS_M, haversine_m, parse_date};
 
 const CELL_DEG: f64 = 0.0005;
 
@@ -23,13 +24,15 @@ const CELL_DEG: f64 = 0.0005;
 struct Entry {
     lat: f64,
     lon: f64,
-    day: u32,
+    day: i64,
 }
 
 /// Displayed points of every day in a lat/lon grid.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct VisitIndex {
     cells: HashMap<(i32, i32), Vec<Entry>>,
+    /// The cells holding each day's entries, so a day can be taken out again.
+    day_cells: HashMap<i64, Vec<(i32, i32)>>,
 }
 
 fn cell(v: f64) -> i32 {
@@ -37,41 +40,38 @@ fn cell(v: f64) -> i32 {
 }
 
 impl VisitIndex {
-    /// Builds the index from every stored point.
-    pub fn build(conn: &Connection) -> Result<Self, StoreError> {
-        let mut index = Self::default();
-        let mut day_no = 0u32;
-        let mut current: Option<String> = None;
-        let mut points: Vec<NewPoint> = Vec::new();
-        geometry::scan_points(conn, |day, p| {
-            if current.as_deref() != Some(day) {
-                index.add_day(&points, day_no);
-                points.clear();
-                day_no += 1;
-                current = Some(day.to_owned());
-            }
-            points.push(p);
-        })?;
-        index.add_day(&points, day_no);
-        Ok(index)
-    }
-
-    fn add_day(&mut self, points: &[NewPoint], day: u32) {
+    /// Adds the displayed points of one day (`points` in interface 3 rule 2 order) as day `day`.
+    fn add_day(&mut self, points: &[NewPoint], day: i64) {
+        let mut touched = HashSet::new();
         for i in displayed(points) {
             let p = &points[i];
-            self.cells
-                .entry((cell(p.lat), cell(p.lon)))
-                .or_default()
-                .push(Entry {
-                    lat: p.lat,
-                    lon: p.lon,
-                    day,
-                });
+            let key = (cell(p.lat), cell(p.lon));
+            self.cells.entry(key).or_default().push(Entry {
+                lat: p.lat,
+                lon: p.lon,
+                day,
+            });
+            touched.insert(key);
+        }
+        if !touched.is_empty() {
+            self.day_cells.insert(day, touched.into_iter().collect());
+        }
+    }
+
+    /// Takes every entry of day `day` out of the index.
+    fn remove_day(&mut self, day: i64) {
+        for key in self.day_cells.remove(&day).unwrap_or_default() {
+            if let Some(entries) = self.cells.get_mut(&key) {
+                entries.retain(|e| e.day != day);
+                if entries.is_empty() {
+                    self.cells.remove(&key);
+                }
+            }
         }
     }
 
     /// The sorted distinct days with a displayed point within `VISIT_RADIUS_M` of `(lat, lon)`.
-    fn days_near(&self, lat: f64, lon: f64) -> Vec<u32> {
+    fn days_near(&self, lat: f64, lon: f64) -> Vec<i64> {
         let r_deg = (VISIT_RADIUS_M / EARTH_RADIUS_M).to_degrees() * 1.01;
         let (lat_lo, lat_hi) = (cell(lat - r_deg), cell(lat + r_deg));
         let cos = (lat.abs() + r_deg).min(90.0).to_radians().cos();
@@ -137,25 +137,51 @@ impl VisitIndex {
     }
 }
 
-/// The current [`VisitIndex`], rebuilt when the stored points change.
+/// The current [`VisitIndex`] and the day generations it was built at.
 #[derive(Default)]
 pub struct VisitCache {
-    slot: Mutex<Option<(geometry::PointsFingerprint, Arc<VisitIndex>)>>,
+    slot: Mutex<Slot>,
+}
+
+#[derive(Default)]
+struct Slot {
+    generations: HashMap<String, i64>,
+    index: Arc<VisitIndex>,
 }
 
 impl VisitCache {
-    /// The index for the points now stored.
+    /// The index for the points now stored, re-indexing only the days that changed.
     pub fn index(&self, conn: &Connection) -> Result<Arc<VisitIndex>, StoreError> {
-        let print = geometry::points_fingerprint(conn)?;
+        let days = geometry::day_generations(conn)?;
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((p, index)) = slot.as_ref()
-            && *p == print
-        {
-            return Ok(Arc::clone(index));
+        let slot = &mut *slot;
+        let listed: HashSet<&str> = days.iter().map(|(d, _, _)| d.as_str()).collect();
+        let gone: Vec<String> = slot
+            .generations
+            .keys()
+            .filter(|d| !listed.contains(d.as_str()))
+            .cloned()
+            .collect();
+        for day in gone {
+            if let Some(n) = parse_date(&day) {
+                Arc::make_mut(&mut slot.index).remove_day(n);
+            }
+            slot.generations.remove(&day);
         }
-        let index = Arc::new(VisitIndex::build(conn)?);
-        *slot = Some((print, Arc::clone(&index)));
-        Ok(index)
+        for (day, generation, count) in &days {
+            if slot.generations.get(day) == Some(generation) {
+                continue;
+            }
+            // `day` comes from the CHECKed `day` column, so it always parses.
+            let Some(n) = parse_date(day) else { continue };
+            let index = Arc::make_mut(&mut slot.index);
+            index.remove_day(n);
+            if *count > 0 {
+                index.add_day(&geometry::day_points(conn, day)?, n);
+            }
+            slot.generations.insert(day.clone(), *generation);
+        }
+        Ok(Arc::clone(&slot.index))
     }
 }
 
@@ -212,7 +238,7 @@ mod tests {
             .unwrap()
         };
         let old_ids = ids(conn);
-        let old_print = geometry::points_fingerprint(conn).unwrap();
+        let old_generations = geometry::day_generations(conn).unwrap();
         conn.execute(
             "DELETE FROM points WHERE id = (SELECT max(id) FROM points)",
             [],
@@ -220,11 +246,23 @@ mod tests {
         .unwrap();
         insert_point(conn, &point(d2 + 40_000, 11.0)).unwrap();
         assert_eq!(ids(conn), old_ids);
-        assert_ne!(geometry::points_fingerprint(conn).unwrap(), old_print);
+        assert_ne!(geometry::day_generations(conn).unwrap(), old_generations);
 
         let after = cache.index(conn).unwrap();
         assert!(!Arc::ptr_eq(&before, &after));
         assert_eq!(after.visits(x0, x1), 1);
+        // The earlier index is untouched and a read without changes reuses the current one.
+        assert_eq!(before.visits(x0, x1), 2);
+        assert!(Arc::ptr_eq(&after, &cache.index(conn).unwrap()));
+
+        // Deleting the last point of a day takes the day out of the index.
+        conn.execute("DELETE FROM points WHERE day = '2026-06-14'", [])
+            .unwrap();
+        assert_eq!(cache.index(conn).unwrap().visits(x0, x1), 1);
+        assert_eq!(
+            cache.index(conn).unwrap().days_near(50.0, 10.0),
+            vec![parse_date("2026-06-15").unwrap()]
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }

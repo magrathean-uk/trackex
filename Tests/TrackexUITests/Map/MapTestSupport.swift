@@ -39,6 +39,7 @@ actor MapStubHistory: HistoryReading {
     private var sets: [Int: [DayTrack]]
     private var circles: [ZoneCircle]
     private var origin: HistoryOrigin = .hub
+    private var cacheCause: HistoryCacheCause?
     private var failing = false
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
@@ -50,6 +51,7 @@ actor MapStubHistory: HistoryReading {
 
     func setDays(_ days: [DayTrack], level: Int) { sets[level] = days }
     func setOrigin(_ origin: HistoryOrigin) { self.origin = origin }
+    func setCacheCause(_ cause: HistoryCacheCause?) { cacheCause = cause }
     func setFailing(_ failing: Bool) { self.failing = failing }
     func setSummaries(_ summaries: [DaySummary]) { self.summaries = summaries }
     func setDaysFailing(_ failing: Bool) { daysFailing = failing }
@@ -77,7 +79,8 @@ actor MapStubHistory: HistoryReading {
         trackCalls.append((period, level))
         if failing { throw MapStubError() }
         let value = HistoryValue(
-            value: TrackSet(period: period, level: level, days: sets[level] ?? []), origin: origin, fetchedAt: Date())
+            value: TrackSet(period: period, level: level, days: sets[level] ?? []),
+            origin: origin, fetchedAt: Date(), cacheCause: cacheCause)
         if holdNext {
             holdNext = false
             await withCheckedContinuation { held = $0 }
