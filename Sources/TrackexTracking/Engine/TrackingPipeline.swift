@@ -168,10 +168,16 @@ public struct TrackingPipeline: Sendable {
         }
     }
 
-    /// Called when the engine wakes from a zone sleep: the new update stream starts moving.
-    public mutating func resume() {
+    /// Called when the engine wakes from a zone sleep or leaves its pause region: the new update stream
+    /// starts moving. With `now`, an open stay records it as `movingSince`, as `stationary(false)` does,
+    /// so the `left` marker is not placed back at the stay's last sighting.
+    public mutating func resume(at now: Date? = nil) {
         isStationary = false
         pendingArrival = nil
+        if let now, var open = stay {
+            open.movingSince = now
+            stay = open
+        }
     }
 
     // MARK: Events

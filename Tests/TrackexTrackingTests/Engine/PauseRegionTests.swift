@@ -7,7 +7,9 @@ import TrackexCore
 @MainActor
 final class FakePauseRegionMonitor: PauseRegionMonitoring {
     private(set) var circles: [ZoneCircle] = []
+    private(set) var stops = 0
     func monitorPause(_ circle: ZoneCircle) { circles.append(circle) }
+    func stopPause() { stops += 1 }
     func monitoredRegions() -> MonitoredRegions {
         MonitoredRegions(count: circles.isEmpty ? 1 : 2, leaveRadiiMetres: circles.isEmpty ? [300] : [300, 150])
     }
@@ -95,6 +97,58 @@ private struct WatchdogForwardingSink: PointSink {
         // A second exit while running and moving changes nothing.
         rig.engine.pauseRegionDidExit(at: nil)
         #expect(rig.diagnostics.events(.launch).count == 1)
+        rig.engine.stop()
+    }
+
+    @Test func aRegionSetOnTheStationaryEventMovesOnceToTheNextFix() async {
+        // Core Location reports the stationary flag before that update's own fix.
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource([
+            Fix.event(at: 0, north: 0), .stationary(true), Fix.event(at: 5, north: 500), Fix.event(at: 10, north: 505)
+        ]), pauseRegion: monitor)
+        _ = await rig.run()
+        #expect(monitor.circles.map(\.centre) == [0, 500].map { Fix.sample(at: 0, north: $0).coordinate })
+        let lines = rig.diagnostics.events(.session).filter { field($0, "state") == .string("pause_region") }
+        #expect(lines.map { field($0, "recentred") } == [.bool(false), .bool(true)])
+    }
+
+    @Test func aUsableFixFarFromANewerFixIsNotTheCentre() async {
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource([
+            Fix.event(at: 0, north: 0), Fix.event(at: 30, north: 400, accuracy: 200), .stationary(true)
+        ]), pauseRegion: monitor)
+        _ = await rig.run()
+        #expect(monitor.circles.map(\.centre) == [Fix.sample(at: 0, north: 400).coordinate])
+    }
+
+    @Test func anExitWhilePausedKeepsTheStayUntilTheExit() {
+        var pipeline = TrackingPipeline()
+        _ = pipeline.handle(Fix.event(at: 0, north: 0), now: Fix.time(0))
+        _ = pipeline.handle(.stationary(true), now: Fix.time(10))
+        #expect(pipeline.stay != nil)
+        pipeline.resume(at: Fix.time(900))
+        #expect(pipeline.stay?.movingSince == Fix.time(900))
+        let step = pipeline.handle(Fix.event(at: 1000, north: 400, speed: 50), now: Fix.time(1000))
+        #expect(step.points.map(\.event) == [.left, nil])
+        #expect(step.points.first?.timestamp == Fix.time(900), "the stay lasts until the exit, not until its arrival")
+    }
+
+    @Test func stopPauseRegionStopsMonitoringIt() {
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource([]), pauseRegion: monitor)
+        rig.engine.stopPauseRegion()
+        #expect(monitor.stops == 1)
+    }
+
+    @Test(arguments: [LaunchReason.location, .user])
+    func theFirstExitInALocationLaunchIsMarkedRelaunched(reason: LaunchReason) {
+        let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true), pauseRegion: FakePauseRegionMonitor())
+        rig.engine.start(launch: reason)
+        rig.engine.pauseRegionDidExit(at: nil)
+        rig.engine.pauseRegionDidExit(at: nil)
+        let wakes = rig.diagnostics.events(.wake).filter { field($0, "trigger") == .string("pause_exit") }
+        #expect(wakes.map { field($0, "action") } == [.string("running"), .string("running")])
+        #expect(wakes.map { field($0, "relaunched") } == [.bool(reason == .location), .bool(false)])
         rig.engine.stop()
     }
 

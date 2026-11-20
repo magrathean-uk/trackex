@@ -197,6 +197,7 @@ public final class PhoneTrackingEngine {
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
         ]
         fields.merge(pause.regionFields()) { $1 }
+        pause.noteLaunch(reason)
         diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: fields))
     }
 
@@ -236,7 +237,7 @@ public final class PhoneTrackingEngine {
             let wasStationary = pipeline.isStationary
             let step = pipeline.handle(event, now: now(), zones: zones)
             for line in step.diagnostics { diagnostics.record(line) }
-            if let line = pause.update(stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
+            if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
                 diagnostics.record(line)
             }
             if pipeline.stay != stayBefore { saveStay() }
@@ -345,12 +346,12 @@ extension PhoneTrackingEngine {
         pause.noteExit(at: coordinate)
         let action: PauseExitAction = runner == nil ? .started
             : isZoneSleeping ? .zoneSleep : pipeline.isStationary ? .resumed : .running
-        diagnostics.record(PauseRegionKeeper.exitLine(action, at: now()))
+        diagnostics.record(pause.exitLine(action, at: now()))
         switch action {
         case .started:
             start(launch: .location)
         case .resumed:
-            pipeline.resume()
+            pipeline.resume(at: now())
             pause.reset()
             diagnostics.record(TrackingPipeline.session("resumed", at: now()))
             reopenPending = true
@@ -358,6 +359,12 @@ extension PhoneTrackingEngine {
         case .zoneSleep, .running:
             break
         }
+    }
+
+    /// Stops monitoring the pause region, so it no longer relaunches the app (the Diagnostics screen's
+    /// "Stop relaunch services and exit").
+    public func stopPauseRegion() {
+        pause.monitor?.stopPause()
     }
 }
 

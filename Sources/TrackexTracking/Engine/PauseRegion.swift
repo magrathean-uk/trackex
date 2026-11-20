@@ -30,6 +30,8 @@ public struct MonitoredRegions: Sendable, Hashable {
 public protocol PauseRegionMonitoring: AnyObject {
     /// Replaces the pause region with `circle`.
     func monitorPause(_ circle: ZoneCircle)
+    /// Stops monitoring the pause region.
+    func stopPause()
     /// Every region Core Location monitors for the app right now.
     func monitoredRegions() -> MonitoredRegions
 }
@@ -48,9 +50,12 @@ enum PauseExitAction: String {
 
 /// The engine's pause-region bookkeeping: when the pipeline pauses (the source reports stationary) it
 /// sets a `radiusMetres` leave region at the latest fix the engine saw, recorded or not (usable accuracy
-/// preferred), once per pause; a pause before any fix sets it at the first fix that follows. It logs
-/// `session` `pause_region` with the monitored region count and leave radii, never a centre, or
-/// `pause_region_skipped` when there is no fix yet.
+/// preferred), once per pause; a pause before any fix sets it at the first fix that follows. A usable
+/// fix is dropped once a newer fix lies more than `radiusMetres` from it. Core Location reports an
+/// update's stationary flag before its fix, so a region set on the stationary event is re-centred once on
+/// the next fix of the same pause. It logs `session` `pause_region` (with `recentred` on the re-centre)
+/// with the monitored region count and leave radii, never a centre, or `pause_region_skipped` when there
+/// is no fix yet.
 @MainActor
 struct PauseRegionKeeper {
     static let radiusMetres: Double = 150
@@ -60,6 +65,11 @@ struct PauseRegionKeeper {
     private var latestUsableFix: Coordinate?
     /// The region is set for the current pause.
     private var armed = false
+    /// The region was set on the stationary event: the next fix of the pause re-centres it once.
+    private var recentrePending = false
+    /// The reason of this process's first launch, and whether a pause exit was logged since.
+    private var firstLaunch: LaunchReason?
+    private var exitLogged = false
 
     init(monitor: (any PauseRegionMonitoring)?) { self.monitor = monitor }
 
@@ -67,7 +77,14 @@ struct PauseRegionKeeper {
         guard case .sample(let sample) = event, sample.horizontalAccuracy >= 0 else { return }
         let coordinate = Coordinate(latitude: sample.latitude, longitude: sample.longitude)
         latestFix = coordinate
+        if let usable = latestUsableFix, WatchdogGeometry.distance(usable, coordinate) > Self.radiusMetres {
+            latestUsableFix = nil
+        }
         if TrackingPipeline.isUsable(sample) { latestUsableFix = coordinate }
+    }
+
+    mutating func noteLaunch(_ reason: LaunchReason) {
+        if firstLaunch == nil { firstLaunch = reason }
     }
 
     /// A region exit's fix is where the phone is now: the next pause centres there.
@@ -78,15 +95,22 @@ struct PauseRegionKeeper {
     }
 
     /// The pause ended without a `stationary(false)`: the next pause sets a new region.
-    mutating func reset() { armed = false }
+    mutating func reset() {
+        armed = false
+        recentrePending = false
+    }
 
-    /// Called after every event; `paused` is true when the pipeline was not stationary before it.
-    mutating func update(stationary: Bool, paused: Bool, at time: Date) -> DiagnosticsEvent? {
+    /// Called after every `event`; `paused` is true when the pipeline was not stationary before it.
+    mutating func update(_ event: LocationEvent, stationary: Bool, paused: Bool, at time: Date) -> DiagnosticsEvent? {
         guard stationary else {
-            armed = false
+            reset()
             return nil
         }
-        guard let monitor, !armed else { return nil }
+        guard let monitor else { return nil }
+        var isFix = false
+        if case .sample(let sample) = event { isFix = sample.horizontalAccuracy >= 0 }
+        let recentre = armed && recentrePending && isFix
+        guard !armed || recentre else { return nil }
         guard let centre = latestUsableFix ?? latestFix else {
             guard paused else { return nil }
             var line = TrackingPipeline.session("pause_region_skipped", at: time)
@@ -94,9 +118,11 @@ struct PauseRegionKeeper {
             return line
         }
         monitor.monitorPause(ZoneCircle(centre: centre, radiusMetres: Self.radiusMetres))
+        recentrePending = !armed && !isFix
         armed = true
         var line = TrackingPipeline.session("pause_region", at: time)
         line.fields["radius_m"] = .double(Self.radiusMetres)
+        line.fields["recentred"] = .bool(recentre)
         line.fields.merge(monitor.monitoredRegions().fields) { $1 }
         return line
     }
@@ -104,9 +130,14 @@ struct PauseRegionKeeper {
     /// `regions` and `leave_radii_m` for the `launch` line; empty without a monitor.
     func regionFields() -> [String: DiagnosticsValue] { monitor?.monitoredRegions().fields ?? [:] }
 
-    static func exitLine(_ action: PauseExitAction, at time: Date) -> DiagnosticsEvent {
+    /// `wake` `pause_exit` with the `action`; `relaunched` is true for the first exit in a process that
+    /// Core Location launched (the launch options' location key), where the shell has already started the
+    /// engine, so `action` reads `running`.
+    mutating func exitLine(_ action: PauseExitAction, at time: Date) -> DiagnosticsEvent {
         var line = TrackingPipeline.wake(.pauseExit, at: time)
         line.fields["action"] = .string(action.rawValue)
+        line.fields["relaunched"] = .bool(firstLaunch == .location && !exitLogged)
+        exitLogged = true
         return line
     }
 }

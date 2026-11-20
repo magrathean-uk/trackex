@@ -57,6 +57,12 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
         startMonitoring(circle, identifier: Self.pauseIdentifier)
     }
 
+    public func stopPause() {
+        for region in manager.monitoredRegions where region.identifier == Self.pauseIdentifier {
+            manager.stopMonitoring(for: region)
+        }
+    }
+
     public func monitoredRegions() -> MonitoredRegions {
         let regions = manager.monitoredRegions
         return MonitoredRegions(
