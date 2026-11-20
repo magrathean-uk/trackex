@@ -56,8 +56,13 @@ struct ComplicationState: Equatable {
         }
     }
 
-    /// The corner label, short enough to follow the bezel ("Zone" rather than "In a zone").
-    var cornerText: String { state == "zone-sleep" && blocked == nil ? "Zone" : text }
+    /// The corner label, short enough to follow the bezel: the waiting count when points wait (DESIGN.md),
+    /// otherwise the state word ("Zone" rather than "In a zone"). Something to fix or re-arm comes first.
+    var cornerText: String {
+        guard blocked == nil, state != "needs-re-arm" else { return text }
+        if waiting > 0 { return waiting.formatted() }
+        return state == "zone-sleep" ? "Zone" : text
+    }
 
     /// The rectangular family's second line: what to fix, the way back after a restart, or the points waiting.
     var hint: String? {
