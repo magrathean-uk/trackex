@@ -140,6 +140,9 @@ final class WatchTracker {
         noteDeadManAtLaunch()
         locationAccessChanged()
         refreshNotificationAccess()
+        // A zone sleep stored by an earlier build may point at a zone the phone no longer sends (the removed
+        // pilot test zone): leave it now rather than at the next zone change.
+        zonesChanged()
     }
 
     /// Reads a state file that could not be read at launch (before the first unlock); once read, it replaces
