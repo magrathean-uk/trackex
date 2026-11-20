@@ -176,8 +176,8 @@ Opened from the status dot and from the menu. Sheet with medium and large detent
 Pushed from the menu. Dark grouped list (`surfaceBase` background, `surfaceRaised` rows, `hairline` separators).
 
 - **Apple Health**: status row with glyph: `statusOK` dot "Background import on"; not allowed: explanation and "Allow Health and import" (`trackexAccent` capsule). "Import Health routes now" as a plain accent text button. Footnote "New workout routes are added automatically in the background."
-- **Files**: "Choose GPX or Timeline files" (accent text button), footnote as now.
-- **Running**: a determinate `trackexAccent` progress bar on `surfaceControl`, "12,400 points read, 11,950 kept" in `caption` tabular.
+- **Files**: "Choose GPX files" (accent text button), footnote as now.
+- **Running**: a determinate `trackexAccent` progress bar on `surfaceControl`; a Health import shows "120 of 640 workouts, 48,200 points" in `caption` tabular, a GPX file its points read and kept.
 - **Results**: one section per import with the report rows as now, values tabular. Errors: `exclamationmark.triangle` in `statusError`.
 
 ### Settings, pairing, onboarding

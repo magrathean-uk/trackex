@@ -183,7 +183,7 @@ public protocol DiagnosticsLog: Sendable {
 }
 ```
 
-Appends one JSON line `{"t","device","build","commit","kind","fields"}` per event; `device`, `build` and `commit` come from the `BuildIdentity` the log was made with. Kinds: `session`, `fix`, `transfer`, `heartbeat`, `launch`, `wake`, `zone`, `alert`, `rearm`. `record` never blocks the caller and never throws.
+Appends one JSON line `{"t","device","build","commit","kind","fields"}` per event; `device`, `build` and `commit` come from the `BuildIdentity` the log was made with. Kinds: `session`, `fix`, `transfer`, `heartbeat`, `launch`, `wake`, `zone`, `alert`, `rearm`, `import`. `record` never blocks the caller and never throws.
 
 ## `ZoneStoring`
 

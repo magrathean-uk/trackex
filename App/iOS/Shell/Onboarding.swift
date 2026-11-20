@@ -264,9 +264,8 @@ struct OnboardingView: View {
                 } label: {
                     Text("Finish")
                 }
+                // A Health import keeps running after onboarding ends; the Import screen shows its progress.
                 .buttonStyle(CapsuleButtonStyle())
-                // An import still running would be cut short by leaving, so wait for it.
-                .disabled(ImportRuntime.shared(for: model.environment).model.isRunning)
                 OnboardingDots(step: .importHistory)
             }
             .padding(.horizontal, TTSpace.screenPadding)

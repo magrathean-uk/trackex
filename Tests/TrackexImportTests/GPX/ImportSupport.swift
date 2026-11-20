@@ -3,28 +3,13 @@ import Synchronization
 import TrackexCore
 import TrackexStore
 
-enum TimelineFixtures {
-    /// `Tests/TrackexImportTests/Fixtures/timeline`, found from this file so no resource bundle is needed.
-    static let directory = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/timeline", isDirectory: true)
-    static var records: URL { directory.appendingPathComponent("records.json") }
-    static var semantic: URL { directory.appendingPathComponent("semantic.json") }
-
-    /// Metres north of the open-ocean base point (10, -30), in degrees of latitude.
-    static func north(_ metres: Double) -> Double { 10.0 + metres / Contract.earthRadiusMetres * 180 / .pi }
-
-    /// The zone the fixtures are checked against: 20 m around the point 45 m north.
-    static let zone = ZoneCircle(centre: Coordinate(latitude: north(45), longitude: -30), radiusMetres: 20)
-}
-
 /// A temporary directory removed when the value is released.
 final class TempDirectory {
     let url: URL
 
     init() throws {
         url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("trackex-timeline-tests-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("trackex-import-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 

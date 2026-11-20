@@ -15,6 +15,42 @@ public enum HealthImportOutcome: Sendable, Equatable {
     case failed(String)
 }
 
+/// What the coordinator tells the screen: progress of run `run`, or that the run has ended (imported,
+/// deferred or failed). Runs are numbered from 1 in the order they start.
+public struct HealthImportUpdate: Sendable, Hashable {
+    public var run: Int
+    public var progress: HealthImportProgress?
+    public var finished: Bool
+
+    public init(run: Int, progress: HealthImportProgress? = nil, finished: Bool = false) {
+        self.run = run
+        self.progress = progress
+        self.finished = finished
+    }
+}
+
+/// The progress to show, from updates that may arrive out of order (each hops to the main actor on its
+/// own task): nothing of a run that has finished, and never a step back within a run.
+public struct HealthProgressTracker: Sendable, Hashable {
+    public private(set) var shown: HealthImportProgress?
+    private var shownRun = 0
+    private var finishedRun = 0
+
+    public init() {}
+
+    public mutating func apply(_ update: HealthImportUpdate) {
+        if update.finished {
+            finishedRun = max(finishedRun, update.run)
+            if shownRun <= finishedRun { shown = nil }
+            return
+        }
+        guard update.run > finishedRun, update.run >= shownRun, let progress = update.progress else { return }
+        if update.run == shownRun, let current = shown, current.done > progress.done { return }
+        shownRun = update.run
+        shown = progress.done < progress.total ? progress : nil
+    }
+}
+
 /// Runs the Health route import at launch, on every background delivery and when protected data
 /// becomes available again. Runs never overlap; a trigger that arrives during a run causes one more.
 public actor HealthImportCoordinator {
@@ -34,6 +70,8 @@ public actor HealthImportCoordinator {
     private var inFlight: Task<HealthImportOutcome, Never>?
     private var rerun: HealthImportTrigger?
     private var observer: (any NSObjectProtocol)?
+    private var updates: (@Sendable (HealthImportUpdate) -> Void)?
+    private var runCount = 0
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
@@ -44,6 +82,12 @@ public actor HealthImportCoordinator {
         self.diagnostics = diagnostics
         self.center = center
         self.protectedDataName = protectedDataName
+    }
+
+    /// Receives the progress of every run (any trigger) as routes finish, and one finished update per
+    /// run whatever its outcome; it must return at once. Set it before `launch()` to see the first run.
+    public func setProgressHandler(_ handler: (@Sendable (HealthImportUpdate) -> Void)?) {
+        updates = handler
     }
 
     /// Called once per process launch (background relaunches included): registers background delivery,
@@ -93,9 +137,27 @@ public actor HealthImportCoordinator {
     }
 
     private func runOnce(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
+        runCount += 1
+        let number = runCount
+        let outcome = await importOnce(trigger, run: number)
+        updates?(HealthImportUpdate(run: number, finished: true))
+        return outcome
+    }
+
+    private func importOnce(_ trigger: HealthImportTrigger, run number: Int) async -> HealthImportOutcome {
+        let updates = updates
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
+        let clock = ContinuousClock()
+        let started = clock.now
         do {
-            let report = try await importer.run()
+            let report = try await importer.run { updates?(HealthImportUpdate(run: number, progress: $0)) }
+            let elapsed = (clock.now - started) / .milliseconds(1) / 1000
+            if report.routesImported > 0 {
+                log(.import, trigger, [
+                    "workouts": .int(report.routesImported), "points": .int(report.pointsRead),
+                    "stored": .int(report.stored), "seconds": .double((elapsed * 10).rounded() / 10)
+                ])
+            }
             log(.wake, trigger, [
                 "result": .string("imported"), "routes": .int(report.routesImported),
                 "stored": .int(report.stored), "anchor_advanced": .bool(report.anchorAdvanced)

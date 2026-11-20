@@ -34,6 +34,7 @@ Every line is `{"t","device","build","commit","kind","fields"}` as written by `J
 | `wake` | watch | `task: "refresh"`, `fix_obtained` | Q3 |
 | `launch` | either | `reason`; watch `after_restart`; phone `lat`, `lon` when known | Q7, Q9 |
 | `rearm` | watch | `event` (`notification_posted`, with `via: "dead_man"` when the dead-man notification that fired while the app was not running counts as the episode's one; `tapped`, `needs_rearm`, `notification_failed`, `dead_man_delivered`) | Q7 |
+| `import` | phone | `feature: "health-import"`, `reason` (the trigger), `workouts`, `points` (read), `stored`, `seconds`; one line per Health import run that imported a workout | import speed |
 | `zone` | watch | `transition` (`enter`, `exit`), `lat`, `lon`, `radius_m` of the zone | Q8, zone sleep |
 | `heartbeat` | phone | `direction: "presence_ping"`, `id`, `age_s`, `app_state`, `answered` (the answer message was queued), `phone_fix` (it carried the phone's last fix; no position is logged), `answer_error` when it could not be queued; `failed` and `error` when the context could not be published | Q6 (answered pings, and how many woke a not-running app) |
 | `heartbeat`, `alert` | either | free | not judged |
