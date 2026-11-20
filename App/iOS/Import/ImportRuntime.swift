@@ -2,6 +2,7 @@ import Foundation
 import HealthKit
 import TrackexCore
 import TrackexImport
+import UIKit
 
 /// Health import state kept in `UserDefaults`: the anchor and the imported route UUIDs. The phone
 /// store is not part of `AppEnvironment`, so this folder keeps its own record; a route read again is
@@ -68,9 +69,13 @@ final class ImportRuntime {
         let requestUpload: @Sendable () -> Void = { Task { await outbox.flush() } }
         let store = HKHealthStore()
         let source = HealthKitRouteSource(store: store)
+        let backgroundTime: @Sendable () async -> @Sendable () async -> Void = {
+            let time = await BackgroundTime(name: "health-import")
+            return { await time.end() }
+        }
         let importer = HealthRouteImporter(
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
-            requestUpload: requestUpload)
+            requestUpload: requestUpload, backgroundTime: backgroundTime)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
@@ -88,5 +93,24 @@ final class ImportRuntime {
         self.sink = sink
         self.defaults = defaults
         self.requestUpload = requestUpload
+    }
+}
+
+/// One stretch of background time, so a Health import keeps going for a while after the app leaves
+/// the screen; whatever is left is picked up on the next run (imported routes are recorded one by one).
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    init(name: String) {
+        id = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
     }
 }

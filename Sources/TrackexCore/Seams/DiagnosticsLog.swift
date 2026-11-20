@@ -3,6 +3,8 @@ import Foundation
 /// Kinds of diagnostics lines (interface 9).
 public enum DiagnosticsKind: String, Sendable, Hashable, CaseIterable, Codable {
     case session, fix, transfer, heartbeat, launch, wake, zone, alert, rearm
+    /// A finished import run: how many workouts and points, and how long it took.
+    case `import`
 }
 
 public enum DiagnosticsValue: Sendable, Hashable {

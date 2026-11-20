@@ -10,30 +10,15 @@ struct ImportView: View {
         _model = State(initialValue: model)
     }
 
-    private static let types: [UTType] = [UTType(filenameExtension: "gpx"), .json].compactMap { $0 }
+    private static let types: [UTType] = [UTType(filenameExtension: "gpx")].compactMap { $0 }
 
     var body: some View {
         List {
             healthSection
             filesSection
-            if case let .running(text) = model.phase {
-                Section {
-                    HStack(spacing: TTSpace.m) {
-                        ProgressView().tint(Color.trackexAccent)
-                        VStack(alignment: .leading, spacing: TTSpace.xs) {
-                            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                            if let p = model.timelineProgress {
-                                Text("\(p.pointsRead) points read, \(p.stored) kept")
-                                    .font(TTType.caption)
-                                    .foregroundStyle(Color.textSecondary)
-                            }
-                            Text("Keep Trackex open. The screen stays on until this finishes.")
-                                .font(TTType.caption)
-                                .foregroundStyle(Color.textSecondary)
-                        }
-                    }
-                }
-                .listRowBackground(Color.surfaceRaised)
+            if let text = runningText {
+                Section { runningRow(text) }
+                    .listRowBackground(Color.surfaceRaised)
             }
             if !model.errors.isEmpty {
                 Section {
@@ -55,6 +40,29 @@ struct ImportView: View {
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.types, allowsMultipleSelection: true) { result in
             Task { await model.fileSelection(result) }
+        }
+    }
+
+    /// What is running: a manual import, or a Health run started by launch or background delivery.
+    private var runningText: String? {
+        if case let .running(text) = model.phase { return text }
+        return model.healthProgress == nil ? nil : "Importing Health routes"
+    }
+
+    private func runningRow(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: TTSpace.xs) {
+            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            if let p = model.healthProgress, p.total > 0 {
+                ProgressView(value: Double(p.done), total: Double(p.total)).tint(Color.trackexAccent)
+                Text("\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
+                    .font(TTType.caption.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+            } else {
+                ProgressView().tint(Color.trackexAccent)
+            }
+            Text("You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.")
+                .font(TTType.caption)
+                .foregroundStyle(Color.textSecondary)
         }
     }
 
@@ -95,11 +103,11 @@ struct ImportView: View {
 
     private var filesSection: some View {
         Section {
-            accentButton("Choose GPX or Timeline files") { picking = true }
+            accentButton("Choose GPX files") { picking = true }
         } header: {
             TTListSectionHeader("Files")
         } footer: {
-            Text("GPX tracks and Google Timeline exports (Records.json or the on-device export). Importing a file twice adds nothing.")
+            Text("GPX tracks from Files. Importing a file twice adds nothing.")
                 .font(TTType.footnote)
         }
         .listRowBackground(Color.surfaceRaised)

@@ -34,6 +34,7 @@ public actor HealthImportCoordinator {
     private var inFlight: Task<HealthImportOutcome, Never>?
     private var rerun: HealthImportTrigger?
     private var observer: (any NSObjectProtocol)?
+    private var progress: (@Sendable (HealthImportProgress) -> Void)?
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
@@ -44,6 +45,11 @@ public actor HealthImportCoordinator {
         self.diagnostics = diagnostics
         self.center = center
         self.protectedDataName = protectedDataName
+    }
+
+    /// Receives the progress of every run (any trigger) as routes finish; it must return at once.
+    public func setProgressHandler(_ handler: (@Sendable (HealthImportProgress) -> Void)?) {
+        progress = handler
     }
 
     /// Called once per process launch (background relaunches included): registers background delivery,
@@ -94,8 +100,17 @@ public actor HealthImportCoordinator {
 
     private func runOnce(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
+        let clock = ContinuousClock()
+        let started = clock.now
         do {
-            let report = try await importer.run()
+            let report = try await importer.run(progress: progress)
+            let elapsed = (clock.now - started) / .milliseconds(1) / 1000
+            if report.routesImported > 0 {
+                log(.import, trigger, [
+                    "workouts": .int(report.routesImported), "points": .int(report.pointsRead),
+                    "stored": .int(report.stored), "seconds": .double((elapsed * 10).rounded() / 10)
+                ])
+            }
             log(.wake, trigger, [
                 "result": .string("imported"), "routes": .int(report.routesImported),
                 "stored": .int(report.stored), "anchor_advanced": .bool(report.anchorAdvanced)

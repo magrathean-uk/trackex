@@ -58,7 +58,7 @@ import TrackexCore
         log.flush()
         let kinds = try lines(dir.appendingPathComponent(JSONLinesDiagnosticsLog.currentFileName))
             .compactMap { $0["kind"] as? String }
-        #expect(kinds == ["session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm"])
+        #expect(kinds == ["session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm", "import"])
     }
 
     @Test func rotatesAtTheSizeCapAndDropsTheOldestFile() throws {

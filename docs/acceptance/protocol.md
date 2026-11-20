@@ -12,7 +12,7 @@ Each phase names the master-plan success criteria it shows (SC1 to SC13, listed 
 
 ## Phase 1: ordinary use with phone and watch
 
-Condition: carry the phone and wear the watch as normal. Open the app, use the all-time map, the period filter, the colour-by-speed switch and a day view. Let imports (Health workouts, a GPX or Google Timeline file, a repeated import) and the hub catch up.
+Condition: carry the phone and wear the watch as normal. Open the app, use the all-time map, the period filter, the colour-by-speed switch and a day view. Let imports (Health workouts, a GPX file, a repeated import) and the hub catch up.
 
 Watch for: the map opening on the all-time hub data with glowing routes; moving points recorded as expected; still periods holding only an arrived and a left marker; the watch staying idle with no false takeover; no notification at all; the hub reachable only over the VPN; where the map shows overlapping sources.
 
