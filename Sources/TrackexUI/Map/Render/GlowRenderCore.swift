@@ -8,6 +8,13 @@ import TrackexCore
 /// or deleted area is lit at any simplification level. Each line is stroked on its own path and
 /// two lines are never joined. Lines blend additively, so brightness grows with `visits` and with
 /// overlapping routes.
+///
+/// A tile costs what it shows, not what the history holds (after Tesatlas's route tiles): only the
+/// stretches of a line that reach the tile (its clip, widened by the halo) are added to the path,
+/// and a vertex closer than two device pixels (under a point on the phone) to the last one kept is
+/// skipped. Without this a zoomed-out tile stroked every vertex of every line under it, and with a
+/// Health import's history a tile took seconds, so MapKit showed no routes at that zoom until it
+/// was done. The skipping does not depend on the tile, so neighbouring tiles meet seamlessly.
 public struct GlowRenderCore: GlowRendering {
     public init() {}
 
@@ -40,14 +47,17 @@ public struct GlowRenderCore: GlowRendering {
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
+        let device = context.convertToUserSpace(CGSize(width: 1, height: 1))
+        let minimumStep = Self.minimumStepPixels * min(abs(device.width), abs(device.height))
+        let haloReach = style.lineWidth * TTRoute.haloWidthFactor / 2 + minimumStep
+        let visible = bounds.insetBy(dx: -haloReach, dy: -haloReach)
+
         for track in tracks {
             for line in track.lines where line.coordinates.count >= 2 {
+                let path = Self.path(
+                    of: line.coordinates.map(projection.point(for:)), within: visible, minimumStep: minimumStep)
+                guard !path.isEmpty else { continue }
                 let colour = Self.colour(for: line, style: style)
-                let path = CGMutablePath()
-                for (index, coordinate) in line.coordinates.enumerated() {
-                    let point = projection.point(for: coordinate)
-                    if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-                }
                 let alpha = min(1, max(0, style.baseAlpha * CGFloat(max(1, line.visits))))
                 // A wide faint halo under a narrow core gives the glow.
                 stroke(
@@ -63,6 +73,35 @@ public struct GlowRenderCore: GlowRendering {
         context.setStrokeColor(colour.copy(alpha: alpha) ?? colour)
         context.addPath(path)
         context.strokePath()
+    }
+
+    /// Vertices closer than this many device pixels to the last vertex kept are skipped.
+    static let minimumStepPixels: CGFloat = 2
+
+    /// The drawn part of a polyline: the stretches whose segments reach `rect`, each a subpath, with
+    /// every vertex closer than `minimumStep` to the previous kept vertex skipped (the last vertex is
+    /// always kept, so a line ends where it ends). A segment that crosses `rect` without a vertex in
+    /// it is kept.
+    static func path(of points: [CGPoint], within rect: CGRect, minimumStep: CGFloat) -> CGMutablePath {
+        let path = CGMutablePath()
+        guard var previous = points.first, points.count >= 2 else { return path }
+        let stepSquared = minimumStep * minimumStep
+        var drawing = false
+        for (index, point) in points.enumerated().dropFirst() {
+            let dx = point.x - previous.x, dy = point.y - previous.y
+            if dx * dx + dy * dy < stepSquared, index < points.count - 1 { continue }
+            let reaches = max(previous.x, point.x) >= rect.minX && min(previous.x, point.x) <= rect.maxX
+                && max(previous.y, point.y) >= rect.minY && min(previous.y, point.y) <= rect.maxY
+            if reaches {
+                if !drawing { path.move(to: previous) }
+                path.addLine(to: point)
+                drawing = true
+            } else {
+                drawing = false
+            }
+            previous = point
+        }
+        return path
     }
 
     /// The colour of a line: the glow colour, or the speed ramp when asked and known.
