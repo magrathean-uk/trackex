@@ -92,7 +92,7 @@ final class ReceiverHarness {
 
     private static func process(store: PhoneStore, installs: MemoryInstallStore, link: ContextLink) -> PhoneProcess {
         let sink = CrashingSink(base: store.pointSink)
-        let publisher = PhoneContextPublisher(mode: .a, staleAfterSeconds: 300, configVersion: 1) { context in
+        let publisher = PhoneContextPublisher(staleAfterSeconds: 300, configVersion: 1) { context in
             try link.send(context, pending: try await store.pendingPoints().count)
         }
         return PhoneProcess(store: store, sink: sink, receiver: PhoneWatchReceiver(sink: sink, publisher: publisher, installs: installs))

@@ -34,59 +34,34 @@ private actor PilotSendStub {
         var contexts = sent.makeAsyncIterator()
         let phone = ContextPublisher(zoneStore: PilotZones(), settings: settings) { input.yield($0) }
         defer { phone.stop(); input.finish() }
-        let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 150)
         let storedZone = ZoneCircle(centre: Coordinate(latitude: 1, longitude: 1), radiusMetres: 200)
         let ack = WatchAck(installID: UUID(), ackedSeq: 7)
         _ = try await phone.publisher.launch(zones: [storedZone], ack: ack)
         let initial = try #require(await contexts.next())
-        settings.update { $0.mode = .b; $0.staleAfterSeconds = 90; $0.testZone = zone }
+        settings.update { $0.staleAfterSeconds = 90 }
         phone.settingsChanged()
         let changed = try WatchPayloadCodec.decodePhoneContext(WatchPayloadCodec.encode(try #require(await contexts.next())))
-        #expect(changed.mode == .b && changed.staleAfterSeconds == 90)
-        #expect(changed.zones == [storedZone, zone] && changed.ack == ack)
+        #expect(changed.staleAfterSeconds == 90)
+        #expect(changed.zones == [storedZone] && changed.ack == ack)
         #expect(changed.configVersion > initial.configVersion)
 
-        var policy = WatchTrackingPolicy(mode: .a, staleAfter: 300)
-        var version: Int?
-        _ = WatchPilotConfiguration.apply(changed, policy: &policy, appliedVersion: &version)
-        #expect(policy.mode == .b && policy.staleAfter == 90 && version == changed.configVersion)
-        _ = policy.handle(.startPressed, at: changed.heartbeatAt)
+        // The real zone still drives zone sleep on the watch.
+        var policy = WatchTrackingPolicy(staleAfter: 300)
+        _ = policy.handle(.configure(staleAfter: TimeInterval(changed.staleAfterSeconds)), at: changed.heartbeatAt)
+        #expect(policy.staleAfter == 90)
+        _ = policy.handle(.heartbeat, at: changed.heartbeatAt)
+        _ = policy.handle(.arm, at: changed.heartbeatAt)
         var sleep = ZoneSleepTracker()
         let zones = ZoneSet(circles: changed.zones)
-        #expect(sleep.update(coordinate: zone.centre, accuracy: 10, zones: zones) == .enter(zone))
-        _ = policy.handle(.enteredZone, at: changed.heartbeatAt)
-        #expect(policy.locationDemand == .sleeping)
-
-        settings.update { $0.testZone = nil }
-        phone.settingsChanged()
-        let cleared = try #require(await contexts.next())
-        #expect(cleared.zones == [storedZone] && cleared.configVersion > changed.configVersion)
-        #expect(cleared.ack == ack && cleared.mode == .b)
-        #expect(sleep.zonesChanged(ZoneSet(circles: cleared.zones)) == .exit(zone))
-        _ = policy.handle(.leftZone, at: cleared.heartbeatAt)
-        #expect(policy.locationDemand == .full)
+        #expect(sleep.update(coordinate: storedZone.centre, accuracy: 10, zones: zones) == .enter(storedZone))
     }
 
-    @Test func unchangedVersionKeepsTheWatchModeButNewVersionOverridesIt() {
-        var policy = WatchTrackingPolicy(mode: .b, staleAfter: 300)
-        var version: Int? = 2
-        let replay = PhoneContext(
-            heartbeatAt: Date(), zones: [], mode: .a, staleAfterSeconds: 90, configVersion: 2, ack: nil)
-        _ = WatchPilotConfiguration.apply(replay, policy: &policy, appliedVersion: &version)
-        #expect(policy.mode == .b && policy.staleAfter == 90)
-        let newer = PhoneContext(
-            heartbeatAt: Date(), zones: [], mode: .a, staleAfterSeconds: 90, configVersion: 3, ack: nil)
-        _ = WatchPilotConfiguration.apply(newer, policy: &policy, appliedVersion: &version)
-        #expect(policy.mode == .a && version == 3)
-    }
-
-    @Test func deduplicatesTheTestZoneAndKeepsPhaseOutOfTheContext() throws {
+    @Test func keepsPhaseOutOfTheContext() throws {
         let settings = settings()
         let live = LivePilotContext(store: settings)
         let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
-        settings.update { $0.testZone = zone }
         let context = PhoneContext(
-            heartbeatAt: Date(), zones: [zone], mode: .b, staleAfterSeconds: 30, configVersion: 1, ack: nil)
+            heartbeatAt: Date(), zones: [zone], staleAfterSeconds: 30, configVersion: 1, ack: nil)
         let before = live.rebuild(context)
         settings.update { $0.phase = 3 }
         let after = live.rebuild(context)
@@ -101,7 +76,7 @@ private actor PilotSendStub {
         let defaults = try #require(UserDefaults(suiteName: "pilot-tests-\(UUID().uuidString)"))
         let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
         func context(_ zones: [ZoneCircle]) -> PhoneContext {
-            PhoneContext(heartbeatAt: Date(), zones: zones, mode: .a, staleAfterSeconds: 300, configVersion: 1, ack: nil)
+            PhoneContext(heartbeatAt: Date(), zones: zones, staleAfterSeconds: 300, configVersion: 1, ack: nil)
         }
         let first = LivePilotContext(store: PilotSettingsStore(defaults: defaults))
         let initial = first.rebuild(context([]))
@@ -111,9 +86,9 @@ private actor PilotSendStub {
         let relaunchedStore = PilotSettingsStore(defaults: defaults)
         let relaunched = LivePilotContext(store: relaunchedStore)
         #expect(relaunched.rebuild(context([zone])).configVersion == edited.configVersion)
-        relaunchedStore.update { $0.mode = .b }
+        relaunchedStore.update { $0.staleAfterSeconds = 120 }
         let switched = relaunched.rebuild(context([zone]))
-        #expect(switched.mode == .b && switched.configVersion > edited.configVersion)
+        #expect(switched.staleAfterSeconds == 120 && switched.configVersion > edited.configVersion)
     }
 
     @Test func failedSendRetriesWithLiveSettingsAndLatestAcknowledgement() async throws {
@@ -127,10 +102,10 @@ private actor PilotSendStub {
         defer { phone.stop(); input.finish() }
         await #expect(throws: ScriptedFailure.self) { _ = try await phone.publisher.publish() }
         let first = try #require(await contexts.next())
-        settings.update { $0.mode = .b }
+        settings.update { $0.staleAfterSeconds = 120 }
         let ack = WatchAck(installID: UUID(), ackedSeq: 9)
         _ = try await phone.publisher.setAck(ack)
         let retry = try #require(await contexts.next())
-        #expect(retry.mode == .b && retry.configVersion > first.configVersion && retry.ack == ack)
+        #expect(retry.staleAfterSeconds == 120 && retry.configVersion > first.configVersion && retry.ack == ack)
     }
 }

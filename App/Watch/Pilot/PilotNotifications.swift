@@ -3,12 +3,11 @@ import UserNotifications
 import WatchKit
 
 /// Local notifications on the watch: the single re-arm notification under A, the dead-man notification that
-/// stands in for it when the app is not running, and the nudge under B. The phone never alerts for the watch.
+/// stands in for it when the app is not running. The phone never alerts for the watch.
 @MainActor
 final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let reArmIdentifier = "trackex.rearm"
-    nonisolated static let nudgeIdentifier = "trackex.nudge"
-    /// Pending while A is armed and pushed forward by the running app; it fires only if the app stopped running.
+    /// Pending while armed and pushed forward by the running app; it fires only if the app stopped running.
     nonisolated static let deadManIdentifier = "trackex.rearm.check"
 
     /// The re-arm notification was tapped (the tap opens the app).
@@ -101,17 +100,6 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
         let identifiers = [Self.reArmIdentifier, Self.deadManIdentifier]
         center.removeDeliveredNotifications(withIdentifiers: identifiers)
         center.removePendingNotificationRequests(withIdentifiers: [Self.reArmIdentifier])
-    }
-
-    /// The haptic nudge: played directly, and as a notification when the app is not in the foreground.
-    func nudge(appActive: Bool) async -> String? {
-        WKInterfaceDevice.current().play(.notification)
-        guard !appActive else { return nil }
-        let content = UNMutableNotificationContent()
-        content.title = "Phone missing?"
-        content.body = "Your phone seems to be away. Press the Action button or open Trackex to turn on tracking."
-        content.sound = .default
-        return await post(Self.nudgeIdentifier, content)
     }
 
     /// Nil when posted, otherwise the error text.

@@ -1,25 +1,20 @@
 import Foundation
 import TrackexCore
 
-/// Watch tracking mechanism carried in the phone context (interface 7): `a` zero touch, `b` one press.
-public enum WatchMode: String, Sendable, Hashable, Codable, CaseIterable {
-    case a, b
-}
-
 /// The watch's tracking state, reported in its application context (interface 7) and held by
 /// `WatchTrackingPolicy`. Raw value is the wire spelling.
 public enum WatchState: String, Sendable, Hashable, Codable, CaseIterable {
-    /// No location session: mechanism B waiting for a press, or mechanism A not armed.
+    /// No location session: not armed.
     case idle
-    /// Mechanism A armed: a dormant location session while the phone is present.
+    /// Armed: a dormant location session while the phone is present.
     case dormant
-    /// Full tracking: the phone is absent (A) or tracking was started by a press (B).
+    /// Full tracking: the phone is absent.
     case full
     /// Tracking is wanted but the watch is inside a zone, so its GPS sleeps.
     case zoneSleep = "zone-sleep"
     /// Tracking was switched off by the user.
     case stopped
-    /// Mechanism A after a watch restart: the session is gone until the user re-arms.
+    /// After a watch restart: the session is gone until the user re-arms.
     case needsReArm = "needs-re-arm"
 }
 
@@ -38,7 +33,6 @@ public struct WatchAck: Sendable, Hashable {
 public struct PhoneContext: Sendable, Hashable {
     public var heartbeatAt: Date
     public var zones: [ZoneCircle]
-    public var mode: WatchMode
     /// Heartbeat age, in seconds (30 to 3600), after which the watch treats the phone as absent.
     public var staleAfterSeconds: Int
     public var configVersion: Int
@@ -46,11 +40,10 @@ public struct PhoneContext: Sendable, Hashable {
     public var ack: WatchAck?
 
     public init(
-        heartbeatAt: Date, zones: [ZoneCircle], mode: WatchMode, staleAfterSeconds: Int, configVersion: Int, ack: WatchAck?
+        heartbeatAt: Date, zones: [ZoneCircle], staleAfterSeconds: Int, configVersion: Int, ack: WatchAck?
     ) {
         self.heartbeatAt = heartbeatAt
         self.zones = zones
-        self.mode = mode
         self.staleAfterSeconds = staleAfterSeconds
         self.configVersion = configVersion
         self.ack = ack

@@ -4,8 +4,8 @@ import TrackexDiagnostics
 import TrackexWatchSync
 import WatchKit
 
-/// Arming under A (arm, the single re-arm notification after a restart and its tap, and the dead-man
-/// notification that stands in for it when the app stops running) and the press and nudge under B.
+/// Arming (arm, the single re-arm notification after a restart and its tap, and the dead-man
+/// notification that stands in for it when the app stops running).
 extension WatchTracker {
     /// How far ahead the dead-man notification sits while A is armed: well beyond the background refresh, which
     /// watchOS often delivers late, so a suspended but armed app does not raise it.
@@ -13,20 +13,16 @@ extension WatchTracker {
     /// How often the running app pushes it forward.
     static let deadManRefresh: TimeInterval = 5 * 60
 
-    /// One press from the Action button or the complication: B starts full tracking; A arms, or re-arms
-    /// after a restart; already armed, a success haptic shows the press counted and nothing changes. `via`
-    /// names the control for the pilot log: `action_button`, `complication` or `app`.
-    func onePress(via: String = "app") {
+    /// One press from the Action button, the complication or the status screen: arms tracking, or re-arms it
+    /// after a restart; already armed, a success haptic shows the press counted and nothing changes.
+    func onePress() {
         start()
-        pressTrigger = via
-        defer { pressTrigger = nil }
-        switch (policy.mode, policy.state) {
-        case (.a, .needsReArm): reArmTapped(via: "press")
-        case (.a, .dormant), (.a, .full), (.a, .zoneSleep): WKInterfaceDevice.current().play(.success)
-        case (.a, _):
+        switch policy.state {
+        case .needsReArm: reArmTapped(via: "press")
+        case .dormant, .full, .zoneSleep: WKInterfaceDevice.current().play(.success)
+        default:
             motion.start()
             dispatch(.arm, reason: "arm")
-        case (.b, _): dispatch(.startPressed, reason: "press")
         }
     }
 
@@ -38,12 +34,6 @@ extension WatchTracker {
         motion.start()
         record(.rearm, ["event": .string("tapped"), "via": .string(via)])
         dispatch(.reArmTapped, reason: "rearm")
-    }
-
-    /// The watch-mode switch, set on the watch; the phone's switch arrives with its context.
-    func setMode(_ mode: WatchMode) {
-        guard mode != policy.mode else { return }
-        dispatch(.configure(mode: mode, staleAfter: policy.staleAfter), reason: "mode_change")
     }
 
     /// Reads the watch notification permission and logs a `notification_access` line when it differs from the
@@ -98,18 +88,18 @@ extension WatchTracker {
         }
     }
 
-    /// A is armed: dormant, tracking or asleep in a zone.
-    var isArmedA: Bool {
-        policy.mode == .a && (policy.state == .dormant || policy.state == .full || policy.state == .zoneSleep)
+    /// Armed: dormant, tracking or asleep in a zone.
+    var isArmed: Bool {
+        policy.state == .dormant || policy.state == .full || policy.state == .zoneSleep
     }
 
-    /// While A is armed a dead-man notification waits `deadManDelay` ahead and the running app pushes it
+    /// While armed a dead-man notification waits `deadManDelay` ahead and the running app pushes it
     /// forward. If the app stops running (a watch restart, or watchOS ending it) it fires, and its tap opens the
     /// app, which restarts the location session or re-arms. Otherwise it is withdrawn.
     func refreshDeadMan(at now: Date = Date()) {
         // Until a state file that could not be read is read, the fresh state says nothing about arming.
         guard !stateLoadPending else { return }
-        if isArmedA {
+        if isArmed {
             if let last = deadManScheduled, now.timeIntervalSince(last) < Self.deadManRefresh { return }
             deadManScheduled = now
             Task {
@@ -146,17 +136,4 @@ extension WatchTracker {
         }
     }
 
-    /// B: the phone went missing while tracking is off. Fires once per absence and never while the
-    /// heartbeat is fresh.
-    func nudge() {
-        guard snapshot.nudge.allow(policy, at: Date()) else { return }
-        save()
-        let active = appIsActive
-        Task {
-            let error = await notifications.nudge(appActive: active)
-            var fields: [String: DiagnosticsValue] = ["type": .string("nudge")]
-            if let error { fields["error"] = .string(error) }
-            record(.alert, fields)
-        }
-    }
 }

@@ -9,19 +9,14 @@ struct TrackerSnapshot: Codable {
     /// Used until the phone's first context arrives; the phone's `stale_after_s` replaces it.
     static let defaultStaleAfter: TimeInterval = 180
 
-    /// Mechanism A is the default until the M01 gate sets the chosen one (M04-T05).
-    var policy = WatchTrackingPolicy(mode: .a, staleAfter: TrackerSnapshot.defaultStaleAfter)
+    var policy = WatchTrackingPolicy(staleAfter: TrackerSnapshot.defaultStaleAfter)
     var phoneZones: [ZoneCircle] = []
-    /// The pilot's test zone, kept until M04-T05; it counts as a zone for the filter and the zone sleep.
-    var testZone: ZoneCircle?
-    var testZoneRadius: Double = ZoneSet.defaultRadiusMetres
     var appliedConfigVersion: Int?
     var boot: BootRecord?
     var zoneSleep = ZoneSleepTracker()
     var filterState = StoredFilterState()
     var reArm = ReArmEpisode()
-    var nudge = NudgeGate()
-    /// A: where the distance signal measures from while the phone is absent; set where the phone was last
+    /// Where the distance signal measures from while the phone is absent; set where the phone was last
     /// heard, moved by each signal.
     var motionAnchor: MotionAnchor?
     /// Where the phone was left: where the watch was at the last fresh phone heartbeat (the watch's own
@@ -30,11 +25,11 @@ struct TrackerSnapshot: Codable {
     /// The open pilot outing's identifier, nil between outings.
     var outingID: String?
 
-    var zones: ZoneSet { ZoneSet(circles: phoneZones + (testZone.map { [$0] } ?? [])) }
+    var zones: ZoneSet { ZoneSet(circles: phoneZones) }
 
     private enum CodingKeys: String, CodingKey {
-        case policy, phoneZones, testZone, testZoneRadius, appliedConfigVersion, boot, zoneSleep, filterState, reArm
-        case nudge, motionAnchor, phonePosition, outingID
+        case policy, phoneZones, appliedConfigVersion, boot, zoneSleep, filterState, reArm
+        case motionAnchor, phonePosition, outingID
     }
 
     init() {}
@@ -43,14 +38,11 @@ struct TrackerSnapshot: Codable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         policy = try c.decodeIfPresent(WatchTrackingPolicy.self, forKey: .policy) ?? policy
         phoneZones = try c.decodeIfPresent([ZoneCircle].self, forKey: .phoneZones) ?? phoneZones
-        testZone = try c.decodeIfPresent(ZoneCircle.self, forKey: .testZone)
-        testZoneRadius = try c.decodeIfPresent(Double.self, forKey: .testZoneRadius) ?? testZoneRadius
         appliedConfigVersion = try c.decodeIfPresent(Int.self, forKey: .appliedConfigVersion)
         boot = try c.decodeIfPresent(BootRecord.self, forKey: .boot)
         zoneSleep = try c.decodeIfPresent(ZoneSleepTracker.self, forKey: .zoneSleep) ?? zoneSleep
         filterState = try c.decodeIfPresent(StoredFilterState.self, forKey: .filterState) ?? filterState
         reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
-        nudge = try c.decodeIfPresent(NudgeGate.self, forKey: .nudge) ?? nudge
         motionAnchor = try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor)
         phonePosition = try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition)
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)

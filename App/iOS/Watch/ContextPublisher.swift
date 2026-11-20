@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexWatchSync
 
 /// Phone side: publishes the whole interface 7 context to the watch on every launch and whenever
-/// the zones, mode, threshold or acknowledgement change, plus a heartbeat on a timer.
+/// the zones, threshold or acknowledgement change, plus a heartbeat on a timer.
 final class ContextPublisher: @unchecked Sendable {
     let publisher: PhoneContextPublisher
     private let zoneStore: any ZoneStoring
@@ -18,7 +18,7 @@ final class ContextPublisher: @unchecked Sendable {
         let live = LivePilotContext(store: settings)
         let initial = settings.current
         publisher = PhoneContextPublisher(
-            mode: initial.mode, staleAfterSeconds: initial.staleAfterSeconds, configVersion: initial.configVersion,
+            staleAfterSeconds: initial.staleAfterSeconds, configVersion: initial.configVersion,
             send: { try await send(live.rebuild($0)) })
     }
 

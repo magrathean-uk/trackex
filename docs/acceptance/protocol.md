@@ -2,7 +2,7 @@
 
 This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the release-candidate TestFlight build. It gives phases and conditions only. There are no durations or schedules: G decides when a phase has produced enough to judge, and moves on, repeats it or skips it.
 
-Each phase names the master-plan success criteria it shows (SC1 to SC13, listed at the end). Mechanism A or B is whichever G chose at the M01 gate.
+Each phase names the master-plan success criteria it shows (SC1 to SC13, listed at the end). Tracking is mechanism A: the watch takes over by itself, with no touch.
 
 ## Before you start
 
@@ -22,7 +22,7 @@ Enough: G decides.
 
 ## Phase 2: phone-less outing
 
-Condition: leave the phone behind and go out with the watch only, using the chosen mechanism (A: no touch, B: one press). Afterwards bring phone and watch together again.
+Condition: leave the phone behind and go out with the watch only, with no touch on the watch. Afterwards bring phone and watch together again.
 
 Watch for: the touch count; under A, the watch's first point within 300 m of where the phone was left; any gap in the route; the outing appearing on the hub after reunion; every watch point arriving exactly once.
 
@@ -48,7 +48,7 @@ Run each case separately, one at a time, and let the episode end before the next
 - Phone Location switched off, then restored.
 - Phone app ended (not relaunched by G) and left until iOS or the alert reacts.
 - Phone reboot without opening the app, and "exit in background" from Diagnostics without opening the app (both checked separately; tracking should resume).
-- Watch restart under A without opening the watch app: the watch shows its own single re-arm notification, and its tap restores tracking. Under B, one press starts tracking and no notification appears.
+- Watch restart under A without opening the watch app: the watch shows its own single re-arm notification, and its tap restores tracking.
 
 Watch for: exactly one notification per episode; tapping it restores tracking; no second notification while the same episode lasts; no other notification from trackex.
 
@@ -58,7 +58,7 @@ Enough: G decides.
 
 ## Phase 5: still stay inside and outside a zone
 
-Condition: create a test zone. Stay still for a stretch inside it, then leave; stay still for a stretch outside it.
+Condition: add a zone on the phone's Zones screen over where you will stay. Stay still for a stretch inside it, then leave; stay still for a stretch outside it.
 
 Watch for: no point stored or uploaded inside the zone by phone or watch; GPS asleep inside the zone; the watch's first point after leaving within 150 m of the zone edge; routes starting and ending at the zone edge with no line across the zone at any zoom; no notification during either still period.
 

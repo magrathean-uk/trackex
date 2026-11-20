@@ -6,7 +6,7 @@ import TrackexWatchSync
 /// own process without `TrackexWatchSync`, so `ComplicationState` in the widget repeats this label mapping
 /// and the screen's colour mapping over the raw state strings.
 struct WatchStatus: Equatable {
-    enum Control: Equatable { case start, arm, reArm, stop }
+    enum Control: Equatable { case arm, reArm, stop }
 
     /// The state colour, mapped to a design-system token by the view.
     enum Tone: Equatable { case accent, secondary, pending, error }
@@ -39,13 +39,11 @@ struct WatchStatus: Equatable {
     }
 
     let state: WatchState
-    let mode: WatchMode
     /// Set only while the watch is armed or tracking: those are the states that promise a recording.
     var blocked: Blocked?
 
-    init(state: WatchState, mode: WatchMode, blocked: Blocked? = nil) {
+    init(state: WatchState, blocked: Blocked? = nil) {
         self.state = state
-        self.mode = mode
         self.blocked = Self.promisesRecording(state) ? blocked : nil
     }
 
@@ -61,7 +59,7 @@ struct WatchStatus: Equatable {
         case .dormant: "Armed"
         case .needsReArm: "Re-arm"
         case .stopped: "Stopped"
-        case .idle: mode == .a ? "Not armed" : "Idle"
+        case .idle: "Not armed"
         }
     }
 
@@ -74,7 +72,7 @@ struct WatchStatus: Equatable {
         case .dormant: "location"
         case .needsReArm: "exclamationmark.circle.fill"
         case .stopped: "location.slash"
-        case .idle: mode == .a ? "location.slash" : "location"
+        case .idle: "location.slash"
         }
     }
 
@@ -84,43 +82,41 @@ struct WatchStatus: Equatable {
         case .full, .zoneSleep: .accent
         case .dormant, .stopped: .secondary
         case .needsReArm: .error
-        case .idle: mode == .a ? .pending : .secondary
+        case .idle: .pending
         }
     }
 
     var isTracking: Bool { state == .full || state == .zoneSleep }
 
     var control: Control {
-        switch (state, mode) {
-        case (.full, _), (.zoneSleep, _), (.dormant, _): .stop
-        case (.needsReArm, _): .reArm
-        case (_, .a): .arm
-        case (_, .b): .start
+        switch state {
+        case .full, .zoneSleep, .dormant: .stop
+        case .needsReArm: .reArm
+        default: .arm
         }
     }
 
     var controlTitle: String {
         switch control {
-        case .start, .arm: Self.turnOnTracking
+        case .arm: Self.turnOnTracking
         case .reArm: "Re-arm"
         case .stop: "Stop"
         }
     }
 
-    /// The one name for starting or arming tracking: the button, VoiceOver, the Action button shortcut and the
-    /// nudge notification all say it.
+    /// The one name for arming tracking: the button, VoiceOver and the Action button shortcut all say it.
     static let turnOnTracking = "Turn on tracking"
 
     /// What VoiceOver says for the control, which the title may shorten at large text sizes.
     var controlAccessibilityLabel: String {
         switch control {
-        case .start, .arm: Self.turnOnTracking
+        case .arm: Self.turnOnTracking
         case .reArm: "Re-arm tracking"
         case .stop: "Stop tracking"
         }
     }
 
-    /// The complication's line: the state, or "re-arm" after a restart under A.
+    /// The complication's line: the state, or "re-arm" after a restart.
     var complicationText: String { label }
 }
 
@@ -137,10 +133,10 @@ struct NotificationAccess: Equatable {
         (authorization == "authorized" || authorization == "provisional") && alert != "disabled"
     }
 
-    /// The "Notifications off" warning applies while A is armed or waiting to be re-armed and alerts are off.
+    /// The "Notifications off" warning applies while armed or waiting to be re-armed and alerts are off.
     /// Nothing is claimed before the setting has been read (`access` nil).
-    static func warns(mode: WatchMode, state: WatchState, access: NotificationAccess?) -> Bool {
-        guard let access, mode == .a else { return false }
+    static func warns(state: WatchState, access: NotificationAccess?) -> Bool {
+        guard let access else { return false }
         let armed = state == .dormant || state == .full || state == .zoneSleep || state == .needsReArm
         return armed && !access.alertsEnabled
     }
@@ -152,15 +148,15 @@ struct NotificationAccess: Equatable {
 enum WatchCaption {
     /// What the watch knows about the phone. "Phone is elsewhere" when the watch tracks after a takeover and the
     /// phone is in touch again but not heard from since the takeover (`far`); "Phone left behind" while the
-    /// watch is tracking because of it (A, with the phone out of touch); with no word from the phone while the
+    /// watch is tracking because of it (with the phone out of touch); with no word from the phone while the
     /// watch is not tracking, the phone may well be in the next room with its app paused, so the line says when
     /// the watch last heard from it.
     static func phone(
         status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false, now: Date = Date(),
         calendar: Calendar = .current
     ) -> String {
-        if far, status.mode == .a, status.isTracking { return "Phone is elsewhere" }
-        if absent, status.mode == .a, status.isTracking { return "Phone left behind" }
+        if far, status.isTracking { return "Phone is elsewhere" }
+        if absent, status.isTracking { return "Phone left behind" }
         if checking { return "Checking for phone" }
         if absent, let lastHeard { return "No word from phone since \(time(lastHeard, now: now, calendar: calendar))" }
         if absent || lastHeard == nil { return "No word from phone" }

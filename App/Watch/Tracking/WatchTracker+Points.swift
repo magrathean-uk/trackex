@@ -16,7 +16,7 @@ extension WatchTracker {
         let now = Date()
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
-        if policy.mode == .a { checkDistance(fix, at: now) }
+        checkDistance(fix, at: now)
         lastFix = fix
         if snapshot.phonePosition == nil, heartbeatIsFresh(at: now) {
             // The heartbeat arrived while the watch had no position: the phone is where this fix is.
@@ -189,42 +189,15 @@ extension WatchTracker {
         let name = entering ? "enter" : "exit"
         record(.zone, [
             "transition": .string(name), "lat": .double(circle.centre.latitude), "lon": .double(circle.centre.longitude),
-            "radius_m": .double(circle.radiusMetres), "test_zone": .bool(circle == snapshot.testZone)
+            "radius_m": .double(circle.radiusMetres)
         ])
         dispatch(entering ? .enteredZone : .leftZone, reason: "zone_\(name)")
     }
 
-    /// The zone set changed (phone context or test zone): leave a zone that no longer exists.
+    /// The zone set changed (phone context): leave a zone that no longer exists.
     func zonesChanged() {
         if let transition = snapshot.zoneSleep.zonesChanged(snapshot.zones) { apply(transition) }
         save()
-    }
-
-    // MARK: Test zone (kept until M04-T05)
-
-    /// Sets the test zone around the latest fix, or one taken now.
-    func setTestZoneHere() async {
-        var fix = lastFix
-        if fix == nil || Date().timeIntervalSince(fix?.timestamp ?? .distantPast) > 60 {
-            fix = await WatchLocation.oneFix(timeout: .seconds(20))
-        }
-        guard let fix else {
-            record(.zone, ["transition": .string("test_zone_failed"), "reason": .string("no_fix")])
-            return
-        }
-        let circle = ZoneCircle(centre: fix.coordinate, radiusMetres: snapshot.testZoneRadius)
-        snapshot.testZone = circle
-        record(.zone, [
-            "transition": .string("test_zone_set"), "lat": .double(circle.centre.latitude),
-            "lon": .double(circle.centre.longitude), "radius_m": .double(circle.radiusMetres)
-        ])
-        zonesChanged()
-    }
-
-    func clearTestZone() {
-        snapshot.testZone = nil
-        record(.zone, ["transition": .string("test_zone_cleared")])
-        zonesChanged()
     }
 
     // MARK: Background refresh

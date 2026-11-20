@@ -5,7 +5,7 @@ import TrackexDiagnostics
 import TrackexWatchSync
 import WatchKit
 
-/// Watch tracking (M04): runs `WatchTrackingPolicy` under mechanism A or B as the watch-mode switch sets it,
+/// Watch tracking (M04): runs `WatchTrackingPolicy` (the watch takes over by itself),
 /// with the staleness threshold from the phone's context. Full tracking is the 10 m tier through
 /// `WatchLocation` (no workout session); kept points pass `PointSpacing`, then `ZoneFilter`, and are persisted
 /// in `WatchBatchQueue` until the phone acknowledges their batch, with no in-memory cap. Inside a zone the
@@ -49,7 +49,6 @@ final class WatchTracker {
     @ObservationIgnored var unsentPing: PresencePing?
     @ObservationIgnored var fixSummary = FixSummary()
     /// How the current press reached the app (`action_button`, `complication`, `app`), for `tracking_start`.
-    @ObservationIgnored var pressTrigger: String?
     @ObservationIgnored var deadManScheduled: Date?
     @ObservationIgnored var deadManCleared = false
     /// The state file exists but could not be read at launch: saving waits until it has been read.
@@ -120,13 +119,13 @@ final class WatchTracker {
     /// The launch steps that depend on the stored state: at launch, and again once a state file that could not
     /// be read at launch has been read.
     private func resume(reason: String) {
-        if policy.mode == .a && policy.state != .idle && policy.state != .stopped && policy.state != .needsReArm { motion.start() }
+        if policy.state != .idle && policy.state != .stopped && policy.state != .needsReArm { motion.start() }
         let boot = BootRecord.resolve(stored: snapshot.boot, bootTime: BootRecord.currentBootTime())
         snapshot.boot = boot.record
         BootMirror.write(boot.record)
         record(.launch, [
             "reason": .string(reason), "after_restart": .bool(boot.restarted),
-            "boot_id": .string(boot.record.id), "mechanism": .string(policy.mode.mechanism),
+            "boot_id": .string(boot.record.id), "mechanism": .string(PilotLog.mechanism),
             "watch_state": .string(policy.state.rawValue)
         ])
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
@@ -233,7 +232,7 @@ final class WatchTracker {
     /// write left behind written again and the dead-man notification pushed forward.
     func tick(at now: Date = Date()) {
         retryStateLoad()
-        if isArmedA, policy.countsActivity(reportedAt: motion.lastMovingAt, at: now) { dispatch(.moving, at: now) }
+        if isArmed, policy.countsActivity(reportedAt: motion.lastMovingAt, at: now) { dispatch(.moving, at: now) }
         dispatch(.tick, at: now)
         if fixSummary.isDue(at: now) { flushFixSummary(at: now) }
         retryUnpersisted()
@@ -255,7 +254,7 @@ final class WatchTracker {
         var updated = before
         let actions = updated.handle(event, at: now)
         if updated != before { snapshot.policy = updated }
-        if before.mode == .a, before.state == .full, policy.state == .dormant, policy.phoneAbsent, actions.contains(.flush) {
+        if before.state == .full, policy.state == .dormant, policy.phoneAbsent, actions.contains(.flush) {
             // GPS showed no movement for the stillness interval: an earlier activity report no longer counts.
             motion.clearMoving()
             record(.session, ["event": .string("still")])
@@ -265,7 +264,7 @@ final class WatchTracker {
 
     func moving(signal: String) {
         let now = Date()
-        if policy.mode == .a, policy.isPhoneAbsent(at: now) {
+        if policy.isPhoneAbsent(at: now) {
             record(.session, ["event": .string("moving"), "signal": .string(signal)])
         }
         dispatch(.moving, at: now)
@@ -277,7 +276,7 @@ final class WatchTracker {
         if before.state != policy.state {
             record(.session, [
                 "event": .string("state"), "from": .string(before.state.rawValue), "to": .string(policy.state.rawValue),
-                "mechanism": .string(policy.mode.mechanism), "reason": .string(reason)
+                "mechanism": .string(PilotLog.mechanism), "reason": .string(reason)
             ])
         }
         logSessionTransitions(from: before, reason: reason)
@@ -335,8 +334,6 @@ extension WatchTracker {
             snapshot.reArm.begin()
             record(.rearm, ["event": .string("needs_rearm")])
             postOwedReArmNotification()
-        case .nudge:
-            nudge()
         case .sendPresencePing:
             sendPresencePing()
         }

@@ -27,7 +27,7 @@ enum ComplicationShots {
 
     static func renderAll() {
         guard let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-        let state = ComplicationState(state: "full", mode: "a", blocked: nil, waiting: 12)
+        let state = ComplicationState(state: "full", blocked: nil, waiting: 12)
         for entry in families {
             let view = TrackexComplicationView(state: state, familyOverride: entry.family)
                 .padding(8)

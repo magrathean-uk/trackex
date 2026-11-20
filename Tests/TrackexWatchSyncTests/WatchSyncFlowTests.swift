@@ -9,7 +9,7 @@ private let fixtureSettings = PhoneContextSettings(
         ZoneCircle(centre: Coordinate(latitude: 50.0, longitude: 10.2), radiusMetres: 150),
         ZoneCircle(centre: Coordinate(latitude: 50.003, longitude: 10.204), radiusMetres: 400)
     ],
-    mode: .a, staleAfterSeconds: 180, configVersion: 7)
+    staleAfterSeconds: 180, configVersion: 7)
 private let fixtureHeartbeat = Date(timeIntervalSince1970: 1_781_605_200)
 
 private func makeReceiver(_ sink: ScriptedPointSink, _ published: PublishedContexts, now: Date = fixtureHeartbeat) -> WatchBatchReceiver {

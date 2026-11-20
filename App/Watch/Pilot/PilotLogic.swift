@@ -123,9 +123,9 @@ extension WatchTrackingPolicy.LocationDemand {
     }
 }
 
-extension WatchMode {
-    /// The mechanism as the pilot report spells it.
-    var mechanism: String { rawValue.uppercased() }
+enum PilotLog {
+    /// The mechanism as the pilot report spells it; zero touch is the only one built.
+    static let mechanism = "A"
 }
 
 /// The pilot's session lines for one policy change, as `tools/pilot/report.py` reads them

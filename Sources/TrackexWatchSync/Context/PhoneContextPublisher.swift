@@ -3,13 +3,12 @@ import TrackexCore
 
 /// Owns every field of the interface 7 phone context and publishes it whole whenever any field
 /// changes and on every launch, so no update drops another field: a zone edit keeps the latest
-/// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones, mode or
+/// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones or
 /// threshold change. A publish that throws leaves the state as set; `publish()` sends it again.
 public actor PhoneContextPublisher {
     public typealias Send = @Sendable (PhoneContext) async throws -> Void
 
     private var zones: [ZoneCircle]
-    private var mode: WatchMode
     private var staleAfterSeconds: Int
     private var configVersion: Int
     private var ack: WatchAck?
@@ -17,11 +16,10 @@ public actor PhoneContextPublisher {
     private let send: Send
 
     public init(
-        zones: [ZoneCircle] = [], mode: WatchMode = .a, staleAfterSeconds: Int = 300, configVersion: Int = 1,
+        zones: [ZoneCircle] = [], staleAfterSeconds: Int = 300, configVersion: Int = 1,
         ack: WatchAck? = nil, now: @escaping @Sendable () -> Date = { Date() }, send: @escaping Send
     ) {
         self.zones = zones
-        self.mode = mode
         self.staleAfterSeconds = Self.clamp(staleAfterSeconds)
         self.configVersion = max(1, configVersion)
         self.ack = ack
@@ -32,7 +30,7 @@ public actor PhoneContextPublisher {
     /// The context as it would be sent now.
     public func current() -> PhoneContext {
         PhoneContext(
-            heartbeatAt: now(), zones: zones, mode: mode, staleAfterSeconds: staleAfterSeconds,
+            heartbeatAt: now(), zones: zones, staleAfterSeconds: staleAfterSeconds,
             configVersion: configVersion, ack: ack)
     }
 
@@ -47,15 +45,6 @@ public actor PhoneContextPublisher {
     @discardableResult
     public func setZones(_ zones: [ZoneCircle]) async throws -> PhoneContext {
         replaceZones(zones)
-        return try await publish()
-    }
-
-    @discardableResult
-    public func setMode(_ mode: WatchMode) async throws -> PhoneContext {
-        if mode != self.mode {
-            self.mode = mode
-            configVersion += 1
-        }
         return try await publish()
     }
 

@@ -286,23 +286,14 @@ private enum NotAFeature {}
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
         #expect(store.update { $0.phase = 3 }.configVersion == before)
-        #expect(store.update { $0.mode = .b }.configVersion == before + 1)
+        #expect(store.update { $0.staleAfterSeconds = 120 }.configVersion == before + 1)
     }
 
-    @Test func persistsAcrossInstances() throws {
+    @Test func persistsAcrossInstances() {
         let d = freshDefaults()
-        let zone = try #require(PilotSettings.validZone(latitude: 51.5, longitude: -0.1, radius: 120))
-        PilotSettingsStore(defaults: d).update { $0.testZone = zone; $0.mode = .b; $0.staleAfterSeconds = 90 }
+        PilotSettingsStore(defaults: d).update { $0.staleAfterSeconds = 90 }
         let s = PilotSettingsStore(defaults: d).current
-        #expect(s.testZone == zone && s.mode == .b && s.staleAfterSeconds == 90)
-        #expect(s.contextSettings.zones == [zone])
-    }
-
-    @Test func rejectsAnInvalidZone() {
-        #expect(PilotSettings.validZone(latitude: 91, longitude: 0, radius: 100) == nil)
-        #expect(PilotSettings.validZone(latitude: 0, longitude: 181, radius: 100) == nil)
-        #expect(PilotSettings.validZone(latitude: 0, longitude: 0, radius: 9) == nil)
-        #expect(PilotSettings.validZone(latitude: 0, longitude: 0, radius: 5001) == nil)
+        #expect(s.staleAfterSeconds == 90)
     }
 
     @Test func heartbeatIsAThirdOfTheThresholdWithAFloor() {

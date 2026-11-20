@@ -10,7 +10,7 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
 /// The session lines and the fix summary the pilot report reads, from the app's linked pilot sources.
 @Suite struct PilotEvidenceTests {
     private func armedA() -> WatchTrackingPolicy {
-        var policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        var policy = WatchTrackingPolicy(staleAfter: 180)
         _ = policy.handle(.launched(bootID: "boot-1"), at: start)
         _ = policy.handle(.heartbeat, at: start)
         return policy
@@ -86,18 +86,6 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         _ = stopped.handle(.stopPressed, at: at(205))
         #expect(PresenceOutcome.between(pending, stopped, reason: "stopped") == .cancelled)
         #expect(PresenceOutcome.cancelled.withdrawsPing)
-    }
-
-    @Test func aPressUnderBOpensAndStoppingWithThePhoneBackClosesIt() {
-        var idle = WatchTrackingPolicy(mode: .b, staleAfter: 180)
-        _ = idle.handle(.heartbeat, at: start)
-        var tracking = idle
-        _ = tracking.handle(.startPressed, at: at(10))
-        #expect(SessionTransition.between(idle, tracking, reason: "press", outingOpen: false)
-            == [.outingStart, .trackingStart])
-        var stopped = tracking
-        _ = stopped.handle(.stopPressed, at: at(20))
-        #expect(SessionTransition.between(tracking, stopped, reason: "stopped", outingOpen: true) == [.outingEnd])
     }
 
     @Test func aRestartEndsTheDormantSession() {

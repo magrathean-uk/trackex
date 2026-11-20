@@ -4,13 +4,11 @@ import TrackexCore
 /// The phone's settings that every context carries besides the heartbeat and the acknowledgement.
 public struct PhoneContextSettings: Sendable, Hashable {
     public var zones: [ZoneCircle]
-    public var mode: WatchMode
     public var staleAfterSeconds: Int
     public var configVersion: Int
 
-    public init(zones: [ZoneCircle], mode: WatchMode, staleAfterSeconds: Int, configVersion: Int) {
+    public init(zones: [ZoneCircle], staleAfterSeconds: Int, configVersion: Int) {
         self.zones = zones
-        self.mode = mode
         self.staleAfterSeconds = staleAfterSeconds
         self.configVersion = configVersion
     }
@@ -78,7 +76,7 @@ public actor WatchBatchReceiver {
         let s = await settings()
         let ack = currentInstallID.map { WatchAck(installID: $0, ackedSeq: acked[$0] ?? 0) }
         let context = PhoneContext(
-            heartbeatAt: now(), zones: s.zones, mode: s.mode, staleAfterSeconds: s.staleAfterSeconds,
+            heartbeatAt: now(), zones: s.zones, staleAfterSeconds: s.staleAfterSeconds,
             configVersion: s.configVersion, ack: ack)
         try await publish(context)
         return context

@@ -3,8 +3,8 @@ import TrackexUI
 import WidgetKit
 
 /// The complication leads with the state glyph (the watch screen's glyph and colour) and opens the app through
-/// `trackex://press`. The app takes that as one press, so under B a single tap starts tracking and under A
-/// it arms or re-arms. A location session has to begin in the foreground, so the tap opens the app.
+/// `trackex://press`. The app takes that as one press, so a single tap arms or re-arms tracking.
+/// A location session has to begin in the foreground, so the tap opens the app.
 enum TrackexComplicationLink {
     static let press = URL(string: "trackex://press")
 }
@@ -14,7 +14,6 @@ struct ComplicationState: Equatable {
     static let suite = "group.com.magrathean.trackex.watch"
 
     var state: String
-    var mode: String
     /// `location-off` or `precise-off` while the watch is armed or tracking but cannot record.
     var blocked: String?
     /// Points the phone has not acknowledged yet.
@@ -22,21 +21,19 @@ struct ComplicationState: Equatable {
 
     /// Shown before the app has mirrored anything, and before the first unlock after a restart, when the
     /// shared defaults cannot be read. It says tracking is not active; it is never taken as the real state.
-    static let placeholder = ComplicationState(state: "idle", mode: "a")
+    static let placeholder = ComplicationState(state: "idle")
 
     static func load(currentBoot: TimeInterval = ComplicationRestart.currentBootTime()) -> ComplicationState {
         guard let defaults = UserDefaults(suiteName: suite), let state = defaults.string(forKey: "complication.state") else {
             return .placeholder
         }
-        let mode = defaults.string(forKey: "complication.mode") ?? "a"
         let storedBoot = defaults.object(forKey: "complication.bootTime") as? Double
-        switch ComplicationRestart.outcome(state: state, mode: mode, storedBoot: storedBoot, currentBoot: currentBoot) {
-        case .reArm: return ComplicationState(state: "needs-re-arm", mode: mode)
-        case .idle: return ComplicationState(state: "idle", mode: mode)
+        switch ComplicationRestart.outcome(state: state, storedBoot: storedBoot, currentBoot: currentBoot) {
+        case .reArm: return ComplicationState(state: "needs-re-arm")
         case .unchanged: break
         }
         return ComplicationState(
-            state: state, mode: mode, blocked: defaults.string(forKey: "complication.blocked"),
+            state: state, blocked: defaults.string(forKey: "complication.blocked"),
             waiting: defaults.integer(forKey: "complication.waiting"))
     }
 
@@ -52,7 +49,7 @@ struct ComplicationState: Equatable {
         case "dormant": "Armed"
         case "needs-re-arm": "Re-arm"
         case "stopped": "Stopped"
-        default: mode == "a" ? "Not armed" : "Idle"
+        default: "Not armed"
         }
     }
 
@@ -85,7 +82,7 @@ struct ComplicationState: Equatable {
         case "dormant": "location"
         case "needs-re-arm": "exclamationmark.circle.fill"
         case "stopped": "location.slash"
-        default: mode == "a" ? "location.slash" : "location"
+        default: "location.slash"
         }
     }
 
@@ -97,7 +94,7 @@ struct ComplicationState: Equatable {
         case "full", "zone-sleep": .trackexAccent
         case "dormant", "stopped": .textSecondary
         case "needs-re-arm": .statusError
-        default: mode == "a" ? .statusPending : .textSecondary
+        default: .statusPending
         }
     }
 }

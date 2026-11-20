@@ -29,7 +29,7 @@ final class WatchStatusModel {
     var status: WatchStatus {
         let access = tracker.locationAccess
         return WatchStatus(
-            state: tracker.policy.state, mode: tracker.policy.mode,
+            state: tracker.policy.state,
             blocked: WatchStatus.Blocked(status: access.status, reducedAccuracy: access.reducedAccuracy))
     }
 
@@ -47,24 +47,24 @@ final class WatchStatusModel {
         WatchCaption.firstLine(
             status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar,
             notificationsOff: NotificationAccess.warns(
-                mode: tracker.policy.mode, state: tracker.policy.state, access: tracker.notificationAccess))
+                state: tracker.policy.state, access: tracker.notificationAccess))
     }
 
     func perform() {
         switch status.control {
-        case .start, .arm: tracker.onePress()
+        case .arm: tracker.onePress()
         case .reArm: tracker.reArmTapped(via: "app")
         case .stop: tracker.stopPressed()
         }
     }
 
-    /// The complication's tap: one press, which starts tracking under B and arms or re-arms under A.
+    /// The complication's tap: one press, which arms or re-arms.
     func pressFromComplication() {
         // The launch that opened the app may not have run its start yet; the stored state is the one from before.
         tracker.start()
         adoptShiftedBoot()
         guard !status.isTracking, status.state != .dormant else { return }
-        tracker.onePress(via: "complication")
+        tracker.onePress()
     }
 
     /// Follows the tracker for as long as the app runs: each change of state or counts refreshes the
@@ -72,7 +72,6 @@ final class WatchStatusModel {
     func observe() {
         withObservationTracking {
             _ = tracker.policy.state
-            _ = tracker.policy.mode
             _ = tracker.unacknowledgedPoints
             _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
@@ -122,22 +121,20 @@ final class WatchStatusModel {
 enum ComplicationMirror {
     static let suite = "group.com.magrathean.trackex.watch"
     static let stateKey = "complication.state"
-    static let modeKey = "complication.mode"
     static let blockedKey = "complication.blocked"
     static let waitingKey = "complication.waiting"
 
-    /// The reload happens when the state, the mode or the blocked status changes, or the waiting count goes
+    /// The reload happens when the state or the blocked status changes, or the waiting count goes
     /// between none and some; the complication reads the exact count at its next refresh.
     static func write(status: WatchStatus, waiting: Int = 0) {
         guard let defaults = UserDefaults(suiteName: suite) else { return }
         let blocked = status.blocked?.mirrored
         let wasWaiting = (defaults.object(forKey: waitingKey) as? Int ?? 0) > 0
         let changed = defaults.string(forKey: stateKey) != status.state.rawValue
-            || defaults.string(forKey: modeKey) != status.mode.rawValue
             || defaults.string(forKey: blockedKey) != blocked
             || wasWaiting != (waiting > 0)
         defaults.set(status.state.rawValue, forKey: stateKey)
-        defaults.set(status.mode.rawValue, forKey: modeKey)
+        defaults.removeObject(forKey: "complication.mode")
         defaults.set(waiting, forKey: waitingKey)
         if let blocked { defaults.set(blocked, forKey: blockedKey) } else { defaults.removeObject(forKey: blockedKey) }
         if changed { WidgetCenter.shared.reloadAllTimelines() }

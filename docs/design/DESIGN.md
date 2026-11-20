@@ -216,7 +216,7 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 - **Rectangular**: glyph and state word on the first line (`watchState`), a second line only when there is something to act on: the fix when the watch cannot record ("Allow location in Settings", "Turn on Precise Location"), "Tap to restore tracking" after a restart under A, or "312 waiting". It never repeats the phone line.
 - **Inline**: "Trackex · Tracking".
 - **After a restart** the complication looks again about every 15 minutes, without the app running. Under A an armed or tracking state from an earlier boot reads "Re-arm"; under B a tracking state from an earlier boot reads "Idle", because nothing needs re-arming and nothing is recording. A boot time that moves while the app runs is a clock correction and is adopted, not shown as a restart.
-- Tap opens the app as now (and under mechanism B starts tracking).
+- Tap opens the app as now.
 
 ## Day route speed colour
 

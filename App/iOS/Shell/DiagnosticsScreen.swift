@@ -23,10 +23,6 @@ private struct ActivityView: UIViewControllerRepresentable {
 /// device checks, the log export and the zones file for `tools/e2e/day-check.sh`.
 struct DiagnosticsScreen: View {
     let model: AppModel
-    @State private var latitude = ""
-    @State private var longitude = ""
-    @State private var radius = ""
-    @State private var zoneError: String?
     @State private var export: ExportItems?
     @State private var exportError: String?
     @State private var exportWarning: String?
@@ -40,10 +36,6 @@ struct DiagnosticsScreen: View {
                 LabeledContent("Commit", value: model.identity.commit)
             }
             Section("Watch") {
-                Picker("Mechanism", selection: Binding(get: { model.settings.mode }, set: { mode in model.update { $0.mode = mode } })) {
-                    Text("A zero touch").tag(WatchMode.a)
-                    Text("B one press").tag(WatchMode.b)
-                }
                 Stepper(
                     "Stale after \(model.settings.staleAfterSeconds) s",
                     value: Binding(
@@ -53,32 +45,6 @@ struct DiagnosticsScreen: View {
                 Stepper(
                     model.settings.phase.map { "Phase \($0)" } ?? "Phase not set",
                     value: Binding(get: { model.settings.phase ?? 1 }, set: { model.announcePhase($0) }), in: 1...8)
-            }
-            Section("Test zone") {
-                TextField("Latitude", text: $latitude).keyboardType(.numbersAndPunctuation)
-                TextField("Longitude", text: $longitude).keyboardType(.numbersAndPunctuation)
-                TextField("Radius in metres", text: $radius).keyboardType(.decimalPad)
-                Button("Use last fix") {
-                    guard let fix = model.lastFix else { zoneError = "No fix yet"; return }
-                    latitude = String(fix.latitude)
-                    longitude = String(fix.longitude)
-                    if radius.isEmpty { radius = "100" }
-                    zoneError = nil
-                }
-                Button("Set zone") { setZone() }
-                Button("Clear zone") {
-                    model.update { $0.testZone = nil }
-                    latitude = ""
-                    longitude = ""
-                    radius = ""
-                    zoneError = nil
-                }
-                if let zoneError { Text(zoneError) }
-                if let zone = model.settings.testZone {
-                    Text("Set: radius \(Int(zone.radiusMetres)) m, version \(model.settings.configVersion)")
-                } else {
-                    Text("No test zone")
-                }
             }
             Section("Tools") {
                 if model.exitArmed {
@@ -123,15 +89,5 @@ struct DiagnosticsScreen: View {
         }
         .navigationTitle("Diagnostics")
         .sheet(item: $export) { items in ActivityView(items: items.urls) }
-    }
-
-    private func setZone() {
-        guard let lat = Double(latitude), let lon = Double(longitude), let metres = Double(radius),
-              let zone = PilotSettings.validZone(latitude: lat, longitude: lon, radius: metres) else {
-            zoneError = "Needs a valid latitude, longitude and a radius of 10 to 5000 m"
-            return
-        }
-        model.update { $0.testZone = zone }
-        zoneError = nil
     }
 }

@@ -8,7 +8,7 @@ private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds
 
 /// A policy under mechanism A, armed, with a heartbeat at t0 and the first launch recorded.
 private func armedA(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
-    var policy = WatchTrackingPolicy(mode: .a, staleAfter: staleAfter)
+    var policy = WatchTrackingPolicy(staleAfter: staleAfter)
     _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
     _ = policy.handle(.heartbeat, at: t0)
     _ = policy.handle(.arm, at: t0)
@@ -21,16 +21,9 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
     _ = policy.handle(.presenceTimeout, at: at(seconds + WatchTrackingPolicy.presenceWait))
 }
 
-private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
-    var policy = WatchTrackingPolicy(mode: .b, staleAfter: staleAfter)
-    _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
-    _ = policy.handle(.heartbeat, at: t0)
-    return policy
-}
-
 @Suite struct WatchTrackingPolicyTests {
     @Test func startsIdleWithoutALocationSession() {
-        let policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        let policy = WatchTrackingPolicy(staleAfter: 180)
         #expect(policy.state == .idle)
         #expect(policy.locationDemand == .none)
         #expect(!policy.isPhoneAbsent(at: at(10_000)))
@@ -63,7 +56,7 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(short.state == .full)
 
         var reconfigured = armedA(staleAfter: 60)
-        _ = reconfigured.handle(.configure(mode: .a, staleAfter: 600), at: at(30))
+        _ = reconfigured.handle(.configure(staleAfter: 600), at: at(30))
         _ = reconfigured.handle(.tick, at: at(300))
         #expect(reconfigured.state == .dormant)
         takeOver(&reconfigured, at: 601)
@@ -123,7 +116,7 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
     }
 
     @Test func restartWhileNotArmedPostsNothing() {
-        var policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        var policy = WatchTrackingPolicy(staleAfter: 180)
         #expect(policy.handle(.launched(bootID: "boot-1"), at: t0) == [])
         #expect(policy.handle(.launched(bootID: "boot-2"), at: at(10)) == [])
         #expect(policy.state == .idle)
@@ -133,74 +126,12 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .stopped)
     }
 
-    @Test func restartUnderBPostsNoAlert() {
-        var policy = idleB()
-        _ = policy.handle(.startPressed, at: at(10))
-        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(20)) == [])
-        #expect(policy.state == .idle)
-        #expect(policy.handle(.launched(bootID: "boot-3"), at: at(30)) == [])
-        #expect(policy.handle(.reArmTapped, at: at(40)) == [])
-        #expect(policy.state == .idle)
-    }
-
-    @Test func mechanismBStartsInOnePress() {
-        var policy = idleB()
-        #expect(policy.locationDemand == .none)
-        #expect(policy.handle(.startPressed, at: at(10)) == [])
-        #expect(policy.state == .full)
-        #expect(policy.handle(.startPressed, at: at(20)) == [])
-        #expect(policy.state == .full)
-    }
-
-    @Test func mechanismBNudgesOncePerAbsenceAndNeverWhileFresh() {
-        var policy = idleB()
-        #expect(policy.handle(.tick, at: at(180)) == [])
-        #expect(policy.handle(.tick, at: at(181)) == [.nudge])
-        #expect(policy.state == .idle)
-        #expect(policy.handle(.tick, at: at(400)) == [])
-        #expect(policy.handle(.heartbeat, at: at(500)) == [])
-        #expect(policy.handle(.tick, at: at(681)) == [.nudge])
-
-        var tracking = idleB()
-        _ = tracking.handle(.startPressed, at: at(10))
-        #expect(tracking.handle(.tick, at: at(400)) == [])
-    }
-
-    @Test func mechanismBStopsByItselfWhenTheHeartbeatReturns() {
-        var policy = idleB()
-        _ = policy.handle(.tick, at: at(200))
-        _ = policy.handle(.startPressed, at: at(210))
-        _ = policy.handle(.enteredZone, at: at(220))
-        #expect(policy.state == .zoneSleep)
-        #expect(policy.handle(.heartbeat, at: at(300)) == [.flush])
-        #expect(policy.state == .idle)
-        #expect(policy.locationDemand == .none)
-    }
-
-    @Test func mechanismBNeverArmsADormantSession() {
-        var policy = idleB()
-        #expect(policy.handle(.arm, at: at(10)) == [])
-        #expect(policy.state == .idle)
-    }
-
     @Test func stopPressedFlushesAndStops() {
-        var policy = idleB()
-        _ = policy.handle(.startPressed, at: at(10))
-        #expect(policy.handle(.stopPressed, at: at(20)) == [.flush])
+        var policy = armedA()
+        takeOver(&policy, at: 200)
+        #expect(policy.handle(.stopPressed, at: at(300)) == [.flush])
         #expect(policy.state == .stopped)
         #expect(policy.handle(.stopPressed, at: at(30)) == [])
-        #expect(policy.handle(.tick, at: at(500)) == [.nudge])
-    }
-
-    @Test func switchingToBDropsTheDormantSessionAndTheEpisode() {
-        var policy = armedA()
-        _ = policy.handle(.configure(mode: .b, staleAfter: 180), at: at(10))
-        #expect(policy.state == .idle)
-
-        var episode = armedA()
-        _ = episode.handle(.launched(bootID: "boot-2"), at: at(10))
-        _ = episode.handle(.configure(mode: .b, staleAfter: 180), at: at(20))
-        #expect(episode.state == .idle)
     }
 
     @Test func leavingAZoneAfterALongSleepResumesFullTracking() {
@@ -210,13 +141,6 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .zoneSleep)
         #expect(policy.handle(.leftZone, at: at(2000)) == [])
         #expect(policy.state == .full)
-    }
-
-    @Test func movementSignalsDoNothingInB() {
-        var policy = idleB()
-        _ = policy.handle(.moving, at: at(10))
-        _ = policy.handle(.keptPoint, at: at(20))
-        #expect(policy.lastMovement == nil)
     }
 
     @Test func stillnessFlushesAndMovementResumes() {
@@ -312,12 +236,7 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .full)
     }
 
-    @Test func rearmingOrSwitchingToBDropsAPendingTakeover() {
-        var policy = armedA()
-        _ = policy.handle(.moving, at: at(190))
-        _ = policy.handle(.configure(mode: .b, staleAfter: 180), at: at(195))
-        #expect(!policy.isTakeoverPending && policy.state == .idle)
-
+    @Test func stoppingDropsAPendingTakeover() {
         var stopped = armedA()
         _ = stopped.handle(.moving, at: at(190))
         _ = stopped.handle(.stopPressed, at: at(195))

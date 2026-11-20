@@ -337,7 +337,7 @@ final class AppModel {
     func announcePhase(_ phase: Int) {
         update { $0.phase = phase }
         services.log.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("phase"), "phase": .int(phase), "mechanism": .string(settings.mode.rawValue.uppercased())
+            "event": .string("phase"), "phase": .int(phase), "mechanism": .string("A")
         ]))
     }
 

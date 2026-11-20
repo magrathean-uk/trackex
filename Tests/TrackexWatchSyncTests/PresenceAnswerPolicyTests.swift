@@ -8,7 +8,7 @@ private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds
 
 /// A policy under mechanism A, armed, with a heartbeat at t0 and the first launch recorded.
 private func armedA(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
-    var policy = WatchTrackingPolicy(mode: .a, staleAfter: staleAfter)
+    var policy = WatchTrackingPolicy(staleAfter: staleAfter)
     _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
     _ = policy.handle(.heartbeat, at: t0)
     _ = policy.handle(.arm, at: t0)
@@ -21,8 +21,8 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
     _ = policy.handle(.presenceTimeout, at: at(seconds + WatchTrackingPolicy.presenceWait))
 }
 
-private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
-    var policy = WatchTrackingPolicy(mode: .b, staleAfter: staleAfter)
+private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
+    var policy = WatchTrackingPolicy(staleAfter: staleAfter)
     _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
     _ = policy.handle(.heartbeat, at: t0)
     return policy
@@ -82,11 +82,11 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(!still.countsActivity(reportedAt: at(790), at: at(805)))
         #expect(still.countsActivity(reportedAt: at(801), at: at(805)))
 
-        #expect(!idleB().countsActivity(reportedAt: at(10), at: at(20)))
+        #expect(!idlePolicy().countsActivity(reportedAt: at(10), at: at(20)))
     }
 
     @Test func armingStartsTheHeartbeatClockBeforeFirstContact() {
-        var policy = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        var policy = WatchTrackingPolicy(staleAfter: 180)
         _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
         _ = policy.handle(.arm, at: at(10))
         #expect(!policy.isPhoneAbsent(at: at(190)))
@@ -97,11 +97,6 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         // The first heartbeat replaces the arming clock.
         _ = policy.handle(.heartbeat, at: at(205))
         #expect(!policy.phoneAbsent && !policy.isTakeoverPending)
-
-        // B has no arming: before its first heartbeat the phone counts as present.
-        var b = WatchTrackingPolicy(mode: .b, staleAfter: 180)
-        _ = b.handle(.arm, at: at(10))
-        #expect(!b.isPhoneAbsent(at: at(10_000)))
     }
 
     /// A near answer is not a heartbeat: the phone counts as present for a minute from its arrival, then the
@@ -279,15 +274,15 @@ private func idleB(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         _ = late.0.handle(presenceAnswer(late.1, near: false), at: at(190 + WatchTrackingPolicy.answerWindow + 1))
         #expect(late.0.elsewhereSince == nil && late.0.state == .dormant && late.0.activePing != nil)
 
-        // Under B nothing is matched.
-        var b = idleB()
+        // An idle policy matches nothing.
+        var b = idlePolicy()
         _ = b.handle(presenceAnswer(first, near: false), at: at(10))
         #expect(b.state == .idle && b.elsewhereSince == nil)
     }
 
     /// A state armed by the build without the arming clock: the clock starts when it is loaded.
     @Test func aLegacyArmedStateGetsAnArmingClockAtLaunch() throws {
-        var armed = WatchTrackingPolicy(mode: .a, staleAfter: 180)
+        var armed = WatchTrackingPolicy(staleAfter: 180)
         _ = armed.handle(.launched(bootID: "boot-1"), at: t0)
         _ = armed.handle(.arm, at: t0)
         var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(armed)) as? [String: Any])

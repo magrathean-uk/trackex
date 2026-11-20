@@ -6,7 +6,7 @@ import WatchKit
 
 /// Interface 7 on the watch through TrackexWatchSync: the phone context in, batches and the watch context out.
 extension WatchTracker {
-    /// A phone context: mode and threshold, the heartbeat at its own `heartbeat_at`, zones, then the
+    /// A phone context: threshold, the heartbeat at its own `heartbeat_at`, zones, then the
     /// acknowledgement, after which unacknowledged batches without an outstanding transfer are sent again. A
     /// fresh heartbeat also marks where the phone is (`notePhoneHeard`).
     func receivedContext(_ body: Data, atLaunch: Bool) {
@@ -43,18 +43,18 @@ extension WatchTracker {
         }
     }
 
-    /// The staleness threshold always follows the phone; its mode only when `config_version` changed, so a
-    /// replayed context does not undo a mode set on the watch.
+    /// The staleness threshold follows the phone.
     private func configure(from context: PhoneContext) {
         guard context.configVersion != snapshot.appliedConfigVersion || TimeInterval(context.staleAfterSeconds) != policy.staleAfter else {
             return
         }
         let before = snapshot.policy
         var updatedSnapshot = snapshot
-        let actions = WatchPilotConfiguration.apply(
-            context, policy: &updatedSnapshot.policy, appliedVersion: &updatedSnapshot.appliedConfigVersion)
+        updatedSnapshot.appliedConfigVersion = context.configVersion
+        let actions = updatedSnapshot.policy.handle(
+            .configure(staleAfter: TimeInterval(context.staleAfterSeconds)), at: Date())
         snapshot = updatedSnapshot
-        settle(from: before, actions: actions, reason: "mode_change")
+        settle(from: before, actions: actions, reason: "config_change")
         save()
     }
 

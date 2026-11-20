@@ -53,7 +53,12 @@ private enum Kind: String, CaseIterable {
         for url in try watchFixtures("valid") {
             let data = try Data(contentsOf: url)
             let encoded = try Kind(url).roundTrip(data)
-            #expect(try sameJSON(encoded, data), "\(url.lastPathComponent)")
+            // The watch ignores the context's mode (mechanism A only) and always writes "a".
+            if url.lastPathComponent == "watch-phone-context--mode-b-no-zones.json" {
+                #expect((String(bytes: encoded, encoding: .utf8) ?? "").contains("\"mode\":\"a\""))
+            } else {
+                #expect(try sameJSON(encoded, data), "\(url.lastPathComponent)")
+            }
         }
     }
 
@@ -66,7 +71,6 @@ private enum Kind: String, CaseIterable {
 
     @Test func decodedValuesMatchTheContract() throws {
         let context = try WatchPayloadCodec.decodePhoneContext(watchFixture("watch-phone-context--after-seq1"))
-        #expect(context.mode == .a)
         #expect(context.staleAfterSeconds == 180)
         #expect(context.configVersion == 7)
         #expect(context.zones.map(\.radiusMetres) == [150, 400])
@@ -94,7 +98,7 @@ private enum Kind: String, CaseIterable {
         var phone = watchPoint(0)
         phone.source = .phone
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(WatchBatch(installID: id, seq: 1, points: [phone])) }
-        let context = PhoneContext(heartbeatAt: Date(), zones: [], mode: .b, staleAfterSeconds: 29, configVersion: 0, ack: nil)
+        let context = PhoneContext(heartbeatAt: Date(), zones: [], staleAfterSeconds: 29, configVersion: 0, ack: nil)
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(context) }
     }
 

@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexDiagnostics
 import TrackexWatchSync
 
-/// Mechanism A's presence ping and answer, and the pilot's session lines.
+/// The presence ping and answer, and the pilot's session lines.
 extension WatchTracker {
     /// The policy asks the phone whether it is near: `activePing` as a message that wakes the phone app while
     /// the phone is reachable, otherwise as a queued transfer (`PresenceReach.Route`); the app answers with its
@@ -132,10 +132,9 @@ extension WatchTracker {
             case .outingStart:
                 startOuting()
             case .trackingStart:
-                let pressed = reason == "press"
                 var fields: [String: DiagnosticsValue] = [
-                    "event": .string("tracking_start"), "trigger": .string(pressed ? (pressTrigger ?? "app") : "auto"),
-                    "touches": .int(pressed ? 1 : 0), "mechanism": .string(policy.mode.mechanism)
+                    "event": .string("tracking_start"), "trigger": .string("auto"),
+                    "touches": .int(0), "mechanism": .string(PilotLog.mechanism)
                 ]
                 if let outing = snapshot.outingID { fields["outing"] = .string(outing) }
                 record(.session, fields)
@@ -158,7 +157,7 @@ extension WatchTracker {
         let outing = UUID().uuidString.lowercased()
         snapshot.outingID = outing
         var fields: [String: DiagnosticsValue] = [
-            "event": .string("outing_start"), "outing": .string(outing), "mechanism": .string(policy.mode.mechanism)
+            "event": .string("outing_start"), "outing": .string(outing), "mechanism": .string(PilotLog.mechanism)
         ]
         if let phone = snapshot.phonePosition {
             fields["phone_lat"] = .double(phone.latitude)

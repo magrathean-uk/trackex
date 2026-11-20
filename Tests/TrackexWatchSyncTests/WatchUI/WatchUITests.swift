@@ -7,8 +7,8 @@ import TrackexWatchSync
 @Suite struct WatchUITests {
     private let now = Date(timeIntervalSince1970: 1_781_604_000)
 
-    private func status(_ state: WatchState, _ mode: WatchMode = .a, blocked: WatchStatus.Blocked? = nil) -> WatchStatus {
-        WatchStatus(state: state, mode: mode, blocked: blocked)
+    private func status(_ state: WatchState, blocked: WatchStatus.Blocked? = nil) -> WatchStatus {
+        WatchStatus(state: state, blocked: blocked)
     }
 
     // MARK: Blocked
@@ -45,13 +45,11 @@ import TrackexWatchSync
     @Test func theControlSaysWhatItDoesToVoiceOver() {
         #expect(status(.dormant).controlAccessibilityLabel == "Stop tracking")
         #expect(status(.idle).controlAccessibilityLabel == "Turn on tracking")
-        #expect(status(.idle, .b).controlAccessibilityLabel == "Turn on tracking")
         #expect(status(.needsReArm).controlAccessibilityLabel == "Re-arm tracking")
     }
 
     @Test func startingAndArmingShareOneNameOnTheButton() {
         #expect(status(.idle).controlTitle == "Turn on tracking")
-        #expect(status(.stopped, .b).controlTitle == "Turn on tracking")
         #expect(status(.needsReArm).controlTitle == "Re-arm")
         #expect(status(.dormant).controlTitle == "Stop")
     }
@@ -69,7 +67,6 @@ import TrackexWatchSync
         #expect(phone(status(.zoneSleep), absent: true, lastHeard: now, far: true) == "Phone is elsewhere")
         // Only while the watch tracks because of it.
         #expect(phone(status(.dormant), absent: false, lastHeard: now, far: true) == "Phone with you")
-        #expect(phone(status(.full, .b), absent: true, lastHeard: now, far: true).hasPrefix("No word from phone since "))
         // Without the far verdict the older line stands.
         #expect(phone(status(.full), absent: true, lastHeard: now) == "Phone left behind")
     }
@@ -77,8 +74,6 @@ import TrackexWatchSync
     @Test func phoneLeftBehindOnlyWhileTrackingBecauseOfIt() {
         #expect(phone(status(.full), absent: true, lastHeard: now) == "Phone left behind")
         #expect(phone(status(.zoneSleep), absent: true, lastHeard: now) == "Phone left behind")
-        // Tracking after a press under B is not because of the phone.
-        #expect(phone(status(.full, .b), absent: true, lastHeard: now).hasPrefix("No word from phone since "))
     }
 
     @Test func aQuietPhoneWhileDormantIsNotSaidToBeLeftBehind() {
@@ -110,43 +105,37 @@ import TrackexWatchSync
 
     @Test func theSameBootWithinTheToleranceIsNotARestart() {
         let boot = 1_781_000_000.0
-        #expect(!ComplicationRestart.needsReArm(state: "dormant", mode: "a", storedBoot: boot, currentBoot: boot + 5))
+        #expect(!ComplicationRestart.needsReArm(state: "dormant", storedBoot: boot, currentBoot: boot + 5))
         #expect(!ComplicationRestart.needsReArm(
-            state: "dormant", mode: "a", storedBoot: boot, currentBoot: boot - ComplicationRestart.toleranceSeconds))
+            state: "dormant", storedBoot: boot, currentBoot: boot - ComplicationRestart.toleranceSeconds))
     }
 
-    @Test func aDifferentBootShowsReArmForTheArmedStatesUnderA() {
+    @Test func aDifferentBootShowsReArmForTheArmedStates() {
         let boot = 1_781_000_000.0
         for state in ["dormant", "full", "zone-sleep"] {
-            #expect(ComplicationRestart.needsReArm(state: state, mode: "a", storedBoot: boot, currentBoot: boot + 40_000))
+            #expect(ComplicationRestart.needsReArm(state: state, storedBoot: boot, currentBoot: boot + 40_000))
         }
     }
 
-    @Test func otherStatesAndModesAreNotFlaggedAfterARestart() {
+    @Test func otherStatesAreNotFlaggedAfterARestart() {
         let boot = 1_781_000_000.0
         for state in ["idle", "stopped", "needs-re-arm"] {
-            #expect(!ComplicationRestart.needsReArm(state: state, mode: "a", storedBoot: boot, currentBoot: boot + 40_000))
+            #expect(!ComplicationRestart.needsReArm(state: state, storedBoot: boot, currentBoot: boot + 40_000))
         }
-        #expect(!ComplicationRestart.needsReArm(state: "full", mode: "b", storedBoot: boot, currentBoot: boot + 40_000))
     }
 
     @Test func noStoredBootTimeClaimsNothing() {
-        #expect(!ComplicationRestart.needsReArm(state: "dormant", mode: "a", storedBoot: nil, currentBoot: 1_781_000_000))
-        #expect(ComplicationRestart.outcome(state: "full", mode: "b", storedBoot: nil, currentBoot: 1_781_000_000) == .unchanged)
+        #expect(!ComplicationRestart.needsReArm(state: "dormant", storedBoot: nil, currentBoot: 1_781_000_000))
+        #expect(ComplicationRestart.outcome(state: "full", storedBoot: nil, currentBoot: 1_781_000_000) == .unchanged)
     }
 
-    @Test func aRestartUnderBShowsIdleNotTracking() {
+    @Test func aRestartShowsReArmOnlyForTheArmedStates() {
         let boot = 1_781_000_000.0
-        for state in ["full", "zone-sleep"] {
-            #expect(ComplicationRestart.outcome(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000) == .idle)
-            #expect(!ComplicationRestart.needsReArm(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000))
-        }
         for state in ["idle", "stopped", "needs-re-arm"] {
-            #expect(ComplicationRestart.outcome(state: state, mode: "b", storedBoot: boot, currentBoot: boot + 40_000) == .unchanged)
+            #expect(ComplicationRestart.outcome(state: state, storedBoot: boot, currentBoot: boot + 40_000) == .unchanged)
         }
-        // The same boot changes nothing under B either.
-        #expect(ComplicationRestart.outcome(state: "full", mode: "b", storedBoot: boot, currentBoot: boot + 5) == .unchanged)
-        #expect(ComplicationRestart.outcome(state: "dormant", mode: "a", storedBoot: boot, currentBoot: boot + 40_000) == .reArm)
+        #expect(ComplicationRestart.outcome(state: "full", storedBoot: boot, currentBoot: boot + 5) == .unchanged)
+        #expect(ComplicationRestart.outcome(state: "dormant", storedBoot: boot, currentBoot: boot + 40_000) == .reArm)
     }
 
     @Test func aBootShiftIsTheSameTestInTheRunningApp() {
@@ -205,14 +194,13 @@ import TrackexWatchSync
         let off = NotificationAccess(authorization: "denied", alert: "disabled")
         let muted = NotificationAccess(authorization: "authorized", alert: "disabled")
         let on = NotificationAccess(authorization: "authorized", alert: "enabled")
-        #expect(NotificationAccess.warns(mode: .a, state: .dormant, access: off))
-        #expect(NotificationAccess.warns(mode: .a, state: .needsReArm, access: muted))
+        #expect(NotificationAccess.warns(state: .dormant, access: off))
+        #expect(NotificationAccess.warns(state: .needsReArm, access: muted))
         let undecided = NotificationAccess(authorization: "notDetermined", alert: "notSupported")
-        #expect(NotificationAccess.warns(mode: .a, state: .full, access: undecided))
-        #expect(!NotificationAccess.warns(mode: .a, state: .dormant, access: on))
-        #expect(!NotificationAccess.warns(mode: .a, state: .dormant, access: nil))
-        #expect(!NotificationAccess.warns(mode: .a, state: .stopped, access: off))
-        #expect(!NotificationAccess.warns(mode: .b, state: .full, access: off))
+        #expect(NotificationAccess.warns(state: .full, access: undecided))
+        #expect(!NotificationAccess.warns(state: .dormant, access: on))
+        #expect(!NotificationAccess.warns(state: .dormant, access: nil))
+        #expect(!NotificationAccess.warns(state: .stopped, access: off))
     }
 
     @Test func notificationsOffReplacesPhoneLineButNotTheLocationFix() {

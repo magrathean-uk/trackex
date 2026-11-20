@@ -7,7 +7,6 @@ import TrackexCore
 public struct WatchContextApplier: Sendable {
     public struct Applied: Sendable, Hashable {
         public var zones: ZoneSet
-        public var mode: WatchMode
         public var staleAfter: TimeInterval
         public var ack: WatchAck?
         public var zonesChanged: Bool
@@ -39,7 +38,7 @@ public struct WatchContextApplier: Sendable {
         zones = set
         configVersion = context.configVersion
         return Applied(
-            zones: set, mode: context.mode, staleAfter: TimeInterval(context.staleAfterSeconds), ack: context.ack,
+            zones: set, staleAfter: TimeInterval(context.staleAfterSeconds), ack: context.ack,
             zonesChanged: changed)
     }
 

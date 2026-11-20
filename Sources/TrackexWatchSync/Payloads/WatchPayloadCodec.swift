@@ -229,6 +229,10 @@ private struct WireAck: Codable {
     }
 }
 
+/// The interface 7 `mode` member (`a` zero touch, `b` one press). Only `a` is built; the member stays on the
+/// wire so the contract schema is unchanged.
+private enum WireMode: String, Codable { case a, b }
+
 private struct WirePhoneContext: Codable {
     static let members: Set<String> = ["schema", "heartbeat_at", "zones", "mode", "stale_after_s", "config_version", "ack"]
     static let maxZones = 100
@@ -246,9 +250,10 @@ private struct WirePhoneContext: Codable {
         let stale = try c.decode(Int.self, forKey: AnyKey("stale_after_s"))
         try check((30...3600).contains(stale), "stale_after_s \(stale) out of range")
         let ack: WatchAck? = try c.decodeNil(forKey: AnyKey("ack")) ? nil : c.decode(WireAck.self, forKey: AnyKey("ack")).value
+        // The wire keeps the interface 7 `mode` member: required on receipt, otherwise ignored.
+        _ = try c.decode(WireMode.self, forKey: AnyKey("mode"))
         value = PhoneContext(
-            heartbeatAt: heartbeat, zones: zones, mode: try c.decode(WatchMode.self, forKey: AnyKey("mode")),
-            staleAfterSeconds: stale, configVersion: try decodeCount(c, "config_version"), ack: ack)
+            heartbeatAt: heartbeat, zones: zones, staleAfterSeconds: stale, configVersion: try decodeCount(c, "config_version"), ack: ack)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -256,7 +261,7 @@ private struct WirePhoneContext: Codable {
         try c.encode(Contract.watchContextSchema, forKey: AnyKey("schema"))
         try c.encode(UTCTimestamp.format(value.heartbeatAt), forKey: AnyKey("heartbeat_at"))
         try c.encode(value.zones.map(WireCircle.init), forKey: AnyKey("zones"))
-        try c.encode(value.mode, forKey: AnyKey("mode"))
+        try c.encode(WireMode.a, forKey: AnyKey("mode"))
         try c.encode(value.staleAfterSeconds, forKey: AnyKey("stale_after_s"))
         try c.encode(value.configVersion, forKey: AnyKey("config_version"))
         if let ack = value.ack { try c.encode(WireAck(ack), forKey: AnyKey("ack")) } else { try c.encodeNil(forKey: AnyKey("ack")) }

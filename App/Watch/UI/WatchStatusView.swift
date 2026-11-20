@@ -70,7 +70,7 @@ struct WatchStatusView: View {
     private func fill(for control: WatchStatus.Control) -> Color {
         switch control {
         case .stop: .surfaceControl
-        case .start, .arm: .trackexAccent
+        case .arm: .trackexAccent
         case .reArm: .statusError
         }
     }

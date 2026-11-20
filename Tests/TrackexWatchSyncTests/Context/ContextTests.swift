@@ -47,10 +47,9 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         #expect(last.ack?.ackedSeq == 3)
         #expect(last.zones.count == 2)
         #expect(last.configVersion == before + 1)
-        _ = try await p.setMode(.b)
         _ = try await p.setStaleAfter(seconds: 120)
         let after = try #require(await sent.contexts.last)
-        #expect(after.mode == .b && after.staleAfterSeconds == 120 && after.ack?.ackedSeq == 3 && after.zones.count == 2)
+        #expect(after.staleAfterSeconds == 120 && after.ack?.ackedSeq == 3 && after.zones.count == 2)
     }
 
     @Test func ackNeverMovesBackAndLaunchRepublishesEverything() async throws {
@@ -76,24 +75,24 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
     @Test func watchAppliesZonesIgnoresMalformedAndAcceptsARelaunchedPhone() throws {
         var watch = WatchContextApplier()
-        func context(_ zones: [ZoneCircle], _ version: Int, mode: WatchMode = .b, ack: WatchAck? = nil) throws -> Data {
+        func context(_ zones: [ZoneCircle], _ version: Int, ack: WatchAck? = nil) throws -> Data {
             try WatchPayloadCodec.encode(PhoneContext(
-                heartbeatAt: Date(timeIntervalSince1970: 1_781_604_000), zones: zones, mode: mode,
+                heartbeatAt: Date(timeIntervalSince1970: 1_781_604_000), zones: zones,
                 staleAfterSeconds: 90, configVersion: version, ack: ack))
         }
         let applied = try #require(watch.apply(body: try context([circle(50, 10)], 300, ack: WatchAck(installID: install, ackedSeq: 7))))
-        #expect(applied.mode == .b && applied.staleAfter == 90 && applied.ack?.ackedSeq == 7 && applied.zonesChanged)
+        #expect(applied.staleAfter == 90 && applied.ack?.ackedSeq == 7 && applied.zonesChanged)
         #expect(watch.apply(body: Data("{}".utf8)) == nil)
         #expect(watch.zones.circles.count == 1)
         // The phone relaunched and restarted its counter lower: the context still replaces the last.
-        let relaunched = try #require(watch.apply(body: try context([circle(50, 10), circle(51, 11)], 1, mode: .a)))
-        #expect(relaunched.zonesChanged && relaunched.mode == .a && watch.zones.circles.count == 2)
+        let relaunched = try #require(watch.apply(body: try context([circle(50, 10), circle(51, 11)], 1)))
+        #expect(relaunched.zonesChanged && watch.zones.circles.count == 2)
     }
 
     @Test func heldPointSurvivesARestoreAndIsReleasedByFinish() throws {
         let zone = circle(50.0005, 10.2, 40)
         let context = PhoneContext(
-            heartbeatAt: Date(), zones: [zone], mode: .a, staleAfterSeconds: 300, configVersion: 1, ack: nil)
+            heartbeatAt: Date(), zones: [zone], staleAfterSeconds: 300, configVersion: 1, ack: nil)
         let track = (0..<120).map { watchPoint($0 * 2) }
         var whole = WatchContextApplier()
         _ = whole.apply(context)
@@ -112,7 +111,7 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         var watch = WatchContextApplier()
         let zone = circle(50.0005, 10.2, 40)
         _ = watch.apply(PhoneContext(
-            heartbeatAt: Date(), zones: [zone], mode: .a, staleAfterSeconds: 300, configVersion: 1, ack: nil))
+            heartbeatAt: Date(), zones: [zone], staleAfterSeconds: 300, configVersion: 1, ack: nil))
         let track = (0..<120).map { watchPoint($0 * 2) }
         var kept = watch.admit(track)
         kept += watch.finish()

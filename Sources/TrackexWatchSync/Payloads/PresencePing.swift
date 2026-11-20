@@ -1,6 +1,6 @@
 import Foundation
 
-/// Watch to phone presence ping under mechanism A. The watch sends it as a message while the phone is
+/// Watch to phone presence ping. The watch sends it as a message while the phone is
 /// reachable, which wakes the phone app, and otherwise queues it with `transferUserInfo`, which iOS hands to the
 /// app only when it next runs (`PresenceReach`); the dictionary is the same either way. The phone answers with a
 /// `PresenceAnswer` that echoes the id and then publishes its whole context with a fresh heartbeat. It is a
