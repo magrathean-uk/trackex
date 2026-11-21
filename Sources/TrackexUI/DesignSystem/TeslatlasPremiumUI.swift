@@ -67,6 +67,9 @@ public enum TTLayout {
     public static let ctaHorizontalPadding: CGFloat = 16
     public static let ctaVerticalPadding: CGFloat = 8
     public static let minimumTapTarget: CGFloat = 44
+    /// Settings and Sync rows are 44 pt tall at the default text size (22 pt line, 11 pt above and below);
+    /// iOS 26's own grouped rows are about 50 pt.
+    public static let listRowVerticalInset: CGFloat = 11
     /// Round map buttons and the back button.
     public static let floatingButton: CGFloat = 44
     /// Distance from the safe area to floating map chrome.
