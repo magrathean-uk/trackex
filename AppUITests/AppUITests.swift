@@ -50,10 +50,7 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["day.pill"].exists, "the closing tap opens no day")
 
         // A tapped route opens its day.
-        let frame = map.frame
-        // The map fits the route into the area between a 120 pt top and 160 pt bottom inset.
-        let dy = (120 + (frame.height - 160)) / 2 / frame.height
-        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+        openDayFromRoute(app)
         // SwiftUI hands the pill's identifier down to its children, so the date is checked on its own.
         let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
         XCTAssertTrue(pill.waitForExistence(timeout: 15), "tapping the route opens its day")
@@ -102,6 +99,33 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertLessThan(luminance, 80, "surface is dark in a light system (luminance \(luminance))")
     }
 
+    /// At the largest accessibility text size the day pill grows to fit its date (40 pt minimum, no fixed
+    /// height): the date shows in full, the chevrons stay 40 pt tall (tap area 44 pt) and the pill is at
+    /// least 40 pt tall.
+    /// Runs after the deletion test (alphabetical order, which is also what leaves the app paired), so it opens
+    /// 2025-06-15, the latest day left, and changes nothing.
+    func testXDayPillGrowsAtLargestTextSize() throws {
+        let app = XCUIApplication()
+        try launchOnMap(
+            app, location: "always",
+            extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        chooseInStrip(app, ["map.strip.year.2025", "map.strip.month.6", "map.strip.day.2025-06-15"])
+        waitForDayCount(app, "1 day", "day period")
+        closeStrip(app)  // at this size the strip covers the map, so the pill closes it
+        openDayFromRoute(app)
+        let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
+        let opened = pill.waitForExistence(timeout: 15)
+        designShot(app, "design-day-large-text")
+        XCTAssertTrue(opened, "tapping the route opens its day")
+        let title = app.staticTexts["Sun 15 Jun 2025"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "the day pill shows the date")
+        XCTAssertGreaterThanOrEqual(pill.frame.height, max(40, title.frame.height), "the pill fits its date")
+        for label in ["Previous day", "Next day"] {
+            XCTAssertGreaterThanOrEqual(app.buttons[label].frame.height, 40, "\(label) is at least 40 pt tall")
+        }
+        XCTAssertFalse(title.label.contains("…"), "the date is not truncated")
+    }
+
     /// The stop banner names the Location cause with one Fix button, and the status dot reads Tracking
     /// stopped meanwhile; with Location set to Always and precise the banner is gone. Each launch sets the
     /// Location setting through the app's UI-test launch argument, so the test never drives iOS Settings; with
@@ -126,6 +150,15 @@ final class TrackexAppUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Taps the fitted route of the one-day period, which opens its day.
+    private func openDayFromRoute(_ app: XCUIApplication) {
+        let map = app.descendants(matching: .any)["map.view"]
+        let frame = map.frame
+        // The map fits the route into the area between a 120 pt top and 160 pt bottom inset.
+        let dy = (120 + (frame.height - 160)) / 2 / frame.height
+        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
+    }
 
     /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second
     /// to finish its transition; with TRACKEX_UI_SHOTS set, ui-test.sh exports it as `<name>.png`.
@@ -176,10 +209,10 @@ final class TrackexAppUITests: XCTestCase {
 
     /// Launches the app with Location set to `location` (the app's UI-test launch argument) and waits for
     /// the map, pairing first when an earlier test has not.
-    private func launchOnMap(_ app: XCUIApplication, location: String) throws {
+    private func launchOnMap(_ app: XCUIApplication, location: String, extra: [String] = []) throws {
         // The literal must equal `LocationSetting.uiTestArgument` (App/iOS/Shell/Permissions.swift), which the app
         // reads; the UI test target cannot import app code.
-        app.launchArguments = ["-trackexUITestLocation", location]
+        app.launchArguments = ["-trackexUITestLocation", location] + extra
         app.launch()
         let menu = app.buttons["map.menu"]
         if !menu.waitForExistence(timeout: 15) {
