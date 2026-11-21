@@ -175,9 +175,8 @@ struct SyncHeadline: Equatable {
             // The saved copy is on screen because there is no pairing, not because the hub is down.
             (symbol, title, tone) = ("link.badge.plus", pairingLoss.headline, .pending)
         } else if history?.isSavedCopy == true {
-            let catchingUp = history?.hubIsCatchingUp == true
-            (symbol, title, tone) = (catchingUp ? "clock.arrow.circlepath" : "wifi.slash",
-                                     catchingUp ? "Hub catching up" : "Hub unreachable", .pending)
+            let cause = history?.cause ?? .unreachable
+            (symbol, title, tone) = (cause.symbolName, cause.statusPhrase.prefix(1).uppercased() + cause.statusPhrase.dropFirst(), .pending)
         } else if status.pendingPoints > 0 {
             (symbol, title, tone) = ("arrow.up.circle", "\(SyncText.points(status.pendingPoints)) waiting", .pending)
         } else if status.pendingDeletions > 0 {
@@ -254,7 +253,7 @@ enum SyncText {
 
     static func mapNote(history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
         guard let history, history.isSavedCopy else { return nil }
-        if pairingLoss != nil { return "Showing saved history." }
+        if pairingLoss != nil || history.cause?.needsPairing == true { return "Showing saved history." }
         return history.hubIsCatchingUp ? "Showing saved history while the hub catches up." : "Showing saved history, hub unreachable."
     }
 

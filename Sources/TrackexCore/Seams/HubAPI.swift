@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The single-use invitation printed by `trackex-hub invite` (interface 6).
 public struct HubInvitation: Sendable, Hashable {
@@ -181,12 +182,20 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
-    /// How many connections to the hub have been verified (TLS handshake accepted against the pin) since
-    /// launch. A read that is still waiting for its first reply while this has risen did reach the hub,
-    /// which is therefore slow rather than unreachable. Defaults to 0 for a hub that cannot tell.
-    func contactCount() async -> Int
 }
 
-extension HubAPI {
-    public func contactCount() async -> Int { 0 }
+/// Whether one history read's own connection got through TLS verification against the pin. A read binds a
+/// probe with `HubReach.$current` around its requests; the hub client marks it when a connection made for
+/// a request of that read is verified. A read that is still waiting for its first reply with the probe
+/// marked did reach the hub, which is therefore slow rather than unreachable. Requests made outside the
+/// read (an upload) never see the probe, so they cannot mark it.
+public final class HubReach: Sendable {
+    @TaskLocal public static var current: HubReach?
+
+    private let reached = OSAllocatedUnfairLock(initialState: false)
+
+    public init() {}
+
+    public var hasReached: Bool { reached.withLock { $0 } }
+    public func markReached() { reached.withLock { $0 = true } }
 }

@@ -13,19 +13,10 @@ struct HubTransportResponse: Sendable {
     let etag: String?
 }
 
-/// Counts the connections whose certificate matched the pin: proof that the hub itself answered the network.
-final class HubContact: Sendable {
-    private let verified = OSAllocatedUnfairLock(initialState: 0)
-
-    var count: Int { verified.withLock { $0 } }
-    func record() { verified.withLock { $0 += 1 } }
-}
-
 /// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).
 struct HubTransport: Sendable {
     let tlsPin: String
     let requestTimeout: TimeInterval
-    var contact: HubContact?
 
     /// Sends `request` only over a connection whose leaf certificate matches `tlsPin`.
     /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`.
@@ -42,8 +33,10 @@ struct HubTransport: Sendable {
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = requestTimeout * 4
         configuration.tlsMinimumSupportedProtocolVersion = .TLSv12
+        // The read that made this request, if any, hears when its own connection is verified.
+        let reach = HubReach.current
         let delegate = PinnedSessionDelegate(
-            tlsPin: tlsPin, host: host, port: url.port ?? 443, onVerified: { [contact] in contact?.record() })
+            tlsPin: tlsPin, host: host, port: url.port ?? 443, onVerified: { reach?.markReached() })
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = request

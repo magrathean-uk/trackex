@@ -62,6 +62,16 @@ struct MapStatusDotTests {
         #expect(!saved.hubIsCatchingUp)
     }
 
+    @Test("A lost pairing is named, not read as an unreachable hub")
+    func pairingCause() {
+        for (cause, phrase) in [(HistoryCacheCause.notPaired, "not paired"), (.unauthorized, "pairing expired"),
+                                (.pinMismatch, "hub certificate changed")] {
+            let lost = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_700_000_000), cause: cause)
+            #expect(state(OutboxStatus(pendingPoints: 2, queuedOperations: 1), history: lost).accessibilityLabel
+                == "2 points waiting, \(phrase)")
+        }
+    }
+
     @Test("VoiceOver reads the state in words")
     func accessibility() {
         #expect(state(OutboxStatus(pendingPoints: 312, queuedOperations: 1), history: saved).accessibilityLabel

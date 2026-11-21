@@ -113,7 +113,6 @@ actor ScriptedHub: HubAPI {
     private var stalling = false
     private var delays: [String: Duration] = [:]
     private var notModifiedAlways = false
-    private var contacts = 0
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -156,6 +155,10 @@ actor ScriptedHub: HubAPI {
     /// Makes requests reach no hub: nothing connects, so none counts as contact (a dead network that
     /// never fails fast).
     func goSilent() { silent = true }
+
+    /// A request outside any history read (an upload, say) that did verify a connection to the hub.
+    /// It reaches the hub but is not the read's own request, so it must never make the read "slow".
+    func contactElsewhere() { HubReach.current?.markReached() }
 
     /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
     func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
@@ -209,7 +212,7 @@ actor ScriptedHub: HubAPI {
         _ route: String, _ script: [String?: (page: Page, etag: String)], cursor: String?, ifNoneMatch: String?
     ) async throws -> HubResult<Page> {
         requests.append(Request(route: route, cursor: cursor, ifNoneMatch: ifNoneMatch))
-        if !silent { contacts += 1 }
+        if !silent { HubReach.current?.markReached() }
         if holding {
             await withCheckedContinuation { continuation in
                 parked.append(continuation)
@@ -229,8 +232,6 @@ actor ScriptedHub: HubAPI {
         }
         return notModifiedAlways || reply.etag == ifNoneMatch ? .notModified : .fresh(reply.page, etag: reply.etag)
     }
-
-    func contactCount() async -> Int { contacts }
 
     // MARK: Not used by history
 

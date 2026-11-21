@@ -32,7 +32,7 @@ public struct MapControls<Below: View>: View {
                 }
                 if model.isStale {
                     let cause = model.staleCause ?? .unreachable
-                    Label(cause.mapCaption, systemImage: cause == .slow ? "clock.arrow.circlepath" : "wifi.slash")
+                    Label(cause.mapCaption, systemImage: cause.symbolName)
                         .font(TTType.caption)
                         .foregroundStyle(Color.textSecondary)
                         .padding(.horizontal, TTSpace.m)

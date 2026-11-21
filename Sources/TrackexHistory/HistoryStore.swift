@@ -141,16 +141,20 @@ public actor HistoryStore: HistoryReading {
         var cause: HistoryCacheCause?
         do {
             if let cached {
-                let contactBefore = await hub.contactCount()
-                if let pages = try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline) {
+                // Task-local, so it follows this read's requests only: an upload's connection never marks it.
+                let reach = HubReach()
+                let fetched = try await HubReach.$current.withValue(reach) {
+                    try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline)
+                }
+                if let pages = fetched {
                     entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
                     origin = .hub
                 } else {
                     entry = cached
                     origin = .cache
-                    // Slow only when a connection to the hub was verified meanwhile; a silent network
-                    // failure that outlasts the deadline stays "offline".
-                    cause = await hub.contactCount() > contactBefore ? .slow : .unreachable
+                    // Slow only when this read's own connection was verified; a silent network failure
+                    // that outlasts the deadline stays "offline".
+                    cause = reach.hasReached ? .slow : .unreachable
                 }
             } else {
                 let pages = try await fetchAll(cached: [], fetch: fetch)

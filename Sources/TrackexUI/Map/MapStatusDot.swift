@@ -82,7 +82,7 @@ public struct MapStatusDotState: Equatable, Sendable {
         if outbox.pendingPoints == 0, outbox.pendingDeletions == 0, outbox.queuedOperations > 0 {
             parts.append("Upload waiting")
         }
-        if unreachable { parts.append(inputs.history?.hubIsCatchingUp == true ? "hub catching up" : "hub unreachable") }
+        if unreachable { parts.append((inputs.history?.cause ?? .unreachable).statusPhrase) }
         if !inputs.notificationsAllowed { parts.append("notifications off") }
 
         if !inputs.trackingRuns || quarantined {

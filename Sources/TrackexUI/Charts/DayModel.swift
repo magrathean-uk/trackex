@@ -34,6 +34,8 @@ public final class DayModel {
     public private(set) var clipCircles: [ZoneCircle] = []
     /// True when the figures come from the cache because the hub was unreachable.
     public private(set) var fromCache = false
+    /// Why the saved copy shows; nil while the hub's answer does.
+    public private(set) var cacheCause: HistoryCacheCause?
 
     /// The nearest earlier and later days that have history; nil at either end or when the list is unreadable.
     public private(set) var previousDay: LocalDay?
@@ -59,6 +61,7 @@ public final class DayModel {
             clipCircles = circles
             points = value.value.points
             fromCache = value.origin == .cache
+            cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             // Hidden points stay in `points` and the count, never in the route or the figures.
             let shown = DisplayedPoints.displayed(points)
             var figures = DayStats(points: shown)
