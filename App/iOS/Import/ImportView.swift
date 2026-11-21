@@ -16,9 +16,23 @@ struct ImportView: View {
         List {
             healthSection
             filesSection
-            if let text = runningText {
-                Section { runningRow(text) }
-                    .listRowBackground(Color.surfaceRaised)
+            if model.healthRunning {
+                Section {
+                    runningRow(
+                        "Importing Health routes", fraction: healthFraction, cancelling: model.healthCancelling,
+                        hint: "Stops the Health import after the current route. What is already imported is kept."
+                    ) { model.cancelHealth() }
+                }
+                .listRowBackground(Color.surfaceRaised)
+            }
+            if let text = model.fileText {
+                Section {
+                    runningRow(
+                        text, fraction: fileFraction, cancelling: model.fileCancelling,
+                        hint: "Stops the file import after the current track. What is already imported is kept."
+                    ) { model.cancelFiles() }
+                }
+                .listRowBackground(Color.surfaceRaised)
             }
             if !model.errors.isEmpty {
                 Section {
@@ -49,40 +63,34 @@ struct ImportView: View {
         }
     }
 
-    /// What is running: a manual import, or a Health run started by launch or background delivery.
-    private var runningText: String? {
-        if case let .running(text) = model.phase { return text }
-        return model.healthProgress == nil ? nil : "Importing Health routes"
-    }
-
-    /// Done of total and its caption for the import in flight: Health routes, or the points of a GPX file.
-    /// Nil while the total is not yet known.
+    /// Done of total and its caption for one import in flight. Nil while the total is not yet known.
     private struct Fraction {
         var done: Int
         var total: Int
         var caption: String
     }
 
-    private var determinate: Fraction? {
-        if let p = model.healthProgress, p.total > 0 {
-            return Fraction(
-                done: p.done, total: p.total,
-                caption: "\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
-        }
-        if let p = model.fileProgress, p.total > 0 {
-            return Fraction(
-                done: p.done, total: p.total, caption: "\(p.done.formatted()) of \(p.total.formatted()) points")
-        }
-        return nil
+    private var healthFraction: Fraction? {
+        guard let p = model.healthProgress, p.total > 0 else { return nil }
+        return Fraction(
+            done: p.done, total: p.total,
+            caption: "\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
     }
 
-    private func runningRow(_ text: String) -> some View {
+    private var fileFraction: Fraction? {
+        guard let p = model.fileProgress, p.total > 0 else { return nil }
+        return Fraction(done: p.done, total: p.total, caption: "\(p.done.formatted()) of \(p.total.formatted()) points")
+    }
+
+    private func runningRow(
+        _ text: String, fraction: Fraction?, cancelling: Bool, hint: String, cancel: @escaping () -> Void
+    ) -> some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
             Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-            if let p = determinate {
+            if let p = fraction {
                 ProgressView(value: Double(p.done), total: Double(p.total))
                     .tint(Color.trackexAccent)
-                    .accessibilityLabel("Import progress")
+                    .accessibilityLabel("\(text) progress")
                     .accessibilityValue(p.caption)
                 Text(p.caption)
                     .font(TTType.caption.monospacedDigit())
@@ -90,19 +98,19 @@ struct ImportView: View {
                     .accessibilityHidden(true)
             } else {
                 ProgressView().tint(Color.trackexAccent)
-                    .accessibilityLabel("Import progress")
+                    .accessibilityLabel("\(text) progress")
                     .accessibilityValue("Preparing")
             }
             Text("You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.")
                 .font(TTType.caption)
                 .foregroundStyle(Color.textSecondary)
-            Button(model.cancelRequested ? "Cancelling..." : "Cancel import") { model.cancel() }
+            Button(cancelling ? "Cancelling..." : "Cancel import", action: cancel)
                 .buttonStyle(.borderless)
                 .font(TTType.rowTitle)
-                .foregroundStyle(model.cancelRequested ? Color.textTertiary : Color.trackexAccent)
-                .disabled(model.cancelRequested)
-                .accessibilityLabel(model.cancelRequested ? "Cancelling import" : "Cancel import")
-                .accessibilityHint("Stops after the current route or track. What is already imported is kept.")
+                .foregroundStyle(cancelling ? Color.textTertiary : Color.trackexAccent)
+                .disabled(cancelling)
+                .accessibilityLabel(cancelling ? "Cancelling import" : "Cancel import")
+                .accessibilityHint(hint)
         }
     }
 
@@ -118,9 +126,11 @@ struct ImportView: View {
                     .foregroundStyle(Color.textPrimary)
                 Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
                     .buttonStyle(CapsuleButtonStyle())
-                    .disabled(model.isRunning)
+                    .disabled(model.healthRunning)
             } else {
-                accentButton("Import Health routes now") { Task { await model.importHealth() } }
+                accentButton("Import Health routes now", busy: model.healthRunning) {
+                    Task { await model.importHealth() }
+                }
             }
             if let note = model.healthNote {
                 Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
@@ -143,7 +153,7 @@ struct ImportView: View {
 
     private var filesSection: some View {
         Section {
-            accentButton("Choose GPX files") { picking = true }
+            accentButton("Choose GPX files", busy: model.fileRunning) { picking = true }
         } header: {
             TTListSectionHeader("Files")
         } footer: {
@@ -153,12 +163,12 @@ struct ImportView: View {
         .listRowBackground(Color.surfaceRaised)
     }
 
-    /// A plain accent text button, dimmed while an import runs.
-    private func accentButton(_ title: String, action: @escaping () -> Void) -> some View {
+    /// A plain accent text button, dimmed while its import runs.
+    private func accentButton(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
             .font(TTType.rowTitle)
-            .foregroundStyle(model.isRunning ? Color.textTertiary : Color.trackexAccent)
-            .disabled(model.isRunning)
+            .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
+            .disabled(busy)
     }
 
     @ViewBuilder

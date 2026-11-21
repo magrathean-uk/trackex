@@ -43,14 +43,22 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         guard let route = lock.withLock({ routes[id] }) else {
             throw HealthImportError.readFailed("route \(id) was not returned by the anchored query")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            let collector = LocationCollector()
-            let query = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
-                if let error { return continuation.resume(throwing: Self.map(error)) }
-                let points = collector.add(locations ?? [], done: done)
-                if let points { continuation.resume(returning: points) }
+        // A cancel stops the query, and the read ends at once whether or not HealthKit calls back.
+        let once = ResumeOnce<[HealthRoutePoint]>()
+        let collector = LocationCollector()
+        let query = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
+            if let error { return once.resume(.failure(Self.map(error))) }
+            if let points = collector.add(locations ?? [], done: done) { once.resume(.success(points)) }
+        }
+        let store = store
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                once.attach(continuation)
+                store.execute(query)
             }
-            store.execute(query)
+        } onCancel: {
+            store.stop(query)
+            once.resume(.failure(CancellationError()))
         }
     }
 

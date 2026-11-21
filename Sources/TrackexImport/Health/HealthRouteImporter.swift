@@ -43,7 +43,7 @@ public struct HealthImportProgress: Sendable, Hashable {
 /// the batch is committed store the new anchor. Any failure stops the run with the anchor unchanged,
 /// so a route lost to a crash is read again and the store drops its duplicates, while every route
 /// recorded before the failure (or before the app was stopped) is skipped on the next run. A cancelled
-/// task stops the same way between routes and returns the report so far with `cancelled` set.
+/// task stops the same way after the current commit and returns the report so far with `cancelled` set.
 public struct HealthRouteImporter: Sendable {
     /// Routes read from Health at the same time.
     public static let defaultConcurrency = 6
@@ -77,16 +77,27 @@ public struct HealthRouteImporter: Sendable {
         self.backgroundTime = backgroundTime
     }
 
+    /// Runs the import and throws the error that stopped it, if any.
     public func run(progress: (@Sendable (HealthImportProgress) -> Void)? = nil) async throws -> HealthImportReport {
+        let (report, error) = await importRoutes(progress: progress)
+        if let error { throw error }
+        return report
+    }
+
+    /// Runs the import; `error` is what stopped it, if anything, and `report` always counts every route
+    /// committed before that. The upload is requested whenever points were stored, error or not.
+    public func importRoutes(
+        progress: (@Sendable (HealthImportProgress) -> Void)? = nil
+    ) async -> (report: HealthImportReport, error: (any Error)?) {
         var report = HealthImportReport()
+        var failure: (any Error)?
         do {
             try await run(into: &report, progress: progress)
         } catch {
-            if report.stored > 0 { requestUpload?() }
-            throw error
+            failure = error
         }
         if report.stored > 0 { requestUpload?() }
-        return report
+        return (report, failure)
     }
 
     private func run(
@@ -117,13 +128,13 @@ public struct HealthRouteImporter: Sendable {
                 try await importChunk(chunk, into: &report) { done, pointsRead in
                     progress?(HealthImportProgress(done: offset + done, total: pending.count, pointsRead: pointsRead))
                 }
+            } catch is CancellationError {
+                // A cancel stops between routes: what was committed stays, the run ends without an error.
+                await end?()
+                report.cancelled = true
+                return
             } catch {
                 await end?()
-                // A cancel stops between routes: what was committed stays, the run ends without an error.
-                if Task.isCancelled {
-                    report.cancelled = true
-                    return
-                }
                 throw error
             }
             await end?()
@@ -136,7 +147,9 @@ public struct HealthRouteImporter: Sendable {
     }
 
     /// Reads the chunk's routes `concurrency` at a time and commits each one, in the order the reads
-    /// finish, on this task only: the store sees one writer and the state one caller.
+    /// finish, on this task only: the store sees one writer and the state one caller. A cancel throws
+    /// `CancellationError` once the current commit is done; reads still outstanding are cancelled and,
+    /// if they do not stop, abandoned, so the run never waits for them.
     private func importChunk(
         _ ids: [UUID], into report: inout HealthImportReport, routeDone: (_ done: Int, _ pointsRead: Int) -> Void
     ) async throws {
@@ -146,7 +159,7 @@ public struct HealthRouteImporter: Sendable {
             func startRead() {
                 let id = ids[next]
                 next += 1
-                group.addTask { (id, try await source.points(ofRoute: id)) }
+                group.addTask { (id, try await abandoningOnCancel { try await source.points(ofRoute: id) }) }
             }
             while next < min(concurrency, ids.count) { startRead() }
             var done = 0
@@ -160,6 +173,10 @@ public struct HealthRouteImporter: Sendable {
                 try await commit(id, raw, into: &report)
                 done += 1
                 routeDone(done, report.pointsRead)
+                if Task.isCancelled {
+                    group.cancelAll()
+                    throw CancellationError()
+                }
             }
         }
     }
@@ -169,22 +186,28 @@ public struct HealthRouteImporter: Sendable {
         report.pointsRead += points.count
         report.skipped += skipped
         // Commit and record in a task of its own, which a cancel of the run does not reach: a route is
-        // written and recorded whole or not started, so the counts below always match the store.
+        // written and recorded whole or not started. A commit the store took always counts, even when
+        // recording the route fails afterwards; that error then stops the run.
         let sink = sink
         let state = state
-        let receipt = try await Task { () throws -> PointSinkReceipt in
+        let (receipt, recordError) = try await Task { () throws -> (PointSinkReceipt, (any Error)?) in
             var receipt = PointSinkReceipt()
             if !points.isEmpty {
                 receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
             }
-            try await state.markRouteImported(id, source: .health)
-            return receipt
+            do {
+                try await state.markRouteImported(id, source: .health)
+            } catch {
+                return (receipt, error)
+            }
+            return (receipt, nil)
         }.value
         report.routesImported += 1
         report.stored += receipt.stored
         report.droppedInZone += receipt.droppedInZone
         report.droppedByTombstone += receipt.droppedByTombstone
         report.duplicates += receipt.duplicates
+        if let recordError { throw recordError }
     }
 
     static func mapped(_ raw: [HealthRoutePoint], offset: @Sendable (Date) -> Int) -> [Point] {
@@ -208,5 +231,52 @@ public struct HealthRouteImporter: Sendable {
                 source: .health, breakBefore: index == 0)
         }
         return (points, raw.count - usable.count)
+    }
+}
+
+/// Runs `operation` in a task of its own and returns its result, or throws `CancellationError` as soon
+/// as the caller is cancelled. The operation is cancelled too; if it ignores that (a HealthKit query
+/// that cannot be stopped), it is left to finish and its result is dropped.
+func abandoningOnCancel<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    let once = ResumeOnce<T>()
+    let inner = Task {
+        do {
+            once.resume(.success(try await operation()))
+        } catch {
+            once.resume(.failure(error))
+        }
+    }
+    return try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { once.attach($0) }
+    } onCancel: {
+        inner.cancel()
+        once.resume(.failure(CancellationError()))
+    }
+}
+
+/// A continuation resumed by the first of several results, whether it arrives before or after the
+/// continuation is attached; later results are dropped.
+final class ResumeOnce<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, any Error>?
+    private var result: Result<T, any Error>?
+
+    func attach(_ continuation: CheckedContinuation<T, any Error>) {
+        let ready = lock.withLock { () -> Result<T, any Error>? in
+            if let result { return result }
+            self.continuation = continuation
+            return nil
+        }
+        if let ready { continuation.resume(with: ready) }
+    }
+
+    func resume(_ value: Result<T, any Error>) {
+        let waiting = lock.withLock { () -> CheckedContinuation<T, any Error>? in
+            guard result == nil else { return nil }
+            result = value
+            defer { continuation = nil }
+            return continuation
+        }
+        waiting?.resume(with: value)
     }
 }

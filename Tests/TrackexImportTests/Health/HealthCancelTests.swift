@@ -119,7 +119,28 @@ final class CoordinatorBox: @unchecked Sendable {
         let log = UpdateLog()
         await coordinator.setProgressHandler { log.add($0) }
         _ = await coordinator.run(.manual)
-        #expect(log.all.last == HealthImportUpdate(run: 1, finished: true))
+        #expect(log.all.last?.run == 1 && log.all.last?.finished == true)
         #expect(log.all.filter(\.finished).count == 1)
+    }
+
+    /// Whatever started it, a cancelled run's finished update carries its report, so the Import screen
+    /// can show how much it saved.
+    @Test(arguments: [HealthImportTrigger.launch, .backgroundDelivery, .protectedDataAvailable, .manual])
+    func aCancelledRunReportsItsCountsInItsFinishedUpdate(trigger: HealthImportTrigger) async throws {
+        let store = try PhoneStore.inMemory()
+        let (health, _) = seeded(6)
+        let box = CoordinatorBox()
+        let sink = CancellingSink(store.pointSink, after: 3) { await box.coordinator?.cancel() }
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store, sink: sink), center: NotificationCenter())
+        box.coordinator = coordinator
+        let log = UpdateLog()
+        await coordinator.setProgressHandler { log.add($0) }
+        _ = await coordinator.run(trigger)
+        guard case let .imported(report) = log.all.last?.outcome else {
+            Issue.record("expected an imported outcome in the finished update")
+            return
+        }
+        #expect(report.cancelled && report.routesImported == 3 && report.stored == 3 * Self.pointsPerRoute)
     }
 }
