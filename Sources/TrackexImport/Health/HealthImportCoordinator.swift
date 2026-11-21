@@ -11,8 +11,9 @@ public enum HealthImportTrigger: String, Sendable {
 public enum HealthImportOutcome: Sendable, Hashable {
     /// The run ended or was cancelled (`cancelled` set); the report has what it imported.
     case imported(HealthImportReport)
-    /// The Health store was inaccessible; the anchor is unchanged and a retry is armed.
-    case deferred
+    /// The Health store was inaccessible; the anchor is unchanged and a retry is armed. The report has
+    /// what was imported before that.
+    case deferred(HealthImportReport)
     /// The run stopped on an error; the report has what was imported before it.
     case failed(String, HealthImportReport)
 }
@@ -53,7 +54,7 @@ extension ImportRunTracker where Progress == HealthImportProgress {
 }
 
 /// Runs the Health route import at launch, on every background delivery and when protected data
-/// becomes available again. Runs never overlap; a trigger that arrives during a run causes one more.
+/// becomes available again. Runs never overlap; triggers that arrive during a run cause one more.
 public actor HealthImportCoordinator {
     public static let protectedDataName: Notification.Name = {
         #if canImport(UIKit)
@@ -68,18 +69,22 @@ public actor HealthImportCoordinator {
     private let diagnostics: (any DiagnosticsLog)?
     private let center: NotificationCenter
     private let protectedDataName: Notification.Name
-    /// The runs in flight: one task that runs a trigger and then every rerun queued meanwhile. A
-    /// cancelled one is finished business: it only completes its current commit, and a trigger that
-    /// arrives meanwhile starts a new one that waits for it.
-    private struct Active {
-        let token: Int
+    /// A run, started or queued. Every trigger is answered by one run: the one it starts, or the queued
+    /// one it joins. Each run is a task of its own, so a cancel reaches that run only.
+    private struct Slot {
+        let id: Int
         let task: Task<HealthImportOutcome, Never>
-        var cancelled = false
+        var trigger: HealthImportTrigger
     }
 
-    private var active: Active?
-    private var rerun: HealthImportTrigger?
-    private var tokens = 0
+    /// The run executing.
+    private var current: Slot?
+    /// Its number, as the screen shows it.
+    private var currentRun: Int?
+    /// The one run queued behind it: every trigger that arrives meanwhile joins it, so they share one
+    /// fresh query that starts once the current run has ended, cancelled or not.
+    private var queued: Slot?
+    private var slots = 0
     /// First-time setup (registering background delivery) is running, and whether Cancel was tapped.
     private var settingUp = false
     private var setupCancelled = false
@@ -138,60 +143,64 @@ public actor HealthImportCoordinator {
         return await run(.launch)
     }
 
-    /// A trigger that arrives during a run asks for one more run and returns only once that work has
-    /// finished, with the outcome of the last run, so a background delivery is never told "finished"
-    /// while the import it triggered is still queued and a manual caller sees the real result. During
-    /// a cancelled run it starts a fresh one after it instead.
+    /// A trigger that arrives during a run joins the one run queued behind it and returns only once that
+    /// run has finished, with its outcome, so a background delivery is never told "finished" while the
+    /// import it triggered is still queued (even when the run before it is cancelled) and a manual caller
+    /// sees the real result.
     @discardableResult
     public func run(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         triggerObserver?(trigger)
-        if let active, !active.cancelled {
-            rerun = trigger
-            return await active.task.value
+        if var waiting = queued {
+            waiting.trigger = trigger
+            queued = waiting
+            return await waiting.task.value
         }
-        tokens += 1
-        let token = tokens
-        let previous = active?.task
-        let task = Task { await self.drain(trigger, token: token, after: previous) }
-        active = Active(token: token, task: task)
+        slots += 1
+        let id = slots
+        if let previous = current?.task {
+            let task = Task {
+                _ = await previous.value
+                return await self.startQueued(id)
+            }
+            queued = Slot(id: id, task: task, trigger: trigger)
+            return await task.value
+        }
+        let task = Task { await self.execute(id, trigger) }
+        current = Slot(id: id, task: task, trigger: trigger)
         return await task.value
     }
 
-    /// Stops the runs in flight after the current commit and drops any queued rerun; during first-time
-    /// setup, drops the import that would follow it. Routes already committed stay (and are skipped by
-    /// the next run); the cancelled run reports how many. No effect when nothing is running.
-    public func cancel() {
-        if settingUp { setupCancelled = true }
-        rerun = nil
-        active?.cancelled = true
-        active?.task.cancel()
+    /// Stops run `number` (the run the screen shows) after its current commit; the run queued behind it
+    /// still runs its own query. A cancel for a run that is no longer executing does nothing, so it never
+    /// stops a newer run. With no number (the screen shows no run yet) it stops the run executing and,
+    /// during first-time setup, drops the import that would follow it. Routes already committed stay
+    /// (and are skipped by the next run); the cancelled run reports how many.
+    public func cancel(run number: Int? = nil) {
+        if let number {
+            guard number == currentRun else { return }
+        } else if settingUp {
+            setupCancelled = true
+        }
+        current?.task.cancel()
     }
 
-    /// Waits for the cancelled runs before it, then runs `trigger` and every queued rerun unless
-    /// cancelled. Clears `active` with no suspension after the last look at `rerun`, so a trigger can
-    /// never queue behind a run that has already stopped.
-    private func drain(
-        _ trigger: HealthImportTrigger, token: Int, after previous: Task<HealthImportOutcome, Never>?
-    ) async -> HealthImportOutcome {
-        _ = await previous?.value
-        var outcome = HealthImportOutcome.imported(Self.notStarted)
-        if isLive(token) {
-            outcome = await runOnce(trigger)
-            while isLive(token), let next = rerun {
-                rerun = nil
-                outcome = await runOnce(next)
-            }
-        }
-        if active?.token == token {
-            active = nil
-            rerun = nil
+    /// Makes the queued run current once the run before it has ended, then runs it.
+    private func startQueued(_ id: Int) async -> HealthImportOutcome {
+        guard let slot = queued, slot.id == id else { return .imported(Self.notStarted) }
+        queued = nil
+        current = slot
+        return await execute(id, slot.trigger)
+    }
+
+    /// Runs one import and clears `current` with no suspension after it, so a trigger that arrives
+    /// later starts a new run or joins the queued one, never a run that has ended.
+    private func execute(_ id: Int, _ trigger: HealthImportTrigger) async -> HealthImportOutcome {
+        let outcome = await runOnce(trigger)
+        if current?.id == id {
+            current = nil
+            currentRun = nil
         }
         return outcome
-    }
-
-    private func isLive(_ token: Int) -> Bool {
-        guard let active else { return false }
-        return active.token == token && !active.cancelled
     }
 
     /// The report of an import cancelled before it started.
@@ -204,6 +213,7 @@ public actor HealthImportCoordinator {
     private func runOnce(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         runCount += 1
         let number = runCount
+        currentRun = number
         updates?(HealthImportUpdate(run: number, .started))
         let outcome = await importOnce(trigger, run: number)
         updates?(HealthImportUpdate(run: number, .finished(outcome)))
@@ -220,8 +230,11 @@ public actor HealthImportCoordinator {
         }
         if let error {
             if let error = error as? HealthImportError, error == .storeInaccessible {
-                log(.wake, trigger, ["result": .string("deferred"), "error": .string("store inaccessible")])
-                return .deferred
+                log(.wake, trigger, [
+                    "result": .string("deferred"), "error": .string("store inaccessible"),
+                    "routes": .int(report.routesImported), "stored": .int(report.stored)
+                ])
+                return .deferred(report)
             }
             log(.wake, trigger, [
                 "result": .string("failed"), "error": .string(String(describing: error)),

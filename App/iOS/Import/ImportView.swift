@@ -126,9 +126,9 @@ struct ImportView: View {
                     .foregroundStyle(Color.textPrimary)
                 Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
                     .buttonStyle(CapsuleButtonStyle())
-                    .disabled(model.healthRunning)
+                    .disabled(model.healthBlocked)
             } else {
-                accentButton("Import Health routes now", busy: model.healthRunning) {
+                accentButton("Import Health routes now", busy: model.healthBlocked) {
                     Task { await model.importHealth() }
                 }
             }

@@ -104,7 +104,16 @@ public struct HealthRouteImporter: Sendable {
         into report: inout HealthImportReport, progress: (@Sendable (HealthImportProgress) -> Void)?
     ) async throws {
         let anchor = try await state.healthAnchor()
-        let batch = try await source.routes(since: anchor)
+        // A cancel ends the anchored read at once, like a route read; a late answer is dropped.
+        let batch: HealthRouteBatch
+        do {
+            if Task.isCancelled { throw CancellationError() }
+            let source = source
+            batch = try await abandoningOnCancel { try await source.routes(since: anchor) }
+        } catch is CancellationError {
+            report.cancelled = true
+            return
+        }
         var pending: [UUID] = []
         for id in batch.routeIDs {
             report.routesSeen += 1
@@ -260,6 +269,9 @@ final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, any Error>?
     private var result: Result<T, any Error>?
+
+    /// True once a result has arrived; later ones are dropped.
+    var isFinished: Bool { lock.withLock { result != nil } }
 
     func attach(_ continuation: CheckedContinuation<T, any Error>) {
         let ready = lock.withLock { () -> Result<T, any Error>? in

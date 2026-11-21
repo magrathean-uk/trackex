@@ -17,7 +17,7 @@ final class UpdateLog: @unchecked Sendable {
     }
 
     static func finished(_ run: Int) -> HealthImportUpdate {
-        HealthImportUpdate(run: run, .finished(.deferred))
+        HealthImportUpdate(run: run, .finished(.deferred(HealthImportReport())))
     }
 
     @Test func aFinishedRunClearsTheBarAndLateStepsOfItAreIgnored() {
@@ -82,8 +82,8 @@ final class UpdateLog: @unchecked Sendable {
         let coordinator = HealthImportCoordinator(
             source: health, importer: makeImporter(health, store), center: NotificationCenter())
         await coordinator.setProgressHandler { log.add($0) }
-        #expect(await coordinator.run(.manual) == .deferred)
-        #expect(log.all == [HealthImportUpdate(run: 1, .started), HealthImportUpdate(run: 1, .finished(.deferred))])
+        #expect(await coordinator.run(.manual) == .deferred(HealthImportReport()))
+        #expect(log.all == [HealthImportUpdate(run: 1, .started), HealthImportUpdate(run: 1, .finished(.deferred(HealthImportReport())))])
 
         health.setLocked(false)
         let failing = HealthImportCoordinator(

@@ -190,7 +190,7 @@ final class UploadCounter: @unchecked Sendable {
         let coordinator = HealthImportCoordinator(
             source: health, importer: makeImporter(health, store), diagnostics: log, center: center)
         let first = await coordinator.launch()
-        #expect(first == .deferred && health.registrations == 1)
+        #expect(first == .deferred(HealthImportReport()) && health.registrations == 1)
         #expect(try await store.healthAnchor() == nil)
         #expect(log.events.contains { $0.fields["error"] != nil && $0.fields["result"] == .string("deferred") })
 

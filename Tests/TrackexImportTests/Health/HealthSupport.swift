@@ -9,6 +9,8 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     private var saved: [(id: UUID, points: [HealthRoutePoint])] = []
     private var locked = false
     private(set) var pointReads: [UUID] = []
+    /// How many anchored queries were made.
+    private(set) var routeQueries = 0
     private(set) var deliveryHandler: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     private(set) var registrations = 0
     /// When set, registration opens `entered` and waits for `release` (first-time setup still running).
@@ -19,6 +21,7 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
 
     func routes(since anchor: Data?) async throws -> HealthRouteBatch {
         try lock.withLock {
+            routeQueries += 1
             if locked { throw HealthImportError.storeInaccessible }
             let seen = anchor.flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int.init) ?? 0
             return HealthRouteBatch(

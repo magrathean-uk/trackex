@@ -41,6 +41,9 @@ final class ImportModel {
     /// True while a Health import is in flight: the screen's own, or one started by launch or background
     /// delivery (shown from its start, so it can be cancelled before its first step).
     var healthRunning: Bool { healthManual || healthTracker.isActive }
+    /// The Health buttons wait while either import runs: a new Health start clears the errors of the
+    /// files still being imported otherwise.
+    var healthBlocked: Bool { healthRunning || fileRunning }
     /// Progress of the Health run on screen; nil until its total is known.
     var healthProgress: HealthImportProgress? { healthTracker.shown }
     /// True from a tap on Cancel until the run it stopped has ended (after its current commit).
@@ -106,9 +109,11 @@ final class ImportModel {
     /// says how much that was; a later import carries on from there.
     func cancelHealth() {
         guard healthRunning, !healthCancelling else { return }
-        healthCancelTarget = healthTracker.run ?? 0
+        // The cancel names the run on screen, so it never stops a newer run that started meanwhile.
+        let run = healthTracker.run
+        healthCancelTarget = run ?? 0
         let coordinator = runtime.coordinator
-        Task { await coordinator.cancel() }
+        Task { await coordinator.cancel(run: run) }
     }
 
     /// Stops the picked GPX files at the next track; the rest of the files are not started.
@@ -120,7 +125,7 @@ final class ImportModel {
 
     /// Onboarding and the screen's button: asks once, then imports every Health route.
     func allowHealthAndImport() async {
-        guard !healthRunning else { return }
+        guard !healthBlocked else { return }
         errors = []
         healthNote = nil
         let askedBefore = runtime.access.asked
@@ -136,7 +141,7 @@ final class ImportModel {
     }
 
     func importHealth(firstRun: Bool = false) async {
-        guard !healthRunning else { return }
+        guard !healthBlocked else { return }
         errors = []
         healthNote = nil
         healthManual = true
@@ -163,8 +168,9 @@ final class ImportModel {
                 healthNote = "No workout routes found. If you expected some, check that Trackex can read them in "
                     + "Settings > Health > Data Access & Devices > Trackex."
             }
-        case .deferred:
+        case let .deferred(r):
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
+            if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
         case let .failed(message, r):
             errors.append("Health import failed: \(message)")
             if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }

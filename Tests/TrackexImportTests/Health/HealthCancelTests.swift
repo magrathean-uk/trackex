@@ -108,7 +108,7 @@ final class CoordinatorBox: @unchecked Sendable {
         #expect(!report.cancelled && report.routesImported == 2)
     }
 
-    @Test func aCancelledRunSendsAFinishedUpdateAndQueuedRerunsDoNotStart() async throws {
+    @Test func aCancelledRunSendsOneFinishedUpdate() async throws {
         let store = try PhoneStore.inMemory()
         let (health, _) = seeded(5)
         let box = CoordinatorBox()
