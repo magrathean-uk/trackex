@@ -81,6 +81,8 @@ public enum TTLayout {
     /// Top of the period pill below the safe area: centred on the 44 pt buttons beside it (59 px).
     public static let mapPillTop: CGFloat = mapChromeTop + (floatingButton - pillHeight) / 2
     public static let statusDot: CGFloat = 10
+    /// Room kept above the bottom edge for Apple Maps' own logo and "Legal" link, which sit bottom left.
+    public static let mapAttributionClearance: CGFloat = 28
     public static let stripBarMaxHeight: CGFloat = 22
     public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5

@@ -5,7 +5,7 @@ import XCTest
 /// one straight route, so a tap at the centre of the fitted map lands on it. The script passes the hub's
 /// invitation line in `TRACKEX_INVITE` and the day counts it expects in `TRACKEX_E2E_*`. The main test also
 /// attaches the design review screenshots `design-onboarding`, `design-pairing`, `design-map`, `design-day`,
-/// `design-zones`, `design-import`, `design-sync` and `design-settings` (DEC-027).
+/// `design-map-speed`, `design-zones`, `design-import`, `design-sync` and `design-settings` (DEC-027).
 @MainActor
 final class TrackexAppUITests: XCTestCase {
     /// The latest seeded day, 2025-06-16, as the day pill reads it.
@@ -39,6 +39,7 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertTrue(speedButton.waitForExistence(timeout: 5))
         speedButton.tap()
         XCTAssertTrue(legend.waitForExistence(timeout: 5), "speed button shows the legend")
+        designShot(app, "design-map-speed")
 
         // A tap on the map while the strip is open only closes it.
         chooseInStrip(app, ["map.strip.year.2025", "map.strip.month.6", "map.strip.day.2025-06-16"])
