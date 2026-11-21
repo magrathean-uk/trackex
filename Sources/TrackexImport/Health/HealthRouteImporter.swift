@@ -14,6 +14,9 @@ public struct HealthImportReport: Sendable, Hashable {
     /// Points left out: an impossible position or time, or a known accuracy worse than 100 m.
     public var skipped = 0
     public var anchorAdvanced = false
+    /// The run was cancelled: every route counted above is whole and recorded, the rest is left for the
+    /// next run and the anchor is unchanged.
+    public var cancelled = false
 
     public init() {}
 }
@@ -39,7 +42,8 @@ public struct HealthImportProgress: Sendable, Hashable {
 /// stream and one transaction per route, UUID as route id) and record it; only after every route of
 /// the batch is committed store the new anchor. Any failure stops the run with the anchor unchanged,
 /// so a route lost to a crash is read again and the store drops its duplicates, while every route
-/// recorded before the failure (or before the app was stopped) is skipped on the next run.
+/// recorded before the failure (or before the app was stopped) is skipped on the next run. A cancelled
+/// task stops the same way between routes and returns the report so far with `cancelled` set.
 public struct HealthRouteImporter: Sendable {
     /// Routes read from Health at the same time.
     public static let defaultConcurrency = 6
@@ -102,6 +106,10 @@ public struct HealthRouteImporter: Sendable {
         progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
         var start = 0
         while start < pending.count {
+            if Task.isCancelled {
+                report.cancelled = true
+                return
+            }
             let chunk = Array(pending[start..<min(start + Self.routesPerChunk, pending.count)])
             let end = await backgroundTime?()
             let offset = start
@@ -111,6 +119,11 @@ public struct HealthRouteImporter: Sendable {
                 }
             } catch {
                 await end?()
+                // A cancel stops between routes: what was committed stays, the run ends without an error.
+                if Task.isCancelled {
+                    report.cancelled = true
+                    return
+                }
                 throw error
             }
             await end?()
@@ -138,6 +151,11 @@ public struct HealthRouteImporter: Sendable {
             while next < min(concurrency, ids.count) { startRead() }
             var done = 0
             while let (id, raw) = try await group.next() {
+                // Checked before the commit, so a cancel never leaves a route half written or half counted.
+                if Task.isCancelled {
+                    group.cancelAll()
+                    throw CancellationError()
+                }
                 if next < ids.count { startRead() }
                 try await commit(id, raw, into: &report)
                 done += 1
@@ -150,11 +168,18 @@ public struct HealthRouteImporter: Sendable {
         let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
         report.pointsRead += points.count
         report.skipped += skipped
-        var receipt = PointSinkReceipt()
-        if !points.isEmpty {
-            receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
-        }
-        try await state.markRouteImported(id, source: .health)
+        // Commit and record in a task of its own, which a cancel of the run does not reach: a route is
+        // written and recorded whole or not started, so the counts below always match the store.
+        let sink = sink
+        let state = state
+        let receipt = try await Task { () throws -> PointSinkReceipt in
+            var receipt = PointSinkReceipt()
+            if !points.isEmpty {
+                receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+            }
+            try await state.markRouteImported(id, source: .health)
+            return receipt
+        }.value
         report.routesImported += 1
         report.stored += receipt.stored
         report.droppedInZone += receipt.droppedInZone

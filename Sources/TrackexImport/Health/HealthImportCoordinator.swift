@@ -128,14 +128,23 @@ public actor HealthImportCoordinator {
         return await task.value
     }
 
+    /// Stops the run in flight at the next route boundary and drops any queued rerun. Routes already
+    /// committed stay (and are skipped by the next run); the cancelled run reports how many. No effect
+    /// when nothing is running.
+    public func cancel() {
+        rerun = nil
+        inFlight?.cancel()
+    }
+
     /// Runs `trigger`, then every queued rerun. Clears `inFlight` with no suspension after the last
     /// look at `rerun`, so a trigger can never queue behind a run that has already stopped.
     private func drain(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         var outcome = await runOnce(trigger)
-        while let next = rerun {
+        while let next = rerun, !Task.isCancelled {
             rerun = nil
             outcome = await runOnce(next)
         }
+        if Task.isCancelled { rerun = nil }
         inFlight = nil
         return outcome
     }
@@ -163,7 +172,7 @@ public actor HealthImportCoordinator {
                 ])
             }
             log(.wake, trigger, [
-                "result": .string("imported"), "routes": .int(report.routesImported),
+                "result": .string(report.cancelled ? "cancelled" : "imported"), "routes": .int(report.routesImported),
                 "stored": .int(report.stored), "anchor_advanced": .bool(report.anchorAdvanced)
             ])
             return .imported(report)

@@ -17,6 +17,8 @@ struct ImportReportLine: Identifiable, Equatable {
     var duplicates: Int
     /// Entries or points left out because they were unusable or too inaccurate.
     var skipped: Int = 0
+    /// Set when the import was cancelled: how much of it was imported before the cancel.
+    var cancelledNote: String?
 }
 
 @MainActor
@@ -39,12 +41,20 @@ final class ImportModel {
     var healthWorked: Bool { runtime.defaults.bool(forKey: DefaultsHealthState.workedKey) }
     /// Progress of the Health run in flight (any trigger); nil when none is running.
     var healthProgress: HealthImportProgress? { tracker.shown }
+    /// Progress of the GPX file in flight (points committed of points parsed); nil while the file is being
+    /// read and parsed, when the total is not yet known, and when no file is running.
+    private(set) var fileProgress: GPXImportProgress?
+    /// True from a tap on Cancel until the import has stopped (it stops at the next route or track).
+    private(set) var cancelRequested = false
+    /// Note about files left unstarted by a cancel.
+    private(set) var fileNote: String?
     /// Import runs that have ended: Health runs from any trigger (launch, background delivery, button) and
     /// file imports. The map reads the history again when this changes.
     var finishedRuns: Int { tracker.finishedRuns + finishedFiles }
     private var finishedFiles = 0
     private var tracker = HealthProgressTracker()
     private var progressAttached = false
+    private var fileTask: Task<Void, Never>?
 
     private let runtime: ImportRuntime
 
@@ -59,7 +69,11 @@ final class ImportModel {
         guard !progressAttached else { return }
         progressAttached = true
         await runtime.coordinator.setProgressHandler { [weak self] update in
-            Task { @MainActor in self?.tracker.apply(update) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.tracker.apply(update)
+                if update.finished, !self.isRunning { self.cancelRequested = false }
+            }
         }
     }
 
@@ -68,12 +82,28 @@ final class ImportModel {
     /// Marks an import as running and keeps the screen awake, because a locked phone suspends the import.
     private func begin(_ text: String) {
         phase = .running(text)
+        cancelRequested = false
         UIApplication.shared.isIdleTimerDisabled = true
     }
 
     private func end() {
         phase = .idle
+        cancelRequested = false
+        fileProgress = nil
         UIApplication.shared.isIdleTimerDisabled = false
+    }
+
+    /// True while any import is in flight, including a Health run started by launch or background delivery.
+    var canCancel: Bool { isRunning || healthProgress != nil }
+
+    /// Stops the running import at the next route or track boundary. What is already imported stays,
+    /// and the report says how much that was; a later import carries on from there.
+    func cancel() {
+        guard canCancel, !cancelRequested else { return }
+        cancelRequested = true
+        fileTask?.cancel()
+        let coordinator = runtime.coordinator
+        Task { await coordinator.cancel() }
     }
 
     /// Onboarding and the screen's button: asks once, then imports every Health route.
@@ -103,13 +133,19 @@ final class ImportModel {
         let outcome = firstRun ? await runtime.coordinator.launch() : await runtime.coordinator.run(.manual)
         switch outcome {
         case let .imported(r):
-            report.insert(
-                ImportReportLine(
-                    title: "Health", read: r.routesImported, readUnit: "routes", kept: r.stored,
-                    droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
-                    skipped: r.skipped),
-                at: 0)
-            if r.routesSeen > 0 {
+            var line = ImportReportLine(
+                title: "Health", read: r.routesImported, readUnit: "routes", kept: r.stored,
+                droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
+                skipped: r.skipped)
+            if r.cancelled {
+                let total = r.routesSeen - r.routesAlreadyImported
+                line.cancelledNote = "Cancelled: \(r.routesImported) of \(total) routes were imported first. "
+                    + "The rest is imported next time."
+            }
+            report.insert(line, at: 0)
+            if r.cancelled {
+                healthNote = nil
+            } else if r.routesSeen > 0 {
                 healthNote = nil
                 runtime.defaults.set(true, forKey: DefaultsHealthState.workedKey)
             } else if healthWorked {
@@ -132,13 +168,19 @@ final class ImportModel {
         begin("Importing \(url.lastPathComponent)")
         defer { end() }
         do {
-            let s = try await GPXImporter(sink: runtime.sink).importFile(at: url, fileID: url.lastPathComponent)
-            report.insert(
-                ImportReportLine(
-                    title: url.lastPathComponent, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
-                    droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
-                    duplicates: s.receipt.duplicates, skipped: s.skippedPoints),
-                at: 0)
+            fileProgress = nil
+            let s = try await GPXImporter(sink: runtime.sink).importFile(
+                at: url, fileID: url.lastPathComponent
+            ) { update in Task { @MainActor [weak self] in self?.fileProgress = update } }
+            var line = ImportReportLine(
+                title: url.lastPathComponent, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
+                droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
+                duplicates: s.receipt.duplicates, skipped: s.skippedPoints)
+            if s.cancelled {
+                line.cancelledNote = "Cancelled: \(s.tracksImported) of \(s.tracks) tracks were imported first. "
+                    + "Importing the file again adds the rest."
+            }
+            report.insert(line, at: 0)
         } catch {
             errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
         }
@@ -147,11 +189,25 @@ final class ImportModel {
         finishedFiles += 1
     }
 
+    /// Starts the import of the picked files as one task that `cancel()` can stop.
+    func startFileSelection(_ result: Result<[URL], Error>) {
+        guard !isRunning else { return }
+        fileTask = Task { await fileSelection(result) }
+    }
+
     func fileSelection(_ result: Result<[URL], Error>) async {
         errors = []
+        fileNote = nil
         switch result {
         case let .success(urls):
-            for url in urls { await importFile(at: url) }
+            for (index, url) in urls.enumerated() {
+                if Task.isCancelled {
+                    let left = urls.count - index
+                    fileNote = "Cancelled: \(left) file\(left == 1 ? " was" : "s were") not started."
+                    break
+                }
+                await importFile(at: url)
+            }
         case let .failure(failure):
             errors.append("The file could not be opened: \(failure.localizedDescription)")
         }

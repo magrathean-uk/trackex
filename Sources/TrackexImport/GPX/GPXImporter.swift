@@ -23,15 +23,36 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+/// How far a GPX import has got: points committed of the points parsed. Sent first with `done` 0, once
+/// the file is parsed and the total is known, then after every committed track.
+public struct GPXImportProgress: Sendable, Hashable {
+    public var done: Int
+    public var total: Int
+
+    public init(done: Int, total: Int) {
+        self.done = done
+        self.total = total
+    }
+}
+
 public struct GPXImportSummary: Sendable, Hashable {
+    /// Tracks in the file.
     public var tracks: Int
     public var segments: Int
     public var parsedPoints: Int
     public var receipt: PointSinkReceipt
     /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
     public var skippedPoints: Int
+    /// Tracks committed; fewer than `tracks` only when the import was cancelled (`receipt` counts those).
+    public var tracksImported: Int
+    public var cancelled: Bool
 
-    public init(tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0) {
+    public init(
+        tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0,
+        tracksImported: Int? = nil, cancelled: Bool = false
+    ) {
+        self.tracksImported = tracksImported ?? tracks
+        self.cancelled = cancelled
         self.tracks = tracks
         self.segments = segments
         self.parsedPoints = parsedPoints
@@ -95,7 +116,9 @@ public struct GPXImporter: Sendable {
     }
 
     /// Reads the file off the main actor, refuses one above `maximumFileBytes`, then imports it.
-    public func importFile(at url: URL, fileID: String) async throws -> GPXImportSummary {
+    public func importFile(
+        at url: URL, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
+    ) async throws -> GPXImportSummary {
         let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= Self.maximumFileBytes else {
@@ -103,23 +126,42 @@ public struct GPXImporter: Sendable {
             }
             return try Data(contentsOf: url, options: .mappedIfSafe)
         }.value
-        return try await importFile(data, fileID: fileID)
+        return try await importFile(data, fileID: fileID, progress: progress)
     }
 
     /// Commits every track of the file. `fileID` names the file; routes are `<fileID>#<track index>`.
-    public func importFile(_ data: Data, fileID: String) async throws -> GPXImportSummary {
+    /// A cancelled task stops between tracks: each track is one whole commit, so what was written stays
+    /// and the summary says how many tracks that was; importing the file again adds only the rest.
+    public func importFile(
+        _ data: Data, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
+    ) async throws -> GPXImportSummary {
         let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
+        let totalPoints = parsed.tracks.reduce(0) { $0 + $1.count }
         var total = PointSinkReceipt()
+        var done = 0
+        var imported = 0
+        var cancelled = false
+        progress?(GPXImportProgress(done: 0, total: totalPoints))
         for (index, points) in parsed.tracks.enumerated() {
-            let r = try await sink.commit(points, origin: .gpx(routeID: "\(fileID)#\(index)"), endOfStream: true)
+            if Task.isCancelled {
+                cancelled = true
+                break
+            }
+            // A task of its own, which a cancel does not reach: a track is committed whole or not started.
+            let sink = sink
+            let origin = PointOrigin.gpx(routeID: "\(fileID)#\(index)")
+            let r = try await Task { try await sink.commit(points, origin: origin, endOfStream: true) }.value
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone
             total.droppedByTombstone += r.droppedByTombstone
             total.duplicates += r.duplicates
+            imported += 1
+            done += points.count
+            progress?(GPXImportProgress(done: done, total: totalPoints))
         }
         return GPXImportSummary(
-            tracks: parsed.tracks.count, segments: parsed.segments,
-            parsedPoints: parsed.tracks.reduce(0) { $0 + $1.count }, receipt: total, skippedPoints: parsed.skipped)
+            tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: total,
+            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled)
     }
 
     /// One segment as points; fixes with an impossible position or time are dropped first (and counted),

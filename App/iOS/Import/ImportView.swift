@@ -30,6 +30,12 @@ struct ImportView: View {
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
+            if let note = model.fileNote {
+                Section {
+                    Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                }
+                .listRowBackground(Color.surfaceRaised)
+            }
             ForEach(model.report) { line in
                 Section { reportRows(line) } header: { TTListSectionHeader(line.title) }
             }
@@ -39,7 +45,7 @@ struct ImportView: View {
         .navigationTitle("Import")
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.types, allowsMultipleSelection: true) { result in
-            Task { await model.fileSelection(result) }
+            model.startFileSelection(result)
         }
     }
 
@@ -49,20 +55,54 @@ struct ImportView: View {
         return model.healthProgress == nil ? nil : "Importing Health routes"
     }
 
+    /// Done of total and its caption for the import in flight: Health routes, or the points of a GPX file.
+    /// Nil while the total is not yet known.
+    private struct Fraction {
+        var done: Int
+        var total: Int
+        var caption: String
+    }
+
+    private var determinate: Fraction? {
+        if let p = model.healthProgress, p.total > 0 {
+            return Fraction(
+                done: p.done, total: p.total,
+                caption: "\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
+        }
+        if let p = model.fileProgress, p.total > 0 {
+            return Fraction(
+                done: p.done, total: p.total, caption: "\(p.done.formatted()) of \(p.total.formatted()) points")
+        }
+        return nil
+    }
+
     private func runningRow(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
             Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-            if let p = model.healthProgress, p.total > 0 {
-                ProgressView(value: Double(p.done), total: Double(p.total)).tint(Color.trackexAccent)
-                Text("\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
+            if let p = determinate {
+                ProgressView(value: Double(p.done), total: Double(p.total))
+                    .tint(Color.trackexAccent)
+                    .accessibilityLabel("Import progress")
+                    .accessibilityValue(p.caption)
+                Text(p.caption)
                     .font(TTType.caption.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(true)
             } else {
                 ProgressView().tint(Color.trackexAccent)
+                    .accessibilityLabel("Import progress")
+                    .accessibilityValue("Preparing")
             }
             Text("You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.")
                 .font(TTType.caption)
                 .foregroundStyle(Color.textSecondary)
+            Button(model.cancelRequested ? "Cancelling..." : "Cancel import") { model.cancel() }
+                .buttonStyle(.borderless)
+                .font(TTType.rowTitle)
+                .foregroundStyle(model.cancelRequested ? Color.textTertiary : Color.trackexAccent)
+                .disabled(model.cancelRequested)
+                .accessibilityLabel(model.cancelRequested ? "Cancelling import" : "Cancel import")
+                .accessibilityHint("Stops after the current route or track. What is already imported is kept.")
         }
     }
 
@@ -123,6 +163,9 @@ struct ImportView: View {
 
     @ViewBuilder
     private func reportRows(_ line: ImportReportLine) -> some View {
+        if let note = line.cancelledNote {
+            Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+        }
         row("Read (\(line.readUnit))", line.read)
         row("Kept", line.kept)
         row("Dropped in zones", line.droppedInZone)
