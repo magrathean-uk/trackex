@@ -80,19 +80,19 @@ import TrackexStore
 
     @Test func aRejectedBatchIsQuarantinedWithItsPointsKeptAndLaterOperationsProceed() async throws {
         let rig = try OutboxRig()
-        let first = outboxTrack(from: 0, count: 3)
+        let first = outboxTrack(from: 0, count: 1) // One point: a larger batch is split first (OutboxQuarantineTests).
         try await rig.commit(first)
         await rig.hub.script(.fail(.rejected(status: 422, code: "invalid_feature", message: "bad")))
         await rig.outbox.flush()
         try await rig.commit(outboxTrack(from: 600, count: 2, startMetres: 900))
         await rig.outbox.flush()
 
-        #expect(await rig.hub.calls == [.ingest(3), .ingest(2)])
+        #expect(await rig.hub.calls == [.ingest(1), .ingest(2)])
         #expect(await rig.hub.stored.count == 2)
         let status = try await rig.outbox.status()
         #expect(status.quarantinedOperations == 1)
-        #expect(status.quarantinedPoints == 3)
-        #expect(status.pendingPoints == 3)
+        #expect(status.quarantinedPoints == 1)
+        #expect(status.pendingPoints == 1)
         #expect(status.queuedOperations == 0)
         #expect(try await rig.store.pendingPoints() == first, "quarantined points are kept, never deleted")
         let op = try #require(try await rig.store.operations().first)
@@ -104,15 +104,15 @@ import TrackexStore
     @Test(arguments: [400, 413, 422])
     func aRefusalQuarantinesAndIsNeverRetried(status: Int) async throws {
         let rig = try OutboxRig()
-        try await rig.commit(outboxTrack(from: 0, count: 2))
+        try await rig.commit(outboxTrack(from: 0, count: 1))
         await rig.hub.script(.fail(.rejected(status: status, code: "refused", message: "no")))
         await rig.outbox.flush()
         #expect(try await rig.outbox.status().quarantinedOperations == 1)
         #expect(await rig.outbox.nextRetry == nil)
         rig.clock.advance(600)
         await rig.outbox.flush(trigger: .relaunch)
-        #expect(await rig.hub.calls == [.ingest(2)], "a refused operation is never sent again unchanged")
-        #expect(try await rig.store.pendingPoints().count == 2)
+        #expect(await rig.hub.calls == [.ingest(1)], "a refused operation is never sent again unchanged")
+        #expect(try await rig.store.pendingPoints().count == 1)
     }
 
     @Test(arguments: [408, 425, 429])

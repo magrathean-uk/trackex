@@ -6,7 +6,7 @@ enum Schema {
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
-        "0010-watch-held"
+        "0010-watch-held", "0011-outbox-split"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -148,6 +148,14 @@ enum Schema {
                     received_ms INTEGER NOT NULL,
                     PRIMARY KEY (install_id, seq)
                 ) WITHOUT ROWID;
+                """)
+        }
+        m.registerMigration("0011-outbox-split") { db in
+            // The batch a split piece came from; nil for an operation that is its own root. A root's
+            // pieces are counted against its split budget.
+            try db.execute(sql: """
+                ALTER TABLE outbox_operation ADD COLUMN root_id INTEGER;
+                CREATE INDEX outbox_operation_root ON outbox_operation(root_id);
                 """)
         }
         return m

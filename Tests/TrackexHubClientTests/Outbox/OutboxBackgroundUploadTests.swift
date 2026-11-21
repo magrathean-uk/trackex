@@ -95,7 +95,7 @@ struct OutboxBackgroundUploadTests {
             .json(422, #"{"error":{"code":"invalid_feature","message":"bad"}}"#)
         }
         let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 3))
+        try await rig.commit(outboxTrack(from: 0, count: 1))
 
         await rig.outbox.flush()
         try await eventually("quarantined") { try await rig.outbox.status().quarantinedOperations == 1 }
@@ -103,10 +103,26 @@ struct OutboxBackgroundUploadTests {
         #expect(rig.log.names.contains("quarantined"))
         #expect(rig.log.events.contains { $0.fields["http_status"] == .int(422) })
         #expect(try await rig.store.operations().first?.errorCode == "invalid_feature")
-        #expect(try await rig.store.pendingPoints().count == 3, "quarantined points are kept")
+        #expect(try await rig.store.pendingPoints().count == 1, "quarantined points are kept")
         #expect(await rig.outbox.nextRetry == nil)
         await rig.outbox.flush(trigger: .relaunch)
         #expect(stub.requests.count == 1, "a refused batch is never sent again")
+    }
+
+    @Test func aRefusedBackgroundUploadOfSeveralPointsIsSplitUntilEachPointIsHeld() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            .json(400, #"{"error":{"code":"invalid_body","message":"bad"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 3))
+
+        await rig.outbox.flush()
+        try await eventually("every piece held") { try await rig.outbox.status().quarantinedPoints == 3 }
+        #expect(rig.log.names.contains("batch_split"))
+        #expect(try await rig.outbox.status().quarantinedOperations == 3)
+        #expect(stub.requests.count == 5, "3 points: two refused splits, then three single points")
+        #expect(try await rig.outbox.status().quarantineReasons == ["invalid_body"])
     }
 
     @Test func aFailedUploadBacksOffAndIsSentAgainOnTheNextChance() async throws {

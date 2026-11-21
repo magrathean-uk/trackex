@@ -63,6 +63,61 @@ extension PhoneStore {
         }
     }
 
+    /// How many times the batches that came from one original batch may be split in all. A refused
+    /// batch costs one refused request per split and each piece is then sent once, so one original
+    /// batch costs at most `2 * maxSplitsPerBatch + 1` requests; with halving that isolates a bad
+    /// point of 1000 in ten splits, and up to three of them. Pieces still refused after the budget is
+    /// spent are quarantined whole.
+    public static let maxSplitsPerBatch = 32
+
+    /// The hub refused a queued or in-flight batch for good: its points are halved into two new queued
+    /// operations and the refused one is retired (acknowledged with no points and no upload time), in
+    /// one transaction. False, changing nothing, when the operation is not a batch, holds fewer than
+    /// two points, or its original batch has used `maxSplits` splits; the caller then quarantines it.
+    /// Points are never deleted. Both halves are new operations, so a background upload task that is
+    /// still being settled for the refused one is never mistaken for theirs.
+    public func splitRefusedBatch(_ id: Int64, maxSplits: Int = PhoneStore.maxSplitsPerBatch) async throws -> Bool {
+        try await writer.write { db in
+            guard let row = try Row.fetchOne(
+                db, sql: """
+                    SELECT COALESCE(root_id, id) AS root, created_ms FROM outbox_operation
+                    WHERE id = ? AND kind = 'batch' AND state IN ('queued', 'in_flight')
+                    """, arguments: [id])
+            else { return false }
+            let root: Int64 = row["root"]
+            let createdMs: Int64 = row["created_ms"]
+            let points = try Int64.fetchAll(
+                db, sql: "SELECT point_id FROM pending_upload WHERE batch_id = ? ORDER BY point_id", arguments: [id])
+            guard points.count > 1 else { return false }
+            // Each split adds two operations to the root's tree and retires one.
+            let tree = try Int.fetchOne(
+                db, sql: "SELECT COUNT(*) FROM outbox_operation WHERE id = ? OR root_id = ?", arguments: [root, root]) ?? 1
+            guard (tree - 1) / 2 < maxSplits else { return false }
+            let half = (points.count + 1) / 2
+            for part in [points[..<half], points[half...]] {
+                try db.execute(
+                    sql: "INSERT INTO outbox_operation (kind, state, created_ms, root_id) VALUES ('batch', 'queued', ?, ?)",
+                    arguments: [createdMs, root])
+                let piece = db.lastInsertedRowID
+                for point in part {
+                    try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [piece, point])
+                }
+            }
+            try db.execute(sql: "UPDATE outbox_operation SET state = 'acknowledged' WHERE id = ?", arguments: [id])
+            return true
+        }
+    }
+
+    /// Moves every quarantined operation back to queued, keeping their order, and clears their error
+    /// code and split history so the next refusal is judged afresh. Returns how many moved.
+    public func requeueQuarantined() async throws -> Int {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE outbox_operation SET state = 'queued', error_code = NULL, root_id = NULL WHERE state = 'quarantined'")
+            return db.changesCount
+        }
+    }
+
     /// Counts for Settings, read in one transaction.
     public func outboxStatus() async throws -> OutboxStatus {
         try await writer.read { db in
@@ -78,11 +133,16 @@ extension PhoneStore {
                     (SELECT MAX(acked_ms) FROM outbox_operation) AS last_ack_ms
                 """)
             guard let row else { return OutboxStatus() }
+            let reasons = try String.fetchAll(db, sql: """
+                SELECT error_code FROM outbox_operation WHERE state = 'quarantined' AND error_code IS NOT NULL
+                GROUP BY error_code ORDER BY MIN(id)
+                """)
             let lastAckMs: Int64? = row["last_ack_ms"]
             return OutboxStatus(
                 pendingPoints: row["pending_points"], queuedOperations: row["queued"],
                 quarantinedOperations: row["quarantined"], quarantinedPoints: row["quarantined_points"],
-                pendingDeletions: row["pending_deletions"], lastUploadAt: lastAckMs.map(Date.init(storeMilliseconds:)))
+                pendingDeletions: row["pending_deletions"], lastUploadAt: lastAckMs.map(Date.init(storeMilliseconds:)),
+                quarantineReasons: reasons)
         }
     }
 }

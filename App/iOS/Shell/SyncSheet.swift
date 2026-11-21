@@ -57,6 +57,16 @@ struct SyncSheet: View {
                     row("Last upload", SettingsText.lastUpload(status))
                     row("Held back points", SyncText.count(status?.quarantinedPoints),
                         highlight: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
+                    if let reason = SyncText.heldBackReason(status) {
+                        row("Hub reason", reason)
+                    }
+                    if SyncText.hasHeldBack(status) {
+                        Button("Send again") { Task { await model.sendHeldBackAgain() } }
+                            .font(TTType.rowTitle)
+                            .accessibilityLabel(SyncText.sendAgainLabel(status))
+                            .accessibilityIdentifier("sync.sendAgain")
+                            .listRowBackground(Color.surfaceRaised)
+                    }
                 } header: {
                     TTListSectionHeader("Upload")
                 } footer: {
@@ -241,10 +251,26 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "The hub did not accept some of what this phone sent. It stays on this phone and is not sent again."
+            return "The hub did not accept some of what this phone sent. It stays on this phone. Send again tries it once more."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil
+    }
+
+    static func hasHeldBack(_ status: OutboxStatus?) -> Bool {
+        (status?.quarantinedPoints ?? 0) > 0 || (status?.quarantinedOperations ?? 0) > 0
+    }
+
+    /// The hub's own reasons for what it refused, each once; nil when none were kept.
+    static func heldBackReason(_ status: OutboxStatus?) -> String? {
+        guard let reasons = status?.quarantineReasons, !reasons.isEmpty else { return nil }
+        return reasons.joined(separator: ", ")
+    }
+
+    /// What VoiceOver says for the Send again button.
+    static func sendAgainLabel(_ status: OutboxStatus?) -> String {
+        guard let status, status.quarantinedPoints > 0 else { return "Send held back uploads again" }
+        return "Send \(points(status.quarantinedPoints)) held back again"
     }
 
     static func deletionsNote(_ status: OutboxStatus?) -> String? {

@@ -51,8 +51,7 @@ extension StoreOutbox {
             try await store.acknowledgeBatch(operation)
             diagnostics.record("acknowledged", operation: operation)
         case .rejected(let code):
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
+            try await refused(operation, code: code)
         case .unverified:
             try await sendUnverified(operation)
         case .failed:
@@ -79,8 +78,7 @@ extension StoreOutbox {
             }
             diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
+            try await refused(operation, code: code)
         }
     }
 

@@ -9,8 +9,10 @@ import TrackexStore
 /// is neither acknowledged nor quarantined; when there is none it forms the next batch (at most
 /// `Contract.maxOverlandFeatures` pending points, one transaction) and sends that. A batch's points
 /// leave pending state only after `HubAPI.ingest` returned (exactly `{"result":"ok"}`); a batch a
-/// deletion left without points is acknowledged locally without an upload. `HubError.rejected`
-/// quarantines the operation with its points; any other failure stops the flush and backs off, so a
+/// deletion left without points is acknowledged locally without an upload. A permanent
+/// `HubError.rejected` of a batch of several points splits it in halves (`PhoneStore.maxSplitsPerBatch`
+/// bounds that) and quarantines a refused single point, delete or unsplittable batch with the hub's
+/// code; `sendQuarantinedAgain` moves them back once. 408, 425 and 429 and any other failure stops the flush and backs off, so a
 /// later operation never overtakes an earlier one. An operation still in flight after a relaunch is
 /// sent again; ingest and deletion are idempotent on the hub.
 ///
@@ -227,12 +229,34 @@ public actor StoreOutbox: Outbox {
                 diagnostics.record("acknowledged", operation: operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            // A 4xx quarantines: the hub never retries a refused request unchanged (hub-v1.md). 408, 425
-            // and 429 only mean "not now", so they fall through to the backoff instead.
-            try await store.quarantine(operation.id, errorCode: code)
-            diagnostics.record("quarantined", operation: operation.id)
+            // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).
+            // 408, 425 and 429 only mean "not now", so they fall through to the backoff instead.
+            try await refused(operation.id, code: code)
         }
         signals.send()
+    }
+
+    /// A permanent refusal of an operation. A batch of several points is split in halves, so the good
+    /// points are sent and only the refused ones stay held (`PhoneStore.splitRefusedBatch` bounds the
+    /// splitting); anything else is quarantined with the hub's code.
+    func refused(_ operation: Int64, code: String) async throws {
+        if try await store.splitRefusedBatch(operation) {
+            diagnostics.record("batch_split", operation: operation)
+        } else {
+            try await store.quarantine(operation, errorCode: code)
+            diagnostics.record("quarantined", operation: operation)
+        }
+    }
+
+    /// "Send again": moves every quarantined operation back to the queue once and flushes at once. An
+    /// operation the hub refuses again is quarantined again with its new code. Returns how many moved.
+    @discardableResult
+    public func sendQuarantinedAgain() async throws -> Int {
+        let moved = try await store.requeueQuarantined()
+        guard moved > 0 else { return 0 }
+        signals.send()
+        await flush(trigger: .relaunch)
+        return moved
     }
 
     func step(_ step: OutboxStep) async throws {
