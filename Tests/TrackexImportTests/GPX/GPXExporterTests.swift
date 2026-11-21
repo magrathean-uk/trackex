@@ -193,4 +193,58 @@ import TrackexCore
         let url = try GPXExporter.writeFile(Data("x".utf8), named: "ok.gpx", in: root)
         #expect(FileManager.default.fileExists(atPath: url.path))
     }
+
+    // MARK: Fix round 2: privacy both ways, stored coordinates, antimeridian
+
+    @Test func aStoredPointInsideAZoneIsDroppedEvenWhenItsWrittenValueRoundsOutside() throws {
+        // Rim a fifth of a billionth of a degree under a nine-decimal value; the stored point is two
+        // fifths under it, so it is inside, but writing rounds it up onto the value outside the zone.
+        let grid = 0.00009
+        let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
+        let zone = ZoneCircle(
+            centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: (grid - 2e-10) * metresPerDegree)
+        let set = ZoneSet(circles: [zone])
+        let stored = plain(at: 0, lat: 0, lon: grid - 4e-10)
+        #expect(set.contains(stored))
+        let far = plain(at: 5, lat: 0, lon: 0.01)
+        let data = try #require(GPXExporter.data(for: day, points: [stored, far], clipCircles: [zone]))
+        let written = try GPXImporter.parse(data, utcOffsetMinutes: { _ in 0 }).flatMap { $0 }
+        #expect(written.count == 1)
+        #expect(written.allSatisfy { $0.longitude > 0.001 })
+    }
+
+    @Test func storedLongitude180ClipsAgainstAZoneJustBeforeTheAntimeridian() throws {
+        // Both points are outside the zone, and the stored edge 179.999 to 180 passes through it. Written
+        // as -180 the edge would run across the world and miss it, so the clip must use the stored value.
+        let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 179.9996), radiusMetres: 10)
+        let a = plain(at: 0, lat: 0, lon: 179.999)
+        let b = plain(at: 5, lat: 0, lon: 180)
+        #expect(!ZoneSet(circles: [zone]).contains(a) && !ZoneSet(circles: [zone]).contains(b))
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [zone])) == 2)
+    }
+
+    @Test func aReaderThatWrapsLongitudeCannotDrawAnEdgeThroughAZone() throws {
+        // Stored 179.999 then -179.999: a wrapping reader draws the short way, through the zone at 180.
+        let onEast = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 180), radiusMetres: 30)
+        let a = plain(at: 0, lat: 0, lon: 179.999)
+        let b = plain(at: 5, lat: 0, lon: -179.999)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [onEast])) == 2)
+        // The same edge with the zone named by its western longitude.
+        let onWest = ZoneCircle(centre: Coordinate(latitude: 0, longitude: -180), radiusMetres: 30)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [onWest])) == 2)
+        // Stored 180 then -179.999, with the zone just across the line at -179.9996.
+        let across = ZoneCircle(centre: Coordinate(latitude: 0, longitude: -179.9996), radiusMetres: 10)
+        let c = plain(at: 0, lat: 0, lon: 180)
+        let d = plain(at: 5, lat: 0, lon: -179.999)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [c, d], clipCircles: [across])) == 2)
+        // A zone far from the edge changes nothing.
+        let far = ZoneCircle(centre: Coordinate(latitude: 40, longitude: 0), radiusMetres: 30)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [far])) == 1)
+    }
+
+    @Test func writingLongitude180EndsTheSegmentInsteadOfJoiningAcrossTheWorld() throws {
+        let a = plain(at: 0, lat: 0, lon: 179.9999)
+        let b = plain(at: 5, lat: 0, lon: 180)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [])) == 2)
+    }
 }

@@ -39,7 +39,7 @@ struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var expanded = false
     @State private var scrubX: Double?
-    @State private var gpx = DayGPXExport()
+    @State private var gpx = GPXExportJob()
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -90,7 +90,7 @@ struct DayMapScreen: View {
             await model.load()
             await model.loadNeighbours()
         }
-        .dayGPXExport(gpx, allowed: model.canExport)
+        .dayGPXExport(gpx, day: model.day, allowed: model.canExport)
         .onChange(of: model.deletion) { _, state in
             if state == .confirmed { dismiss() }
         }
@@ -243,7 +243,11 @@ struct DayMapScreen: View {
                 .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
                 .accessibilityIdentifier("day.delete")
                 if model.canExport, !model.points.isEmpty {
-                    Button { gpx.start(model) } label: {
+                    Button {
+                        gpx.start(
+                            day: model.day, points: model.points, clipCircles: model.clipCircles,
+                            allowed: { [model] in model.canExport })
+                    } label: {
                         Image(systemName: "square.and.arrow.up")
                             .font(TTType.bodyEmphasized)
                             .foregroundStyle(Color.textPrimary)

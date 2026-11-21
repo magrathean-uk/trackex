@@ -31,7 +31,7 @@ public enum GPXExporter {
             """
         for segment in segments {
             xml += "<trkseg>\n"
-            for point in segment { xml += trackPoint(point) }
+            for point in segment { xml += trackPoint(writtenForm(of: point)) }
             xml += "</trkseg>\n"
         }
         xml += "</trk>\n</gpx>\n"
@@ -55,33 +55,63 @@ public enum GPXExporter {
     /// The day's segments exactly as the map draws them (`RouteSegments`, over the displayed points),
     /// cut further wherever the map clips: a point inside a clip circle is dropped, and an edge that
     /// passes inside a circle (`CircleClip.crosses`) ends the segment even when both ends are outside.
-    /// Coordinates are the values that will be written, so the privacy test sees what the file holds.
+    ///
+    /// Privacy is judged on both forms of every point: the stored value (what the map clips) and the
+    /// written value (what a reader sees), so a point is dropped if either is inside a circle. Edges are
+    /// tested with the stored coordinates and with the written ones, each as drawn straight and as drawn
+    /// by a reader that wraps longitude the short way, against each circle and its copies 360 degrees
+    /// either side. A written edge that jumps across the antimeridian where the stored one does not
+    /// (longitude 180 written as -180) also ends the segment.
     static func segments(of points: [Point], clipCircles: [ZoneCircle]) -> [[Point]] {
         let circles = ZoneSet(circles: clipCircles).circles
         let zones = ZoneSet(circles: circles)
-        let written = DisplayedPoints.displayed(points).map(writtenForm(of:))
         var result: [[Point]] = []
-        for segment in RouteSegments.split(written) {
+        for segment in RouteSegments.split(DisplayedPoints.displayed(points)) {
             var current: [Point] = []
-            for point in segment {
-                if isInside(point, zones) {
+            for stored in segment {
+                let written = writtenForm(of: stored)
+                if isInside(stored, zones) || isInside(written, zones) {
                     if !current.isEmpty { result.append(current) }
                     current = []
                     continue
                 }
-                if let last = current.last,
-                   circles.contains(where: { CircleClip.crosses(from: last.coordinate, to: point.coordinate, circle: $0) }) {
+                if let last = current.last, endsSegment(from: last, to: stored, circles: circles) {
                     result.append(current)
                     current = []
                 }
-                current.append(point)
+                current.append(stored)
             }
             if !current.isEmpty { result.append(current) }
         }
         return result
     }
 
-    /// Whether the written point, or the same place on the other side of the antimeridian, is in a zone.
+    /// Whether the edge between two kept stored points must not be written as one segment.
+    private static func endsSegment(from a: Point, to b: Point, circles: [ZoneCircle]) -> Bool {
+        let (wa, wb) = (writtenForm(of: a), writtenForm(of: b))
+        if abs(wb.longitude - wa.longitude) > 180, abs(b.longitude - a.longitude) <= 180 { return true }
+        return [(a, b), (wa, wb)].contains { from, to in
+            edgeCrosses(from: from.coordinate, to: to.coordinate, circles: circles)
+        }
+    }
+
+    /// Whether the edge, straight or wrapped the short way round, passes inside any circle or its
+    /// copy 360 degrees east or west.
+    private static func edgeCrosses(from a: Coordinate, to b: Coordinate, circles: [ZoneCircle]) -> Bool {
+        var wrapped = b
+        while wrapped.longitude - a.longitude > 180 { wrapped.longitude -= 360 }
+        while wrapped.longitude - a.longitude < -180 { wrapped.longitude += 360 }
+        let ends = wrapped.longitude == b.longitude ? [b] : [b, wrapped]
+        return circles.contains { circle in
+            [0.0, 360, -360].contains { shift in
+                var shifted = circle
+                shifted.centre.longitude += shift
+                return ends.contains { CircleClip.crosses(from: a, to: $0, circle: shifted) }
+            }
+        }
+    }
+
+    /// Whether the point, or the same place on the other side of the antimeridian, is in a zone.
     private static func isInside(_ point: Point, _ zones: ZoneSet) -> Bool {
         guard !zones.isEmpty else { return false }
         return [0.0, 360, -360].contains { shift in

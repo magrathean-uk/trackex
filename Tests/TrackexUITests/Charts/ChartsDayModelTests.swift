@@ -48,6 +48,7 @@ private actor ChartsDeletions: DeletionCoordinator {
     var failDelete = false
     var holdDelete = false
     private var held: CheckedContinuation<Void, Never>?
+    private var entered: CheckedContinuation<Void, Never>?
     private(set) var targets: [DeletionTarget] = []
 
     init(script: [DeletionState]) { self.script = script }
@@ -55,9 +56,21 @@ private actor ChartsDeletions: DeletionCoordinator {
     func setHoldDelete(_ value: Bool) { holdDelete = value }
     func release() { held?.resume(); held = nil }
 
+    /// Returns once `delete` is parked on its hold, so a release can never run before the hold exists.
+    func waitUntilHeld() async {
+        if held != nil { return }
+        await withCheckedContinuation { entered = $0 }
+    }
+
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
         if failDelete { throw ChartsStubError() }
-        if holdDelete { await withCheckedContinuation { held = $0 } }
+        if holdDelete {
+            await withCheckedContinuation { continuation in
+                held = continuation
+                entered?.resume()
+                entered = nil
+            }
+        }
         targets.append(target)
         return DeletionTicket(id: DeletionID(rawValue: 1), target: target, localDeleted: 11)
     }
@@ -290,7 +303,8 @@ struct ChartsDayModelTests {
         await deletions.setHoldDelete(true)
         model.askToDelete()
         let task = Task { await model.confirmDelete() }
-        while model.deletion != .running { await Task.yield() }
+        await deletions.waitUntilHeld()
+        #expect(model.deletion == .running)
         #expect(!model.canExport)
         await deletions.release()
         await task.value
