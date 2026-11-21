@@ -131,13 +131,18 @@ struct DayMapScreen: View {
         .accessibilityIdentifier("day.pill")
     }
 
+    /// The chevron's layout width (as on the map's pill); its tap area is wider.
+    private static let stepWidth: CGFloat = 32
+
     private func stepButton(_ symbol: String, label: String, target: LocalDay?, id: String) -> some View {
         Button {
             if let target { step(target) }
         } label: {
             Image(systemName: symbol)
                 .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.pillHeight)
+                .frame(width: Self.stepWidth, height: TTLayout.pillHeight)
+                // The tap area is the 44 pt minimum but overflows the layout, so the pill hugs its title.
+                .contentShape(Rectangle().inset(by: (Self.stepWidth - TTLayout.minimumTapTarget) / 2))
         }
         .disabled(target == nil)
         .accessibilityLabel(label)
