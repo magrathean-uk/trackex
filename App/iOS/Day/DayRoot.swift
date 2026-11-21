@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexImport
 import TrackexUI
 
 /// The day screen the map pushes for a tapped route. It reads the day the map set in the
@@ -38,6 +39,9 @@ struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var expanded = false
     @State private var scrubX: Double?
+    @State private var gpx: Data?
+    @State private var gpxShare: DayGPXFile?
+    @State private var gpxError = false
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -87,6 +91,19 @@ struct DayMapScreen: View {
         .task {
             await model.load()
             await model.loadNeighbours()
+        }
+        .onChange(of: model.phase) { _, phase in
+            gpx = phase == .ready
+                ? GPXExporter.data(for: model.day, points: model.points, clipCircles: model.clipCircles) : nil
+        }
+        .sheet(item: $gpxShare) { file in
+            DayGPXShareSheet(file: file) {
+                file.remove()
+                gpxShare = nil
+            }
+        }
+        .alert("The GPX file could not be made", isPresented: $gpxError) {
+            Button("OK", role: .cancel) {}
         }
         .onChange(of: model.deletion) { _, state in
             if state == .confirmed { dismiss() }
@@ -230,14 +247,35 @@ struct DayMapScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassCard(stableFill: true)
-            Button(role: .destructive) { model.askToDelete() } label: {
-                Label("Delete this day", systemImage: "trash")
-                    .font(TTType.bodyEmphasized)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.buttonHeight)
+            HStack(spacing: TTSpace.s) {
+                Button(role: .destructive) { model.askToDelete() } label: {
+                    Label("Delete this day", systemImage: "trash")
+                        .font(TTType.bodyEmphasized)
+                        .frame(maxWidth: .infinity, minHeight: TTLayout.buttonHeight)
+                }
+                .foregroundStyle(Color.statusError)
+                .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                .accessibilityIdentifier("day.delete")
+                if let gpx {
+                    Button { share(gpx) } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(TTType.bodyEmphasized)
+                            .foregroundStyle(Color.textPrimary)
+                            .frame(width: TTLayout.buttonHeight, height: TTLayout.buttonHeight)
+                    }
+                    .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                    .accessibilityLabel("Export this day as GPX")
+                    .accessibilityIdentifier("day.exportGPX")
+                }
             }
-            .foregroundStyle(Color.statusError)
-            .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-            .accessibilityIdentifier("day.delete")
+        }
+    }
+
+    private func share(_ data: Data) {
+        do {
+            gpxShare = try DayGPXFile.write(data, named: GPXExporter.fileName(for: model.day))
+        } catch {
+            gpxError = true
         }
     }
 
