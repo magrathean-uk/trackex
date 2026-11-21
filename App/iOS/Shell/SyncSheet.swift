@@ -17,7 +17,7 @@ struct SyncSheet: View {
     private var stopped: MapStopCause? { location.flatMap(MapStopCause.init) }
     /// The map's status dot is red whenever Location is not Always and precise, including before it was asked.
     private var trackingStopped: Bool { location.map { !$0.allowsTracking } ?? false }
-    private var pairingLoss: PairingLoss? { model.router.pairingLoss }
+    private var pairingLoss: PairingLoss? { PairingLoss.resolved(router: model.router.pairingLoss, history: history) }
 
     var body: some View {
         let status = model.outboxStatus

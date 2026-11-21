@@ -47,6 +47,9 @@ public final class MapModel {
     public private(set) var isStale = false
     /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
     public private(set) var staleCause: HistoryCacheCause?
+    /// Where the level on screen came from and when, for the status dot and the Sync sheet. It follows
+    /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
+    public private(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.
     public private(set) var contentRevision = 0
     /// Bumped whenever the period filter changes, so the map can bring the chosen routes into view.
@@ -319,6 +322,7 @@ public final class MapModel {
         displayedLevel = level
         isStale = value.origin == .cache
         staleCause = isStale ? (value.cacheCause ?? .unreachable) : nil
+        displayedFreshness = HistoryFreshness(origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause)
         phase = .ready
         if filter.anchor == nil { filter.anchor = value.value.days.map(\.date).max() }
         if redraw || levelChanged { contentRevision += 1 }

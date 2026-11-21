@@ -20,18 +20,17 @@ import TrackexCore
     }
 
     @Test func anUploadThatReachedTheHubDoesNotMakeAnUnreachedReadSlow() async throws {
-        let rig = try Rig(cacheDeadline: .milliseconds(150))
+        let rig = try Rig(cacheDeadline: .milliseconds(400))
         await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
         _ = try await rig.history.days(from: day1, to: day10)
         await rig.hub.goSilent()
         await rig.hub.stall()
         // While the read waits, another request verifies TLS: the read's own connection never did.
-        let upload = Task {
-            try await Task.sleep(for: .milliseconds(40))
-            await rig.hub.contactElsewhere()
-        }
-        let read = try await rig.history.days(from: day1, to: day10)
-        _ = try await upload.value
+        let reading = Task { try await rig.history.days(from: day1, to: day10) }
+        await rig.hub.waitUntilStalled()
+        await rig.hub.contactElsewhere()
+        let read = try await reading.value
+        #expect(await rig.hub.contactsDuringRead == 1)
         #expect(read.origin == .cache)
         #expect(read.cacheCause == .unreachable)
         #expect(await rig.history.lastCacheCause == .unreachable)
