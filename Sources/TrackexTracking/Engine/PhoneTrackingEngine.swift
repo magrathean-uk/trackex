@@ -32,9 +32,6 @@ import TrackexCore
 public final class PhoneTrackingEngine {
     public typealias Output = @Sendable ([Point]) async -> Void
 
-    /// The accuracy tier the iOS source asks for while moving (Q6: Apple's 10 m tier).
-    public static let accuracyTierMetres = 10
-
     private enum StreamOutcome { case ended, cancelled, sleep([ZoneCircle]) }
 
     /// One `PointSink.commit` call.
@@ -124,7 +121,6 @@ public final class PhoneTrackingEngine {
         let stream = source.updates()
         var started = TrackingPipeline.session("started", at: now())
         started.fields["launch"] = .string(reason.rawValue)
-        started.fields["tier_m"] = .int(Self.accuracyTierMetres)
         diagnostics.record(started)
         generation += 1
         let current = generation

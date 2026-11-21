@@ -21,7 +21,9 @@ import TrackexCore
 /// - `waitUntilOutside` watches each zone as a `CLMonitor.CircularGeographicCondition` and returns once
 ///   every one reports unsatisfied, or earlier when a significant-change or visit fix lies outside
 ///   every zone by more than its accuracy.
-/// - The location manager asks for the 10 m tier (`kCLLocationAccuracyNearestTenMeters`).
+/// - liveUpdates runs with `.default`: CLLocationUpdate has no accuracy or distance-filter setting, so
+///   no accuracy tier is applied to the moving stream (TRK-7); the pipeline spaces and filters fixes.
+///   The 10 m `desiredAccuracy` on the location manager only concerns its significant-change and visit callbacks.
 /// - Authorisation changes while the process is alive (Always dropped to While Using, Precise Location
 ///   switched off) reach the shell through `setAuthorizationChangeHandler`, since Core Location does not
 ///   relaunch an app that lost Always.
