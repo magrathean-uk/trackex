@@ -183,8 +183,8 @@ public enum TTType {
     public static let watchCaption = Font.system(.footnote).monospacedDigit()
     /// Watch control label. body semibold.
     public static let watchControl = Font.system(.body, weight: .semibold)
-    /// Watch pilot state line. The plain headline text style. No mockup draws it: docs/design/mockups/watch.html
-    /// shows the status screen only, and the hidden diagnostics list sits behind a long press on the state word.
+    /// Watch pilot state line. The plain headline text style. Only DesignSystemTests uses it: the visible state word
+    /// uses `watchState`, and the long-press diagnostics list uses `pilotDetail`.
     public static let pilotState = Font.headline
     /// Watch pilot detail line, the hidden diagnostics list (`WatchDiagnosticsView`). The plain footnote text style.
     /// Not in docs/design/mockups/watch.html, which shows the status screen only.
