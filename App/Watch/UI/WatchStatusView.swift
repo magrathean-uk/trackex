@@ -26,6 +26,7 @@ struct WatchStatusView: View {
                 .padding(.top, TTSpace.s)
             Spacer(minLength: TTSpace.s)
             control(for: status)
+                .padding(.horizontal, TTSpace.m)
         }
         .lineLimit(1)
         .minimumScaleFactor(0.7)
