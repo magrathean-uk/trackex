@@ -10,7 +10,11 @@ enum GPXTime {
     /// No designator means UTC. `24:00:00` (zero minutes, seconds and fraction) is the start of the next
     /// day. The result is on the millisecond the store keeps, rounded half up from the decimal digits.
     /// Anything else, or a value out of range, is nil.
-    static func parse(_ text: String) -> Date? {
+    static func parse(_ text: String) -> Date? { parseChecked(text)?.date }
+
+    /// `parse`, and whether the instant itself (before rounding to the millisecond) is in 1990 to 2100, as
+    /// `ImportSanity.plausible` says: 1989-12-31T23:59:59.9995Z is out although it rounds to 1990.
+    static func parseChecked(_ text: String) -> (date: Date, inRange: Bool)? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var s = Substring(trimmed)
         guard trimmed.utf8.allSatisfy({ $0 < 128 }),
@@ -30,7 +34,10 @@ enum GPXTime {
         guard let offset = zoneOffset(&s) else { return nil }
         guard s.isEmpty else { return nil }
         let seconds = days(fromCivil: year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset
-        return Date(timeIntervalSince1970: Double(seconds * 1000 + milliseconds(of: fraction)) / 1000)
+        let date = Date(timeIntervalSince1970: Double(seconds * 1000 + milliseconds(of: fraction)) / 1000)
+        // The limits are whole seconds, so the fraction never changes the side the instant is on.
+        let whole = Double(seconds)
+        return (date, whole >= ImportSanity.earliest.timeIntervalSince1970 && whole < ImportSanity.latest.timeIntervalSince1970)
     }
 
     /// `Z`, `+hh[:mm]` or `-hh[:mm]` as seconds east of UTC, consumed from `s`; none at all is UTC.
