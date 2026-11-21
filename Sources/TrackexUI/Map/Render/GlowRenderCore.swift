@@ -6,9 +6,8 @@ import TrackexCore
 ///
 /// Every clip circle is cut out of the context before anything is drawn, so no pixel inside a zone
 /// or deleted area is lit at any simplification level. Each line is stroked on its own path and
-/// two lines are never joined. Lines blend with `screen`, an additive blend with a soft ceiling, so
-/// brightness grows with `visits` and with overlapping routes while a busy route stays amber: a plain
-/// sum clips red and green first and bleaches a route walked a few times to pale yellow.
+/// two lines are never joined. Lines blend additively, so brightness grows with `visits` and with
+/// overlapping routes.
 ///
 /// A tile costs what it shows, not what the history holds (after Tesatlas's route tiles): only the
 /// stretches of a line that reach the tile (its clip, widened by the halo) are added to the path,
@@ -44,7 +43,7 @@ public struct GlowRenderCore: GlowRendering {
             context.clip(using: .evenOdd)
         }
 
-        context.setBlendMode(.screen)
+        context.setBlendMode(.plusLighter)
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
