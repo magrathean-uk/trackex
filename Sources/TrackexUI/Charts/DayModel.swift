@@ -95,6 +95,10 @@ public final class DayModel {
         nextDay = neighbours.next
     }
 
+    /// Whether the day may be exported: loaded, not being deleted and not deleted. The phone removes
+    /// a day before the hub answers, so a file shared after that would outlive the deletion.
+    public var canExport: Bool { phase == .ready && !dayIsGone && deletion != .running }
+
     public func askToDelete() {
         guard deletion == .idle || isFailed else { return }
         deletion = .confirming

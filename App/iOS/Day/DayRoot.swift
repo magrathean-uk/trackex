@@ -39,9 +39,7 @@ struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var expanded = false
     @State private var scrubX: Double?
-    @State private var gpx: Data?
-    @State private var gpxShare: DayGPXFile?
-    @State private var gpxError = false
+    @State private var gpx = DayGPXExport()
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -92,19 +90,7 @@ struct DayMapScreen: View {
             await model.load()
             await model.loadNeighbours()
         }
-        .onChange(of: model.phase) { _, phase in
-            gpx = phase == .ready
-                ? GPXExporter.data(for: model.day, points: model.points, clipCircles: model.clipCircles) : nil
-        }
-        .sheet(item: $gpxShare) { file in
-            DayGPXShareSheet(file: file) {
-                file.remove()
-                gpxShare = nil
-            }
-        }
-        .alert("The GPX file could not be made", isPresented: $gpxError) {
-            Button("OK", role: .cancel) {}
-        }
+        .dayGPXExport(gpx, allowed: model.canExport)
         .onChange(of: model.deletion) { _, state in
             if state == .confirmed { dismiss() }
         }
@@ -256,8 +242,8 @@ struct DayMapScreen: View {
                 .foregroundStyle(Color.statusError)
                 .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
                 .accessibilityIdentifier("day.delete")
-                if let gpx {
-                    Button { share(gpx) } label: {
+                if model.canExport, !model.points.isEmpty {
+                    Button { gpx.start(model) } label: {
                         Image(systemName: "square.and.arrow.up")
                             .font(TTType.bodyEmphasized)
                             .foregroundStyle(Color.textPrimary)
@@ -268,14 +254,6 @@ struct DayMapScreen: View {
                     .accessibilityIdentifier("day.exportGPX")
                 }
             }
-        }
-    }
-
-    private func share(_ data: Data) {
-        do {
-            gpxShare = try DayGPXFile.write(data, named: GPXExporter.fileName(for: model.day))
-        } catch {
-            gpxError = true
         }
     }
 
