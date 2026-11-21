@@ -221,7 +221,7 @@ Error codes:
 | 500 | `internal` | anything else; retry later |
 | 503 | `not_ready` | database unavailable; retry later |
 
-A device retries 5xx, 503, 408, 425, 429 and network failures; it never retries any other 4xx unchanged. The outbox splits a refused batch of several points in halves that keep its place in the queue (at most 32 splits per original batch, counted and never refunded, so at most 65 requests decide it; through the background uploader at most 130 reach the hub, stale rescues included) and quarantines what is still refused.
+A device retries 5xx, 503, 408, 425, 429 and network failures; it never retries any other 4xx unchanged. The outbox splits a refused batch of several points in halves that keep its place in the queue (at most 32 splits per original batch, counted and never refunded, so at most 65 outcomes decide it; through the background uploader a piece may first have two refusals without its task's pin proof, the third counting as a refusal, and a decision may take a task and its in-process rescue or resend, so at most 260 answered requests carry its points) and quarantines what is still refused. A refused in-process rescue of a stale task waits for that task to report before anything behind the batch is sent. Before a local area delete, points held in batches get `break_before` where the hub's delete-area would set it, so a held batch sent again afterwards draws no line through the area.
 
 ## Interface 7: Watch and phone payloads
 

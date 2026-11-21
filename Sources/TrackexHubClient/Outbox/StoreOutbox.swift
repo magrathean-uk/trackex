@@ -24,11 +24,14 @@ import TrackexStore
 /// The system may defer such a task for a long time even while the app runs; a flush that finds the
 /// head batch's task older than `staleUploadAge` sends the exact body that task submitted, when that
 /// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
-/// acknowledges it and only then cancels the stale task. A rescue that cannot run or does not succeed
-/// leaves the batch with its task; one more attempt follows no sooner than `staleUploadAge` later.
+/// acknowledges it and only then cancels the stale task. A refused rescue keeps the batch, and every
+/// operation behind it, waiting until that task reports, since the task may still land. A rescue that
+/// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
+/// `staleUploadAge` later.
 /// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
 /// flush. A 2xx the uploader cannot prove came over a connection pinned to the current
-/// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success.
+/// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success; the
+/// third refusal-class reply without that proof for one batch counts as a refusal.
 public actor StoreOutbox: Outbox {
     let diagnostics: TransferDiagnostics
     let store: PhoneStore
@@ -198,27 +201,7 @@ public actor StoreOutbox: Outbox {
         do {
             switch operation.kind {
             case .batch:
-                // A running upload already holds the batch's points in its body file, even when a
-                // deletion has since emptied the batch: it lands, or its exact body is sent in its
-                // place once it is stale, before anything behind it is sent.
-                if let uploader, await uploader.isUploading(operation.id) {
-                    try await sendStaleUpload(operation.id, uploader: uploader)
-                    break
-                }
-                let points = try await store.batchPoints(operation.id)
-                if points.isEmpty {
-                    try await store.acknowledgeEmptyBatch(operation.id)
-                    diagnostics.record("acknowledged", operation: operation.id)
-                } else if let uploader {
-                    try await uploader.upload(operation.id, points: points, deviceID: deviceID)
-                    scheduleStaleCheck(in: Self.staleUploadAge)
-                    throw OutboxWaiting()
-                } else {
-                    try await foregroundUpload(operation.id, points: points)
-                    try await step(.replied(operation.id))
-                    try await store.acknowledgeBatch(operation.id)
-                    diagnostics.record("acknowledged", operation: operation.id)
-                }
+                try await sendBatch(operation)
             case .delete(let target):
                 let deleted: Int
                 switch target {
@@ -235,6 +218,36 @@ public actor StoreOutbox: Outbox {
             try await refused(operation.id, code: code)
         }
         signals.send()
+    }
+
+    private func sendBatch(_ operation: OutboxOperation) async throws {
+        // A refused rescue waits for the original task; once that task is gone, the refusal stands.
+        if let uploader, operation.state == .inFlight, let code = operation.errorCode {
+            if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
+            try await refused(operation.id, code: code)
+            return
+        }
+        // A running upload already holds the batch's points in its body file, even when a
+        // deletion has since emptied the batch: it lands, or its exact body is sent in its
+        // place once it is stale, before anything behind it is sent.
+        if let uploader, await uploader.isUploading(operation.id) {
+            try await sendStaleUpload(operation.id, uploader: uploader)
+            return
+        }
+        let points = try await store.batchPoints(operation.id)
+        if points.isEmpty {
+            try await store.acknowledgeEmptyBatch(operation.id)
+            diagnostics.record("acknowledged", operation: operation.id)
+        } else if let uploader {
+            try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+            scheduleStaleCheck(in: Self.staleUploadAge)
+            throw OutboxWaiting()
+        } else {
+            try await foregroundUpload(operation.id, points: points)
+            try await step(.replied(operation.id))
+            try await store.acknowledgeBatch(operation.id)
+            diagnostics.record("acknowledged", operation: operation.id)
+        }
     }
 
     /// A permanent refusal of an operation, from every send path (foreground, background completion,

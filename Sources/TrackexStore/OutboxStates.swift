@@ -63,11 +63,41 @@ extension PhoneStore {
         }
     }
 
+    /// A stale background task's batch was refused when sent in process, but the task itself may still
+    /// land: the refusal's code is kept on the batch, which stays in flight until that task reports.
+    /// The code is not a quarantine reason (only quarantined operations' codes are shown).
+    public func holdRefusal(_ id: Int64, errorCode: String) async throws {
+        try await writer.write { db in
+            try db.execute(
+                sql: "UPDATE outbox_operation SET error_code = ? WHERE id = ? AND kind = 'batch' AND state = 'in_flight'",
+                arguments: [errorCode, id])
+            guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+        }
+    }
+
+    /// Counts one refusal-class reply without the task's own pin proof for a batch in flight and
+    /// returns how many that batch has had. Kept in the store, so a relaunch does not reset it.
+    public func countUnverifiedRefusal(_ id: Int64) async throws -> Int {
+        try await writer.write { db in
+            try db.execute(
+                sql: """
+                    UPDATE outbox_operation SET unverified_count = unverified_count + 1
+                    WHERE id = ? AND kind = 'batch' AND state = 'in_flight'
+                    """,
+                arguments: [id])
+            guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            return try Int.fetchOne(db, sql: "SELECT unverified_count FROM outbox_operation WHERE id = ?", arguments: [id]) ?? 0
+        }
+    }
+
     /// How many times the batches that came from one original batch may be split in all. Every split
     /// follows one refused request and every piece ends with one more (acknowledged or held), so at most
-    /// `2 * maxSplitsPerBatch + 1` requests decide one original batch; through a background uploader each
-    /// of those may also have its own task in flight at the hub, so at most twice that reach it, stale
-    /// rescues included. Halving isolates a bad point of 1000 in ten splits, and up to three of them.
+    /// `2 * maxSplitsPerBatch + 1` outcomes decide one original batch. Through a background uploader a
+    /// piece may first have two refusal-class replies without pin proof (the third decides), and a
+    /// decision may take two requests (a task and its in-process rescue or resend), so at most
+    /// `4 * (2 * maxSplitsPerBatch + 1)` = 260 requests that the hub answers carry its points; replies
+    /// that only mean "not now" (no reply, 5xx, 401, 408, 425, 429) back off and are outside the bound.
+    /// Halving isolates a bad point of 1000 in ten splits, and up to three of them.
     /// Pieces still refused after the budget is spent are quarantined whole.
     public static let maxSplitsPerBatch = 32
 

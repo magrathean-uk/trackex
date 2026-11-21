@@ -144,6 +144,36 @@ import TrackexStore
         #expect(try await rig.outbox.status().quarantinedPoints == 1)
     }
 
+    @Test func heldPointsSentAgainAfterAnAreaDeleteCarryTheBreaksTheHubSetForThatArea() async throws {
+        let rig = try OutboxRig()
+        // Metres north along one track: the first circle holds the point at 30 m, the second lies on the
+        // raw edge from 60 to 100 m with both ends outside it.
+        let metres: [Double] = [0, 15, 30, 45, 60, 100]
+        let track = metres.enumerated().map { index, offset in
+            outboxTrack(from: Double(index) * 10, count: 1, startMetres: offset)[0]
+        }
+        try await rig.commit(track)
+        await rig.hub.refuseEverything()
+        await rig.outbox.flush()
+        #expect(try await rig.outbox.status().quarantinedPoints == 6)
+
+        let deletions = rig.coordinator()
+        let longitude = track[0].longitude
+        _ = try await deletions.delete(.area(ZoneCircle(
+            centre: Coordinate(latitude: outboxNorth(30), longitude: longitude), radiusMetres: 10)))
+        _ = try await deletions.delete(.area(ZoneCircle(
+            centre: Coordinate(latitude: outboxNorth(80), longitude: longitude), radiusMetres: 12)))
+        await rig.outbox.flush()
+        #expect(try await deletions.pending().isEmpty, "both hub deletes ran before Send again")
+
+        await rig.hub.stopRefusing()
+        try await rig.outbox.sendQuarantinedAgain()
+        let stored = await rig.hub.stored
+        #expect(stored.count == 5)
+        // As the hub's delete-area would have marked them: after the removed point, and across the circle.
+        #expect(track.map { stored[HubKey($0)]?.breakBefore } == [false, false, nil, true, false, true])
+    }
+
     @Test func sendAgainLeavesARefusedDeleteHeldWithItsReason() async throws {
         let rig = try OutboxRig()
         let track = outboxTrack(from: 0, count: 1)

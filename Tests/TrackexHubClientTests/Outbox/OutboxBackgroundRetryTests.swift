@@ -67,6 +67,38 @@ struct OutboxBackgroundRetryTests {
         try await eventually("both delays requested") { rig.retries.requested == [5, 10] }
     }
 
+    @Test func refusalsWithoutPinProofAreCountedAndTheThirdHoldsTheBatch() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<4 { gate.signal() } }
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .json(400, #"{"error":{"code":"invalid_body","message":"bad"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 1))
+
+        await rig.outbox.flush()
+        for attempt in 1...3 {
+            try await eventually("upload \(attempt) reached the hub") { stub.requests.count == attempt }
+            // A new pairing with the same hub while the task runs: its reply has no proof for the current one.
+            try HubCredentialStore(secureStore: rig.secureStore).save(HubDeviceCredential(
+                hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(), bearer: "stub-bearer-\(attempt)",
+                expiresAt: Date().addingTimeInterval(86_400)))
+            gate.signal()
+            guard attempt < 3 else { break }
+            try await eventually("backing off") { await rig.outbox.nextRetry != nil }
+            #expect(try await rig.outbox.status().quarantinedOperations == 0, "one unverified refusal is not trusted")
+            await rig.outbox.flush(trigger: .backgroundSession)
+        }
+        try await eventually("held after the third") { try await rig.outbox.status().quarantinedOperations == 1 }
+        #expect(stub.requests.count == 3)
+        #expect(await rig.hub.calls.isEmpty)
+        #expect(try await rig.outbox.status().quarantineReasons == ["unverified_refusal"])
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(stub.requests.count == 3, "the held batch is not sent again by itself")
+    }
+
     @Test func aReplyAfterThePairingChangedIsNotTrusted() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)

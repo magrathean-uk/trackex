@@ -6,7 +6,7 @@ enum Schema {
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
-        "0010-watch-held", "0011-outbox-split", "0012-outbox-order"
+        "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -166,6 +166,11 @@ enum Schema {
                 ALTER TABLE outbox_operation ADD COLUMN order_key INTEGER;
                 ALTER TABLE outbox_operation ADD COLUMN split_count INTEGER NOT NULL DEFAULT 0;
                 """)
+        }
+        m.registerMigration("0013-outbox-unverified") { db in
+            // Refusal-class replies to one batch's background uploads that came without the task's pin
+            // proof; the outbox treats the third as a refusal, so the count survives a relaunch.
+            try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN unverified_count INTEGER NOT NULL DEFAULT 0")
         }
         return m
     }

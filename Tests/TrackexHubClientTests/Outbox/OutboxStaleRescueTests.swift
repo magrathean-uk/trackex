@@ -222,14 +222,48 @@ struct OutboxStaleRescueTests {
         }
     }
 
+    @Test func aRefusedRescueGoesThroughTheSplitAndItsBudgetInsteadOfRepeating() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<16 { gate.signal() } }
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .json(400, #"{"error":{"code":"invalid_body","message":"bad"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 4))
+        await rig.hub.refuseEverything()
+
+        await rig.outbox.flush()
+        // 4 points: three splits, then four single points; each piece is rescued once, refused, and
+        // settled by its own task's refusal.
+        for piece in 1...7 {
+            try await eventually("piece \(piece) is with its task") { stub.requests.count == piece }
+            rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+            await rig.outbox.flush()
+            #expect(await rig.hub.ingestCalls == piece)
+            gate.signal()
+        }
+        try await eventually("every point held") { try await rig.outbox.status().quarantinedPoints == 4 }
+        #expect(await rig.hub.ingestCalls == 7)
+        #expect(stub.requests.count == 7)
+        #expect(try await rig.outbox.status().queuedOperations == 0)
+        #expect(rig.log.names.filter { $0 == "batch_split" }.count == 3)
+    }
+}
+
+/// A refused rescue does not settle what the original task will do: the delete behind it waits for that task.
+extension OutboxStaleRescueTests {
     @Test(arguments: [HubError.rejected(status: 422, code: "invalid_feature", message: ""),
                       HubError.rejected(status: 403, code: "forbidden", message: "")])
-    func aRefusedRescueOfABatchADeletionEmptiedCancelsTheTaskAndReleasesTheDelete(error: HubError) async throws {
+    func aRefusedRescueHoldsTheDeleteUntilTheOriginalTaskThatLandsAfterItReports(error: HubError) async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
         defer { gate.signal() }
+        let landed = Mutex(false)
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
+            landed.withLock { $0 = true }
             return .json(200, okReply)
         }
         let rig = try UploadRig(stub, pin: certificate.pin)
@@ -243,37 +277,52 @@ struct OutboxStaleRescueTests {
         rig.clock.advance(StoreOutbox.staleUploadAge + 1)
         await rig.outbox.flush()
 
-        // The hub refused the whole body, so the task carries nothing it would accept; nothing is left to hold.
+        try #require(await rig.hub.calls == [.ingest(3)], "the delete waits for the original task")
+        #expect(await rig.uploader.isUploading(1), "the task is left to report")
+        #expect(try await rig.store.operation(1)?.state == .inFlight)
+        #expect(await rig.outbox.nextRetry == nil)
+        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(3)], "no second rescue while the task is out")
+
+        // The original task commits at the hub after the rescue was refused.
+        await rig.hub.hold()
+        gate.signal()
+        await rig.hub.waitUntilHeld()
+        #expect(landed.withLock { $0 }, "the task landed before the hub delete, so the delete covers its points")
         #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        await rig.hub.release()
+        try await eventually("the delete completed") { try await deletions.pending().isEmpty }
         #expect(try await rig.store.operation(1)?.state == .acknowledged)
         #expect(try await rig.outbox.status().quarantinedOperations == 0)
-        try await eventually("the refused task was cancelled") { await !rig.uploader.isUploading(1) }
-        #expect(await rig.outbox.nextRetry == nil)
     }
 
-    @Test func aRefusedRescueGoesThroughTheSplitAndItsBudgetInsteadOfRepeating() async throws {
+    @Test func aRefusedRescueWhoseTaskThenFailsTakesTheRefusalAndReleasesTheDelete() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
-        defer { for _ in 0..<16 { gate.signal() } }
+        defer { gate.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
-            return .json(200, okReply)
+            return .json(500, #"{"error":{"code":"internal","message":"later"}}"#)
         }
         let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 4))
-        await rig.hub.refuseEverything()
+        try await rig.commit(outboxTrack(from: 0, count: 3))
 
         await rig.outbox.flush()
         try await eventually("the upload reached the hub") { stub.requests.count == 1 }
-        for _ in 0..<12 {
-            rig.clock.advance(StoreOutbox.staleUploadAge + 1)
-            await rig.outbox.flush()
-        }
-        // 4 points: three splits, then four single points; each piece is rescued once and refused.
-        #expect(await rig.hub.ingestCalls == 7)
-        let status = try await rig.outbox.status()
-        #expect(status.quarantinedPoints == 4)
-        #expect(status.queuedOperations == 0)
-        #expect(rig.log.names.filter { $0 == "batch_split" }.count == 3)
+        let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
+        _ = try await deletions.delete(.day(outboxDay1))
+        await rig.hub.script(.fail(.rejected(status: 422, code: "invalid_feature", message: "")))
+        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(3)])
+
+        gate.signal()
+        // The hub refused the whole body and the task did not land; a deletion emptied the batch, so it is retired.
+        try await eventually("the delete was released") { try await deletions.pending().isEmpty }
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        #expect(try await rig.store.operation(1)?.state == .acknowledged)
+        #expect(try await rig.outbox.status().quarantinedOperations == 0)
+        #expect(await rig.outbox.nextRetry == nil)
     }
 }
