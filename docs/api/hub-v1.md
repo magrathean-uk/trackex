@@ -221,7 +221,7 @@ Error codes:
 | 500 | `internal` | anything else; retry later |
 | 503 | `not_ready` | database unavailable; retry later |
 
-A device retries 5xx, 503, 408, 425, 429 and network failures; it never retries any other 4xx unchanged. The outbox splits a refused batch of several points in halves (at most 32 splits per original batch, so at most 65 requests) and quarantines what is still refused.
+A device retries 5xx, 503, 408, 425, 429 and network failures; it never retries any other 4xx unchanged. The outbox splits a refused batch of several points in halves that keep its place in the queue (at most 32 splits per original batch, counted and never refunded, so at most 65 requests decide it; through the background uploader at most 130 reach the hub, stale rescues included) and quarantines what is still refused.
 
 ## Interface 7: Watch and phone payloads
 
@@ -252,7 +252,7 @@ Fixtures (`fixtures/watch/valid/`), in arrival order: `out-of-order-1-of-2-seq2`
 The phone keeps points, outbox operations, tombstones and watch acknowledgement state in one GRDB database. The Swift side is specified in `docs/api/swift-seams.md` (`PointSink`, `Outbox`, `DeletionCoordinator`, `HistoryReading`); the wire effects are:
 
 - A batch operation is formed from pending rows in one transaction (at most 1000 points) and sent as one interface 2 request; its points leave pending state only on exactly `{"result":"ok"}`. Resending it after a crash is safe because of the idempotency key.
-- One FIFO of `batch` and `delete` operations: an operation is sent only after every earlier one was acknowledged or quarantined. A permanent 4xx reply to a batch of several points splits it in halves first; a refused single point, delete or unsplittable batch is quarantined with the hub's error code. Its points stay in the store, counted in Settings, never deleted. "Send again" in the Sync sheet moves quarantined operations back to the queue once.
+- One FIFO of `batch` and `delete` operations: an operation is sent only after every earlier one was acknowledged or quarantined. A permanent 4xx reply to a batch of several points splits it in halves first; a refused single point, delete or unsplittable batch is quarantined with the hub's error code. Its points stay in the store, counted in Settings, never deleted. "Send again" in the Sync sheet moves quarantined batches back to the queue once, in their old place; a quarantined delete stays held with its reason, since the hub request has no time cutoff.
 - A deletion removes the matching points and their rows from unsent batches with a permanent tombstone (day key or circle, `deleted_at`) in one transaction, lets a batch in flight finish, then enqueues the hub delete behind it. It is complete only when the hub replied `{"deleted": n}`; then the affected cache entries are refetched.
 - `PointSink` drops any later point that matches a tombstone and is older than its `deleted_at`; `HistoryReading` applies the tombstones to every cached or fetched reply, so deleted data never shows, also offline.
 - The zones file the Diagnostics screen exports (read by `tools/e2e/day-check.sh`) is `zones.schema.json`: `{"zones":[{"lat","lon","radius_m"}]}`.

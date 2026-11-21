@@ -251,7 +251,8 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "The hub did not accept some of what this phone sent. It stays on this phone. Send again tries it once more."
+            return "The hub did not accept some of what this phone sent. It stays on this phone. Send again tries the points once more. "
+                + "Held back deletions are not sent again."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil

@@ -125,6 +125,43 @@ struct OutboxBackgroundUploadTests {
         #expect(try await rig.outbox.status().quarantineReasons == ["invalid_body"])
     }
 
+    @Test func sendAgainWhileTheRefusalIsStillSettlingSendsTheBatchAgain() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let answered = Mutex(0)
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            let first = answered.withLock { count in
+                count += 1
+                return count == 1
+            }
+            guard first else { return .json(200, okReply) }
+            gate.wait()
+            return .json(400, #"{"error":{"code":"invalid_body","message":"bad"}}"#)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 1))
+        await rig.outbox.flush()
+        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
+        // A delete behind the batch holds the settling flush at the hub while the refusal's callback is open.
+        _ = try await OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
+            .delete(.day(outboxDay2))
+        await rig.hub.hold()
+        gate.signal()
+        await rig.hub.waitUntilHeld()
+        #expect(try await rig.outbox.status().quarantinedPoints == 1)
+        #expect(await rig.uploader.isUploading(1), "the refusal is still being settled")
+
+        let outbox = rig.outbox
+        let again = Task { try await outbox.sendQuarantinedAgain() }
+        try await eventually("requeued") { try await rig.outbox.status().quarantinedOperations == 0 }
+        await rig.hub.release()
+        #expect(try await again.value == 1)
+        try await eventually("sent again and acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        #expect(stub.requests.count == 2)
+        #expect(await rig.hub.calls == [.deleteDay(outboxDay2)])
+    }
+
     @Test func aFailedUploadBacksOffAndIsSentAgainOnTheNextChance() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in

@@ -33,6 +33,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
         #expect(note.contains("Send again"))
+        #expect(note.hasSuffix("Held back deletions are not sent again."))
     }
 
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {

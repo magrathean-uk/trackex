@@ -114,10 +114,12 @@ extension StoreOutbox {
     /// that exact body is sent once through `HubAPI.ingest` (a freshly pinned connection), even when
     /// a deletion has since emptied the batch, so a following hub delete covers every point the task
     /// could still deliver. On success the batch is acknowledged, and only then is the stale task
-    /// cancelled. Anything else leaves the batch with its task, as before the rescue existed: no body
-    /// to read means no rescue, and a failed or refused attempt cancels nothing, quarantines nothing
-    /// and releases nothing; the task's own completion decides, and one more attempt may follow no
-    /// sooner than `staleUploadAge` later.
+    /// cancelled. A permanent refusal goes through `refused` like any other send (split under the same
+    /// budget, retired when emptied, or quarantined), and only then is the stale task cancelled: the
+    /// hub refuses a body whole, so the task carries nothing it would accept. Anything else leaves the
+    /// batch with its task, as before the rescue existed: no body to read means no rescue, and a failed
+    /// attempt cancels nothing and releases nothing; the task's own completion decides, and one more
+    /// attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
         guard let age = await uploader.runningUploadAge(operation) else { throw OutboxWaiting() }
         guard age >= Self.staleUploadAge else {
@@ -137,6 +139,11 @@ extension StoreOutbox {
             try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
         } catch is CancellationError {
             throw CancellationError()
+        } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
+            rescueAttempts[operation] = nil
+            try await refused(operation, code: code)
+            await uploader.cancelUploads(operation)
+            return
         } catch {
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()

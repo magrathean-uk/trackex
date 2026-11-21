@@ -63,42 +63,45 @@ extension PhoneStore {
         }
     }
 
-    /// How many times the batches that came from one original batch may be split in all. A refused
-    /// batch costs one refused request per split and each piece is then sent once, so one original
-    /// batch costs at most `2 * maxSplitsPerBatch + 1` requests; with halving that isolates a bad
-    /// point of 1000 in ten splits, and up to three of them. Pieces still refused after the budget is
-    /// spent are quarantined whole.
+    /// How many times the batches that came from one original batch may be split in all. Every split
+    /// follows one refused request and every piece ends with one more (acknowledged or held), so at most
+    /// `2 * maxSplitsPerBatch + 1` requests decide one original batch; through a background uploader each
+    /// of those may also have its own task in flight at the hub, so at most twice that reach it, stale
+    /// rescues included. Halving isolates a bad point of 1000 in ten splits, and up to three of them.
+    /// Pieces still refused after the budget is spent are quarantined whole.
     public static let maxSplitsPerBatch = 32
 
     /// The hub refused a queued or in-flight batch for good: its points are halved into two new queued
     /// operations and the refused one is retired (acknowledged with no points and no upload time), in
     /// one transaction. False, changing nothing, when the operation is not a batch, holds fewer than
-    /// two points, or its original batch has used `maxSplits` splits; the caller then quarantines it.
-    /// Points are never deleted. Both halves are new operations, so a background upload task that is
-    /// still being settled for the refused one is never mistaken for theirs.
+    /// two points, or its original batch has made `maxSplits` splits; the caller then quarantines it.
+    /// Points are never deleted. Both halves take the refused batch's place in the FIFO, so anything
+    /// queued after it (a delete) still runs after them. The splits are counted on the original batch
+    /// and never refunded, also when a deletion prunes a piece. Both halves are new operations, so a
+    /// background upload task that is still being settled for the refused one is never mistaken for theirs.
     public func splitRefusedBatch(_ id: Int64, maxSplits: Int = PhoneStore.maxSplitsPerBatch) async throws -> Bool {
         try await writer.write { db in
             guard let row = try Row.fetchOne(
                 db, sql: """
-                    SELECT COALESCE(root_id, id) AS root, created_ms FROM outbox_operation
-                    WHERE id = ? AND kind = 'batch' AND state IN ('queued', 'in_flight')
+                    SELECT COALESCE(root_id, id) AS root, COALESCE(order_key, id) AS place, created_ms
+                    FROM outbox_operation WHERE id = ? AND kind = 'batch' AND state IN ('queued', 'in_flight')
                     """, arguments: [id])
             else { return false }
             let root: Int64 = row["root"]
+            let place: Int64 = row["place"]
             let createdMs: Int64 = row["created_ms"]
             let points = try Int64.fetchAll(
                 db, sql: "SELECT point_id FROM pending_upload WHERE batch_id = ? ORDER BY point_id", arguments: [id])
             guard points.count > 1 else { return false }
-            // Each split adds two operations to the root's tree and retires one.
-            let tree = try Int.fetchOne(
-                db, sql: "SELECT COUNT(*) FROM outbox_operation WHERE id = ? OR root_id = ?", arguments: [root, root]) ?? 1
-            guard (tree - 1) / 2 < maxSplits else { return false }
+            // A root that is gone cannot hold the count, so it gets no further splits.
+            guard let made = try Int.fetchOne(
+                db, sql: "SELECT split_count FROM outbox_operation WHERE id = ?", arguments: [root]),
+                made < maxSplits
+            else { return false }
+            try db.execute(sql: "UPDATE outbox_operation SET split_count = split_count + 1 WHERE id = ?", arguments: [root])
             let half = (points.count + 1) / 2
             for part in [points[..<half], points[half...]] {
-                try db.execute(
-                    sql: "INSERT INTO outbox_operation (kind, state, created_ms, root_id) VALUES ('batch', 'queued', ?, ?)",
-                    arguments: [createdMs, root])
-                let piece = db.lastInsertedRowID
+                let piece = try Self.insertBatch(db, createdMs: createdMs, place: place, root: root)
                 for point in part {
                     try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [piece, point])
                 }
@@ -108,14 +111,34 @@ extension PhoneStore {
         }
     }
 
-    /// Moves every quarantined operation back to queued, keeping their order, and clears their error
-    /// code and split history so the next refusal is judged afresh. Returns how many moved.
+    /// "Send again": every quarantined batch is replaced by a new queued batch with the same points in
+    /// its place in the FIFO, with no error code and a fresh split budget; the quarantined one is retired
+    /// (acknowledged with no points and no upload time). A new id means a background completion still
+    /// being settled for the old one is never taken for the new send. Quarantined deletes stay held with
+    /// their reason: the hub request has no time cutoff, so a late replay could delete newer points.
+    /// Returns how many batches moved.
     public func requeueQuarantined() async throws -> Int {
         try await writer.write { db in
-            try db.execute(
-                sql: "UPDATE outbox_operation SET state = 'queued', error_code = NULL, root_id = NULL WHERE state = 'quarantined'")
-            return db.changesCount
+            let held = try Row.fetchAll(db, sql: """
+                SELECT id, COALESCE(order_key, id) AS place, created_ms FROM outbox_operation
+                WHERE state = 'quarantined' AND kind = 'batch' ORDER BY COALESCE(order_key, id), id
+                """)
+            for row in held {
+                let old: Int64 = row["id"]
+                let batch = try Self.insertBatch(db, createdMs: row["created_ms"], place: row["place"], root: nil)
+                try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE batch_id = ?", arguments: [batch, old])
+                try db.execute(
+                    sql: "UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL WHERE id = ?", arguments: [old])
+            }
+            return held.count
         }
+    }
+
+    private static func insertBatch(_ db: Database, createdMs: Int64, place: Int64, root: Int64?) throws -> Int64 {
+        try db.execute(
+            sql: "INSERT INTO outbox_operation (kind, state, created_ms, order_key, root_id) VALUES ('batch', 'queued', ?, ?, ?)",
+            arguments: [createdMs, place, root])
+        return db.lastInsertedRowID
     }
 
     /// Counts for Settings, read in one transaction.

@@ -6,7 +6,7 @@ enum Schema {
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
-        "0010-watch-held", "0011-outbox-split"
+        "0010-watch-held", "0011-outbox-split", "0012-outbox-order"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -156,6 +156,15 @@ enum Schema {
             try db.execute(sql: """
                 ALTER TABLE outbox_operation ADD COLUMN root_id INTEGER;
                 CREATE INDEX outbox_operation_root ON outbox_operation(root_id);
+                """)
+        }
+        m.registerMigration("0012-outbox-order") { db in
+            // order_key: an operation's place in the FIFO, read as COALESCE(order_key, id) with id breaking
+            // ties; a split piece or a requeued batch takes the place of the one it replaces.
+            // split_count: splits made so far in a root's tree, kept on the root and never refunded.
+            try db.execute(sql: """
+                ALTER TABLE outbox_operation ADD COLUMN order_key INTEGER;
+                ALTER TABLE outbox_operation ADD COLUMN split_count INTEGER NOT NULL DEFAULT 0;
                 """)
         }
         return m

@@ -10,10 +10,11 @@ import TrackexStore
 /// `Contract.maxOverlandFeatures` pending points, one transaction) and sends that. A batch's points
 /// leave pending state only after `HubAPI.ingest` returned (exactly `{"result":"ok"}`); a batch a
 /// deletion left without points is acknowledged locally without an upload. A permanent
-/// `HubError.rejected` of a batch of several points splits it in halves (`PhoneStore.maxSplitsPerBatch`
-/// bounds that) and quarantines a refused single point, delete or unsplittable batch with the hub's
-/// code; `sendQuarantinedAgain` moves them back once. 408, 425 and 429 and any other failure stops the flush and backs off, so a
-/// later operation never overtakes an earlier one. An operation still in flight after a relaunch is
+/// `HubError.rejected` of a batch of several points splits it in halves that keep its place in the
+/// FIFO (`PhoneStore.maxSplitsPerBatch` bounds that) and quarantines a refused single point, delete or
+/// unsplittable batch with the hub's code; `sendQuarantinedAgain` moves quarantined batches back once.
+/// 408, 425 and 429 and any other failure stops the flush and backs off, so a later operation never
+/// overtakes an earlier one. An operation still in flight after a relaunch is
 /// sent again; ingest and deletion are idempotent on the hub.
 ///
 /// With a `BackgroundBatchUploader`, batches go through a background URLSession instead of
@@ -118,7 +119,7 @@ public actor StoreOutbox: Outbox {
             "backoff_remaining": .double(max(0, retryAt?.timeIntervalSince(now()) ?? 0))
         ])
         await attachUploader()
-        if trigger != .newPoints { clearBackoff() }
+        if trigger.clearsBackoff { clearBackoff() }
         if let running {
             rerun = true
             await running.value
@@ -236,26 +237,35 @@ public actor StoreOutbox: Outbox {
         signals.send()
     }
 
-    /// A permanent refusal of an operation. A batch of several points is split in halves, so the good
+    /// A permanent refusal of an operation, from every send path (foreground, background completion,
+    /// unverified resend, stale rescue). A batch of several points is split in halves, so the good
     /// points are sent and only the refused ones stay held (`PhoneStore.splitRefusedBatch` bounds the
-    /// splitting); anything else is quarantined with the hub's code.
+    /// splitting); a batch a deletion has emptied meanwhile is retired, since the hub accepted none of
+    /// it and nothing is left to hold; anything else is quarantined with the hub's code.
     func refused(_ operation: Int64, code: String) async throws {
         if try await store.splitRefusedBatch(operation) {
             diagnostics.record("batch_split", operation: operation)
+        } else if case .batch? = try await store.operation(operation)?.kind,
+                  try await store.batchPoints(operation).isEmpty {
+            try await store.acknowledgeEmptyBatch(operation)
+            diagnostics.record("acknowledged", operation: operation)
         } else {
             try await store.quarantine(operation, errorCode: code)
             diagnostics.record("quarantined", operation: operation)
         }
     }
 
-    /// "Send again": moves every quarantined operation back to the queue once and flushes at once. An
-    /// operation the hub refuses again is quarantined again with its new code. Returns how many moved.
+    /// "Send again": moves every quarantined batch back to the queue once, as a new operation in its
+    /// old place, and flushes. Quarantined deletes stay held with their reason. The flush keeps an
+    /// active backoff (the scheduled retry sends then); otherwise a drain starts or the running one
+    /// reads the queue again. A batch the hub refuses again is split or quarantined again with its new
+    /// code. Returns how many batches moved.
     @discardableResult
     public func sendQuarantinedAgain() async throws -> Int {
         let moved = try await store.requeueQuarantined()
         guard moved > 0 else { return 0 }
         signals.send()
-        await flush(trigger: .relaunch)
+        await flush(trigger: .sendAgain)
         return moved
     }
 

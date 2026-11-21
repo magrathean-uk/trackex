@@ -52,6 +52,50 @@ import TrackexCore
         #expect(try await store.pendingPoints().count == 5)
     }
 
+    @Test func splitHalvesKeepTheirParentsPlaceAheadOfADeleteQueuedAfterIt() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 4), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        let ticket = try await store.deleteLocally(.day(day2))
+        #expect(try await store.splitRefusedBatch(batch.id))
+        let halves = try await store.operations().filter { $0.kind == .batch }
+        #expect(try await store.splitRefusedBatch(halves[0].id))
+        let order = try await store.operations()
+        #expect(order.map(\.kind) == [.batch, .batch, .batch, .delete(.day(day2))], "every piece runs before the delete")
+        #expect(order.last?.id == ticket.id.rawValue)
+        #expect(order.dropLast().map(\.pointCount).reduce(0, +) == 4)
+        #expect(try await store.pendingDeletes().map(\.id) == [ticket.id.rawValue])
+    }
+
+    @Test func aPieceADeletionPrunedNeverRefundsTheSplitBudget() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.commit(track(from: 86_400, count: 2, startMetres: 2000), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        #expect(try await store.splitRefusedBatch(batch.id, maxSplits: 1))
+        // The day 2 half is emptied and pruned while queued; the one split made stays spent.
+        _ = try await store.deleteLocally(.day(day2))
+        let pieces = try await store.operations().filter { $0.kind == .batch }
+        #expect(pieces.map(\.pointCount) == [2])
+        #expect(try await store.splitRefusedBatch(pieces[0].id, maxSplits: 1) == false)
+    }
+
+    @Test func requeueingLeavesAQuarantinedDeleteHeldWithItsReason() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 1), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.quarantine(batch.id, errorCode: "invalid_body")
+        let ticket = try await store.deleteLocally(.day(day2))
+        try await store.quarantine(ticket.id.rawValue, errorCode: "invalid_request")
+        #expect(try await store.requeueQuarantined() == 1)
+        let delete = try #require(try await store.operation(ticket.id.rawValue))
+        #expect(delete.state == .quarantined)
+        #expect(delete.errorCode == "invalid_request")
+        #expect(try await store.outboxStatus().quarantineReasons == ["invalid_request"])
+    }
+
     @Test func aSinglePointAndADeleteCannotBeSplit() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(track(from: 0, count: 1), origin: .phone, endOfStream: true)
@@ -72,9 +116,14 @@ import TrackexCore
         #expect(try await store.requeueQuarantined() == 1)
         #expect(try await store.requeueQuarantined() == 0)
 
+        // The requeued batch is a new operation in its old place, so a settling completion for the old
+        // id is never taken for it.
         let ops = try await store.operations()
-        #expect(ops.map(\.id) == [batch.id, other.id])
+        #expect(ops.count == 2)
+        #expect(ops[0].id != batch.id && ops[0].pointCount == 2)
+        #expect(ops[1].id == other.id)
         #expect(ops.allSatisfy { $0.state == .queued && $0.errorCode == nil })
+        #expect(try await store.operation(batch.id)?.state == .acknowledged)
         let status = try await store.outboxStatus()
         #expect(status.quarantinedOperations == 0)
         #expect(status.quarantineReasons.isEmpty)

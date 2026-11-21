@@ -1,12 +1,15 @@
 import Foundation
 import Synchronization
 
-/// Why a flush starts. New points respect the backoff; a relaunch or a background URLSession wake
-/// is a fresh chance the system granted, so it clears the backoff first.
+/// Why a flush starts. New points and Send again respect the backoff; a relaunch or a background
+/// URLSession wake is a fresh chance the system granted, so it clears the backoff first.
 public enum OutboxFlushTrigger: Sendable, Hashable {
     case newPoints
     case relaunch
     case backgroundSession
+    case sendAgain
+
+    var clearsBackoff: Bool { self == .relaunch || self == .backgroundSession }
 }
 
 /// Points in a flush where a test can stop the outbox as if the process died (see `CrashSafety`).
