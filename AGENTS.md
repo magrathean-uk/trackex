@@ -7,7 +7,7 @@ Purpose: Personal location and speed history: iPhone app, Apple Watch app and a 
 All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_DEV_BUILDS/trackex`.
 - Build: `scripts/build-apps.sh` (XcodeGen, then the iPhone app with its Watch app, unsigned, simulator destination); hub: `cargo build --manifest-path hub/Cargo.toml`.
 - One test: `scripts/swift-test.sh <TestTarget> --filter <pattern>`; full suite: `scripts/swift-test.sh`; hub tests: `cargo test --manifest-path hub/Cargo.toml`.
-- Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, exact Swift pins); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
+- Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, `cargo deny check licenses` with `hub/deny.toml`, exact Swift pins, OSV advisory scan of the pins; `TRACKEX_AUDIT_OFFLINE=1` skips the OSV lookup with a warning); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
 
 ## Conventions
 - Only what differs from the language and framework defaults.

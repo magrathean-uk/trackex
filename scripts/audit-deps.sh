@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# cargo audit for the hub, and every Package.resolved pin must be an exact version.
+# cargo audit and cargo deny licences for the hub; every Package.resolved pin must be an exact version
+# and free of published advisories (OSV; TRACKEX_AUDIT_OFFLINE=1 skips that lookup with a warning).
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"
 
 rc=0
 (cd hub && cargo audit) || rc=1
+(cd hub && cargo deny check licenses) || { echo "FAIL: hub licence policy (hub/deny.toml)" >&2; rc=1; }
 
 while IFS= read -r f; do
   [ -f "$f" ] || continue
@@ -27,4 +29,8 @@ done < <(git ls-files -co --exclude-standard -- 'Package.resolved' '*/Package.re
 if grep -nE '\.package\(.*(branch:|revision:|from:|\.\.\.|\.\.<|upToNextMajor|upToNextMinor)' Package.swift; then
   echo "FAIL: Package.swift has a non-exact dependency" >&2; rc=1
 fi
+# Advisory scan of the pinned Swift dependencies.
+while IFS= read -r f; do
+  python3 -I scripts/audit-swift-advisories.py "$f" || { echo "FAIL: Swift advisory check for $f" >&2; rc=1; }
+done < <(git ls-files -co --exclude-standard -- 'Package.resolved' '*/Package.resolved')
 exit $rc
