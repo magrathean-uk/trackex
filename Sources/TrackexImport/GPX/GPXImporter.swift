@@ -164,23 +164,45 @@ struct GPXFix {
 
 /// Reads CoreGPX (1.1 model, or the legacy model for 1.0 so `speed` and `course` survive).
 enum GPXTrackReader {
-    /// tracks, then segments, then fixes.
+    /// tracks, then segments, then fixes. Times come from the raw `<time>` text (`GPXTime`), because
+    /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
+    /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
     static func read(_ data: Data) throws -> [[[GPXFix]]] {
+        let raw = TrackPointExtras.read(data)
+        var fixes: [[[GPXFix]]]
         if declaredVersion(data) == "1.0" {
             guard let root = GPXParser(withData: data).legacyParsingData() else { throw GPXImportError.notGPX }
-            // CoreGPX's 1.0 reader drops `speed` and `course`, so they come from a second pass over the XML.
-            var extras = TrackPointExtras.read(data)[...]
-            return root.tracks.map {
+            // CoreGPX's 1.0 reader drops `speed` and `course`, so they come from the second pass over the XML.
+            var extras = raw[...]
+            fixes = root.tracks.map {
                 $0.segments.map {
                     $0.points.compactMap { point in
-                        let extra = extras.popFirst() ?? (nil, nil)
-                        return fix(point, speed: extra.0, course: extra.1)
+                        let extra = extras.popFirst()
+                        return fix(point, speed: extra?.speed, course: extra?.course)
                     }
                 }
             }
+        } else {
+            guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
+            fixes = root.tracks.map { $0.segments.map { $0.points.compactMap(fix) } }
         }
-        guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
-        return root.tracks.map { $0.segments.map { $0.points.compactMap(fix) } }
+        return correctingTimes(of: fixes, from: raw.map(\.time))
+    }
+
+    /// Replaces each fix's time with the one parsed from its raw text. The raw list holds one entry per
+    /// `trkpt` in document order, so it is used only when it matches the number of points CoreGPX read.
+    private static func correctingTimes(of fixes: [[[GPXFix]]], from raw: [String?]) -> [[[GPXFix]]] {
+        guard raw.count == fixes.reduce(0, { $0 + $1.reduce(0) { $0 + $1.count } }) else { return fixes }
+        var times = raw[...]
+        return fixes.map {
+            $0.map {
+                $0.map { fix in
+                    var fix = fix
+                    if let text = times.popFirst() ?? nil, let exact = GPXTime.parse(text) { fix.time = exact }
+                    return fix
+                }
+            }
+        }
     }
 
     private static func declaredVersion(_ data: Data) -> String? {
@@ -218,13 +240,20 @@ enum GPXTrackReader {
     }
 }
 
-/// `(speed, course)` of every `trkpt` in document order (GPX 1.0 children).
+/// `speed`, `course` and the raw `<time>` text of every `trkpt` in document order.
 private final class TrackPointExtras: NSObject, XMLParserDelegate {
-    private var result: [(Double?, Double?)] = []
-    private var current: (Double?, Double?)?
+    struct Entry {
+        var speed: Double?
+        var course: Double?
+        var time: String?
+    }
+
+    private var result: [Entry] = []
+    private var current: Entry?
+    private var depthInPoint = 0
     private var text = ""
 
-    static func read(_ data: Data) -> [(Double?, Double?)] {
+    static func read(_ data: Data) -> [Entry] {
         let reader = TrackPointExtras()
         let parser = XMLParser(data: data)
         parser.delegate = reader
@@ -236,16 +265,23 @@ private final class TrackPointExtras: NSObject, XMLParserDelegate {
         _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
         attributes: [String: String] = [:]
     ) {
-        if name == "trkpt" { current = (nil, nil) }
+        if name == "trkpt" {
+            current = Entry()
+            depthInPoint = 0
+        }
+        depthInPoint += 1
         text = ""
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
+        depthInPoint -= 1
         switch name {
-        case "speed": current?.0 = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        case "course": current?.1 = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        case "speed": current?.speed = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        case "course": current?.course = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Only the point's own `<time>` child (depth 1), not one nested in `extensions`.
+        case "time" where depthInPoint == 1 && current?.time == nil: current?.time = text
         case "trkpt":
             if let current { result.append(current) }
             current = nil
