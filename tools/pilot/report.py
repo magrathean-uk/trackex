@@ -447,8 +447,22 @@ def days_around(points):
 # Commands
 
 
+def since_filter(events, since):
+    """Keep events at or after `since` (ISO 8601 with offset), so a day's check ignores older outings."""
+    if not since:
+        return events
+    try:
+        cut = parse_time(since)
+    except ValueError as error:
+        raise InputError(f"--since: {error}") from error
+    kept = [e for e in events if e.t >= cut]
+    if not kept:
+        raise InputError("the logs hold no diagnostics line after --since")
+    return kept
+
+
 def cmd_outing(args):
-    events = load_events([args.logs])
+    events = since_filter(load_events([args.logs]), args.since)
     found = outings(events)
     if not found:
         print("FAIL no phone-less outing in the logs")
@@ -477,7 +491,7 @@ def cmd_outing(args):
 
 
 def cmd_zone_sleep(args):
-    events = load_events([args.logs])
+    events = since_filter(load_events([args.logs]), args.since)
     stays = zone_stays(events)
     if not stays:
         print("FAIL no zone stay in the logs")
@@ -670,12 +684,14 @@ def main(argv=None):
     check.add_argument("report")
     outing = sub.add_parser("outing", help="check every phone-less outing")
     outing.add_argument("--logs", required=True)
+    outing.add_argument("--since", help="only lines at or after this ISO 8601 time, e.g. 2026-11-23T00:00:00Z")
     outing.add_argument("--hub", action="store_true", help="check delivery on the hub instead of the phone")
     outing.add_argument("--hub-url", help="hub base URL (default TRACKEX_HUB_URL)")
     outing.add_argument("--fingerprint", help="SHA-256 fingerprint of the hub certificate (https)")
     outing.add_argument("--token-ref", default=DEFAULT_TOKEN_REF, help="1Password reference read through op-cached")
     zone = sub.add_parser("zone-sleep", help="check every zone stay")
     zone.add_argument("--logs", required=True)
+    zone.add_argument("--since", help="only lines at or after this ISO 8601 time")
     args = parser.parse_args(argv)
     handlers = {"summary": cmd_summary, "check": cmd_check, "outing": cmd_outing, "zone-sleep": cmd_zone_sleep}
     try:

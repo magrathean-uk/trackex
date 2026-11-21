@@ -112,6 +112,16 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("PASS outing o1", out)
 
+    def test_since_ignores_an_older_failing_outing(self):
+        log = Log()
+        log.outing("old", T0, self.walk(), first_m=301)
+        log.outing("new", T0 + 1000, [T0 + 1010 + i * 20 for i in range(6)], first_m=100)
+        code, out = self.check(log)
+        self.assertEqual(code, 1, out)
+        code, out = run(["outing", "--logs", self.dir, "--since", iso(T0 + 900)])
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 of 1 outings pass", out)
+
     def test_first_point_301_m_away_fails(self):
         log = Log()
         log.outing("o1", T0, self.walk(), first_m=301)
