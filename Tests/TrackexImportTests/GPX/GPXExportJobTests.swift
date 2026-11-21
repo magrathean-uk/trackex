@@ -32,12 +32,13 @@ private actor Hold {
 @MainActor @Suite struct GPXExportJobTests {
     private let day = LocalDay(year: 2026, month: 3, day: 14)!
 
-    private func rig() -> (job: GPXExportJob, hold: Hold) {
+    /// The file is written before the job exists, so a failed write fails the test instead of leaving
+    /// `waitUntilHeld` waiting for a maker that returned early.
+    private func rig() throws -> (job: GPXExportJob, hold: Hold) {
         let hold = Hold()
+        let url = try GPXExporter.writeFile(
+            Data("x".utf8), named: "t.gpx", in: FileManager.default.temporaryDirectory)
         let job = GPXExportJob { _, _, _ in
-            guard let url = try? GPXExporter.writeFile(
-                Data("x".utf8), named: "t.gpx", in: FileManager.default.temporaryDirectory)
-            else { return nil }
             await hold.park(url)
             return GPXTempFile(url: url)
         }
@@ -47,7 +48,7 @@ private actor Hold {
     private func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
 
     @Test func aFinishedFileIsSharedWhileTheScreenIsStillThere() async throws {
-        let (job, hold) = rig()
+        let (job, hold) = try rig()
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await hold.waitUntilHeld()
         await hold.release()
@@ -59,7 +60,7 @@ private actor Hold {
     }
 
     @Test func aFileFinishedAfterTheScreenWentAwayIsDeletedAtOnce() async throws {
-        let (job, hold) = rig()
+        let (job, hold) = try rig()
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await hold.waitUntilHeld()
         job.cancel()
@@ -72,7 +73,7 @@ private actor Hold {
     }
 
     @Test func aFileFinishedAfterADeletionStartedIsDeleted() async throws {
-        let (job, hold) = rig()
+        let (job, hold) = try rig()
         let allowed = Allowed()
         job.start(day: day, points: [], clipCircles: [], allowed: { allowed.value })
         await hold.waitUntilHeld()
@@ -84,7 +85,7 @@ private actor Hold {
     }
 
     @Test func cancelClosesAnOpenShareSheetAndFreesTheJobForANewExport() async throws {
-        let (job, hold) = rig()
+        let (job, hold) = try rig()
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await hold.waitUntilHeld()
         await hold.release()

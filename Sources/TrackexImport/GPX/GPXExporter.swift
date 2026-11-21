@@ -90,9 +90,15 @@ public enum GPXExporter {
     private static func endsSegment(from a: Point, to b: Point, circles: [ZoneCircle]) -> Bool {
         let (wa, wb) = (writtenForm(of: a), writtenForm(of: b))
         if abs(wb.longitude - wa.longitude) > 180, abs(b.longitude - a.longitude) <= 180 { return true }
+        // Half a world apart, both ways round are equally short: a reader may draw either, so never join.
+        if isHalfWorld(b.longitude - a.longitude) || isHalfWorld(wb.longitude - wa.longitude) { return true }
         return [(a, b), (wa, wb)].contains { from, to in
             edgeCrosses(from: from.coordinate, to: to.coordinate, circles: circles)
         }
+    }
+
+    private static func isHalfWorld(_ delta: Double) -> Bool {
+        abs(abs(delta).truncatingRemainder(dividingBy: 360) - 180) < 1e-9
     }
 
     /// Whether the edge, straight or wrapped the short way round, passes inside any circle or its

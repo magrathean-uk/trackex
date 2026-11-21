@@ -242,6 +242,14 @@ import TrackexCore
         #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [far])) == 1)
     }
 
+    @Test func pointsHalfAWorldApartNeverShareASegment() throws {
+        // Both ways round are 180 degrees; the zone sits on the way the exporter used not to check.
+        let a = plain(at: 0, lat: 0, lon: -1)
+        let b = plain(at: 5, lat: 0, lon: 179)
+        let west = ZoneCircle(centre: Coordinate(latitude: 0, longitude: -91), radiusMetres: 30)
+        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [west])) == 2)
+    }
+
     @Test func writingLongitude180EndsTheSegmentInsteadOfJoiningAcrossTheWorld() throws {
         let a = plain(at: 0, lat: 0, lon: 179.9999)
         let b = plain(at: 5, lat: 0, lon: 180)
