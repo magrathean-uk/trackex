@@ -116,10 +116,6 @@ actor ScriptedHub: HubAPI {
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
-    private var stalledInFlight = 0
-    private var stallWaiters: [CheckedContinuation<Void, Never>] = []
-    /// How many `contactElsewhere()` calls happened while a stalled request was still in flight.
-    private(set) var contactsDuringRead = 0
 
     // MARK: Scripting
 
@@ -159,19 +155,6 @@ actor ScriptedHub: HubAPI {
     /// Makes requests reach no hub: nothing connects, so none counts as contact (a dead network that
     /// never fails fast).
     func goSilent() { silent = true }
-
-    /// A request outside any history read (an upload, say) that did verify a connection to the hub.
-    /// It reaches the hub but is not the read's own request, so it must never make the read "slow".
-    func contactElsewhere() {
-        if stalledInFlight > 0 { contactsDuringRead += 1 }
-        HubReach.current?.markReached()
-    }
-
-    /// Returns once a stalled request is in flight, so a test can act while a read waits (no timed sleep).
-    func waitUntilStalled() async {
-        if stalledInFlight > 0 { return }
-        await withCheckedContinuation { stallWaiters.append($0) }
-    }
 
     /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
     func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
@@ -234,13 +217,7 @@ actor ScriptedHub: HubAPI {
                 ready.forEach { $0.continuation.resume() }
             }
         }
-        if stalling {
-            stalledInFlight += 1
-            stallWaiters.forEach { $0.resume() }
-            stallWaiters = []
-            defer { stalledInFlight -= 1 }
-            try await Task.sleep(for: .seconds(60))
-        }
+        if stalling { try await Task.sleep(for: .seconds(60)) }
         if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
         try throwFailure()
         if let cursor, rejectAlways.contains(cursor) || rejectOnce.remove(cursor) != nil {

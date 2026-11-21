@@ -85,19 +85,6 @@ enum PairingMessage {
 }
 
 extension PairingLoss {
-    /// The one loss the Sync sheet shows: the router's, else the one a saved-copy read already found, so
-    /// the headline, caption and Pair action never disagree while the router catches up.
-    static func resolved(router: PairingLoss?, history: HistoryFreshness?) -> PairingLoss? {
-        if let router { return router }
-        guard let history, history.isSavedCopy else { return nil }
-        switch history.cause {
-        case .notPaired?: return .notPaired
-        case .unauthorized?: return .expiredOrRevoked
-        case .pinMismatch?: return .certificateChanged
-        case .slow?, .unreachable?, nil: return nil
-        }
-    }
-
     /// The line on the card over the map.
     var cardText: String {
         switch self {
