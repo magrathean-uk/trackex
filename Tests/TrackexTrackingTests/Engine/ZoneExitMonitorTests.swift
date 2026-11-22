@@ -115,4 +115,96 @@ import TrackexCore
         try? await task.value
         #expect(returned.isSet)
     }
+
+    // MARK: Finding 7: the monitoring budget
+
+    private let pair = [Fix.zone(north: 300, radius: 100), Fix.zone(north: 350, radius: 100)]
+
+    /// A sleep whose conditions fill the budget is retired while its last add is in flight; the
+    /// replacement's adds run only after the retired sleep's removals.
+    @Test func aReplacementsAddsWaitForTheRetiredSleepsRemovals() async {
+        let backend = FakeZoneMonitorBackend(limit: 2)
+        let monitor = ZoneExitMonitor(backend: backend)
+        let pair = pair
+        await backend.gateAdds("sleep1-zone1")
+        let old = Task { try await monitor.waitUntilOutside(pair) }
+        await settle("old's last add in flight") { await backend.heldAddCount == 1 }
+        old.cancel()
+        let current = Task { try await monitor.waitUntilOutside(pair) }
+        await drainTasks()
+        await backend.releaseAdds()
+        await settle("current registered") { await backend.live == ["sleep2-zone0", "sleep2-zone1"] }
+        #expect(await backend.exceeded.isEmpty, "the budget was never exceeded")
+        current.cancel()
+        _ = try? await old.value
+        _ = try? await current.value
+    }
+
+    @Test func aConditionTheBudgetRefusesFailsTheWaitAndRemovesItsConditions() async {
+        let backend = FakeZoneMonitorBackend(limit: 1)
+        let monitor = ZoneExitMonitor(backend: backend)
+        let pair = pair
+        let failed = Flag()
+        let task = Task {
+            do {
+                try await monitor.waitUntilOutside(pair)
+            } catch ZoneMonitorError.conditionLimitExceeded {
+                failed.set()
+            }
+        }
+        await settle("limit surfaced") { failed.isSet }
+        await monitor.settled()
+        #expect(await backend.live.isEmpty)
+        task.cancel()
+        _ = try? await task.value
+    }
+
+    /// The fallback fix wins at once, without waiting for the monitor's registration to finish.
+    @Test func aFallbackFixWinsAtOnceWhileTheMonitorsRegistrationIsHeld() async {
+        let backend = FakeZoneMonitorBackend()
+        let monitor = ZoneExitMonitor(backend: backend)
+        await backend.gateAdds("sleep1-")
+        let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
+        let returned = Flag()
+        let zones = zones
+        let race = Task {
+            try await ZoneExitRace.firstExit(
+                monitor: { try await monitor.waitUntilOutside(zones) },
+                fallback: {
+                    for await _ in fix { return }
+                    throw CancellationError()
+                })
+            returned.set()
+        }
+        await settle("add held") { await backend.heldAddCount == 1 }
+        sendFix.yield(())
+        await settle("the fallback wins without waiting for the held add") { returned.isSet }
+        await backend.releaseAdds()
+        await monitor.settled()
+        #expect(await backend.live.isEmpty, "the late add is removed by its own identifier")
+        _ = try? await race.value
+    }
+
+    @Test func aMonitorRefusedByTheBudgetLeavesTheFallbackToWake() async {
+        let backend = FakeZoneMonitorBackend(limit: 0)
+        let monitor = ZoneExitMonitor(backend: backend)
+        let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
+        let returned = Flag()
+        let zones = zones
+        let race = Task {
+            try await ZoneExitRace.firstExit(
+                monitor: { try await monitor.waitUntilOutside(zones) },
+                fallback: {
+                    for await _ in fix { return }
+                    throw CancellationError()
+                })
+            returned.set()
+        }
+        await settle("refused") { await backend.exceeded == ["sleep1-zone0"] }
+        await drainTasks()
+        #expect(!returned.isSet, "a refused condition is not an exit")
+        sendFix.yield(())
+        try? await race.value
+        #expect(returned.isSet, "the fallback fix still wakes")
+    }
 }

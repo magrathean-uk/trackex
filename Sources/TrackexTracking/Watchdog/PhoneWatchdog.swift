@@ -4,19 +4,23 @@ import TrackexCore
 /// Phone-only watchdog (N22): a region exit is classified and decided in one main-actor turn, together
 /// with the engine's phase.
 ///
-/// - Asleep in a zone: a fresh fix confidently outside wakes the engine at once, whatever the age of the
+/// - Asleep in a zone, or draining towards a sleep on an inside candidate (`settling`, possibly asleep):
+///   a fresh fix confidently outside wakes the engine at once, whatever the age of the
 ///   last recorded point or the alert episode. An inside fix is suppressed. A missing, stale or ambiguous
-///   fix starts one tentative probe per recovery, which can never alert on its own; later outside
-///   evidence promotes it, and a promotion that opens another stream gets one fresh grace period.
+///   fix starts one tentative probe per recovery, which can never alert on its own; only a fix confidently
+///   outside the probed zones promotes it, and a promotion that opens another stream gets one fresh grace
+///   period. A probe that ends inconclusive returns the engine to the sleep it probed.
 /// - Awake or idle: a point at most 120 s old suppresses the exit; otherwise the engine restarts (reopens
 ///   a running but silent stream, or starts an idle one) and a 60 s grace period starts. During an open
 ///   stopped episode each such exit retries without a timer or a second alert.
 /// - Expiry decides from the recovery, the engine's phase and the last recorded point together: a
-///   tentative probe ends inconclusive, a new sleep resting on a newer inside fix is legitimate, an
+///   tentative probe ends inconclusive, a new sleep resting on an inside fix newer than the latest
+///   confirmed exit is legitimate, an
 ///   explicit stop or a new recording abandons it; otherwise the stopped alert is posted, once per
 ///   persisted episode. A newer phone fix actually inserted by the current recording ends recovery and
 ///   the episode. Alert scheduling and removal run in decision order, and scheduling re-checks its
-///   episode token.
+///   episode token and recording generation (a stop or a new recording retires it and closes its episode).
+///   The background grant lasts until the alert's notification centre call returns.
 @MainActor
 public final class PhoneWatchdog: Watchdog {
     /// The freshness bound for a region exit's fix and the recency bound for the last recorded point.
@@ -29,8 +33,13 @@ public final class PhoneWatchdog: Watchdog {
         /// A promotion or later wake already extended the deadline once.
         var extended = false
         let startedAt: Date
+        /// A sleep excuses the recovery only on evidence newer than this: the start, then the latest
+        /// confirmed outside exit.
+        var baseline: Date
         var generation: Int
         let circle: ZoneCircle
+        /// The zones a tentative probe left; only a fix confidently outside them promotes it.
+        let probeCircles: [ZoneCircle]
     }
 
     let centre: any WatchdogNotificationCentre
@@ -42,6 +51,8 @@ public final class PhoneWatchdog: Watchdog {
     let recentPoint: @MainActor () -> Date?
     let engineState: @MainActor () -> WatchdogEngineState
     let restart: @MainActor (EngineRestartCause) -> EngineRestartOutcome
+    let restoreSleep: @MainActor () -> Void
+    let noteOutside: @MainActor (Date) -> Void
     let wait: @Sendable (Duration) async throws -> Void
     let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
     var armedCircle: ZoneCircle?
@@ -60,6 +71,8 @@ public final class PhoneWatchdog: Watchdog {
         recentPoint: @escaping @MainActor () -> Date? = { nil },
         engineState: @escaping @MainActor () -> WatchdogEngineState = { WatchdogEngineState(phase: .idle) },
         restart: @escaping @MainActor (EngineRestartCause) -> EngineRestartOutcome = { _ in .started },
+        restoreSleep: @escaping @MainActor () -> Void = {},
+        noteOutside: @escaping @MainActor (Date) -> Void = { _ in },
         log: (any DiagnosticsLog)? = nil, clock: @escaping @MainActor () -> Date = { Date() },
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
@@ -71,6 +84,8 @@ public final class PhoneWatchdog: Watchdog {
         self.recentPoint = recentPoint
         self.engineState = engineState
         self.restart = restart
+        self.restoreSleep = restoreSleep
+        self.noteOutside = noteOutside
         self.log = log
         self.clock = clock
         self.wait = wait
@@ -131,6 +146,22 @@ public final class PhoneWatchdog: Watchdog {
         recenter(point.coordinate)
     }
 
+    /// The engine's receipt handler (`PhoneTrackingEngine.onRecorded`), as the app wires it. Only a fix the
+    /// current recording inserted reaches the watchdog and then `recency` (the shell's persisted
+    /// last-point time, read back through `recentPoint`); a retired recording's late commit changes
+    /// neither. Every inserted fix reaches `anyFix` (the map's last fix).
+    public func receipts(
+        recency: @escaping @MainActor (Point) -> Void, anyFix: @escaping @MainActor (Point) -> Void = { _ in }
+    ) -> PhoneTrackingEngine.Recorded {
+        { [weak self] fix, current in
+            if current {
+                self?.recordedPhoneFix(fix)
+                recency(fix)
+            }
+            anyFix(fix)
+        }
+    }
+
     /// Called only by the region monitor, synchronously on the main actor, including after an iOS
     /// background relaunch.
     public func regionDidExit(_ event: WatchdogRegionExit) {
@@ -140,7 +171,7 @@ public final class PhoneWatchdog: Watchdog {
             record("suppressed", ["reason": .string("stopped")])
             return
         }
-        if state.phase == .sleeping {
+        if state.isPossiblyAsleep {
             sleepingExit(event, state: state, now: now)
         } else {
             awakeExit(event, now: now)

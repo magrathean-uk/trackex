@@ -11,6 +11,8 @@ extension PhoneTrackingEngine {
         // registered: a restart reuses them instead of registering the monitors a second time.
         if sessions == nil { sessions = source.beginSessions() }
         generation += 1
+        newestEvidence = nil
+        probed = nil
         let run = openStream()
         var started = TrackingPipeline.session("started", at: now())
         started.fields["launch"] = .string(reason.rawValue)
@@ -22,26 +24,29 @@ extension PhoneTrackingEngine {
     /// Opens one stream and makes it current. The caller starts its consumer.
     func openStream() -> StreamRun {
         streams += 1
-        let run = StreamRun(number: streams, subscription: source.updates())
+        let run = StreamRun(number: streams, subscription: source.updates(), openedAt: now())
         phase = .streaming(run)
         probe?(.opened(run.number))
         return run
     }
 
     /// A replacement stream for the current recording, after a drain or a wake.
-    func reopen(cause: String) {
+    @discardableResult
+    func reopen(cause: String) -> StreamRun {
         let run = openStream()
         var line = TrackingPipeline.session("reopened", at: now())
         line.fields["cause"] = .string(cause)
         line.fields["stream"] = .int(run.number)
         diagnostics.record(line)
         run.consumer = Task { await self.consume(run) }
+        return run
     }
 
     /// Seals the current stream for a reopen, or marks the draining one for a reopen. False when a reopen
-    /// of the draining stream was already pending (or nothing streams).
+    /// of the draining stream was already pending (or nothing streams). A watchdog `probe` of a drain that
+    /// would sleep keeps its candidate, so the replacement can return to it.
     @discardableResult
-    func requestReopen(cause: String) -> Bool {
+    func requestReopen(cause: String, probe: Bool = false) -> Bool {
         switch phase {
         case .streaming(let run):
             phase = .draining(run, Disposition(reopen: cause))
@@ -50,6 +55,7 @@ extension PhoneTrackingEngine {
         case .draining(let run, var disposition):
             guard disposition.reopen == nil else { return false }
             disposition.reopen = cause
+            if probe { disposition.probe = true }
             phase = .draining(run, disposition)
             return true
         case .idle, .sleeping:
@@ -102,8 +108,12 @@ extension PhoneTrackingEngine {
     }
 
     /// A usable inside fix makes (or renews) the sleep candidate and seals the stream; a usable outside
-    /// fix clears the candidate.
+    /// fix clears the candidate. Only a fix newer than every earlier one counts, so a delayed fix from the
+    /// other feed cannot undo newer evidence.
     func noteUsable(_ fix: UsableFix, sleepZones: [ZoneCircle], in run: StreamRun) {
+        run.deliveredUsable = true
+        if let newest = newestEvidence, fix.time <= newest { return }
+        newestEvidence = fix.time
         if fix.inside, !sleepZones.isEmpty, let snapshot {
             let members = snapshot.filter { sleepZones.contains(ZoneSet(circles: [$0.circle]).circles[0]) }
             let candidate = SleepCandidate(circles: sleepZones, zones: members, fixTime: fix.time)
@@ -138,12 +148,16 @@ extension PhoneTrackingEngine {
         case .draining(let current, let disposition) where current === run:
             probe?(.drained(run.number))
             if let cause = disposition.reopen {
-                reopen(cause: cause)
-            } else if let candidate = disposition.candidate, !candidate.invalidated, !candidate.zones.isEmpty,
+                let replacement = reopen(cause: cause)
+                if disposition.probe, let candidate = disposition.validCandidate {
+                    probed = ProbedSleep(candidate: candidate, run: replacement)
+                }
+            } else if let candidate = disposition.validCandidate, !candidate.zones.isEmpty,
                       let snapshot, Self.unchanged(candidate.zones, in: snapshot) {
                 enterSleep(candidate)
             } else {
-                reopen(cause: disposition.candidate == nil ? "sleep_cleared" : "sleep_invalidated")
+                let invalidated = disposition.invalidated || disposition.candidate != nil
+                reopen(cause: invalidated ? "sleep_invalidated" : "sleep_cleared")
             }
         default:
             break

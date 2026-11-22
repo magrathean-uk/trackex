@@ -182,6 +182,12 @@ actor FakeZoneMonitorBackend: ZoneMonitorBackend {
     private var heldAdds: [CheckedContinuation<Void, Never>] = []
     private var heldRemoves: [CheckedContinuation<Void, Never>] = []
     private(set) var opens = 0
+    /// The platform's monitoring budget: an add beyond it is refused with a `limitExceeded` event.
+    private var limit: Int?
+    /// Identifiers refused because the budget was full.
+    private(set) var exceeded: [String] = []
+
+    init(limit: Int? = nil) { self.limit = limit }
 
     func open() -> AsyncStream<ZoneConditionEvent> {
         opens += 1
@@ -195,6 +201,11 @@ actor FakeZoneMonitorBackend: ZoneMonitorBackend {
             await withCheckedContinuation { heldAdds.append($0) }
         }
         added.append(identifier)
+        if let limit, live.count >= limit {
+            exceeded.append(identifier)
+            events?.yield(ZoneConditionEvent(identifier: identifier, state: .limitExceeded))
+            return
+        }
         live.insert(identifier)
     }
 

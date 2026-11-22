@@ -22,7 +22,8 @@ import TrackexCore
 /// - `waitUntilOutside` watches each zone as a `CLMonitor.CircularGeographicCondition` and returns once
 ///   every one reports unsatisfied, or earlier when a significant-change or visit fix lies outside
 ///   every zone by more than its accuracy. Each wait owns its conditions (`ZoneExitMonitor`) and its own
-///   relay subscription for that fallback.
+///   relay subscription for that fallback; the two race (`ZoneExitRace`), and a condition beyond the
+///   monitoring budget leaves the fallback alone.
 /// - liveUpdates runs with `.default`: CLLocationUpdate has no accuracy or distance-filter setting, so
 ///   no accuracy tier is applied to the moving stream (TRK-7); the pipeline spaces and filters fixes.
 ///   The 10 m `desiredAccuracy` on the location manager only concerns its significant-change and visit callbacks.
@@ -143,12 +144,9 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         guard !zones.isEmpty else { return }
         let zoneExits = zoneExits
         let relay = relay
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await zoneExits.waitUntilOutside(zones) }
-            group.addTask { try await Self.waitForFixOutside(zones, relay: relay) }
-            _ = try await group.next()
-            group.cancelAll()
-        }
+        try await ZoneExitRace.firstExit(
+            monitor: { try await zoneExits.waitUntilOutside(zones) },
+            fallback: { try await Self.waitForFixOutside(zones, relay: relay) })
     }
 
     /// The backstop: returns once a significant-change or visit fix lies outside every zone by more
@@ -315,7 +313,8 @@ actor CLMonitorBackend: ZoneMonitorBackend {
             let reader = Task {
                 do {
                     for try await event in await monitor.events {
-                        continuation.yield(ZoneConditionEvent(identifier: event.identifier, state: Self.state(event.state)))
+                        let state = event.conditionLimitExceeded ? .limitExceeded : Self.state(event.state)
+                        continuation.yield(ZoneConditionEvent(identifier: event.identifier, state: state))
                     }
                 } catch {}
                 continuation.finish()

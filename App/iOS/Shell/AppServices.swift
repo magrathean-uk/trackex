@@ -130,17 +130,15 @@ final class WatchdogTrackingState {
     }
 
     func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome { engine?.restart(cause) ?? .blocked }
+    func restoreProbedSleep() { engine?.restoreProbedSleep() }
+    func noteOutside(at time: Date) { engine?.noteOutsideEvidence(at: time) }
 
-    /// The engine's receipt handler. Order matters: the watchdog (only for the current recording) ends
-    /// its episode and re-arms before the last point and the map's last fix move.
-    func recorded(
+    /// The engine's receipt handler: the watchdog and the recency record take only the current recording's
+    /// fixes (`PhoneWatchdog.receipts`); the map's last fix takes every one.
+    func receipts(
         watchdog: PhoneWatchdog, lastFix: @escaping @Sendable (Coordinate) async -> Void
     ) -> PhoneTrackingEngine.Recorded {
-        { [weak self, weak watchdog] fix, current in
-            if current { watchdog?.recordedPhoneFix(fix) }
-            self?.didRecord(fix)
-            Task { await lastFix(fix.coordinate) }
-        }
+        watchdog.receipts(recency: { [weak self] in self?.didRecord($0) }, anyFix: { fix in Task { await lastFix(fix.coordinate) } })
     }
 }
 

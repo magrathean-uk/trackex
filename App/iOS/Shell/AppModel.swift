@@ -204,18 +204,18 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
-    /// A significant-change or visit event arrived while recording had ended (after a location outage).
+    /// A significant-change or visit event found no open stream: the engine recovers unless stopped.
     func reviveTracking() {
-        guard !services.engine.isRunning, permissions.locationAnswer() != .notAsked else { return }
-        services.engine.start(launch: .location)
+        guard permissions.locationAnswer() != .notAsked else { return }
+        services.engine.recover(.unheardEvent)
     }
 
-    /// The app came to the front: restarts a recording that ended, checks location access, retries the
-    /// upload queue, then refreshes the pairing and, when due, the hub bearer.
+    /// The app came to the front: recovers a recording that ended or stayed silent (never after a stop),
+    /// checks location access, retries the upload queue, then refreshes the pairing and the hub bearer.
     func sceneBecameActive() {
         exitInBackground.appDidBecomeActive()
-        services.engine.recordWake(.foreground)
-        if !services.engine.isRunning { startTrackingIfAllowed() }
+        let engine = services.engine
+        if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
         checkLocationAccess()
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }

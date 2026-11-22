@@ -72,9 +72,8 @@ extension PhoneTrackingEngine {
         probe?(.snapshotApplied(generation: generation))
         switch phase {
         case .draining(let run, var disposition):
-            if var candidate = disposition.candidate, !candidate.invalidated, !Self.unchanged(candidate.zones, in: list) {
-                candidate.invalidated = true
-                disposition.candidate = candidate
+            if let candidate = disposition.candidate, !disposition.invalidated, !Self.unchanged(candidate.zones, in: list) {
+                disposition.invalidated = true
                 phase = .draining(run, disposition)
             }
         case .sleeping(let sleep):
@@ -92,9 +91,8 @@ extension PhoneTrackingEngine {
         resumeSnapshotWaiters()
         switch phase {
         case .draining(let run, var disposition):
-            if var candidate = disposition.candidate {
-                candidate.invalidated = true
-                disposition.candidate = candidate
+            if disposition.candidate != nil {
+                disposition.invalidated = true
                 phase = .draining(run, disposition)
             }
         case .sleeping(let sleep):

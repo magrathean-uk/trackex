@@ -12,6 +12,8 @@ final class OwnershipRig {
     let sink: GatedPointSink
     let zones: ScriptedZoneObserver
     let diagnostics = RecordingDiagnostics()
+    /// The engine's clock (fixed unless a test moves it).
+    let time = TestTime(Fix.start)
     let engine: PhoneTrackingEngine
     private(set) var probes: [(probe: PhoneTrackingEngine.Probe, sinkPoints: Int)] = []
 
@@ -19,9 +21,10 @@ final class OwnershipRig {
         self.source = source
         self.zones = ScriptedZoneObserver(zones)
         sink = GatedPointSink(zones: zones.map(\.circle))
+        let time = time
         engine = PhoneTrackingEngine(
             source: source, sink: sink, zones: self.zones, diagnostics: diagnostics, state: MemoryEngineState(),
-            bootTime: { Fix.bootTime }, now: { Fix.start })
+            bootTime: { Fix.bootTime }, now: { time.now })
         engine.probe = { [weak self] probe in
             guard let self else { return }
             probes.append((probe, sink.points.count))
@@ -41,6 +44,14 @@ final class OwnershipRig {
     func wakes(_ trigger: WakeTrigger) -> Int {
         diagnostics.events(.wake).filter { $0.fields["trigger"] == .string(trigger.rawValue) }.count
     }
+}
+
+/// A settable clock for the engine.
+final class TestTime: Sendable {
+    private let value: Mutex<Date>
+    init(_ start: Date) { value = Mutex(start) }
+    var now: Date { value.withLock { $0 } }
+    func advance(_ seconds: TimeInterval) { value.withLock { $0 = $0.addingTimeInterval(seconds) } }
 }
 
 enum Zones {

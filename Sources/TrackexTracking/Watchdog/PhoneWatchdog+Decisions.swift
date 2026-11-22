@@ -8,6 +8,7 @@ extension PhoneWatchdog {
         switch evidence {
         case .outside:
             // Wake first: neither the last point's age nor the episode can hold back an outside exit.
+            if let fix = event.fix { noteOutside(fix.timestamp) }
             let outcome = restart(.watchdog)
             record("exit", ["classification": .string(evidence.rawValue), "action": .string("\(outcome)")])
             confirm(event, opened: outcome.initiatedReopen, now: now)
@@ -24,7 +25,7 @@ extension PhoneWatchdog {
             }
             let outcome = restart(.watchdogProbe)
             record("probe", ["classification": .string(evidence.rawValue), "action": .string("\(outcome)")])
-            if outcome.initiatedReopen { begin(event, confirmed: false, now: now) }
+            if outcome.initiatedReopen { begin(event, confirmed: false, now: now, probing: state.sleepingCircles) }
         }
     }
 
@@ -48,7 +49,13 @@ extension PhoneWatchdog {
                 record("suppressed", ["seconds_since_last_point": ageField, "reason": .string("recovering")])
                 return
             }
-            // A probe is running and the phone left another circle: that is evidence of movement.
+            // A probe is running: only a fix confidently outside the zones it probed is evidence of movement.
+            let evidence = Self.classify(event.fix, against: current.probeCircles, now: now)
+            guard evidence == .outside, let fix = event.fix else {
+                record("suppressed", ["classification": .string(evidence.rawValue), "reason": .string("probing")])
+                return
+            }
+            noteOutside(fix.timestamp)
             let outcome = restart(.watchdog)
             record("exit", ["seconds_since_last_point": ageField, "action": .string("\(outcome)")])
             confirm(event, opened: outcome.initiatedReopen, now: now)
@@ -71,6 +78,7 @@ extension PhoneWatchdog {
             current.confirmed = true
             record("promoted", [:])
         }
+        current.baseline = now
         if opened, !current.extended {
             current.extended = true
             current.generation = engineState().generation
@@ -79,16 +87,16 @@ extension PhoneWatchdog {
         recovery = current
     }
 
-    func begin(_ event: WatchdogRegionExit, confirmed: Bool, now: Date) {
+    func begin(_ event: WatchdogRegionExit, confirmed: Bool, now: Date, probing circles: [ZoneCircle] = []) {
         let token = installTimer()
         recovery = Recovery(
-            token: token, confirmed: confirmed, startedAt: now, generation: engineState().generation,
-            circle: event.circle)
+            token: token, confirmed: confirmed, startedAt: now, baseline: now, generation: engineState().generation,
+            circle: event.circle, probeCircles: circles)
     }
 
     /// Starts a grace timer and retires the previous one. iOS may suspend the app during the wait, which
-    /// would stop the alert posting; `holdTime` keeps a background task open until the wait is over (the
-    /// app passes `BackgroundTimeGrant`).
+    /// would stop the alert posting; `holdTime` keeps a background task open until the wait is over and
+    /// any alert it decided has reached the notification centre (the app passes `BackgroundTimeGrant`).
     func installTimer() -> Int {
         timers += 1
         let token = timers
@@ -98,7 +106,8 @@ extension PhoneWatchdog {
             await holdTime {
                 do { try await wait(.seconds(Self.graceSeconds)) } catch { return }
                 guard !Task.isCancelled else { return }
-                await self.expire(token)
+                let alert = await self.expire(token)
+                await alert?.value
             }
         }
         return token
@@ -110,35 +119,47 @@ extension PhoneWatchdog {
         timerTask = nil
     }
 
-    /// The grace period ran out: one turn reads the recovery, the engine and the last point.
-    func expire(_ token: Int) {
-        guard let current = recovery, current.token == token else { return }
+    /// The grace period ran out: one turn reads the recovery, the engine and the last point. Returns the
+    /// queued alert scheduling, if it decided one.
+    @discardableResult
+    func expire(_ token: Int) -> Task<Void, Never>? {
+        guard let current = recovery, current.token == token else { return nil }
         recovery = nil
         timerTask = nil
         let state = engineState()
         if state.stopped || state.generation != current.generation {
             record("abandoned", [:])
-            return
+            return nil
         }
         if !current.confirmed {
             record("inconclusive", [:])
-            return
+            // The probe found nothing: the engine returns to the sleep it probed, if nothing newer arrived.
+            restoreSleep()
+            return nil
         }
-        if state.phase == .sleeping, let evidence = state.sleepEvidence, evidence > current.startedAt {
+        if state.isPossiblyAsleep, let evidence = state.sleepEvidence, evidence > current.baseline {
             record("re_slept", [:])
-            return
+            return nil
         }
         if let last = [recentPoint(), lastPoint?.timestamp].compactMap({ $0 }).max(), last > current.startedAt {
-            return
+            return nil
         }
-        guard !episode.isStoppedEpisodeOpen() else { return }
+        guard !episode.isStoppedEpisodeOpen() else { return nil }
         episode.setStoppedEpisodeOpen(true)
         episodeToken += 1
-        let owner = episodeToken
+        let owner = episodeToken, generation = current.generation
         record("alert", ["reason": .string(WatchdogReason.notRunningWhileMoving.rawValue)])
         let centre = centre
-        enqueueNotification { [weak self] in
+        return enqueueNotification { [weak self] in
             guard let self, self.episodeToken == owner, self.episode.isStoppedEpisodeOpen() else { return }
+            let now = self.engineState()
+            guard !now.stopped, now.generation == generation else {
+                // The recording that failed is gone: retire its episode too, so a later failure alerts again.
+                self.episode.setStoppedEpisodeOpen(false)
+                self.episodeToken += 1
+                self.record("alert_retired", [:])
+                return
+            }
             await centre.schedule(WatchdogNotification(
                 identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
                 title: "Tracking has stopped", body: "You are on the move but trackex is not recording. Tap to resume.",
@@ -147,12 +168,15 @@ extension PhoneWatchdog {
     }
 
     /// Runs alert scheduling and removal one after another, in the order they were decided.
-    func enqueueNotification(_ operation: @escaping @MainActor () async -> Void) {
+    @discardableResult
+    func enqueueNotification(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
         let previous = notifications
-        notifications = Task {
+        let task = Task {
             await previous?.value
             await operation()
         }
+        notifications = task
+        return task
     }
 
     static func classify(_ fix: WatchdogFix?, against circles: [ZoneCircle], now: Date) -> WatchdogExitEvidence {

@@ -6,6 +6,15 @@ enum ZoneConditionState: Sendable, Hashable {
     case satisfied
     case unsatisfied
     case unknown
+    /// The platform refused the condition: the app's monitoring budget is full
+    /// (`CLMonitor.Event.conditionLimitExceeded`).
+    case limitExceeded
+}
+
+/// Why a zone wait failed.
+enum ZoneMonitorError: Error, Equatable {
+    /// The platform could not monitor one of the wait's conditions.
+    case conditionLimitExceeded
 }
 
 /// One event of the platform monitor.
@@ -28,14 +37,19 @@ protocol ZoneMonitorBackend: Sendable {
 /// `waitUntilOutside` call owns a token, its own uniquely named conditions, their states and its waiter.
 /// A retired wait removes only the conditions it added (a late add is removed by its own identifier)
 /// and resolves only its own continuation, so a new wait is never disturbed by an old one's cleanup.
-/// Registrations and removals run one at a time, in the order they were asked for, so the app never
-/// holds an old and a new sleep's conditions at once beyond the order they were requested in.
+///
+/// One sleep at a time, within the platform's monitoring budget: a new wait first retires any older one,
+/// and every retirement queues its removals at once. Registrations and removals run one at a time, in
+/// the order they were queued, so a retired sleep's removals always run before the replacement's adds.
+/// A wait parks at once and its adds run in the queue, so cancelling it never waits for the queue. A
+/// condition the platform refuses (`limitExceeded`) fails the wait with
+/// `ZoneMonitorError.conditionLimitExceeded`, leaving the significant-change fallback to wake the sleep.
 actor ZoneExitMonitor {
     private struct Wait {
         var states: [String: ZoneConditionState]
-        var added: Set<String> = []
         var continuation: CheckedContinuation<Void, any Error>?
         var retired = false
+        var failure: ZoneMonitorError?
 
         var isOutside: Bool { states.values.allSatisfy { $0 == .unsatisfied } }
     }
@@ -44,6 +58,8 @@ actor ZoneExitMonitor {
     private var opening: Task<Void, Never>?
     private var waits: [Int: Wait] = [:]
     private var owners: [String: Int] = [:]
+    /// The identifiers each wait has added and not yet handed to its removal.
+    private var added: [Int: Set<String>] = [:]
     private var tokens = 0
     private var registrations: Task<Void, Never>?
 
@@ -60,15 +76,26 @@ actor ZoneExitMonitor {
     /// Its conditions are removed when it returns or throws.
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         guard !zones.isEmpty else { return }
+        await open()
         tokens += 1
         let token = tokens
+        for older in waits.keys where older != token { retire(older) }
         let ids = zones.indices.map { "sleep\(token)-zone\($0)" }
         waits[token] = Wait(states: Dictionary(uniqueKeysWithValues: ids.map { ($0, .satisfied) }))
         for id in ids { owners[id] = token }
+        let conditions = Array(zip(ids, zones))
+        enqueue { [backend] in
+            for (id, circle) in conditions {
+                // Retired before this add ran: nothing more is added.
+                guard await self.isLive(token) else { return }
+                await backend.add(circle, identifier: id)
+                // Recorded even if the wait retired meanwhile: its removal, queued after this, takes it.
+                await self.noteAdded(id, token: token)
+            }
+        }
         let outcome: Result<Void, any Error>
         do {
             try await withTaskCancellationHandler {
-                try await register(zip(ids, zones).map { ($0, $1) }, token: token)
                 try await withCheckedThrowingContinuation { continuation in
                     self.park(continuation, token: token)
                 }
@@ -79,34 +106,29 @@ actor ZoneExitMonitor {
         } catch {
             outcome = .failure(error)
         }
-        let added = waits[token]?.added ?? []
+        retire(token)
         waits[token] = nil
-        for id in ids { owners[id] = nil }
-        // Queued behind any registration already asked for, but not awaited: the engine reopens live
-        // updates while the removal proceeds.
-        for id in ids where added.contains(id) {
-            enqueue { [backend] in await backend.remove(id) }
-        }
+        for id in ids where owners[id] == token { owners[id] = nil }
         try outcome.get()
     }
 
     /// The token-owned state, for tests.
     var activeWaits: Int { waits.count }
 
-    private func register(_ conditions: [(String, ZoneCircle)], token: Int) async throws {
-        await open()
-        for (id, circle) in conditions {
-            guard waits[token]?.retired == false else { throw CancellationError() }
-            await enqueue { [backend] in await backend.add(circle, identifier: id) }.value
-            waits[token]?.added.insert(id)
-            // Retired while the add was in flight: the cleanup removes the late condition by its identifier.
-            guard waits[token]?.retired == false else { throw CancellationError() }
-        }
+    private func isLive(_ token: Int) -> Bool { waits[token]?.retired == false }
+
+    private func noteAdded(_ id: String, token: Int) {
+        added[token, default: []].insert(id)
+    }
+
+    private func takeAdded(_ token: Int) -> Set<String> {
+        defer { added[token] = nil }
+        return added[token] ?? []
     }
 
     private func park(_ continuation: CheckedContinuation<Void, any Error>, token: Int) {
         guard let wait = waits[token], !wait.retired else {
-            continuation.resume(throwing: CancellationError())
+            continuation.resume(throwing: waits[token]?.failure ?? CancellationError())
             return
         }
         if wait.isOutside {
@@ -116,18 +138,32 @@ actor ZoneExitMonitor {
         }
     }
 
-    private func retire(_ token: Int) {
-        guard var wait = waits[token] else { return }
+    /// Retires a wait once: resolves its waiter (with `failure`, or as cancelled) and queues the removal of
+    /// whatever it added, behind any add still in flight.
+    private func retire(_ token: Int, failure: ZoneMonitorError? = nil) {
+        guard var wait = waits[token], !wait.retired else { return }
         wait.retired = true
+        wait.failure = failure
         let continuation = wait.continuation
         wait.continuation = nil
         waits[token] = wait
-        continuation?.resume(throwing: CancellationError())
+        enqueue { [backend] in
+            for id in await self.takeAdded(token).sorted() { await backend.remove(id) }
+        }
+        if let continuation { continuation.resume(throwing: failure ?? CancellationError()) }
     }
 
     private func handle(_ event: ZoneConditionEvent) {
-        guard event.state != .unknown, let token = owners[event.identifier], var wait = waits[token],
-              !wait.retired else { return }
+        guard let token = owners[event.identifier], var wait = waits[token], !wait.retired else { return }
+        switch event.state {
+        case .unknown:
+            return
+        case .limitExceeded:
+            retire(token, failure: .conditionLimitExceeded)
+            return
+        case .satisfied, .unsatisfied:
+            break
+        }
         wait.states[event.identifier] = event.state
         var resumed: CheckedContinuation<Void, any Error>?
         if wait.isOutside {
@@ -138,16 +174,13 @@ actor ZoneExitMonitor {
         resumed?.resume()
     }
 
-    /// Runs `operation` after every registration or removal asked for before it.
-    @discardableResult
-    private func enqueue(_ operation: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+    /// Runs `operation` after every registration or removal queued before it.
+    private func enqueue(_ operation: @escaping @Sendable () async -> Void) {
         let previous = registrations
-        let task = Task {
+        registrations = Task {
             await previous?.value
             await operation()
         }
-        registrations = task
-        return task
     }
 
     /// Returns once every queued registration and removal has run (for tests).
@@ -175,5 +208,47 @@ actor ZoneExitMonitor {
     private func read(_ events: AsyncStream<ZoneConditionEvent>) async {
         // The sequence ends only with the process; a failure leaves the significant-change backstop.
         for await event in events { handle(event) }
+    }
+}
+
+/// The two ways out of a zone sleep, raced (N22): the zone monitor's exit and the significant-change or
+/// visit fallback fix. The first to return wins, and the other is cancelled without waiting for it, so a
+/// fallback fix wakes the sleep even while the monitor's registration is still queued. A monitor the
+/// platform's budget refused (`conditionLimitExceeded`) leaves the fallback alone to decide. Any other
+/// failure ends the wait with that error. Cancelling the race cancels both and throws `CancellationError`.
+enum ZoneExitRace {
+    static func firstExit(
+        monitor: @escaping @Sendable () async throws -> Void, fallback: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        let (outcomes, report) = AsyncStream.makeStream(of: Result<Void, any Error>.self)
+        let watching = Task {
+            do {
+                try await monitor()
+                report.yield(.success(()))
+            } catch ZoneMonitorError.conditionLimitExceeded {
+                // The fallback alone decides.
+            } catch {
+                report.yield(.failure(error))
+            }
+        }
+        let falling = Task {
+            do {
+                try await fallback()
+                report.yield(.success(()))
+            } catch {
+                report.yield(.failure(error))
+            }
+        }
+        let first: Result<Void, any Error>? = await withTaskCancellationHandler {
+            var iterator = outcomes.makeAsyncIterator()
+            return await iterator.next()
+        } onCancel: {
+            report.finish()
+        }
+        watching.cancel()
+        falling.cancel()
+        report.finish()
+        guard let first else { throw CancellationError() }
+        try first.get()
     }
 }

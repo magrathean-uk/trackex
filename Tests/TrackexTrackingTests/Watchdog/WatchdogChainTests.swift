@@ -19,21 +19,24 @@ final class ChainRig {
     var engine: PhoneTrackingEngine { rig.engine }
     var source: ScriptedLocationSource { rig.source }
 
-    init(_ source: ScriptedLocationSource, zones: [Zone] = [], clockStart: Date) {
+    init(
+        _ source: ScriptedLocationSource, zones: [Zone] = [], clockStart: Date,
+        holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
+    ) {
         rig = OwnershipRig(source, zones: zones)
         clock = VirtualClock(clockStart)
         centre = GatedWatchdogCentre()
         let engine = rig.engine, clock = clock
         dog = PhoneWatchdog(
             centre: centre, episode: episode, recentPoint: { [weak self] in self?.lastRecordedAt },
-            engineState: { engine.watchdogState }, restart: { engine.restart($0) }, log: log,
-            clock: { clock.now }, wait: { try await clock.wait($0) })
-        // As `AppServices.make`: the watchdog first, then the last-point record.
-        engine.onRecorded = { [weak self] fix, current in
+            engineState: { engine.watchdogState }, restart: { engine.restart($0) },
+            restoreSleep: { engine.restoreProbedSleep() }, log: log,
+            clock: { clock.now }, wait: { try await clock.wait($0) }, holdTime: holdTime)
+        // As `AppServices.make`: the watchdog's receipt handler, then the last-point record.
+        engine.onRecorded = dog.receipts(recency: { [weak self] fix in
             guard let self else { return }
-            if current { dog.recordedPhoneFix(fix) }
             if lastRecordedAt.map({ fix.timestamp > $0 }) ?? true { lastRecordedAt = fix.timestamp }
-        }
+        })
     }
 
     /// A region exit with a fix `north` metres up the track, `age` seconds old, or none.

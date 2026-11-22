@@ -109,20 +109,26 @@ enum WatchdogGeometry {
 public struct WatchdogEngineState: Sendable, Hashable {
     public enum Phase: Sendable, Hashable {
         case idle
-        /// Streaming or draining.
+        /// Streaming, or draining without a sleep candidate.
         case awake
+        /// Draining towards a sleep on an inside candidate: possibly asleep. `sleepingCircles` and
+        /// `sleepEvidence` describe the candidate.
+        case settling
         case sleeping
     }
 
     public var phase: Phase
-    /// The circles of the current zone sleep; empty otherwise.
+    /// The circles of the current zone sleep (or of the candidate while settling); empty otherwise.
     public var sleepingCircles: [ZoneCircle]
-    /// The time of the usable inside fix the current sleep rests on.
+    /// The time of the usable inside fix the current sleep (or candidate) rests on.
     public var sleepEvidence: Date?
     /// The engine's recording generation.
     public var generation: Int
     /// An explicit stop blocks automatic recovery.
     public var stopped: Bool
+
+    /// Asleep, or about to sleep: a region exit is classified against the zones.
+    public var isPossiblyAsleep: Bool { phase == .sleeping || phase == .settling }
 
     public init(
         phase: Phase, sleepingCircles: [ZoneCircle] = [], sleepEvidence: Date? = nil, generation: Int = 0,
