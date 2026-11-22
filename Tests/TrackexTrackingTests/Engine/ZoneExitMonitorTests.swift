@@ -188,14 +188,15 @@ import TrackexCore
     // MARK: Fix round 2: a wait cancelled inside open()
 
     /// Sleep A's fallback wins while A's monitor still awaits `open()`, and sleep B's wait starts. When
-    /// `open()` completes, cancelled A must not retire B, whichever of them resumes first.
+    /// `open()` completes, cancelled A must not retire B. B runs at a higher priority than A, so the actor
+    /// resumes B first: the order in which a wait that registers after `open()` retires the newer one.
     @Test func aCancelledWaitResumingFromOpenLeavesTheNewerWaitAlone() async {
         let backend = FakeZoneMonitorBackend()
         await backend.gateOpen()
         let monitor = ZoneExitMonitor(backend: backend)
         let zones = zones
         let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
-        let raceA = Task {
+        let raceA = Task(priority: .background) {
             try await ZoneExitRace.firstExit(
                 monitor: { try await monitor.waitUntilOutside(zones) },
                 fallback: {
@@ -208,7 +209,7 @@ import TrackexCore
         try? await raceA.value
 
         let returned = Flag(), failed = Flag()
-        let waitB = Task {
+        let waitB = Task(priority: .high) {
             do {
                 try await monitor.waitUntilOutside(zones)
                 returned.set()
