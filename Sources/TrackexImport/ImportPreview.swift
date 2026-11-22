@@ -8,6 +8,9 @@ public protocol ImportPreviewing: Sendable {
     func preview(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, excluding seen: Set<StoredPointKey>
     ) async throws -> CommitPreview
+
+    /// The zones and deletions in force now; a preview captures it, its commit checks it.
+    func rulesRevision() async throws -> StoreRulesRevision
 }
 
 extension GRDBPointSink: ImportPreviewing {}
@@ -40,10 +43,15 @@ public struct ImportPreview: Sendable, Hashable {
 }
 
 /// Builds an `ImportPreview` route by route, carrying the keys earlier routes would store so a point
-/// repeated across routes counts as a duplicate, as it would in the real commits.
+/// repeated across routes counts as a duplicate, as it would in the real commits. `seen` starts with the
+/// keys of earlier files of the same preview, so several files share one duplicate set.
 struct ImportPreviewTally {
     private(set) var preview = ImportPreview()
-    private var seen: Set<StoredPointKey> = []
+    private(set) var seen: Set<StoredPointKey>
+
+    init(seen: Set<StoredPointKey> = []) {
+        self.seen = seen
+    }
 
     mutating func add(
         _ points: [Point], origin: PointOrigin, skipped: Int, previewer: any ImportPreviewing

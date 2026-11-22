@@ -4,13 +4,12 @@ import TrackexCore
 /// The Import feature: Health onboarding step, the Files import screen and the launch registration of
 /// Health background delivery.
 enum ImportFeature: FeatureEntry {
-    /// Registers Health background delivery and runs one Health import once access has been asked and
-    /// a Health import confirmed after its preview; before that the Import screen does both when the owner
-    /// confirms. Presents no UI.
+    /// Registers Health background delivery and runs one Health import once Health importing is confirmed
+    /// (`HealthConfirmation`); before that the Import screen registers it when a confirmed preview's run
+    /// starts. Presents no UI.
     @MainActor static func launch(_ environment: AppEnvironment) {
         let runtime = ImportRuntime.shared(for: environment)
         guard runtime.access.asked, runtime.healthConfirmed else { return }
-        runtime.healthLaunched = true
         let model = runtime.model
         Task {
             // The handler goes in first, so a long first run shows its progress from the start.

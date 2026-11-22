@@ -42,3 +42,28 @@ import TrackexCore
         #expect(second.receipt == PointSinkReceipt(stored: 0, duplicates: 6))
     }
 }
+
+/// `GRDBPointSink.rulesRevision`: what an import preview captures so its commit can tell the zones or
+/// deletions changed since (review finding 5).
+@Suite struct RulesRevisionTests {
+    @Test func revisionChangesWithZonesAndDeletionsOnly() async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 86_400 * 3))
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let start = try await store.pointSink.rulesRevision()
+        _ = try await store.pointSink.commit(track(from: 0, count: 4, source: .gpx), origin: .gpx(routeID: "a"), endOfStream: true)
+        #expect(try await store.pointSink.rulesRevision() == start)
+
+        var zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(
+            centre: Coordinate(latitude: north(300), longitude: baseLon), radiusMetres: 50))
+        try await store.zoneStore.save(zone)
+        let withZone = try await store.pointSink.rulesRevision()
+        #expect(withZone != start)
+        zone.circle.radiusMetres = 80
+        try await store.zoneStore.save(zone)
+        let widened = try await store.pointSink.rulesRevision()
+        #expect(widened != withZone)
+
+        _ = try await store.deleteLocally(.day(day2))
+        #expect(try await store.pointSink.rulesRevision() != widened)
+    }
+}

@@ -23,7 +23,7 @@ func syntheticGPX(_ tracks: [(start: TimeInterval, count: Int)]) -> Data {
 }
 
 /// 2026-03-01T12:00:00Z.
-private let march1 = 1_772_366_400.0
+let march1 = 1_772_366_400.0
 
 @Suite struct ImportPreviewTests {
     @Test func gpxPreviewCountsRoutesPointsDaysAndDropsAndCommitsNothing() async throws {
@@ -48,7 +48,7 @@ private let march1 = 1_772_366_400.0
         // Preparing (and dropping the plan, as Cancel does) leaves the store as it was.
         #expect(try await store.pendingPoints().count == rowsBefore)
 
-        let summary = try await importer.importPlan(plan)
+        let summary = try await importer.importPlan(plan, checkingWith: store.pointSink)
         #expect(summary.receipt == p.receipt)
         #expect(try await store.pendingPoints().count == rowsBefore + p.receipt.stored)
     }
@@ -79,7 +79,7 @@ private let march1 = 1_772_366_400.0
         let secondID = UUID()
         health.save(secondID, second)
 
-        let preview = try await importer.preview(with: store.pointSink)
+        let preview = try await importer.preview(with: store.pointSink).preview
         #expect(preview.routes == 1)
         #expect(preview.points == 5)
         #expect(preview.skipped == 1)

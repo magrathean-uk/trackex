@@ -144,15 +144,17 @@ final class ImportModel {
     }
 
     /// The screen's button: reads what a Health import would add now and shows it for Import or Cancel.
-    /// Nothing is written and the Health anchor does not move. Without a dry run it imports at once.
+    /// Nothing is written and the Health anchor does not move. Before Health importing is confirmed an
+    /// empty preview is shown too, so its Import can turn on background import.
     func previewHealth() async {
         guard !healthBlocked else { return }
         errors = []
         healthNote = nil
-        guard let previewer = runtime.previewer else { return await confirmedHealthImport() }
+        guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         UIApplication.shared.isIdleTimerDisabled = true  // while Health is read, as during an import
         defer { updateIdleTimer() }
-        switch await previews.readHealth(runtime.importer, previewer: previewer) {
+        let offerEmpty = !runtime.healthConfirmed
+        switch await previews.readHealth(runtime.importer, previewer: previewer, offerEmpty: offerEmpty) {
         case .ready: break
         case .empty: healthNote = healthWorked ? "No new workout routes since the last import." : Self.noRoutesNote
         case .cancelled: healthNote = Self.cancelledPreviewNote
@@ -166,26 +168,28 @@ final class ImportModel {
         if previews.cancelHealth() { healthNote = Self.cancelledPreviewNote }
     }
 
-    /// Import on the Health preview: records the confirmation (so launch and background delivery import
-    /// from now on) and runs the import; the first time in this process it also registers background delivery.
+    /// Import on the Health preview: imports exactly the previewed routes. While another import runs the
+    /// preview stays for a later Import and nothing is recorded.
     func confirmHealthPreview() async {
-        guard previews.takeHealth() != nil else { return }
-        await confirmedHealthImport()
-    }
-
-    private func confirmedHealthImport() async {
-        runtime.confirmHealth()
-        let firstRun = !runtime.healthLaunched
-        runtime.healthLaunched = true
-        await importHealth(firstRun: firstRun)
+        let busy = healthRunning || fileRunning
+        guard let plan = previews.takeHealth(blocked: busy) else {
+            if busy, previews.health != nil {
+                healthNote = "Another import is in progress. Tap Import again when it has finished."
+            }
+            return
+        }
+        await importHealth(plan)
     }
 
     private static let cancelledPreviewNote = "Cancelled. Nothing was imported."
+    private static let noPreviewError = "Imports need a preview first, and this build cannot make one."
     private static let noRoutesNote = "No workout routes found. If you expected some, check that Trackex can read "
         + "them in Settings > Health > Data Access & Devices > Trackex."
 
-    private func importHealth(firstRun: Bool) async {
-        guard !healthBlocked else { return }
+    /// Runs the confirmed preview's routes. When the run starts the confirmation is recorded and background
+    /// delivery registered (once per process), so a run that never starts leaves both untouched.
+    private func importHealth(_ plan: HealthImportPlan) async {
+        guard !(healthRunning || fileRunning) else { return }
         errors = []
         healthNote = nil
         healthManual = true
@@ -197,19 +201,25 @@ final class ImportModel {
             updateIdleTimer()
         }
         await attachProgress()
-        let outcome = firstRun ? await runtime.coordinator.launch() : await runtime.coordinator.run(.manual)
+        let coordinator = runtime.coordinator
+        let confirmation = runtime.confirmation
+        let outcome = await coordinator.run(confirmed: plan) {
+            confirmation.confirm()
+            Task { await coordinator.registerBackgroundDelivery() }
+        }
         switch outcome {
         case let .imported(r) where r.cancelled:
             // A run that started reports through `apply`; this one was stopped before reading anything.
             healthNote = r.routesSeen == 0 ? "Cancelled before any workout routes were read." : nil
         case let .imported(r):
-            report.insert(healthLine(r), at: 0)
-            if r.routesSeen > 0 {
+            if r.routesImported > 0 {
+                report.insert(healthLine(r), at: 0)
                 runtime.defaults.set(true, forKey: DefaultsHealthState.workedKey)
-            } else if healthWorked {
-                healthNote = "No new workout routes since the last import."
-            } else {
-                healthNote = Self.noRoutesNote
+            }
+            if r.routesAlreadyImported > 0 {
+                healthNote = Self.alreadyImportedNote(r)
+            } else if r.routesSeen == 0 {
+                healthNote = "Background import is on. New workout routes are added as Health records them."
             }
         case let .deferred(r):
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
@@ -218,6 +228,17 @@ final class ImportModel {
             errors.append("Health import failed: \(message)")
             if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
         }
+    }
+
+    /// Previewed routes a background import took first: skipped here, and said so.
+    private static func alreadyImportedNote(_ r: HealthImportReport) -> String {
+        let n = r.routesAlreadyImported
+        if n == r.routesSeen {
+            return n == 1 ? "The previewed route had already been imported in the background."
+                : "All \(n) previewed routes had already been imported in the background."
+        }
+        return "\(n) of the \(r.routesSeen) previewed routes had already been imported in the background, "
+            + "so they were skipped."
     }
 
     private func healthLine(_ r: HealthImportReport) -> ImportReportLine {
@@ -232,9 +253,12 @@ final class ImportModel {
         }
         return line
     }
+}
 
+/// The GPX files: preview, Import and Cancel.
+extension ImportModel {
     /// Reads and previews the picked files as one task that `cancelFilePreview()` can stop; the previews
-    /// wait for Import or Cancel and nothing is written before Import. Without a dry run it imports at once.
+    /// wait for Import or Cancel and nothing is written before Import.
     func startFileSelection(_ result: Result<[URL], Error>) {
         guard !filesBlocked else { return }
         errors = []
@@ -246,7 +270,7 @@ final class ImportModel {
             errors.append("The file could not be opened: \(failure.localizedDescription)")
             return
         }
-        guard let previewer = runtime.previewer else { return startImport(urls.map { .url($0) }) }
+        guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         previews.startFiles(
             urls, sink: runtime.sink, previewer: previewer,
             failed: { [weak self] in self?.errors.append($0) },
@@ -264,46 +288,55 @@ final class ImportModel {
 
     /// Import on the file previews: commits exactly the previewed files.
     func confirmFilePreview() {
+        guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         let plans = previews.takeFiles()
         guard !plans.isEmpty else { return }
-        startImport(plans.map { .plan($0) })
+        startImport(plans, previewer: previewer)
     }
 
-    private enum PickedFile {
-        case url(URL)
-        case plan(GPXImportPlan)
-
-        var title: String {
-            switch self {
-            case let .url(url): url.lastPathComponent
-            case let .plan(plan): plan.fileID
-            }
-        }
-    }
-
-    /// Starts the import of the files as one task that `cancelFiles()` can stop.
-    private func startImport(_ files: [PickedFile]) {
+    /// Imports the plans in order as one task that `cancelFiles()` can stop. When the zones or deletions
+    /// changed since the preview, the file in hand and the files after it are previewed again and shown
+    /// for a second confirmation instead of being committed under counts the owner did not see.
+    private func startImport(_ plans: [GPXImportPlan], previewer: any ImportPreviewing) {
         guard !fileRunning else { return }
         fileCancelling = false
         fileText = "Importing files"
         updateIdleTimer()
         fileTask = Task {
-            for (index, file) in files.enumerated() {
+            var stale: [GPXImportPlan] = []
+            for (index, plan) in plans.enumerated() {
                 if Task.isCancelled {
-                    let left = files.count - index
+                    let left = plans.count - index
                     fileNote = "Cancelled: \(left) file\(left == 1 ? " was" : "s were") not started."
                     break
                 }
-                await importFile(file)
+                if await !importFile(plan, previewer: previewer) {
+                    stale = Array(plans[index...])
+                    break
+                }
             }
             fileText = nil
             fileCancelling = false
+            if !stale.isEmpty { previewAgain(stale, previewer: previewer) }
             updateIdleTimer()
         }
     }
 
-    private func importFile(_ file: PickedFile) async {
-        fileText = "Importing \(file.title)"
+    /// Shows `stale` again, previewed under the zones and deletions in force now, for a second Import.
+    private func previewAgain(_ stale: [GPXImportPlan], previewer: any ImportPreviewing) {
+        fileNote = "Zones or deletions changed since the preview. Check the new counts and import again."
+        previews.refreshFiles(
+            stale, sink: runtime.sink, previewer: previewer,
+            failed: { [weak self] in self?.errors.append("The files could not be checked again: \($0)") },
+            finished: { [weak self] cancelled in
+                if cancelled { self?.fileNote = Self.cancelledPreviewNote }
+                self?.updateIdleTimer()
+            })
+    }
+
+    /// Commits one plan; false when it stopped because the zones or deletions changed since its preview.
+    private func importFile(_ plan: GPXImportPlan, previewer: any ImportPreviewing) async -> Bool {
+        fileText = "Importing \(plan.fileID)"
         fileRuns += 1
         let run = fileRuns
         fileTracker.start(run)
@@ -312,29 +345,29 @@ final class ImportModel {
         let progress: @Sendable (GPXImportProgress) -> Void = { [weak self] step in
             Task { @MainActor [weak self] in self?.fileTracker.progress(run, step) }
         }
+        var current = true
         do {
-            let s: GPXImportSummary
-            switch file {
-            case let .url(url):
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                s = try await importer.importFile(at: url, fileID: url.lastPathComponent, progress: progress)
-            case let .plan(plan):
-                s = try await importer.importPlan(plan, progress: progress)
+            let s = try await importer.importPlan(plan, checkingWith: previewer, progress: progress)
+            current = !s.rulesChanged
+            if s.tracksImported > 0 || current {
+                var line = ImportReportLine(
+                    title: plan.fileID, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
+                    droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
+                    duplicates: s.receipt.duplicates, skipped: s.skippedPoints)
+                if s.cancelled {
+                    line.cancelledNote = "Cancelled: \(s.tracksImported) of \(s.tracks) tracks were imported first. "
+                        + "Importing the file again adds the rest."
+                } else if s.rulesChanged {
+                    line.cancelledNote = "Stopped: \(s.tracksImported) of \(s.tracks) tracks were imported first, "
+                        + "before the zones or deletions changed. The rest is shown again below."
+                }
+                report.insert(line, at: 0)
             }
-            var line = ImportReportLine(
-                title: file.title, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
-                droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
-                duplicates: s.receipt.duplicates, skipped: s.skippedPoints)
-            if s.cancelled {
-                line.cancelledNote = "Cancelled: \(s.tracksImported) of \(s.tracks) tracks were imported first. "
-                    + "Importing the file again adds the rest."
-            }
-            report.insert(line, at: 0)
         } catch {
-            errors.append("\(file.title): \(error.localizedDescription)")
+            errors.append("\(plan.fileID): \(error.localizedDescription)")
         }
         // Points committed before a failure stay, so ask for the upload either way: once per file.
         runtime.requestUpload()
+        return current
     }
 }

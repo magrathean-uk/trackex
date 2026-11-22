@@ -161,6 +161,17 @@ public struct GRDBPointSink: PointSink {
         }
     }
 
+    /// The zones and deletions a commit applies, as they stand now. An import preview captures it before
+    /// its dry run; the import's commit compares it with the current one, so a zone edited or a day or area
+    /// deleted since the preview is never committed under counts the owner did not see.
+    public func rulesRevision() async throws -> StoreRulesRevision {
+        try await store.writer.read { db in
+            let row = try Row.fetchOne(db, sql: "SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS last FROM tombstone")
+            return StoreRulesRevision(
+                zones: try GRDBZoneStore.circles(db), tombstones: row?["n"] ?? 0, lastTombstone: row?["last"] ?? 0)
+        }
+    }
+
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches
     /// `1...n` are all recorded.
     private func record(_ key: WatchBatchKey, nowMs: Int64, _ db: Database) throws -> Int {
@@ -283,4 +294,12 @@ public struct CommitPreview: Sendable, Hashable {
     public var keys: [StoredPointKey] = []
 
     public init() {}
+}
+
+/// The zones and deletions in force, from `GRDBPointSink.rulesRevision`: equal values mean a commit applies
+/// the same zones and deletions. Tombstones are only ever added, so their count and last id stand for them.
+public struct StoreRulesRevision: Sendable, Hashable {
+    let zones: [ZoneCircle]
+    let tombstones: Int
+    let lastTombstone: Int64
 }

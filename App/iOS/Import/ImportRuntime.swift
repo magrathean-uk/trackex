@@ -57,8 +57,11 @@ final class ImportRuntime {
     let coordinator: HealthImportCoordinator
     /// The importer the coordinator runs, for the screen's preview before a manual import.
     let importer: HealthRouteImporter
-    /// The store's dry run behind the import previews; nil when the environment's sink has none.
+    /// The store's dry run behind the import previews; nil when the environment's sink has none, and then
+    /// the screen imports nothing (every import is previewed first).
     let previewer: (any ImportPreviewing)?
+    /// Whether the owner has confirmed Health importing; launch and background delivery wait for it.
+    let confirmation: HealthConfirmation
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
@@ -85,24 +88,18 @@ final class ImportRuntime {
             importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
             requestUpload: requestUpload)
+        // Before anything reads the confirmation: an install from before previews keeps its delivery.
+        created.confirmation.settleUpgrade(
+            askedBefore: created.access.asked,
+            importedBefore: defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
+                || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty)
         instance = created
         return created
     }
 
-    /// Set once the owner has confirmed a Health import after its preview. Until then nothing imports
-    /// Health on its own (launch, background delivery), so a preview cancelled at onboarding leaves nothing
-    /// behind. An install that imported Health before previews existed counts as confirmed.
-    static let confirmedKey = "import.health.confirmed"
-
-    var healthConfirmed: Bool {
-        defaults.bool(forKey: Self.confirmedKey) || defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
-            || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty
-    }
-
-    func confirmHealth() { defaults.set(true, forKey: Self.confirmedKey) }
-
-    /// True once `HealthImportCoordinator.launch()` has run in this process (background delivery registered).
-    var healthLaunched = false
+    /// True once the owner has confirmed Health importing (a confirmed preview's run has started), or the
+    /// install had asked for or imported Health before previews existed.
+    var healthConfirmed: Bool { confirmation.isConfirmed }
 
     private init(
         coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
@@ -115,6 +112,7 @@ final class ImportRuntime {
         self.sink = sink
         self.defaults = defaults
         self.requestUpload = requestUpload
+        confirmation = HealthConfirmation(defaults: defaults)
     }
 }
 

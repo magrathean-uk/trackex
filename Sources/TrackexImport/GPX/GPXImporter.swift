@@ -43,16 +43,20 @@ public struct GPXImportSummary: Sendable, Hashable {
     public var receipt: PointSinkReceipt
     /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
     public var skippedPoints: Int
-    /// Tracks committed; fewer than `tracks` only when the import was cancelled (`receipt` counts those).
+    /// Tracks committed; fewer than `tracks` only when the import was cancelled or the zones or deletions
+    /// changed since the preview (`receipt` counts those).
     public var tracksImported: Int
     public var cancelled: Bool
+    /// The zones or deletions changed since the preview, so the import stopped before the next track.
+    public var rulesChanged: Bool
 
     public init(
         tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0,
-        tracksImported: Int? = nil, cancelled: Bool = false
+        tracksImported: Int? = nil, cancelled: Bool = false, rulesChanged: Bool = false
     ) {
         self.tracksImported = tracksImported ?? tracks
         self.cancelled = cancelled
+        self.rulesChanged = rulesChanged
         self.tracks = tracks
         self.segments = segments
         self.parsedPoints = parsedPoints
@@ -67,7 +71,7 @@ public struct GPXImporter: Sendable {
     public static let maximumFileBytes = 200_000_000
 
     private let sink: any PointSink
-    private let utcOffsetMinutes: @Sendable (Date) -> Int
+    let utcOffsetMinutes: @Sendable (Date) -> Int
 
     /// GPX times carry no zone, so `utcOffsetMinutes` gives each point the owner's local offset (the
     /// local day it is filed under), as the Health importer does.
@@ -133,33 +137,6 @@ public struct GPXImporter: Sendable {
         }.value
     }
 
-    /// Reads and parses the file and works out what importing it would do now, writing nothing; the plan
-    /// keeps the parsed tracks, so `importPlan` commits exactly what was previewed without reading the file
-    /// again. A cancelled task stops between tracks with `CancellationError`.
-    public func prepare(at url: URL, fileID: String, previewer: any ImportPreviewing) async throws -> GPXImportPlan {
-        try await prepare(Self.read(url), fileID: fileID, previewer: previewer)
-    }
-
-    public func prepare(_ data: Data, fileID: String, previewer: any ImportPreviewing) async throws -> GPXImportPlan {
-        let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
-        var tally = ImportPreviewTally()
-        for (index, points) in parsed.tracks.enumerated() {
-            try Task.checkCancellation()
-            try await tally.add(
-                points, origin: Self.origin(fileID, index), skipped: 0, previewer: previewer)
-        }
-        var preview = tally.preview
-        preview.skipped = parsed.skipped
-        return GPXImportPlan(fileID: fileID, parsed: parsed, preview: preview)
-    }
-
-    /// Commits a prepared file, as `importFile` does.
-    public func importPlan(
-        _ plan: GPXImportPlan, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
-    ) async throws -> GPXImportSummary {
-        try await commit(plan.parsed, fileID: plan.fileID, progress: progress)
-    }
-
     static func origin(_ fileID: String, _ track: Int) -> PointOrigin {
         .gpx(routeID: "\(fileID)#\(track)")
     }
@@ -173,18 +150,24 @@ public struct GPXImporter: Sendable {
         try await commit(Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes), fileID: fileID, progress: progress)
     }
 
-    private func commit(
-        _ parsed: Parsed, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)?
+    func commit(
+        _ parsed: Parsed, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)?,
+        rulesUnchanged: (() async throws -> Bool)? = nil
     ) async throws -> GPXImportSummary {
         let totalPoints = parsed.tracks.reduce(0) { $0 + $1.count }
         var total = PointSinkReceipt()
         var done = 0
         var imported = 0
         var cancelled = false
+        var rulesChanged = false
         progress?(GPXImportProgress(done: 0, total: totalPoints))
         for (index, points) in parsed.tracks.enumerated() {
             if Task.isCancelled {
                 cancelled = true
+                break
+            }
+            if let rulesUnchanged, try await !rulesUnchanged() {
+                rulesChanged = true
                 break
             }
             // A task of its own, which a cancel does not reach: a track is committed whole or not started.
@@ -201,7 +184,7 @@ public struct GPXImporter: Sendable {
         }
         return GPXImportSummary(
             tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: total,
-            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled)
+            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled, rulesChanged: rulesChanged)
     }
 
     /// One segment as points; fixes with an impossible position or time are dropped first (and counted),
@@ -234,14 +217,6 @@ public struct GPXImporter: Sendable {
         }
         return (points, segment.count - usable.count)
     }
-}
-
-/// A parsed GPX file and what importing it would do, from `GPXImporter.prepare`. Dropping it leaves nothing
-/// behind; `GPXImporter.importPlan` commits it.
-public struct GPXImportPlan: Sendable {
-    public let fileID: String
-    let parsed: GPXImporter.Parsed
-    public let preview: ImportPreview
 }
 
 struct GPXFix {

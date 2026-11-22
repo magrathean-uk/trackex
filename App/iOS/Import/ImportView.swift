@@ -18,16 +18,28 @@ struct ImportView: View {
         List {
             healthSection
             if model.previews.healthChecking {
-                Section { checkingRow("Checking Health routes") { model.cancelHealthPreview() } }
-                    .listRowBackground(Color.surfaceRaised)
-            }
-            if let preview = model.previews.health {
                 Section {
-                    previewRows(preview, unit: "Workout routes")
-                    confirmRow(
-                        importHint: "Imports these workout routes. New ones are then added automatically.",
-                        confirm: { Task { await model.confirmHealthPreview() } },
-                        cancel: { model.cancelHealthPreview() })
+                    checkingRow("Checking Health routes", fraction: healthCheckFraction) { model.cancelHealthPreview() }
+                }
+                .listRowBackground(Color.surfaceRaised)
+            }
+            if let plan = model.previews.health {
+                Section {
+                    if plan.routeIDs.isEmpty {
+                        Text("No workout routes yet. Turn on background import to add new ones as Health records them.")
+                            .font(TTType.rowTitle)
+                            .foregroundStyle(Color.textPrimary)
+                        confirmRow(
+                            title: "Turn on", importHint: "Adds new workout routes automatically from now on.",
+                            confirm: { Task { await model.confirmHealthPreview() } },
+                            cancel: { model.cancelHealthPreview() })
+                    } else {
+                        previewRows(plan.preview, unit: "Workout routes")
+                        confirmRow(
+                            importHint: "Imports these workout routes. New ones are then added automatically.",
+                            confirm: { Task { await model.confirmHealthPreview() } },
+                            cancel: { model.cancelHealthPreview() })
+                    }
                 } header: {
                     TTListSectionHeader("Health import preview")
                 }
@@ -35,7 +47,7 @@ struct ImportView: View {
             }
             filesSection
             if let text = model.previews.fileChecking {
-                Section { checkingRow(text) { model.cancelFilePreview() } }
+                Section { checkingRow(text, fraction: nil) { model.cancelFilePreview() } }
                     .listRowBackground(Color.surfaceRaised)
             }
             if !model.previews.files.isEmpty {
@@ -106,7 +118,7 @@ struct ImportView: View {
     }
 
     /// Done of total and its caption for one import in flight. Nil while the total is not yet known.
-    private struct Fraction {
+    fileprivate struct Fraction {
         var done: Int
         var total: Int
         var caption: String
@@ -117,6 +129,11 @@ struct ImportView: View {
         return Fraction(
             done: p.done, total: p.total,
             caption: "\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
+    }
+
+    private var healthCheckFraction: Fraction? {
+        guard let p = model.previews.healthProgress, p.total > 0 else { return nil }
+        return Fraction(done: p.done, total: p.total, caption: "\(p.done.formatted()) of \(p.total.formatted()) routes read")
     }
 
     private var fileFraction: Fraction? {
@@ -241,12 +258,23 @@ struct ImportView: View {
 /// The preview rows: shown before an import is committed.
 extension ImportView {
     /// A preview is being read: nothing is written yet, so Cancel leaves nothing behind.
-    func checkingRow(_ text: String, cancel: @escaping () -> Void) -> some View {
+    fileprivate func checkingRow(_ text: String, fraction: Fraction?, cancel: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
             Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-            ProgressView().tint(Color.trackexAccent)
-                .accessibilityLabel("\(text) progress")
-                .accessibilityValue("Reading")
+            if let p = fraction {
+                ProgressView(value: Double(p.done), total: Double(p.total))
+                    .tint(Color.trackexAccent)
+                    .accessibilityLabel("\(text) progress")
+                    .accessibilityValue(p.caption)
+                Text(p.caption)
+                    .font(TTType.caption.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(true)
+            } else {
+                ProgressView().tint(Color.trackexAccent)
+                    .accessibilityLabel("\(text) progress")
+                    .accessibilityValue("Reading")
+            }
             Text("Nothing is imported until you confirm.")
                 .font(TTType.caption)
                 .foregroundStyle(Color.textSecondary)
@@ -279,9 +307,11 @@ extension ImportView {
         if p.skipped > 0 { row("Skipped (unusable or inaccurate)", p.skipped) }
     }
 
-    func confirmRow(importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) -> some View {
+    func confirmRow(
+        title: String = "Import", importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void
+    ) -> some View {
         HStack(spacing: TTSpace.m) {
-            Button("Import", action: confirm)
+            Button(title, action: confirm)
                 .buttonStyle(CapsuleButtonStyle())
                 .accessibilityHint(importHint)
             Spacer()
