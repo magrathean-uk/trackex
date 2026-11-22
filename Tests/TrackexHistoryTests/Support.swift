@@ -113,7 +113,6 @@ actor ScriptedHub: HubAPI {
     private var stalling = false
     private var delays: [String: Duration] = [:]
     private var notModifiedAlways = false
-    private var contacts = 0
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -209,7 +208,7 @@ actor ScriptedHub: HubAPI {
         _ route: String, _ script: [String?: (page: Page, etag: String)], cursor: String?, ifNoneMatch: String?
     ) async throws -> HubResult<Page> {
         requests.append(Request(route: route, cursor: cursor, ifNoneMatch: ifNoneMatch))
-        if !silent { contacts += 1 }
+        if !silent { HubReach.current?.markReached() }
         if holding {
             await withCheckedContinuation { continuation in
                 parked.append(continuation)
@@ -229,8 +228,6 @@ actor ScriptedHub: HubAPI {
         }
         return notModifiedAlways || reply.etag == ifNoneMatch ? .notModified : .fresh(reply.page, etag: reply.etag)
     }
-
-    func contactCount() async -> Int { contacts }
 
     // MARK: Not used by history
 

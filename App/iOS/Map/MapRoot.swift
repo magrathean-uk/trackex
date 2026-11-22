@@ -13,7 +13,6 @@ import TrackexUI
 struct MapRoot: View {
     let environment: AppEnvironment
     @State private var model: MapModel
-    @State private var freshness: HistoryFreshnessBox
     @State private var location: LocationSetting?
     @Environment(\.openMapMenuItem) private var openMenuItem
     @Environment(\.mapShellStatus) private var shellStatus
@@ -22,10 +21,7 @@ struct MapRoot: View {
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        let freshness = HistoryFreshnessBox()
-        _freshness = State(initialValue: freshness)
-        let history = HistoryFreshnessRecorder(base: environment.history, box: freshness)
-        _model = State(initialValue: MapModel(history: history, zones: environment.zones))
+        _model = State(initialValue: MapModel(history: environment.history, zones: environment.zones))
     }
 
     var body: some View {
@@ -89,12 +85,12 @@ struct MapRoot: View {
             // reads the history once; its upload ticks are coalesced above.
             Task { await model.refreshAfterImport() }
         }
-        .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
+        .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
     }
 
     private var dotState: MapStatusDotState {
         MapStatusDotState(MapStatusInputs(
-            outbox: shellStatus.outbox, history: freshness.value,
+            outbox: shellStatus.outbox, history: model.displayedFreshness,
             notificationsAllowed: shellStatus.notificationsAllowed, trackingRuns: trackingRuns))
     }
 

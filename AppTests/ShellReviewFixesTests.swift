@@ -9,28 +9,6 @@ import VisionKit
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-/// A history reader whose track reads come from the saved copy for `cause`.
-private struct CausedHistory: HistoryReading {
-    let cause: HistoryCacheCause
-
-    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
-        HistoryValue(value: [], origin: .cache, fetchedAt: .distantPast, cacheCause: cause)
-    }
-
-    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
-        HistoryValue(value: DayDetail(date: date, points: []), origin: .cache, fetchedAt: .distantPast, cacheCause: cause)
-    }
-
-    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
-        HistoryValue(
-            value: TrackSet(period: period, level: level, days: []), origin: .cache,
-            fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), cacheCause: cause)
-    }
-
-    func clipCircles() async throws -> [ZoneCircle] { [] }
-    func invalidate(after target: DeletionTarget) async {}
-}
-
 @Suite struct SyncHeadlineAgreementTests {
     @Test func aLostPairingIsNotCalledAnUnreachableHub() {
         let quiet = OutboxStatus()
@@ -49,16 +27,6 @@ private struct CausedHistory: HistoryReading {
         #expect(SyncHeadline(OutboxStatus(), history: slow).title == "Hub catching up")
         #expect(SyncText.mapNote(history: slow) == "Showing saved history while the hub catches up.")
         #expect(SyncText.mapNote(history: slow, pairingLoss: .notPaired) == "Showing saved history.")
-    }
-
-    @Test func theRecorderPassesTheCacheCauseOn() async throws {
-        let box = await HistoryFreshnessBox()
-        let base = CausedHistory(cause: .slow)
-        let recorder = HistoryFreshnessRecorder(base: base, box: box)
-        _ = try await recorder.tracks(period: .all, level: 0)
-        let recorded = await box.value
-        #expect(recorded?.cause == .slow)
-        #expect(recorded?.hubIsCatchingUp == true)
     }
 
     @Test func aLostPairingNeverSaysTheHubIsUnreachable() {

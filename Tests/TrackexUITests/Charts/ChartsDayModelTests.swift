@@ -13,6 +13,7 @@ private actor ChartsHistory: HistoryReading {
     var dayList: [DaySummary] = []
     private(set) var dayRequests: [(from: LocalDay, to: LocalDay)] = []
     var origin: HistoryOrigin = .hub
+    var cause: HistoryCacheCause?
     private(set) var invalidated: [DeletionTarget] = []
 
     init(points: [Point]) { self.points = points }
@@ -21,6 +22,7 @@ private actor ChartsHistory: HistoryReading {
     func setFailDays(_ value: Bool) { failDays = value }
     func setDayList(_ value: [DaySummary]) { dayList = value }
     func setOrigin(_ value: HistoryOrigin) { origin = value }
+    func setCause(_ value: HistoryCacheCause?) { cause = value }
 
     /// Like the hub: a range over 3660 days is refused (400 invalid_query).
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
@@ -33,7 +35,7 @@ private actor ChartsHistory: HistoryReading {
     }
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
         if failing { throw ChartsStubError() }
-        return HistoryValue(value: DayDetail(date: date, points: points), origin: origin, fetchedAt: Date())
+        return HistoryValue(value: DayDetail(date: date, points: points), origin: origin, fetchedAt: Date(), cacheCause: cause)
     }
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw ChartsStubError() }
     func clipCircles() async throws -> [ZoneCircle] {
@@ -150,6 +152,13 @@ struct ChartsDayModelTests {
         await history.setOrigin(.cache)
         await model.load()
         #expect(model.fromCache)
+        #expect(model.cacheCause == .unreachable)
+        await history.setCause(.unauthorized)
+        await model.load()
+        #expect(model.cacheCause?.dayCaption == "Saved copy, pairing expired")
+        await history.setOrigin(.hub)
+        await model.load()
+        #expect(model.cacheCause == nil)
         await history.setFailing(true)
         await model.load()
         if case .failed = model.phase {} else { Issue.record("expected a failed phase") }

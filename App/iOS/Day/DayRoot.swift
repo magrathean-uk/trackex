@@ -182,7 +182,8 @@ struct DayMapScreen: View {
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { toggleExpanded() }
             if model.fromCache {
-                Label("Saved copy, hub unreachable", systemImage: "wifi.slash")
+                let cause = model.cacheCause ?? .unreachable
+                Label(cause.dayCaption, systemImage: cause.symbolName)
                     .font(TTType.caption).foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("day.cached")
             }
