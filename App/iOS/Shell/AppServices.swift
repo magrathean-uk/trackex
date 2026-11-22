@@ -130,7 +130,8 @@ final class WatchdogTrackingState {
     }
 
     func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome { engine?.restart(cause) ?? .blocked }
-    func restoreProbedSleep() { engine?.restoreProbedSleep() }
+    func restoreProbedSleep(probe: Int) { engine?.restoreProbedSleep(probe: probe) }
+    func settled() async { await engine?.settled() }
     func noteOutside(at time: Date) { engine?.noteOutsideEvidence(at: time) }
 
     /// The engine's receipt handler: the watchdog and the recency record take only the current recording's

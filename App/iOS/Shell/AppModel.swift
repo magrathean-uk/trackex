@@ -153,7 +153,7 @@ final class AppModel {
             authorizationChanged: { authorization in
                 Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
             },
-            relaunchEvent: { Task { @MainActor in ShellLauncher.shared.model?.reviveTracking() } })
+            relaunchEvent: { event in Task { @MainActor in ShellLauncher.shared.model?.reviveTracking(event) } })
         return AppModel(services: services)
     }
 
@@ -204,10 +204,10 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
-    /// A significant-change or visit event found no open stream: the engine recovers unless stopped.
-    func reviveTracking() {
+    /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
+    func reviveTracking(_ event: UnheardLocationEvent) {
         guard permissions.locationAnswer() != .notAsked else { return }
-        services.engine.recover(.unheardEvent)
+        services.engine.recover(unheard: event)
     }
 
     /// The app came to the front: recovers a recording that ended or stayed silent (never after a stop),

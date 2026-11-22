@@ -70,6 +70,8 @@ extension PhoneTrackingEngine {
         zones = ZoneSet(circles: list.map(\.circle))
         resumeSnapshotWaiters()
         probe?(.snapshotApplied(generation: generation))
+        // A member edit ends a probe for good: restoring the record later cannot revive pre-edit evidence.
+        if let candidate = probing?.candidate, !Self.unchanged(candidate.zones, in: list) { probing = nil }
         switch phase {
         case .draining(let run, var disposition):
             if let candidate = disposition.candidate, !disposition.invalidated, !Self.unchanged(candidate.zones, in: list) {
@@ -89,6 +91,7 @@ extension PhoneTrackingEngine {
         observationEnded = true
         zones = ZoneSet(circles: [])
         resumeSnapshotWaiters()
+        probing = nil
         switch phase {
         case .draining(let run, var disposition):
             if disposition.candidate != nil {
@@ -121,6 +124,12 @@ extension PhoneTrackingEngine {
         for waiter in waiters { waiter.resume() }
     }
 
+    func resumeSettleWaiters() {
+        let waiters = settleWaiters
+        settleWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
     func resumeIdleWaiters() {
         let waiters = idleWaiters
         idleWaiters = []
@@ -142,6 +151,11 @@ extension PhoneTrackingEngine {
 
     func isIdle(_ phase: Phase) -> Bool {
         if case .idle = phase { return true }
+        return false
+    }
+
+    func isDraining(_ phase: Phase) -> Bool {
+        if case .draining = phase { return true }
         return false
     }
 

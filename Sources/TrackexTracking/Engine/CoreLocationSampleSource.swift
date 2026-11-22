@@ -52,10 +52,11 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         relay.setAuthorizationHandler(handler)
     }
 
-    /// Sets the callback for a significant-change or visit event that arrives while no stream is open
-    /// (the live stream gave up after an outage and the engine is not running). The shell restarts
-    /// recording from it. Pass nil to remove it.
-    public func setUnheardEventHandler(_ handler: (@Sendable () -> Void)?) {
+    /// Sets the callback for a significant-change or visit event that arrives while nothing is subscribed:
+    /// no stream is open (the live stream gave up after an outage, or a stream was sealed for a zone sleep
+    /// whose fallback has not subscribed yet). It carries the event's fix and the relay's subscription
+    /// epoch; the shell hands it to `PhoneTrackingEngine.recover(unheard:)`. Pass nil to remove it.
+    public func setUnheardEventHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
         relay.setUnheardHandler(handler)
     }
 
@@ -83,7 +84,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(512))
         let continuation = CountingContinuation(raw)
         let relay = relay
-        let subscription = relay.subscribe(continuation)
+        let (subscription, epoch) = relay.subscribe(continuation)
         let live = Task {
             // Unknown at first, so every new stream reports its first value: a restarted stream must
             // tell a pipeline that was left in a still period when the phone is already moving.
@@ -130,7 +131,8 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             live.cancel()
             relay.unsubscribe(subscription)
         }
-        return LocationSubscription(stream: stream, finishProducing: finish, overflow: { continuation.dropped })
+        return LocationSubscription(
+            stream: stream, finishProducing: finish, overflow: { continuation.dropped }, epoch: epoch)
     }
 
     /// Core Location's own cached last fix, which zones never filter, or nil when it has none. For the
@@ -154,7 +156,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     private static func waitForFixOutside(_ zones: [ZoneCircle], relay: LocationRelay) async throws {
         let set = ZoneSet(circles: zones)
         let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
-        let subscription = relay.subscribe(CountingContinuation(raw))
+        let subscription = relay.subscribe(CountingContinuation(raw)).id
         defer { relay.unsubscribe(subscription) }
         for await event in stream {
             let sample: LocationSample
@@ -225,35 +227,51 @@ final class SystemMonitor {
     }
 }
 
-/// Forwards the location manager's callbacks to every open stream.
+/// Forwards the location manager's callbacks to every open subscription. Each subscription gets the next
+/// epoch; an event nobody hears goes to the unheard handler with the epoch it was observed at.
 final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
-    private let subscribers = Mutex<[UUID: CountingContinuation]>([:])
+    private struct Subscribers {
+        var open: [UUID: CountingContinuation] = [:]
+        var epoch = 0
+    }
+
+    private let subscribers = Mutex(Subscribers())
     private let authorizationHandler = Mutex<(@Sendable (LocationAuthorization) -> Void)?>(nil)
 
-    private let unheardHandler = Mutex<(@Sendable () -> Void)?>(nil)
+    private let unheardHandler = Mutex<(@Sendable (UnheardLocationEvent) -> Void)?>(nil)
 
     func setAuthorizationHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
         authorizationHandler.withLock { $0 = handler }
     }
 
-    func setUnheardHandler(_ handler: (@Sendable () -> Void)?) {
+    func setUnheardHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
         unheardHandler.withLock { $0 = handler }
     }
 
-    func subscribe(_ continuation: CountingContinuation) -> UUID {
+    func subscribe(_ continuation: CountingContinuation) -> (id: UUID, epoch: Int) {
         let id = UUID()
-        subscribers.withLock { $0[id] = continuation }
-        return id
+        let epoch = subscribers.withLock { state in
+            state.epoch += 1
+            state.open[id] = continuation
+            return state.epoch
+        }
+        return (id, epoch)
     }
 
     func unsubscribe(_ id: UUID) {
-        _ = subscribers.withLock { $0.removeValue(forKey: id) }
+        _ = subscribers.withLock { $0.open.removeValue(forKey: id) }
     }
 
     private func broadcast(_ event: LocationEvent) {
-        let open = subscribers.withLock { Array($0.values) }
+        let (open, epoch) = subscribers.withLock { (Array($0.open.values), $0.epoch) }
         for continuation in open { continuation.yield(event) }
-        if open.isEmpty, let handler = unheardHandler.withLock({ $0 }) { handler() }
+        guard open.isEmpty, let handler = unheardHandler.withLock({ $0 }) else { return }
+        let sample: LocationSample?
+        switch event {
+        case .sample(let fix), .visit(_, let fix): sample = fix
+        case .stationary, .blocked: sample = nil
+        }
+        handler(UnheardLocationEvent(sample: sample, epoch: epoch))
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

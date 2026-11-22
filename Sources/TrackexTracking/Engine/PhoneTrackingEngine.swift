@@ -36,7 +36,10 @@ public enum EngineRestartOutcome: Sendable, Hashable {
 /// still being consumed, with the disposition that follows) or `sleeping` (inside zones, with the exact
 /// zone records and the time of the fix that put it there). Each recording has a generation; each stream
 /// and each sleep is an object whose identity is its token. Every task re-checks its token after each
-/// suspension, so a retired stream, sleep, zone observation or commit never changes the current one.
+/// suspension, so a retired stream, sleep, zone observation or commit never changes the current one. The
+/// same holds for steps that arrive later from outside (N22 fix round 2): an unheard event acts only for
+/// the relay epoch it observed, a watchdog probe only by its number, and the watchdog waits for a drain to
+/// settle (`settled()`) before it decides on its outcome.
 ///
 /// - Launch: `start(launch:)` logs `launch` with its `reason` and `cause`, and from idle creates the
 ///   sessions and the first stream synchronously (as Apple requires inside a relaunch). It is idempotent
@@ -104,18 +107,21 @@ public final class PhoneTrackingEngine {
         /// A member record of the candidate changed during the drain: no sleep follows this drain, even if
         /// the record is restored or a newer inside fix makes another candidate.
         var invalidated = false
-        /// A watchdog probe asked for the reopen: the replacement may return to the candidate the drain
-        /// ends with (`restoreProbedSleep`).
+        /// The reopen is a watchdog probe's alone (`probing` is pending in this drain): its restore withdraws
+        /// it, and otherwise the replacement may return to the candidate the drain ends with.
         var probe = false
 
         /// A candidate this drain may still sleep on.
         var validCandidate: SleepCandidate? { invalidated ? nil : candidate }
     }
 
-    /// The sleep a watchdog probe woke (or kept from starting) and the replacement stream it opened.
-    struct ProbedSleep {
-        let candidate: SleepCandidate
-        let run: StreamRun
+    /// A watchdog probe of a sleep, or of a drain towards one; its identity is its number. While its reopen
+    /// is pending in the drain (`run` nil) its zones are the drain's candidate; afterwards the candidate the
+    /// drain ended with, and the replacement stream that drain opened. A member edit ends it for good.
+    struct WatchdogProbe {
+        let number: Int
+        var candidate: SleepCandidate?
+        var run: StreamRun?
     }
 
     /// One zone sleep; its identity is the sleep token.
@@ -168,7 +174,9 @@ public final class PhoneTrackingEngine {
     var sessions: (any LocationSessionHandle)?
     var pause: PauseRegionKeeper
 
-    var phase: Phase = .idle
+    var phase: Phase = .idle {
+        didSet { if !isDraining(phase) { resumeSettleWaiters() } }
+    }
     /// The recording generation: changes on every start from idle and on `stop`.
     var generation = 0
     var streams = 0
@@ -178,8 +186,9 @@ public final class PhoneTrackingEngine {
     /// The newest usable fix (or watchdog outside fix) this recording has seen. Sleep evidence only moves
     /// forward: a fix no newer than this neither makes nor clears a sleep candidate.
     var newestEvidence: Date?
-    /// The sleep the current watchdog probe interrupted, until the probe ends.
-    var probed: ProbedSleep?
+    /// The current watchdog probe, until it ends.
+    var probing: WatchdogProbe?
+    var probes = 0
     /// A foreground activation reopens a stream that has delivered no usable fix for this long.
     static let silentStreamSeconds: TimeInterval = 60
 
@@ -190,6 +199,7 @@ public final class PhoneTrackingEngine {
     var zones = ZoneSet(circles: [])
     var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
     var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    var settleWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The tail of the ordered commit chain.
     var commits: Task<Void, Never>?
@@ -247,25 +257,6 @@ public final class PhoneTrackingEngine {
     /// The open still period, if any.
     public var stay: Stay? { pipeline.stay }
 
-    /// What the watchdog needs to classify a region exit, read in the same main-actor turn.
-    public var watchdogState: WatchdogEngineState {
-        switch phase {
-        case .idle:
-            WatchdogEngineState(phase: .idle, generation: generation, stopped: stopBlocked)
-        case .draining(_, let disposition) where disposition.validCandidate != nil:
-            // Possibly asleep: the drain may still end in a sleep on this candidate.
-            WatchdogEngineState(
-                phase: .settling, sleepingCircles: disposition.validCandidate?.circles ?? [],
-                sleepEvidence: disposition.validCandidate?.fixTime, generation: generation, stopped: stopBlocked)
-        case .streaming, .draining:
-            WatchdogEngineState(phase: .awake, generation: generation, stopped: stopBlocked)
-        case .sleeping(let sleep):
-            WatchdogEngineState(
-                phase: .sleeping, sleepingCircles: sleep.circles, sleepEvidence: sleep.evidence,
-                generation: generation, stopped: stopBlocked)
-        }
-    }
-
     /// Logs `launch` with its reason and cause, then starts recording unless it already runs. A `.user`
     /// start lifts an explicit stop's block; any other start is refused while it holds.
     public func start(launch reason: LaunchReason) {
@@ -297,7 +288,9 @@ public final class PhoneTrackingEngine {
             case .sleeping(let sleep):
                 let woke = wake(sleep, trigger: cause == .tap ? .tap : .watchdog)
                 if woke, cause == .watchdogProbe, case .streaming(let run) = phase {
-                    probed = ProbedSleep(
+                    probes += 1
+                    probing = WatchdogProbe(
+                        number: probes,
                         candidate: SleepCandidate(circles: sleep.circles, zones: sleep.zones, fixTime: sleep.evidence),
                         run: run)
                 }
@@ -328,7 +321,7 @@ public final class PhoneTrackingEngine {
         if !Self.isInsideZone(old) { enqueueCommit([], endOfStream: true) }
         phase = .idle
         generation += 1
-        probed = nil
+        probing = nil
         switch old {
         case .streaming(let run), .draining(let run, _):
             run.subscription.finishProducing()

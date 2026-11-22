@@ -126,19 +126,25 @@ public struct WatchdogEngineState: Sendable, Hashable {
     public var generation: Int
     /// An explicit stop blocks automatic recovery.
     public var stopped: Bool
+    /// The engine's current watchdog probe, if one is outstanding.
+    public var probe: Int?
+    /// The zones the current probe rests on now (the candidate its drain ended with); empty without one.
+    public var probeCircles: [ZoneCircle]
 
     /// Asleep, or about to sleep: a region exit is classified against the zones.
     public var isPossiblyAsleep: Bool { phase == .sleeping || phase == .settling }
 
     public init(
         phase: Phase, sleepingCircles: [ZoneCircle] = [], sleepEvidence: Date? = nil, generation: Int = 0,
-        stopped: Bool = false
+        stopped: Bool = false, probe: Int? = nil, probeCircles: [ZoneCircle] = []
     ) {
         self.phase = phase
         self.sleepingCircles = sleepingCircles
         self.sleepEvidence = sleepEvidence
         self.generation = generation
         self.stopped = stopped
+        self.probe = probe
+        self.probeCircles = probeCircles
     }
 }
 

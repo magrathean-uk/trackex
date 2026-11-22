@@ -104,7 +104,8 @@ struct AppServices {
     /// The location source with the shell's two callbacks: a change of location access, and a
     /// significant-change or visit event that arrives while no recording is running.
     static func locationSource(
-        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void, relaunchEvent: @escaping @Sendable () -> Void
+        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void,
+        relaunchEvent: @escaping @Sendable (UnheardLocationEvent) -> Void
     ) -> CoreLocationSampleSource {
         let location = CoreLocationSampleSource()
         location.setAuthorizationChangeHandler(authorizationChanged)
@@ -133,7 +134,7 @@ struct AppServices {
     static func make(
         defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
         authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in },
-        relaunchEvent: @escaping @Sendable () -> Void = {}
+        relaunchEvent: @escaping @Sendable (UnheardLocationEvent) -> Void = { _ in }
     ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -166,8 +167,8 @@ struct AppServices {
         let watchdog = PhoneWatchdog(
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
             regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
-            engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: { tracking.restoreProbedSleep() },
-            noteOutside: { tracking.noteOutside(at: $0) }, log: log,
+            engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: tracking.restoreProbedSleep(probe:),
+            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled, log: log,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(

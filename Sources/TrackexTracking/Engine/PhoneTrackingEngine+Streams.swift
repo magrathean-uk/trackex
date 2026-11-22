@@ -12,7 +12,7 @@ extension PhoneTrackingEngine {
         if sessions == nil { sessions = source.beginSessions() }
         generation += 1
         newestEvidence = nil
-        probed = nil
+        probing = nil
         let run = openStream()
         var started = TrackingPipeline.session("started", at: now())
         started.fields["launch"] = .string(reason.rawValue)
@@ -44,7 +44,8 @@ extension PhoneTrackingEngine {
 
     /// Seals the current stream for a reopen, or marks the draining one for a reopen. False when a reopen
     /// of the draining stream was already pending (or nothing streams). A watchdog `probe` of a drain that
-    /// would sleep keeps its candidate, so the replacement can return to it.
+    /// would sleep starts a probe that is pending in the drain: its restore can still withdraw the reopen. A
+    /// later reopen for any other cause makes the pending reopen its own, which no restore withdraws.
     @discardableResult
     func requestReopen(cause: String, probe: Bool = false) -> Bool {
         switch phase {
@@ -53,9 +54,21 @@ extension PhoneTrackingEngine {
             seal(run)
             return true
         case .draining(let run, var disposition):
-            guard disposition.reopen == nil else { return false }
+            guard disposition.reopen == nil else {
+                if !probe, disposition.probe {
+                    disposition.reopen = cause
+                    disposition.probe = false
+                    phase = .draining(run, disposition)
+                    probing = nil
+                }
+                return false
+            }
             disposition.reopen = cause
-            if probe { disposition.probe = true }
+            if probe {
+                disposition.probe = true
+                probes += 1
+                probing = WatchdogProbe(number: probes, candidate: nil, run: nil)
+            }
             phase = .draining(run, disposition)
             return true
         case .idle, .sleeping:
@@ -147,10 +160,16 @@ extension PhoneTrackingEngine {
             ended()
         case .draining(let current, let disposition) where current === run:
             probe?(.drained(run.number))
+            // A probe pending in this drain moves to the replacement with the candidate the drain ended
+            // with; any other probe ends with the drain.
+            var carried = disposition.probe && probing?.run == nil ? probing : nil
+            probing = nil
             if let cause = disposition.reopen {
                 let replacement = reopen(cause: cause)
-                if disposition.probe, let candidate = disposition.validCandidate {
-                    probed = ProbedSleep(candidate: candidate, run: replacement)
+                if carried != nil, let candidate = disposition.validCandidate {
+                    carried?.candidate = candidate
+                    carried?.run = replacement
+                    probing = carried
                 }
             } else if let candidate = disposition.validCandidate, !candidate.zones.isEmpty,
                       let snapshot, Self.unchanged(candidate.zones, in: snapshot) {

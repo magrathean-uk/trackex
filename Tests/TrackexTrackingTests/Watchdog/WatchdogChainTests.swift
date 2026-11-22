@@ -30,7 +30,8 @@ final class ChainRig {
         dog = PhoneWatchdog(
             centre: centre, episode: episode, recentPoint: { [weak self] in self?.lastRecordedAt },
             engineState: { engine.watchdogState }, restart: { engine.restart($0) },
-            restoreSleep: { engine.restoreProbedSleep() }, log: log,
+            restoreSleep: { engine.restoreProbedSleep(probe: $0) }, noteOutside: { engine.noteOutsideEvidence(at: $0) },
+            settled: { await engine.settled() }, log: log,
             clock: { clock.now }, wait: { try await clock.wait($0) }, holdTime: holdTime)
         // As `AppServices.make`: the watchdog's receipt handler, then the last-point record.
         engine.onRecorded = dog.receipts(recency: { [weak self] fix in

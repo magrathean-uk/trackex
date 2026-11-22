@@ -17,10 +17,17 @@ import TrackexCore
 ///   tentative probe ends inconclusive, a new sleep resting on an inside fix newer than the latest
 ///   confirmed exit is legitimate, an
 ///   explicit stop or a new recording abandons it; otherwise the stopped alert is posted, once per
-///   persisted episode. A newer phone fix actually inserted by the current recording ends recovery and
-///   the episode. Alert scheduling and removal run in decision order, and scheduling re-checks its
-///   episode token and recording generation (a stop or a new recording retires it and closes its episode).
-///   The background grant lasts until the alert's notification centre call returns.
+///   persisted episode. Expiry never decides while the engine is settling: it awaits the drain's outcome
+///   and re-validates its recovery token. A newer phone fix actually inserted by the current recording
+///   ends recovery and the episode. Alert scheduling and removal run in decision order; scheduling
+///   re-checks its episode token and recording generation before and after the notification centre call
+///   (a stop or a new recording retires it, takes a delivered alert back and closes its episode). The
+///   background grant lasts until the alert's notification centre call returns.
+/// - Ownership (N22 fix round 2): a recovery and a stopped episode belong to the recording generation they
+///   were opened for. Another recording's recovery or episode neither blocks a new recording's exit nor is
+///   inherited by it; an episode inherited from an earlier process counts for the current recording. The
+///   probe's zones are read from the engine at each decision (`WatchdogEngineState.probeCircles`), and an
+///   inconclusive probe restores only the engine probe it started (`restoreSleep(probe)`).
 @MainActor
 public final class PhoneWatchdog: Watchdog {
     /// The freshness bound for a region exit's fix and the recency bound for the last recorded point.
@@ -38,9 +45,12 @@ public final class PhoneWatchdog: Watchdog {
         var baseline: Date
         var generation: Int
         let circle: ZoneCircle
-        /// The zones a tentative probe left; only a fix confidently outside them promotes it.
-        let probeCircles: [ZoneCircle]
+        /// The engine probe a tentative recovery started; its zones are read from the engine at each exit.
+        let probe: Int?
     }
+
+    /// Expiry waits for at most this many drain outcomes before it decides on the state it finds.
+    nonisolated static let settleRounds = 3
 
     let centre: any WatchdogNotificationCentre
     let settings: any WatchdogSettings
@@ -51,8 +61,9 @@ public final class PhoneWatchdog: Watchdog {
     let recentPoint: @MainActor () -> Date?
     let engineState: @MainActor () -> WatchdogEngineState
     let restart: @MainActor (EngineRestartCause) -> EngineRestartOutcome
-    let restoreSleep: @MainActor () -> Void
+    let restoreSleep: @MainActor (Int) -> Void
     let noteOutside: @MainActor (Date) -> Void
+    let settled: @MainActor () async -> Void
     let wait: @Sendable (Duration) async throws -> Void
     let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
     var armedCircle: ZoneCircle?
@@ -60,8 +71,12 @@ public final class PhoneWatchdog: Watchdog {
     var recovery: Recovery?
     var timers = 0
     var timerTask: Task<Void, Never>?
-    /// Changes whenever the stopped episode opens or closes, so a queued alert never outlives its episode.
+    /// Changes whenever the stopped episode opens, closes or changes owner, so a queued alert never
+    /// outlives its episode.
     var episodeToken = 0
+    /// The recording generation that opened the stopped episode in this process; nil when the episode was
+    /// inherited from an earlier process (or is closed).
+    var episodeOwner: Int?
     var notifications: Task<Void, Never>?
 
     public init(
@@ -71,8 +86,9 @@ public final class PhoneWatchdog: Watchdog {
         recentPoint: @escaping @MainActor () -> Date? = { nil },
         engineState: @escaping @MainActor () -> WatchdogEngineState = { WatchdogEngineState(phase: .idle) },
         restart: @escaping @MainActor (EngineRestartCause) -> EngineRestartOutcome = { _ in .started },
-        restoreSleep: @escaping @MainActor () -> Void = {},
+        restoreSleep: @escaping @MainActor (Int) -> Void = { _ in },
         noteOutside: @escaping @MainActor (Date) -> Void = { _ in },
+        settled: @escaping @MainActor () async -> Void = {},
         log: (any DiagnosticsLog)? = nil, clock: @escaping @MainActor () -> Date = { Date() },
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
@@ -86,6 +102,7 @@ public final class PhoneWatchdog: Watchdog {
         self.restart = restart
         self.restoreSleep = restoreSleep
         self.noteOutside = noteOutside
+        self.settled = settled
         self.log = log
         self.clock = clock
         self.wait = wait
@@ -134,6 +151,7 @@ public final class PhoneWatchdog: Watchdog {
         // Only an open episode has an alert to take back.
         if episode.isStoppedEpisodeOpen() {
             episode.setStoppedEpisodeOpen(false)
+            episodeOwner = nil
             episodeToken += 1
             let centre = centre
             enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
@@ -171,10 +189,16 @@ public final class PhoneWatchdog: Watchdog {
             record("suppressed", ["reason": .string("stopped")])
             return
         }
+        // A recovery belongs to the recording it was started for: an older recording's neither blocks
+        // this exit nor carries over.
+        if let current = recovery, current.generation != state.generation {
+            record("abandoned", [:])
+            endRecovery()
+        }
         if state.isPossiblyAsleep {
             sleepingExit(event, state: state, now: now)
         } else {
-            awakeExit(event, now: now)
+            awakeExit(event, state: state, now: now)
         }
     }
 

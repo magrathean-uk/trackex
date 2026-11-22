@@ -185,6 +185,50 @@ import TrackexCore
         _ = try? await race.value
     }
 
+    // MARK: Fix round 2: a wait cancelled inside open()
+
+    /// Sleep A's fallback wins while A's monitor still awaits `open()`, and sleep B's wait starts. When
+    /// `open()` completes, cancelled A must not retire B, whichever of them resumes first.
+    @Test func aCancelledWaitResumingFromOpenLeavesTheNewerWaitAlone() async {
+        let backend = FakeZoneMonitorBackend()
+        await backend.gateOpen()
+        let monitor = ZoneExitMonitor(backend: backend)
+        let zones = zones
+        let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
+        let raceA = Task {
+            try await ZoneExitRace.firstExit(
+                monitor: { try await monitor.waitUntilOutside(zones) },
+                fallback: {
+                    for await _ in fix { return }
+                    throw CancellationError()
+                })
+        }
+        await settle("A's monitor awaits open") { await backend.isOpenHeld }
+        sendFix.yield(())
+        try? await raceA.value
+
+        let returned = Flag(), failed = Flag()
+        let waitB = Task {
+            do {
+                try await monitor.waitUntilOutside(zones)
+                returned.set()
+            } catch {
+                failed.set()
+            }
+        }
+        await drainTasks()
+        await backend.releaseOpen()
+        await settle("registered") { await !backend.added.isEmpty }
+        await monitor.settled()
+        await drainTasks()
+        #expect(!failed.isSet, "B is not retired by the cancelled wait")
+        #expect(await backend.live.count == 1)
+        for id in await backend.live { await backend.send(id, .unsatisfied) }
+        await settle("B returns on its own exit") { returned.isSet || failed.isSet }
+        #expect(returned.isSet)
+        _ = await waitB.value
+    }
+
     @Test func aMonitorRefusedByTheBudgetLeavesTheFallbackToWake() async {
         let backend = FakeZoneMonitorBackend(limit: 0)
         let monitor = ZoneExitMonitor(backend: backend)

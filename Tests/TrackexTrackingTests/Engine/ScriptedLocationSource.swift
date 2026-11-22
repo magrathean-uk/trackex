@@ -55,6 +55,11 @@ final class ScriptedLocationSource: LocationSampleSource {
         self.init(segments: [events], holdsOpen: holdsOpen, authorization: authorization)
     }
 
+    private let subscriptions = Mutex(0)
+
+    /// Subscriptions made so far: the epoch an unheard event observed now carries.
+    var epoch: Int { subscriptions.withLock { $0 } }
+
     var calls: [Call] { log.withLock { $0 } }
     var updatesCount: Int { calls.filter { $0 == .updates }.count }
     var closedCount: Int { calls.filter { $0 == .updatesCancelled }.count }
@@ -74,6 +79,10 @@ final class ScriptedLocationSource: LocationSampleSource {
 
     func updates() -> LocationSubscription {
         note(.updates)
+        let epoch = subscriptions.withLock { value in
+            value += 1
+            return value
+        }
         let index = nextSegment.withLock { value in
             defer { value += 1 }
             return value
@@ -92,7 +101,7 @@ final class ScriptedLocationSource: LocationSampleSource {
             closed.set()
             self?.note(.updatesCancelled)
             continuation.finish()
-        })
+        }, epoch: epoch)
     }
 
     /// Adds events to the newest stream (they are dropped once it is closed).

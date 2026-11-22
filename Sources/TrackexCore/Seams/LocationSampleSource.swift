@@ -73,14 +73,30 @@ public struct LocationSubscription: Sendable {
     public let finishProducing: @Sendable () -> Void
     /// Events the stream's buffer dropped because it was full.
     public let overflow: @Sendable () -> Int
+    /// The source's subscription count when this subscription was made: an unheard event observed at a
+    /// lower epoch arrived before it and says nothing about it (`UnheardLocationEvent`).
+    public let epoch: Int
 
     public init(
         stream: AsyncStream<LocationEvent>, finishProducing: @escaping @Sendable () -> Void,
-        overflow: @escaping @Sendable () -> Int = { 0 }
+        overflow: @escaping @Sendable () -> Int = { 0 }, epoch: Int = 0
     ) {
         self.stream = stream
         self.finishProducing = finishProducing
         self.overflow = overflow
+        self.epoch = epoch
+    }
+}
+
+/// A significant-change or visit event that no open subscription heard: its fix, if it carried one, and
+/// the source's subscription count when it arrived. The shell hands it to the engine.
+public struct UnheardLocationEvent: Sendable, Hashable {
+    public var sample: LocationSample?
+    public var epoch: Int
+
+    public init(sample: LocationSample?, epoch: Int) {
+        self.sample = sample
+        self.epoch = epoch
     }
 }
 

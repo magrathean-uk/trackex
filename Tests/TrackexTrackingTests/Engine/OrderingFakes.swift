@@ -189,8 +189,22 @@ actor FakeZoneMonitorBackend: ZoneMonitorBackend {
 
     init(limit: Int? = nil) { self.limit = limit }
 
-    func open() -> AsyncStream<ZoneConditionEvent> {
+    private var openGate = false
+    private var heldOpen: CheckedContinuation<Void, Never>?
+
+    /// Holds the next `open()` until `releaseOpen()`.
+    func gateOpen() { openGate = true }
+    var isOpenHeld: Bool { heldOpen != nil }
+
+    func releaseOpen() {
+        openGate = false
+        heldOpen?.resume()
+        heldOpen = nil
+    }
+
+    func open() async -> AsyncStream<ZoneConditionEvent> {
         opens += 1
+        if openGate { await withCheckedContinuation { heldOpen = $0 } }
         let (stream, continuation) = AsyncStream.makeStream(of: ZoneConditionEvent.self)
         events = continuation
         return stream
