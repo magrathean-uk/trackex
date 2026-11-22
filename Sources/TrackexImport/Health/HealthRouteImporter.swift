@@ -190,6 +190,47 @@ public struct HealthRouteImporter: Sendable {
         }
     }
 
+    /// What a run would import now, writing nothing: the routes added since the stored anchor that are
+    /// not recorded as imported, read `concurrency` at a time and checked against the store in the order
+    /// the reads finish. Neither the anchor nor the route record changes. A cancelled task throws
+    /// `CancellationError` at once; reads still outstanding are cancelled and, if they do not stop,
+    /// abandoned. `progress` counts routes read of the routes to read.
+    public func preview(
+        with previewer: any ImportPreviewing, progress: (@Sendable (HealthImportProgress) -> Void)? = nil
+    ) async throws -> ImportPreview {
+        let anchor = try await state.healthAnchor()
+        try Task.checkCancellation()
+        let source = source
+        let batch = try await abandoningOnCancel { try await source.routes(since: anchor) }
+        var pending: [UUID] = []
+        for id in batch.routeIDs where try await !state.isRouteImported(id) {
+            pending.append(id)
+        }
+        progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
+        var tally = ImportPreviewTally()
+        let utcOffsetMinutes = utcOffsetMinutes
+        try await withThrowingTaskGroup(of: (UUID, [HealthRoutePoint]).self) { group in
+            var next = 0
+            func startRead() {
+                let id = pending[next]
+                next += 1
+                group.addTask { (id, try await abandoningOnCancel { try await source.points(ofRoute: id) }) }
+            }
+            while next < min(concurrency, pending.count) { startRead() }
+            var done = 0
+            while let (id, raw) = try await group.next() {
+                try Task.checkCancellation()
+                if next < pending.count { startRead() }
+                let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
+                try await tally.add(
+                    points, origin: .health(routeID: id.uuidString), skipped: skipped, previewer: previewer)
+                done += 1
+                progress?(HealthImportProgress(done: done, total: pending.count, pointsRead: tally.preview.points))
+            }
+        }
+        return tally.preview
+    }
+
     private func commit(_ id: UUID, _ raw: [HealthRoutePoint], into report: inout HealthImportReport) async throws {
         let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
         report.pointsRead += points.count

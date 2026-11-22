@@ -73,17 +73,12 @@ public struct GRDBPointSink: PointSink {
     private func write(
         _ points: [Point], stream: String, endOfStream: Bool, into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let zones = try GRDBZoneStore.circles(db)
-        let zoneSet = ZoneSet(circles: zones)
-        receipt.droppedInZone += points.count { zoneSet.contains($0) }
-        var state = try FilterStateRows.load(stream, db)
-        var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
-        if endOfStream { filtered += store.zoneFilter.finish(zones: zones, state: &state) }
+        let (filtered, state) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
 
-        let tombstones = try Tombstone.fetchAll(db)
-        let kept = filtered.filter { p in !tombstones.contains { $0.covers(p) } }
-        receipt.droppedByTombstone += filtered.count - kept.count
+        let kept = try Self.tombstoneFiltered(filtered.points, db)
+        receipt.droppedByTombstone += filtered.points.count - kept.count
         try store.step(.tombstonesApplied)
 
         var ids: [Int64] = []
@@ -111,6 +106,59 @@ public struct GRDBPointSink: PointSink {
 
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
+    }
+
+    /// The stream's points through the stored zones with its persisted filter state: what is left, how
+    /// many raw points lay inside a zone, and the stream's new filter state. Reads only.
+    private func zoneFiltered(
+        _ points: [Point], stream: String, endOfStream: Bool, _ db: Database
+    ) throws -> ((points: [Point], droppedInZone: Int), ZoneFilterState) {
+        let zones = try GRDBZoneStore.circles(db)
+        let zoneSet = ZoneSet(circles: zones)
+        let inside = points.count { zoneSet.contains($0) }
+        var state = try FilterStateRows.load(stream, db)
+        var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
+        if endOfStream { filtered += store.zoneFilter.finish(zones: zones, state: &state) }
+        return ((filtered, inside), state)
+    }
+
+    /// The points no tombstone covers. Reads only.
+    private static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> [Point] {
+        let tombstones = try Tombstone.fetchAll(db)
+        return points.filter { p in !tombstones.contains { $0.covers(p) } }
+    }
+
+    // MARK: Import preview
+
+    /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
+    /// keys in `seen` (the earlier routes of the same preview) had been stored. It runs the commit's own
+    /// zone, tombstone and duplicate rules in a read transaction and writes nothing: no point, filter state
+    /// or pending row. The result's `keys` are the idempotency keys the commit would store, for the caller
+    /// to add to `seen` before the next route.
+    public func preview(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool = true, excluding seen: Set<StoredPointKey> = []
+    ) async throws -> CommitPreview {
+        let stream = Self.streamKey(origin)
+        return try await store.writer.read { db in
+            let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+            let kept = try Self.tombstoneFiltered(filtered.points, db)
+            var result = CommitPreview()
+            result.receipt.droppedInZone = filtered.droppedInZone
+            result.receipt.droppedByTombstone = filtered.points.count - kept.count
+            var added: Set<StoredPointKey> = []
+            let statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM point WHERE t_ms = ? AND source = ?)")
+            for p in kept {
+                let key = StoredPointKey(p)
+                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue]) ?? false
+                if stored || seen.contains(key) || !added.insert(key).inserted {
+                    result.receipt.duplicates += 1
+                } else {
+                    result.keys.append(key)
+                }
+            }
+            result.receipt.stored = result.keys.count
+            return result
+        }
     }
 
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches
@@ -215,4 +263,24 @@ enum FilterStateRows {
                 """,
             arguments: [stream, data])
     }
+}
+
+/// A stored point's idempotency key on the phone: (timestamp in milliseconds, source).
+public struct StoredPointKey: Sendable, Hashable {
+    public var milliseconds: Int64
+    public var source: PointSource
+
+    public init(_ point: Point) {
+        milliseconds = point.timestamp.storeMilliseconds
+        source = point.source
+    }
+}
+
+/// What one commit would do, from `GRDBPointSink.preview`: its receipt (`stored` counts the points it
+/// would add) and the keys of those points.
+public struct CommitPreview: Sendable, Hashable {
+    public var receipt = PointSinkReceipt()
+    public var keys: [StoredPointKey] = []
+
+    public init() {}
 }

@@ -1,4 +1,6 @@
 import SwiftUI
+import TrackexCore
+import TrackexImport
 import TrackexUI
 import UniformTypeIdentifiers
 
@@ -15,7 +17,47 @@ struct ImportView: View {
     var body: some View {
         List {
             healthSection
+            if model.previews.healthChecking {
+                Section { checkingRow("Checking Health routes") { model.cancelHealthPreview() } }
+                    .listRowBackground(Color.surfaceRaised)
+            }
+            if let preview = model.previews.health {
+                Section {
+                    previewRows(preview, unit: "Workout routes")
+                    confirmRow(
+                        importHint: "Imports these workout routes. New ones are then added automatically.",
+                        confirm: { Task { await model.confirmHealthPreview() } },
+                        cancel: { model.cancelHealthPreview() })
+                } header: {
+                    TTListSectionHeader("Health import preview")
+                }
+                .listRowBackground(Color.surfaceRaised)
+            }
             filesSection
+            if let text = model.previews.fileChecking {
+                Section { checkingRow(text) { model.cancelFilePreview() } }
+                    .listRowBackground(Color.surfaceRaised)
+            }
+            if !model.previews.files.isEmpty {
+                ForEach(model.previews.files) { file in
+                    Section {
+                        previewRows(file.preview, unit: "Tracks")
+                    } header: {
+                        TTListSectionHeader("Preview: \(file.title)")
+                    }
+                    .listRowBackground(Color.surfaceRaised)
+                }
+                if model.previews.fileChecking == nil {
+                    Section {
+                        confirmRow(
+                            importHint: model.previews.files.count == 1
+                                ? "Imports this file." : "Imports these \(model.previews.files.count) files.",
+                            confirm: { model.confirmFilePreview() },
+                            cancel: { model.cancelFilePreview() })
+                    }
+                    .listRowBackground(Color.surfaceRaised)
+                }
+            }
             if model.healthRunning {
                 Section {
                     runningRow(
@@ -129,7 +171,7 @@ struct ImportView: View {
                     .disabled(model.healthBlocked)
             } else {
                 accentButton("Import Health routes now", busy: model.healthBlocked) {
-                    Task { await model.importHealth() }
+                    Task { await model.previewHealth() }
                 }
             }
             if let note = model.healthNote {
@@ -153,11 +195,11 @@ struct ImportView: View {
 
     private var filesSection: some View {
         Section {
-            accentButton("Choose GPX files", busy: model.fileRunning) { picking = true }
+            accentButton("Choose GPX files", busy: model.filesBlocked) { picking = true }
         } header: {
             TTListSectionHeader("Files")
         } footer: {
-            Text("GPX tracks from Files. Importing a file twice adds nothing.")
+            Text("GPX tracks from Files. You see what a file adds before it is imported; importing it twice adds nothing.")
                 .font(TTType.footnote)
         }
         .listRowBackground(Color.surfaceRaised)
@@ -193,5 +235,61 @@ struct ImportView: View {
             Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
         }
         .listRowBackground(Color.surfaceRaised)
+    }
+}
+
+/// The preview rows: shown before an import is committed.
+extension ImportView {
+    /// A preview is being read: nothing is written yet, so Cancel leaves nothing behind.
+    func checkingRow(_ text: String, cancel: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: TTSpace.xs) {
+            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            ProgressView().tint(Color.trackexAccent)
+                .accessibilityLabel("\(text) progress")
+                .accessibilityValue("Reading")
+            Text("Nothing is imported until you confirm.")
+                .font(TTType.caption)
+                .foregroundStyle(Color.textSecondary)
+            Button("Cancel", action: cancel)
+                .buttonStyle(.borderless)
+                .font(TTType.rowTitle)
+                .foregroundStyle(Color.trackexAccent)
+                .accessibilityHint("Stops reading. Nothing is imported.")
+        }
+    }
+
+    /// What the import would do now: routes, points, dates and what would be dropped.
+    @ViewBuilder
+    func previewRows(_ p: ImportPreview, unit: String) -> some View {
+        row(unit, p.routes)
+        row("Points", p.points)
+        if let first = p.firstDay, let last = p.lastDay {
+            LabeledContent {
+                Text(first == last ? first.description : "\(first.description) to \(last.description)")
+                    .font(TTType.rowTitle.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+            } label: {
+                Text("Dates").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            }
+        }
+        row("Would be added", p.receipt.stored)
+        row("Dropped in zones", p.receipt.droppedInZone)
+        row("Dropped by deletions", p.receipt.droppedByTombstone)
+        row("Duplicates", p.receipt.duplicates)
+        if p.skipped > 0 { row("Skipped (unusable or inaccurate)", p.skipped) }
+    }
+
+    func confirmRow(importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void) -> some View {
+        HStack(spacing: TTSpace.m) {
+            Button("Import", action: confirm)
+                .buttonStyle(CapsuleButtonStyle())
+                .accessibilityHint(importHint)
+            Spacer()
+            Button("Cancel", action: cancel)
+                .buttonStyle(.borderless)
+                .font(TTType.rowTitle)
+                .foregroundStyle(Color.trackexAccent)
+                .accessibilityHint("Nothing is imported.")
+        }
     }
 }

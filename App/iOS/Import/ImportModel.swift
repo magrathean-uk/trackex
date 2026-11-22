@@ -43,7 +43,9 @@ final class ImportModel {
     var healthRunning: Bool { healthManual || healthTracker.isActive }
     /// The Health buttons wait while either import runs: a new Health start clears the errors of the
     /// files still being imported otherwise.
-    var healthBlocked: Bool { healthRunning || fileRunning }
+    var healthBlocked: Bool { healthRunning || fileRunning || previews.healthBusy }
+    /// The previews shown before a manual Health import and before picked files are imported.
+    let previews = ImportPreviews()
     /// Progress of the Health run on screen; nil until its total is known.
     var healthProgress: HealthImportProgress? { healthTracker.shown }
     /// True from a tap on Cancel until the run it stopped has ended (after its current commit).
@@ -61,6 +63,8 @@ final class ImportModel {
     private(set) var fileCancelling = false
     /// Note about files left unstarted by a cancel.
     private(set) var fileNote: String?
+    /// The file button waits while files are read, previewed or imported.
+    var filesBlocked: Bool { fileRunning || previews.filesBusy }
 
     /// Import runs that have ended: Health runs from any trigger (launch, background delivery, button) and
     /// file imports. The map reads the history again when this changes.
@@ -102,7 +106,8 @@ final class ImportModel {
 
     /// Keeps the screen awake while the screen's own import runs, because a locked phone suspends it.
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = healthManual || fileRunning
+        UIApplication.shared.isIdleTimerDisabled = healthManual || fileRunning || previews.healthChecking
+            || previews.fileChecking != nil
     }
 
     /// Stops the Health import after its current route. What is already imported stays, and the report
@@ -123,12 +128,11 @@ final class ImportModel {
         fileTask?.cancel()
     }
 
-    /// Onboarding and the screen's button: asks once, then imports every Health route.
+    /// Onboarding: asks once, then previews the Health import.
     func allowHealthAndImport() async {
         guard !healthBlocked else { return }
         errors = []
         healthNote = nil
-        let askedBefore = runtime.access.asked
         do {
             try await runtime.access.requestOnce()
         } catch {
@@ -136,11 +140,51 @@ final class ImportModel {
             return
         }
         healthAsked = runtime.access.asked
-        // The first grant in this process also registers background delivery, which launch skipped.
-        await importHealth(firstRun: healthAsked && !askedBefore)
+        await previewHealth()
     }
 
-    func importHealth(firstRun: Bool = false) async {
+    /// The screen's button: reads what a Health import would add now and shows it for Import or Cancel.
+    /// Nothing is written and the Health anchor does not move. Without a dry run it imports at once.
+    func previewHealth() async {
+        guard !healthBlocked else { return }
+        errors = []
+        healthNote = nil
+        guard let previewer = runtime.previewer else { return await confirmedHealthImport() }
+        UIApplication.shared.isIdleTimerDisabled = true  // while Health is read, as during an import
+        defer { updateIdleTimer() }
+        switch await previews.readHealth(runtime.importer, previewer: previewer) {
+        case .ready: break
+        case .empty: healthNote = healthWorked ? "No new workout routes since the last import." : Self.noRoutesNote
+        case .cancelled: healthNote = Self.cancelledPreviewNote
+        case .locked: healthNote = "Health is locked. Unlock the phone and try again."
+        case let .failed(message): errors.append("Health could not be read: \(message)")
+        }
+    }
+
+    /// Cancel on the Health preview (or while it is read): nothing was written, nothing is imported.
+    func cancelHealthPreview() {
+        if previews.cancelHealth() { healthNote = Self.cancelledPreviewNote }
+    }
+
+    /// Import on the Health preview: records the confirmation (so launch and background delivery import
+    /// from now on) and runs the import; the first time in this process it also registers background delivery.
+    func confirmHealthPreview() async {
+        guard previews.takeHealth() != nil else { return }
+        await confirmedHealthImport()
+    }
+
+    private func confirmedHealthImport() async {
+        runtime.confirmHealth()
+        let firstRun = !runtime.healthLaunched
+        runtime.healthLaunched = true
+        await importHealth(firstRun: firstRun)
+    }
+
+    private static let cancelledPreviewNote = "Cancelled. Nothing was imported."
+    private static let noRoutesNote = "No workout routes found. If you expected some, check that Trackex can read "
+        + "them in Settings > Health > Data Access & Devices > Trackex."
+
+    private func importHealth(firstRun: Bool) async {
         guard !healthBlocked else { return }
         errors = []
         healthNote = nil
@@ -165,8 +209,7 @@ final class ImportModel {
             } else if healthWorked {
                 healthNote = "No new workout routes since the last import."
             } else {
-                healthNote = "No workout routes found. If you expected some, check that Trackex can read them in "
-                    + "Settings > Health > Data Access & Devices > Trackex."
+                healthNote = Self.noRoutesNote
             }
         case let .deferred(r):
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
@@ -190,52 +233,97 @@ final class ImportModel {
         return line
     }
 
-    /// Starts the import of the picked files as one task that `cancelFiles()` can stop.
+    /// Reads and previews the picked files as one task that `cancelFilePreview()` can stop; the previews
+    /// wait for Import or Cancel and nothing is written before Import. Without a dry run it imports at once.
     func startFileSelection(_ result: Result<[URL], Error>) {
-        guard !fileRunning else { return }
+        guard !filesBlocked else { return }
         errors = []
         fileNote = nil
+        let urls: [URL]
+        switch result {
+        case let .success(picked): urls = picked
+        case let .failure(failure):
+            errors.append("The file could not be opened: \(failure.localizedDescription)")
+            return
+        }
+        guard let previewer = runtime.previewer else { return startImport(urls.map { .url($0) }) }
+        previews.startFiles(
+            urls, sink: runtime.sink, previewer: previewer,
+            failed: { [weak self] in self?.errors.append($0) },
+            finished: { [weak self] cancelled in
+                if cancelled { self?.fileNote = Self.cancelledPreviewNote }
+                self?.updateIdleTimer()
+            })
+        updateIdleTimer()
+    }
+
+    /// Cancel on the file previews (or while they are read): the parsed files are dropped, nothing written.
+    func cancelFilePreview() {
+        if previews.cancelFiles() { fileNote = Self.cancelledPreviewNote }
+    }
+
+    /// Import on the file previews: commits exactly the previewed files.
+    func confirmFilePreview() {
+        let plans = previews.takeFiles()
+        guard !plans.isEmpty else { return }
+        startImport(plans.map { .plan($0) })
+    }
+
+    private enum PickedFile {
+        case url(URL)
+        case plan(GPXImportPlan)
+
+        var title: String {
+            switch self {
+            case let .url(url): url.lastPathComponent
+            case let .plan(plan): plan.fileID
+            }
+        }
+    }
+
+    /// Starts the import of the files as one task that `cancelFiles()` can stop.
+    private func startImport(_ files: [PickedFile]) {
+        guard !fileRunning else { return }
         fileCancelling = false
         fileText = "Importing files"
         updateIdleTimer()
         fileTask = Task {
-            await fileSelection(result)
+            for (index, file) in files.enumerated() {
+                if Task.isCancelled {
+                    let left = files.count - index
+                    fileNote = "Cancelled: \(left) file\(left == 1 ? " was" : "s were") not started."
+                    break
+                }
+                await importFile(file)
+            }
             fileText = nil
             fileCancelling = false
             updateIdleTimer()
         }
     }
 
-    private func fileSelection(_ result: Result<[URL], Error>) async {
-        switch result {
-        case let .success(urls):
-            for (index, url) in urls.enumerated() {
-                if Task.isCancelled {
-                    let left = urls.count - index
-                    fileNote = "Cancelled: \(left) file\(left == 1 ? " was" : "s were") not started."
-                    break
-                }
-                await importFile(at: url)
-            }
-        case let .failure(failure):
-            errors.append("The file could not be opened: \(failure.localizedDescription)")
-        }
-    }
-
-    private func importFile(at url: URL) async {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        fileText = "Importing \(url.lastPathComponent)"
+    private func importFile(_ file: PickedFile) async {
+        fileText = "Importing \(file.title)"
         fileRuns += 1
         let run = fileRuns
         fileTracker.start(run)
         defer { fileTracker.finish(run) }
+        let importer = GPXImporter(sink: runtime.sink)
+        let progress: @Sendable (GPXImportProgress) -> Void = { [weak self] step in
+            Task { @MainActor [weak self] in self?.fileTracker.progress(run, step) }
+        }
         do {
-            let s = try await GPXImporter(sink: runtime.sink).importFile(
-                at: url, fileID: url.lastPathComponent
-            ) { [weak self] step in Task { @MainActor [weak self] in self?.fileTracker.progress(run, step) } }
+            let s: GPXImportSummary
+            switch file {
+            case let .url(url):
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                s = try await importer.importFile(at: url, fileID: url.lastPathComponent, progress: progress)
+            case let .plan(plan):
+                s = try await importer.importPlan(plan, progress: progress)
+            }
             var line = ImportReportLine(
-                title: url.lastPathComponent, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
+                title: file.title, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
                 droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
                 duplicates: s.receipt.duplicates, skipped: s.skippedPoints)
             if s.cancelled {
@@ -244,7 +332,7 @@ final class ImportModel {
             }
             report.insert(line, at: 0)
         } catch {
-            errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            errors.append("\(file.title): \(error.localizedDescription)")
         }
         // Points committed before a failure stay, so ask for the upload either way: once per file.
         runtime.requestUpload()

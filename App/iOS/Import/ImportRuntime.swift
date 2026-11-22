@@ -55,6 +55,10 @@ final class ImportRuntime {
     private static var instance: ImportRuntime?
 
     let coordinator: HealthImportCoordinator
+    /// The importer the coordinator runs, for the screen's preview before a manual import.
+    let importer: HealthRouteImporter
+    /// The store's dry run behind the import previews; nil when the environment's sink has none.
+    let previewer: (any ImportPreviewing)?
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
@@ -78,17 +82,35 @@ final class ImportRuntime {
             requestUpload: requestUpload, backgroundTime: backgroundTime)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
+            importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
             requestUpload: requestUpload)
         instance = created
         return created
     }
 
+    /// Set once the owner has confirmed a Health import after its preview. Until then nothing imports
+    /// Health on its own (launch, background delivery), so a preview cancelled at onboarding leaves nothing
+    /// behind. An install that imported Health before previews existed counts as confirmed.
+    static let confirmedKey = "import.health.confirmed"
+
+    var healthConfirmed: Bool {
+        defaults.bool(forKey: Self.confirmedKey) || defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
+            || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty
+    }
+
+    func confirmHealth() { defaults.set(true, forKey: Self.confirmedKey) }
+
+    /// True once `HealthImportCoordinator.launch()` has run in this process (background delivery registered).
+    var healthLaunched = false
+
     private init(
-        coordinator: HealthImportCoordinator, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
-        requestUpload: @escaping @Sendable () -> Void
+        coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
+        access: HealthAccess, sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void
     ) {
         self.coordinator = coordinator
+        self.importer = importer
+        self.previewer = previewer
         self.access = access
         self.sink = sink
         self.defaults = defaults
