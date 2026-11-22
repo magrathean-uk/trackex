@@ -87,3 +87,16 @@ public actor PhoneContextPublisher {
         return new.ackedSeq >= held.ackedSeq ? new : held
     }
 }
+
+/// The phone's settings that every context carries besides the heartbeat and the acknowledgement.
+public struct PhoneContextSettings: Sendable, Hashable {
+    public var zones: [ZoneCircle]
+    public var staleAfterSeconds: Int
+    public var configVersion: Int
+
+    public init(zones: [ZoneCircle], staleAfterSeconds: Int, configVersion: Int) {
+        self.zones = zones
+        self.staleAfterSeconds = staleAfterSeconds
+        self.configVersion = configVersion
+    }
+}
