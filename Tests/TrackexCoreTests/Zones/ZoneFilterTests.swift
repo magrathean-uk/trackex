@@ -140,6 +140,44 @@ private struct SplitMix: RandomNumberGenerator {
         }
     }
 
+    /// COR-5: a zone added between two calls must not let the point held under the old zones through.
+    @Test func zoneAddedAfterTheHeldPointDropsIt() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [], state: &state)
+        #expect(first.map(\.timestamp) == [pt(0, east: 0).timestamp], "the last point waits")
+        let added = circle(east: 100, radius: 30)
+        let second = f.filter([pt(20, east: 300)], zones: [added], state: &state) + f.finish(zones: [added], state: &state)
+        #expect(!second.contains { gap($0.coordinate, added) < 0 }, "no stored point lies inside the new zone")
+        #expect(second.first?.synthetic == true && second.first?.breakBefore == true,
+                "the track starts again at the new zone's rim with a break")
+        #expect(second.last?.timestamp == pt(20, east: 300).timestamp)
+    }
+
+    /// COR-5 review: the end-of-stream commit judges the held point against the current zones too.
+    @Test func finishDropsAHeldPointInsideAZoneAddedSince() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [], state: &state)
+        #expect(first.map(\.timestamp) == [pt(0, east: 0).timestamp], "the last point waits")
+        let added = circle(east: 100, radius: 30)
+        #expect(f.finish(zones: [added], state: &state).isEmpty, "the held point now lies inside a zone")
+    }
+
+    /// COR-5 review: a point hidden by zone A, then A removed while the next edge enters zone B. The
+    /// first point emitted after the hidden one must still carry the break.
+    @Test func removingTheZoneOfAHiddenPointKeepsTheBreakWhenAnotherZoneHidesTheNextEdge() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let zoneA = circle(east: 100, radius: 30), zoneB = circle(east: 300, radius: 30)
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [zoneA, zoneB], state: &state)
+        #expect(first.last?.synthetic == true, "the track stops at A's rim")
+        let second = f.filter([pt(20, east: 400)], zones: [zoneB], state: &state)
+        #expect(!second.isEmpty)
+        #expect(second.first?.breakBefore == true, "a hidden point lies between A's rim and the next emitted point")
+        #expect(second.allSatisfy { gap($0.coordinate, zoneB) >= 0 })
+    }
+
     @Test func finishStartsAFreshStream() {
         let f = ZoneFilter()
         var state = ZoneFilterState()
