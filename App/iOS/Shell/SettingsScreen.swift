@@ -37,7 +37,7 @@ struct SettingsScreen: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                 }
-                .listRowBackground(Color.surfaceRaised)
+                .ttListRow()
                 .accessibilityIdentifier("settings.pairAgain")
             } header: {
                 TTListSectionHeader("Hub")
@@ -58,7 +58,7 @@ struct SettingsScreen: View {
                 } label: {
                     Text("Watch").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
                 }
-                .listRowBackground(Color.surfaceRaised)
+                .ttListRow()
             } header: {
                 TTListSectionHeader("Watch")
             }
@@ -79,6 +79,7 @@ struct SettingsScreen: View {
             .listRowBackground(Color.clear)
         }
         .scrollContentBackground(.hidden)
+        .ttListRowHeight()
         .background(Color.surfaceBase)
         .navigationTitle("Settings")
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
@@ -109,7 +110,7 @@ struct SettingsScreen: View {
         } label: {
             Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
         }
-        .listRowBackground(Color.surfaceRaised)
+        .ttListRow()
     }
 }
 

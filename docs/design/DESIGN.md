@@ -10,7 +10,7 @@ Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSys
 |---|---|
 | Mood | Night instrument: near-black surfaces, neutral greys, one warm amber that is both the route glow and the app accent. The routes are the only colour on the map. |
 | Appearance | Dark only, phone and watch. No light palette. |
-| All-time route colour | One amber glow, brightness by visit frequency (additive, as now). |
+| All-time route colour | One amber glow, brightness by visit frequency (additive with a soft ceiling, so a busy route stays amber). |
 | Speed colour | Perceptual warm ramp, violet to magenta to orange to pale yellow, on a square-root scale so walking, cycling, town and motorway speeds all separate. |
 | Map chrome | Floating minimal: full-bleed map, no tab bar, period pill at the top, round buttons bottom right, status dot top left. |
 | Period navigation | The pill steps with chevrons; tapping it opens a time strip of years, months and days with small distance bars. |
@@ -46,7 +46,7 @@ Names are the Swift `Color` static names in `ColorPalette.swift` and the colour 
 | `mapBackdrop` | `MapBackdrop` | `#0B0D10` | behind the map before tiles load, day view placeholder |
 | `textPrimary` | `TextPrimary` | `#F2F3F5` | titles, values |
 | `textSecondary` | `TextSecondary` | `#A1A5AD` | labels, captions (7.3:1 on `surfaceRaised`) |
-| `textTertiary` | `TextTertiary` | `#6A6F77` | hints, disabled, axis labels; never for essential text |
+| `textTertiary` | `TextTertiary` | `#868B93` | hints, disabled, axis labels; never for essential text (5.8:1 on `surfaceBase`, 5.3:1 on `surfaceRaised`, 4.8:1 on `surfaceControl`) |
 | `hairline` | `Hairline` | `#FFFFFF` at 8 % | separators, floating-surface border |
 
 Floating surfaces (pill, round buttons, time strip, legend, day strip, banner base) use `TTUI.floatingSurface`, which is `.ultraThinMaterial` in the dark environment with a `hairline` border. With Reduce Transparency on it falls back to `surfaceRaised` at full opacity.
@@ -57,7 +57,7 @@ Floating surfaces (pill, round buttons, time strip, legend, day strip, banner ba
 |---|---|---|---|
 | `trackexAccent` | `TrackexAccent` | `#FFA845` | the accent: primary buttons, selected chips, active toggles, zone rings, watch tracking glyph (9.9:1 on `surfaceBase`) |
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on any accent or status fill |
-| `routeGlow` | `RouteGlow` | `#FF9E33` | the all-time glow colour, drawn additively by `GlowRenderCore` |
+| `routeGlow` | `RouteGlow` | `#FF9E33` | the all-time glow colour, drawn by `GlowRenderCore` with the `screen` blend (additive, soft ceiling) |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
 | `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, destructive actions |
 | `statusOK` | `StatusOK` | `#5FD49B` | "everything is on the hub" in the Sync sheet, Health background import on; nowhere else |

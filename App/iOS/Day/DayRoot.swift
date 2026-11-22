@@ -122,14 +122,19 @@ struct DayMapScreen: View {
     private var pill: some View {
         HStack(spacing: TTSpace.s) {
             stepButton("chevron.left", label: "Previous day", target: model.previousDay, id: "day.previous")
-            Text(TTDateText.dayTitle(model.day)).font(TTType.mapPill)
+            Text(TTDateText.dayTitle(model.day))
+                .font(TTType.mapPill)
+                .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
             stepButton("chevron.right", label: "Next day", target: model.nextDay, id: "day.next")
         }
         .padding(.horizontal, TTSpace.s)
-        .frame(height: TTLayout.pillHeight)
+        .frame(minHeight: TTLayout.pillHeight)  // grows with the date at large text sizes
         .ttFloatingSurface(in: Capsule())
         .accessibilityIdentifier("day.pill")
     }
+
+    /// The chevron's layout width (as on the map's pill); its tap area is wider.
+    private static let stepWidth: CGFloat = 32
 
     private func stepButton(_ symbol: String, label: String, target: LocalDay?, id: String) -> some View {
         Button {
@@ -137,7 +142,10 @@ struct DayMapScreen: View {
         } label: {
             Image(systemName: symbol)
                 .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.pillHeight)
+                .frame(width: Self.stepWidth)
+                .frame(minHeight: TTLayout.pillHeight)
+                // The tap area is the 44 pt minimum but overflows the layout, so the pill hugs its title.
+                .contentShape(Rectangle().inset(by: (Self.stepWidth - TTLayout.minimumTapTarget) / 2))
         }
         .disabled(target == nil)
         .accessibilityLabel(label)

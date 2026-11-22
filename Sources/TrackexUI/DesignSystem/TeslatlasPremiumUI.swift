@@ -67,6 +67,9 @@ public enum TTLayout {
     public static let ctaHorizontalPadding: CGFloat = 16
     public static let ctaVerticalPadding: CGFloat = 8
     public static let minimumTapTarget: CGFloat = 44
+    /// Settings and Sync rows are 44 pt tall at the default text size (22 pt line, 11 pt above and below);
+    /// iOS 26's own grouped rows are about 50 pt.
+    public static let listRowVerticalInset: CGFloat = 11
     /// Round map buttons and the back button.
     public static let floatingButton: CGFloat = 44
     /// Distance from the safe area to floating map chrome.
@@ -78,6 +81,8 @@ public enum TTLayout {
     /// Top of the period pill below the safe area: centred on the 44 pt buttons beside it (59 px).
     public static let mapPillTop: CGFloat = mapChromeTop + (floatingButton - pillHeight) / 2
     public static let statusDot: CGFloat = 10
+    /// Room kept above the bottom edge for Apple Maps' own logo and "Legal" link, which sit bottom left.
+    public static let mapAttributionClearance: CGFloat = 28
     public static let stripBarMaxHeight: CGFloat = 22
     public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5

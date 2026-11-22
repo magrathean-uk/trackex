@@ -83,6 +83,7 @@ import Testing
         #expect(TTLayout.mapEdgeInset == 12)
         #expect(TTLayout.pillHeight == 40)
         #expect(TTLayout.statusDot == 10)
+        #expect(TTLayout.minimumTapTarget - 2 * TTLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
         #expect(TTLayout.stripBarMaxHeight == 22)
         #expect(TTLayout.legendWidth == 200)
         #expect(TTLayout.zoneStroke == 1.5)
@@ -137,7 +138,7 @@ import Testing
         Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),
         Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1),
         Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1),
-        Swatch(.textTertiary, "TextTertiary", 0x6A6F77, 1),
+        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1),
         Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08),
         Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),
         Swatch(.onFill, "OnFill", 0x17100A, 1),
@@ -214,6 +215,12 @@ import Testing
         }
     }
 
+    /// Tertiary labels are small text on every surface they sit on (A11-14).
+    @Test(arguments: [Color.surfaceBase, Color.surfaceRaised, Color.surfaceControl])
+    func tertiaryTextMeetsAA(surface: Color) {
+        #expect(Self.contrast(.textTertiary, surface) >= 4.5)
+    }
+
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])
     func textAndAccentKeepTheirContrast(surface: Color) {
         #expect(Self.contrast(.textPrimary, surface) >= 4.5)
@@ -226,8 +233,8 @@ import Testing
         #expect(abs(Self.contrast(.textSecondary, .surfaceRaised) - 7.40) < 0.05)
         #expect(abs(Self.contrast(.trackexAccent, .surfaceBase) - 10.38) < 0.05)
         #expect(abs(Self.contrast(.surfaceBase, .surfaceBase) - 1) < 0.001)
-        // A grey that fails 4.5:1 on surfaceRaised must measure below it.
-        #expect(Self.contrast(.textTertiary, .surfaceRaised) < 4.5)
+        // Two near-black surfaces must measure far below 4.5:1.
+        #expect(Self.contrast(.surfaceControl, .surfaceBase) < 2)
     }
 
     @Test func backgroundAndSurfacesUseThePalette() {

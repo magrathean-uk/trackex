@@ -45,6 +45,7 @@ struct MapRoot: View {
                     MapSpeedLegend()
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(TTSpace.screenPadding)
+                        .padding(.bottom, TTLayout.mapAttributionClearance)
                 }
             }
             status

@@ -90,6 +90,7 @@ struct SyncSheet: View {
             }
             .listSectionSpacing(.compact)
             .scrollContentBackground(.hidden)
+            .ttListRowHeight()
         }
         .background(Color.surfaceBase)
         .pairingSheet(isPresented: $showPairing, model: model)
@@ -111,7 +112,7 @@ struct SyncSheet: View {
         } label: {
             Text(title).font(TTType.rowTitle)
         }
-        .listRowBackground(Color.surfaceRaised)
+        .ttListRow()
     }
 
     private func pendingColour(_ count: Int?) -> Color? {
