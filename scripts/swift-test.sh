@@ -14,7 +14,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-args=(test --scratch-path "$BUILD_DIR/spm")
+args=(test --jobs 4 --scratch-path "$BUILD_DIR/spm")
 if [ ${#targets[@]} -eq 0 ]; then
   [ -z "$filter" ] || args+=(--filter "$filter")
 else
