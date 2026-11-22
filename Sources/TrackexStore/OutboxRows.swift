@@ -145,7 +145,7 @@ extension PhoneStore {
             SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
                    o.hub_deleted, o.error_code,
                    (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
-            FROM outbox_operation o \(filter) ORDER BY o.id
+            FROM outbox_operation o \(filter) ORDER BY COALESCE(o.order_key, o.id), o.id
             """, arguments: arguments).map { row in
             let kindText: String = row["kind"]
             let stateText: String = row["state"]

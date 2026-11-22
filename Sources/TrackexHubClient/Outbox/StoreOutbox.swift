@@ -9,9 +9,12 @@ import TrackexStore
 /// is neither acknowledged nor quarantined; when there is none it forms the next batch (at most
 /// `Contract.maxOverlandFeatures` pending points, one transaction) and sends that. A batch's points
 /// leave pending state only after `HubAPI.ingest` returned (exactly `{"result":"ok"}`); a batch a
-/// deletion left without points is acknowledged locally without an upload. `HubError.rejected`
-/// quarantines the operation with its points; any other failure stops the flush and backs off, so a
-/// later operation never overtakes an earlier one. An operation still in flight after a relaunch is
+/// deletion left without points is acknowledged locally without an upload. A permanent
+/// `HubError.rejected` of a batch of several points splits it in halves that keep its place in the
+/// FIFO (`PhoneStore.maxSplitsPerBatch` bounds that) and quarantines a refused single point, delete or
+/// unsplittable batch with the hub's code; `sendQuarantinedAgain` moves quarantined batches back once.
+/// 408, 425 and 429 and any other failure stops the flush and backs off, so a later operation never
+/// overtakes an earlier one. An operation still in flight after a relaunch is
 /// sent again; ingest and deletion are idempotent on the hub.
 ///
 /// With a `BackgroundBatchUploader`, batches go through a background URLSession instead of
@@ -21,11 +24,15 @@ import TrackexStore
 /// The system may defer such a task for a long time even while the app runs; a flush that finds the
 /// head batch's task older than `staleUploadAge` sends the exact body that task submitted, when that
 /// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
-/// acknowledges it and only then cancels the stale task. A rescue that cannot run or does not succeed
-/// leaves the batch with its task; one more attempt follows no sooner than `staleUploadAge` later.
+/// acknowledges it and only then cancels the stale task. A refused rescue keeps the batch, and every
+/// operation behind it, waiting until that task reports with a reply, since the task may still land;
+/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A rescue that
+/// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
+/// `staleUploadAge` later.
 /// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
 /// flush. A 2xx the uploader cannot prove came over a connection pinned to the current
-/// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success.
+/// pairing is sent once through `HubAPI.ingest` in the same way and acknowledged on its success; the
+/// third refusal-class reply without that proof for one batch counts as a refusal.
 public actor StoreOutbox: Outbox {
     let diagnostics: TransferDiagnostics
     let store: PhoneStore
@@ -44,6 +51,9 @@ public actor StoreOutbox: Outbox {
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
     /// than `staleUploadAge` later.
     var rescueAttempts: [Int64: Date] = [:]
+    /// Batches whose in-process rescue was refused and whose task then ended with no reply: they wait
+    /// for a relaunch (a new outbox), since the hub may still finish that request.
+    var lostAfterRefusal: Set<Int64> = []
     /// The coalesced in-process check for a background task reaching `staleUploadAge`.
     var staleCheckAt: Date?
     var staleCheck: Task<Void, Never>?
@@ -116,7 +126,7 @@ public actor StoreOutbox: Outbox {
             "backoff_remaining": .double(max(0, retryAt?.timeIntervalSince(now()) ?? 0))
         ])
         await attachUploader()
-        if trigger != .newPoints { clearBackoff() }
+        if trigger.clearsBackoff { clearBackoff() }
         if let running {
             rerun = true
             await running.value
@@ -195,27 +205,7 @@ public actor StoreOutbox: Outbox {
         do {
             switch operation.kind {
             case .batch:
-                // A running upload already holds the batch's points in its body file, even when a
-                // deletion has since emptied the batch: it lands, or its exact body is sent in its
-                // place once it is stale, before anything behind it is sent.
-                if let uploader, await uploader.isUploading(operation.id) {
-                    try await sendStaleUpload(operation.id, uploader: uploader)
-                    break
-                }
-                let points = try await store.batchPoints(operation.id)
-                if points.isEmpty {
-                    try await store.acknowledgeEmptyBatch(operation.id)
-                    diagnostics.record("acknowledged", operation: operation.id)
-                } else if let uploader {
-                    try await uploader.upload(operation.id, points: points, deviceID: deviceID)
-                    scheduleStaleCheck(in: Self.staleUploadAge)
-                    throw OutboxWaiting()
-                } else {
-                    try await foregroundUpload(operation.id, points: points)
-                    try await step(.replied(operation.id))
-                    try await store.acknowledgeBatch(operation.id)
-                    diagnostics.record("acknowledged", operation: operation.id)
-                }
+                try await sendBatch(operation)
             case .delete(let target):
                 let deleted: Int
                 switch target {
@@ -227,12 +217,75 @@ public actor StoreOutbox: Outbox {
                 diagnostics.record("acknowledged", operation: operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            // A 4xx quarantines: the hub never retries a refused request unchanged (hub-v1.md). 408, 425
-            // and 429 only mean "not now", so they fall through to the backoff instead.
-            try await store.quarantine(operation.id, errorCode: code)
-            diagnostics.record("quarantined", operation: operation.id)
+            // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).
+            // 408, 425 and 429 only mean "not now", so they fall through to the backoff instead.
+            try await refused(operation.id, code: code)
         }
         signals.send()
+    }
+
+    private func sendBatch(_ operation: OutboxOperation) async throws {
+        // A refused rescue waits for the original task's own report; once a later process finds that
+        // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
+        if let uploader, operation.state == .inFlight, let code = operation.errorCode {
+            if lostAfterRefusal.contains(operation.id) { throw OutboxWaiting() }
+            if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
+            try await refused(operation.id, code: code)
+            return
+        }
+        // A running upload already holds the batch's points in its body file, even when a
+        // deletion has since emptied the batch: it lands, or its exact body is sent in its
+        // place once it is stale, before anything behind it is sent.
+        if let uploader, await uploader.isUploading(operation.id) {
+            try await sendStaleUpload(operation.id, uploader: uploader)
+            return
+        }
+        let points = try await store.batchPoints(operation.id)
+        if points.isEmpty {
+            try await store.acknowledgeEmptyBatch(operation.id)
+            diagnostics.record("acknowledged", operation: operation.id)
+        } else if let uploader {
+            try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+            scheduleStaleCheck(in: Self.staleUploadAge)
+            throw OutboxWaiting()
+        } else {
+            try await foregroundUpload(operation.id, points: points)
+            try await step(.replied(operation.id))
+            try await store.acknowledgeBatch(operation.id)
+            diagnostics.record("acknowledged", operation: operation.id)
+        }
+    }
+
+    /// A permanent refusal of an operation, from every send path (foreground, background completion,
+    /// unverified resend, stale rescue). A batch of several points is split in halves, so the good
+    /// points are sent and only the refused ones stay held (`PhoneStore.splitRefusedBatch` bounds the
+    /// splitting); a batch a deletion has emptied meanwhile is retired, since the hub accepted none of
+    /// it and nothing is left to hold; anything else is quarantined with the hub's code.
+    func refused(_ operation: Int64, code: String) async throws {
+        if try await store.splitRefusedBatch(operation) {
+            diagnostics.record("batch_split", operation: operation)
+        } else if case .batch? = try await store.operation(operation)?.kind,
+                  try await store.batchPoints(operation).isEmpty {
+            try await store.acknowledgeEmptyBatch(operation)
+            diagnostics.record("acknowledged", operation: operation)
+        } else {
+            try await store.quarantine(operation, errorCode: code)
+            diagnostics.record("quarantined", operation: operation)
+        }
+    }
+
+    /// "Send again": moves every quarantined batch back to the queue once, as a new operation in its
+    /// old place, and flushes. Quarantined deletes stay held with their reason. The flush keeps an
+    /// active backoff (the scheduled retry sends then); otherwise a drain starts or the running one
+    /// reads the queue again. A batch the hub refuses again is split or quarantined again with its new
+    /// code. Returns how many batches moved.
+    @discardableResult
+    public func sendQuarantinedAgain() async throws -> Int {
+        let moved = try await store.requeueQuarantined()
+        guard moved > 0 else { return 0 }
+        signals.send()
+        await flush(trigger: .sendAgain)
+        return moved
     }
 
     func step(_ step: OutboxStep) async throws {

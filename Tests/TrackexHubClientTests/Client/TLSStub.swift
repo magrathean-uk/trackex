@@ -68,9 +68,23 @@ struct StubRequest: Sendable {
 }
 
 struct StubResponse: Sendable {
+    /// Where the stub closes the connection instead of finishing the reply.
+    enum Cut: Sendable { case beforeHead, inBody }
+
     var status: Int
     var body: Data
     var headers: [String: String] = [:]
+    var cut: Cut?
+
+    /// Closes the connection without sending anything back.
+    static let dropped = StubResponse(status: 0, body: Data(), cut: .beforeHead)
+
+    /// The reply's head, then part of its body, then the connection closes.
+    func cutInBody() -> StubResponse {
+        var copy = self
+        copy.cut = .inBody
+        return copy
+    }
 
     static func json(_ status: Int, _ text: String, headers: [String: String] = [:]) -> StubResponse {
         var all = headers
@@ -171,14 +185,32 @@ final class TLSStub: @unchecked Sendable {
             return self.responder
         }
         let response = responder(request)
+        if response.cut == .beforeHead {
+            connection.forceCancel()
+            return
+        }
         let persistence = keepAlive ? "keep-alive" : "close"
-        var head = "HTTP/1.1 \(response.status) Stub\r\nContent-Length: \(response.body.count)\r\nConnection: \(persistence)\r\n"
+        // A cut reply is chunked and stops inside its only chunk, so the client cannot take the close as its end.
+        let framing = response.cut == .inBody ? "Transfer-Encoding: chunked" : "Content-Length: \(response.body.count)"
+        var head = "HTTP/1.1 \(response.status) Stub\r\n\(framing)\r\nConnection: \(persistence)\r\n"
         for (name, value) in response.headers { head += "\(name): \(value)\r\n" }
         var bytes = Data((head + "\r\n").utf8)
-        bytes.append(response.body)
-        let keepAlive = keepAlive
+        if response.cut == .inBody {
+            bytes.append(Data((String(response.body.count, radix: 16) + "\r\n").utf8))
+            bytes.append(response.body.prefix(response.body.count / 2))
+        } else {
+            bytes.append(response.body)
+        }
+        let keepAlive = keepAlive && response.cut == nil
+        let cut = response.cut != nil
         connection.send(content: bytes, completion: .contentProcessed { [weak self] error in
-            if keepAlive, error == nil, let self { self.receive(connection, buffer: Data()) } else { connection.cancel() }
+            if keepAlive, error == nil, let self {
+                self.receive(connection, buffer: Data())
+            } else if cut {
+                connection.forceCancel()
+            } else {
+                connection.cancel()
+            }
         })
     }
 

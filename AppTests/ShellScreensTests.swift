@@ -32,6 +32,17 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
+        #expect(note.contains("Send again"))
+        #expect(note.hasSuffix("Held back deletions are not sent again."))
+    }
+
+    @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
+        let held = OutboxStatus(quarantinedOperations: 2, quarantinedPoints: 3, quarantineReasons: ["invalid_body", "payload_too_large"])
+        #expect(SyncText.hasHeldBack(held) && !SyncText.hasHeldBack(OutboxStatus()) && !SyncText.hasHeldBack(nil))
+        #expect(SyncText.heldBackReason(held) == "invalid_body, payload_too_large")
+        #expect(SyncText.heldBackReason(OutboxStatus(quarantinedOperations: 1)) == nil)
+        #expect(SyncText.sendAgainLabel(held) == "Send 3 points held back again")
+        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send held back uploads again")
     }
 
     @Test func theQueueCountsItemsNotOperations() {

@@ -281,6 +281,12 @@ final class AppModel {
         return router.isPaired
     }
 
+    /// "Send again": the held back point batches go back to the outbox once and are flushed; one the
+    /// hub refuses again is held back again. Held back deletions stay held.
+    func sendHeldBackAgain() async {
+        _ = try? await services.outbox.sendQuarantinedAgain()
+    }
+
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }
 
     /// Redeems the invitation; nil on success, else the message to show. Waits for a bearer refresh in

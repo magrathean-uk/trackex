@@ -64,12 +64,29 @@ actor ScriptedHub: HubAPI {
     private(set) var stored: [HubKey: Point] = [:]
     /// Features received that the hub already held (a resent batch).
     private(set) var repeatedFeatures = 0
+    /// Points the hub refuses as invalid: an ingest holding any of them is refused whole, as the hub does
+    /// (all or nothing), and stores nothing.
+    private var refused: Set<HubKey> = []
+    private var refuseEverything = false
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdWaiters: [CheckedContinuation<Void, Never>] = []
 
     func script(_ replies: Reply...) {
         self.replies += replies
+    }
+
+    func refuse(_ points: [Point]) {
+        refused.formUnion(points.map { HubKey($0) })
+    }
+
+    func refuseEverything(_ value: Bool = true) {
+        refuseEverything = value
+    }
+
+    func stopRefusing() {
+        refused = []
+        refuseEverything = false
     }
 
     func hold() {
@@ -102,6 +119,9 @@ actor ScriptedHub: HubAPI {
     func ingest(_ points: [Point], deviceID: String) async throws {
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
+        if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
+        }
         for point in points {
             let key = HubKey(point, device: deviceID)
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
