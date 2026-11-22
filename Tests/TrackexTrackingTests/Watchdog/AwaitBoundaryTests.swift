@@ -169,6 +169,8 @@ import TrackexCore
 
     // MARK: An edit of a probed zone ends the probe for good
 
+    /// Fix round 3 (DEC-057): the ended probe leaves its silent replacement with an ordinary armed deadline,
+    /// so the expiry alerts instead of ending inconclusive.
     @Test func anEditOfAProbedZoneEndsTheProbeEvenIfTheRecordIsRestored() async {
         let chain = await sleepingChain(after: 300, next: [[], []])
         chain.exit(north: nil)
@@ -179,11 +181,16 @@ import TrackexCore
         chain.rig.zones.publish([Zones.a])
         await settle("restore applied") { chain.rig.snapshots == 3 }
         chain.clock.advance(61)
-        await settle("expiry") { chain.watchdogEvents().contains("inconclusive") }
+        await settle("expiry") {
+            chain.watchdogEvents().contains("alert") || chain.watchdogEvents().contains("inconclusive")
+        }
         await drainTasks()
+        #expect(!chain.watchdogEvents().contains("inconclusive"))
         #expect(!chain.rig.zoneTransitions().contains("restore"), "no sleep on pre-edit evidence")
         #expect(!chain.engine.isZoneSleeping)
         #expect(chain.rig.waits == 1)
+        await chain.dog.notificationsSettled()
+        #expect(chain.alerts == 1)
         chain.engine.stop()
     }
 

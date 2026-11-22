@@ -230,6 +230,44 @@ import TrackexCore
         _ = await waitB.value
     }
 
+    // MARK: Fix round 3: a wait cancelled before it enters the actor
+
+    /// Sleep A's monitor task is cancelled before it reaches the actor, while sleep B's wait awaits
+    /// `open()`. A enters late: it takes no token, so B registers and returns only on its own exit.
+    @Test func aWaitCancelledBeforeItEntersTakesNoToken() async {
+        let backend = FakeZoneMonitorBackend()
+        await backend.gateOpen()
+        let monitor = ZoneExitMonitor(backend: backend)
+        let zones = zones
+        let returned = Flag(), failed = Flag()
+        let waitB = Task {
+            do {
+                try await monitor.waitUntilOutside(zones)
+                returned.set()
+            } catch {
+                failed.set()
+            }
+        }
+        await settle("B awaits open") { await backend.isOpenHeld }
+        let lateA = Task {
+            while !Task.isCancelled { await Task.yield() }
+            try await monitor.waitUntilOutside(zones)
+        }
+        lateA.cancel()
+        await drainTasks()
+        await backend.releaseOpen()
+        await #expect(throws: CancellationError.self) { try await lateA.value }
+        await settle("registered") { await !backend.added.isEmpty }
+        await monitor.settled()
+        await drainTasks()
+        #expect(!failed.isSet, "B is not superseded by the cancelled wait")
+        #expect(await backend.added == ["sleep1-zone0"])
+        for id in await backend.live { await backend.send(id, .unsatisfied) }
+        await settle("B returns on its own exit") { returned.isSet || failed.isSet }
+        #expect(returned.isSet)
+        _ = await waitB.value
+    }
+
     @Test func aMonitorRefusedByTheBudgetLeavesTheFallbackToWake() async {
         let backend = FakeZoneMonitorBackend(limit: 0)
         let monitor = ZoneExitMonitor(backend: backend)

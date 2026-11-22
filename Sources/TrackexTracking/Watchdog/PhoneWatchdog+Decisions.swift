@@ -40,9 +40,13 @@ extension PhoneWatchdog {
         }
         let ageField = age.map(DiagnosticsValue.double) ?? .string("unknown")
         if episodeOpen(for: state.generation) {
-            // The alert is out for this recording: retry recording, without another timer or alert.
+            // The alert is out for this recording: retry recording, without another timer or alert. A retry
+            // that started a new recording gives it its own alert deadline (DEC-057).
             let outcome = restart(.watchdog)
             record("retry", ["seconds_since_last_point": ageField, "action": .string("\(outcome)")])
+            if outcome != .blocked, recovery == nil, !episodeOpen(for: engineState().generation) {
+                begin(event, confirmed: true, now: now)
+            }
             return
         }
         if let current = recovery {
@@ -101,10 +105,29 @@ extension PhoneWatchdog {
     }
 
     /// The stopped episode is open for the recording `generation`: opened for it in this process, or
-    /// inherited from an earlier process. Another recording's episode does not count.
+    /// adopted by it from an earlier process. Another recording's episode does not count.
     func episodeOpen(for generation: Int) -> Bool {
-        guard episode.isStoppedEpisodeOpen() else { return false }
-        return episodeOwner.map { $0 == generation } ?? true
+        episode.isStoppedEpisodeOpen() && episodeOwner == generation
+    }
+
+    /// An episode left open by an earlier process is adopted by the recording that sees it first, so it
+    /// counts once, for that recording; it is never left without an owner (DEC-057).
+    func adoptInheritedEpisode(for generation: Int) {
+        guard episodeOwner == nil, episode.isStoppedEpisodeOpen() else { return }
+        episodeOwner = generation
+        record("episode_adopted", [:])
+    }
+
+    /// A tentative recovery rests on the engine's probe. Once that probe has ended (an edit, the end of zone
+    /// observation, newer evidence, its stream ending) and the engine is not asleep, nothing re-validates the
+    /// probe: the recovery falls back to an ordinary armed deadline and keeps its timer (DEC-057). A probe
+    /// whose replacement went back to sleep stays tentative, since that sleep has its own exit signals.
+    func followProbe(_ state: WatchdogEngineState) {
+        guard var current = recovery, !current.confirmed, state.phase != .sleeping else { return }
+        if let probe = current.probe, state.probe == probe, !state.probeCircles.isEmpty { return }
+        current.confirmed = true
+        recovery = current
+        record("probe_ended", [:])
     }
 
     /// Starts a grace timer and retires the previous one. iOS may suspend the app during the wait, which
@@ -133,32 +156,69 @@ extension PhoneWatchdog {
     }
 
     /// The grace period ran out: one turn reads the recovery, the engine and the last point. A confirmed
-    /// recovery never decides on a settling drain: it awaits the drain's outcome (an await boundary) and
-    /// re-validates its token after it. Returns the queued alert scheduling, if it decided one.
+    /// recovery waits for a settling drain's outcome (an await boundary), for at most `settleSeconds` and
+    /// `settleRounds` drains and only while its timer is not cancelled, and re-validates its token after
+    /// it. Returns the queued alert scheduling, if it decided one.
     @discardableResult
     func expire(_ token: Int) async -> Task<Void, Never>? {
-        guard await settledOutcome(for: token), let current = recovery, current.token == token else { return nil }
+        guard recovery?.token == token else { return nil }
+        followProbe(engineState())
+        if recovery?.confirmed == true, engineState().phase == .settling {
+            let settledInTime = await settleWithinDeadline(token)
+            if !settledInTime { record("settle_timeout", [:]) }
+        }
+        guard !Task.isCancelled, let current = recovery, current.token == token else { return nil }
         recovery = nil
         timerTask = nil
         return decide(current)
     }
 
-    /// Waits while a confirmed recovery's engine is settling (each wait an await boundary), re-validating
-    /// the recovery token after each. False once the recovery is no longer `token`'s.
-    func settledOutcome(for token: Int) async -> Bool {
+    /// Races the drain rounds against the settle deadline; cancelling the expiry cancels both. False when
+    /// the deadline came first.
+    func settleWithinDeadline(_ token: Int) async -> Bool {
+        let wait = wait
+        return await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await self.settleRounds(token); return true }
+            group.addTask {
+                try? await wait(.seconds(Self.settleSeconds))
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// Waits for up to `settleRounds` drain outcomes while the recovery is still `token`'s and the engine
+    /// is settling.
+    func settleRounds(_ token: Int) async {
         for _ in 0..<Self.settleRounds {
-            guard let current = recovery, current.token == token else { return false }
-            guard current.confirmed, engineState().phase == .settling else { return true }
+            guard !Task.isCancelled, recovery?.token == token, engineState().phase == .settling else { return }
             await settled()
         }
-        return recovery?.token == token
     }
 
     /// The expiry's decision, in one main-actor turn.
     func decide(_ current: Recovery) -> Task<Void, Never>? {
         let state = engineState()
-        if state.stopped || state.generation != current.generation {
+        let recorded = [recentPoint(), lastPoint?.timestamp].compactMap { $0 }.max()
+        if state.stopped {
             record("abandoned", [:])
+            return nil
+        }
+        if state.generation != current.generation {
+            if let recorded, recorded > current.startedAt {
+                record("abandoned", [:])
+                return nil
+            }
+            // Another recording runs now and has recorded nothing since: nothing re-validated it, so it
+            // gets its own deadline (DEC-057), on this recovery's evidence.
+            record("rearmed", [:])
+            var next = current
+            next.generation = state.generation
+            next.confirmed = true
+            next.token = installTimer()
+            recovery = next
             return nil
         }
         if !current.confirmed {
@@ -167,11 +227,12 @@ extension PhoneWatchdog {
             if let probe = current.probe { restoreSleep(probe) }
             return nil
         }
-        if state.isPossiblyAsleep, let evidence = state.sleepEvidence, evidence > current.baseline {
+        // Only an installed sleep excuses the recovery: a drain still settling may yet open a silent stream.
+        if state.phase == .sleeping, let evidence = state.sleepEvidence, evidence > current.baseline {
             record("re_slept", [:])
             return nil
         }
-        if let last = [recentPoint(), lastPoint?.timestamp].compactMap({ $0 }).max(), last > current.startedAt {
+        if let recorded, recorded > current.startedAt {
             return nil
         }
         // The alert is already out for this recording; another recording's episode passes to this one.
@@ -183,6 +244,8 @@ extension PhoneWatchdog {
     /// episode token and the recording before and after the notification centre call.
     func postAlert(for generation: Int) -> Task<Void, Never> {
         episode.setStoppedEpisodeOpen(true)
+        // A later episode is not the explicitly stopped recording's: the next launch keeps it.
+        episode.setStopPending(false)
         episodeOwner = generation
         episodeToken += 1
         let owner = episodeToken

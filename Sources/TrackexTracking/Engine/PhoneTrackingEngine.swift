@@ -39,7 +39,9 @@ public enum EngineRestartOutcome: Sendable, Hashable {
 /// suspension, so a retired stream, sleep, zone observation or commit never changes the current one. The
 /// same holds for steps that arrive later from outside (N22 fix round 2): an unheard event acts only for
 /// the relay epoch it observed, a watchdog probe only by its number, and the watchdog waits for a drain to
-/// settle (`settled()`) before it decides on its outcome.
+/// settle (`settled()`, cancellable) before it decides on its outcome. Where a step cannot re-validate,
+/// it takes the path that keeps a stream open (DEC-057): a fix nobody heard during a drain is re-checked
+/// against the candidate the drain ends with before it sleeps.
 ///
 /// - Launch: `start(launch:)` logs `launch` with its `reason` and `cause`, and from idle creates the
 ///   sessions and the first stream synchronously (as Apple requires inside a relaunch). It is idempotent
@@ -110,6 +112,9 @@ public final class PhoneTrackingEngine {
         /// The reopen is a watchdog probe's alone (`probing` is pending in this drain): its restore withdraws
         /// it, and otherwise the replacement may return to the candidate the drain ends with.
         var probe = false
+        /// The newest fix nobody heard that arrived during the drain and said nothing against the candidate
+        /// it then had: re-checked against the candidate the drain actually ends with (N22 fix round 3).
+        var unheard: LocationSample?
 
         /// A candidate this drain may still sleep on.
         var validCandidate: SleepCandidate? { invalidated ? nil : candidate }
@@ -199,7 +204,8 @@ public final class PhoneTrackingEngine {
     var zones = ZoneSet(circles: [])
     var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
     var idleWaiters: [CheckedContinuation<Void, Never>] = []
-    var settleWaiters: [CheckedContinuation<Void, Never>] = []
+    var settleWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    var settleWaiterCount = 0
 
     /// The tail of the ordered commit chain.
     var commits: Task<Void, Never>?

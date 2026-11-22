@@ -68,17 +68,24 @@ public protocol WatchdogEpisodeStore: Sendable {
     func setLocationEpisodeOpen(_ open: Bool)
     func isStoppedEpisodeOpen() -> Bool
     func setStoppedEpisodeOpen(_ open: Bool)
+    /// An explicit stop happened and no stopped episode opened since it: the next launch removes any
+    /// stopped alert and episode left from before the stop.
+    func isStopPending() -> Bool
+    func setStopPending(_ pending: Bool)
 }
 
 /// Process-lifetime store, the default for tests; the app passes `UserDefaultsWatchdogEpisodeStore`.
 public final class InMemoryWatchdogEpisodeStore: WatchdogEpisodeStore {
     private let value = Mutex(false)
     private let stopped = Mutex(false)
+    private let stopPending = Mutex(false)
     public init() {}
     public func isLocationEpisodeOpen() -> Bool { value.withLock { $0 } }
     public func setLocationEpisodeOpen(_ open: Bool) { value.withLock { $0 = open } }
     public func isStoppedEpisodeOpen() -> Bool { stopped.withLock { $0 } }
     public func setStoppedEpisodeOpen(_ open: Bool) { stopped.withLock { $0 = open } }
+    public func isStopPending() -> Bool { stopPending.withLock { $0 } }
+    public func setStopPending(_ pending: Bool) { stopPending.withLock { $0 = pending } }
 }
 
 /// Persists the episode in `UserDefaults` (a Bool, no coordinates).
@@ -86,11 +93,14 @@ public struct UserDefaultsWatchdogEpisodeStore: WatchdogEpisodeStore {
     nonisolated(unsafe) private let defaults: UserDefaults
     private static let key = "trackex.watchdog.locationEpisodeOpen"
     private static let stoppedKey = "trackex.watchdog.stoppedEpisodeOpen"
+    private static let stopPendingKey = "trackex.watchdog.stopPending"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func isLocationEpisodeOpen() -> Bool { defaults.bool(forKey: Self.key) }
     public func setLocationEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.key) }
     public func isStoppedEpisodeOpen() -> Bool { defaults.bool(forKey: Self.stoppedKey) }
     public func setStoppedEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.stoppedKey) }
+    public func isStopPending() -> Bool { defaults.bool(forKey: Self.stopPendingKey) }
+    public func setStopPending(_ pending: Bool) { defaults.set(pending, forKey: Self.stopPendingKey) }
 }
 
 enum WatchdogGeometry {

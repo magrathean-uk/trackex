@@ -38,9 +38,11 @@ protocol ZoneMonitorBackend: Sendable {
 /// A retired wait removes only the conditions it added (a late add is removed by its own identifier)
 /// and resolves only its own continuation, so a new wait is never disturbed by an old one's cleanup.
 ///
-/// A wait takes its token when it is called, before it awaits the monitor's creation. After that await it
-/// re-validates: a wait cancelled meanwhile, or superseded by a newer call, throws `CancellationError`
-/// without touching any other wait (N22 fix round 2). A wait retires only older tokens.
+/// A wait takes its token when it is called, before it awaits the monitor's creation; a wait already
+/// cancelled when it reaches the actor throws at once and takes no token (N22 fix round 3). After the await
+/// it re-validates: a wait cancelled meanwhile, or older than a wait that registered meanwhile, throws
+/// `CancellationError` without touching any other wait. A wait retires only older tokens, so a cancelled
+/// wait never displaces a live one.
 ///
 /// One sleep at a time, within the platform's monitoring budget: a new wait first retires any older one,
 /// and every retirement queues its removals at once. Registrations and removals run one at a time, in
@@ -80,11 +82,14 @@ actor ZoneExitMonitor {
     /// Its conditions are removed when it returns or throws.
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         guard !zones.isEmpty else { return }
+        // A wait cancelled before it reached the actor takes no token.
+        try Task.checkCancellation()
         tokens += 1
         let token = tokens
         await open()
-        // The await boundary: nothing is registered or retired for a wait cancelled or superseded meanwhile.
-        guard !Task.isCancelled, token == tokens else { throw CancellationError() }
+        // The await boundary: nothing is registered or retired for a wait cancelled meanwhile, or for one a
+        // newer wait already replaced.
+        guard !Task.isCancelled, !waits.keys.contains(where: { $0 > token }) else { throw CancellationError() }
         for older in waits.keys where older < token { retire(older) }
         let ids = zones.indices.map { "sleep\(token)-zone\($0)" }
         waits[token] = Wait(states: Dictionary(uniqueKeysWithValues: ids.map { ($0, .satisfied) }))

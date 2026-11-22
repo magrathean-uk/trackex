@@ -28,6 +28,14 @@ import TrackexCore
 ///   inherited by it; an episode inherited from an earlier process counts for the current recording. The
 ///   probe's zones are read from the engine at each decision (`WatchdogEngineState.probeCircles`), and an
 ///   inconclusive probe restores only the engine probe it started (`restoreSleep(probe)`).
+/// - Fail safe (N22 fix round 3, DEC-057): where a decision cannot be re-validated, the watchdog keeps an
+///   alert deadline armed. A tentative recovery whose engine probe has ended while the engine is not
+///   asleep becomes an ordinary armed deadline. The wait for a settling drain is bounded
+///   (`settleSeconds`), and a drain still settling is never `re_slept`. A recording started by a retry, or
+///   found running when another recording's expiry fires, gets its own deadline. An episode inherited from
+///   an earlier process is adopted by the recording that sees it first; an explicit stop
+///   (`trackingStopped()`) closes the episode and takes its alert back, and if the process dies first the
+///   next launch does.
 @MainActor
 public final class PhoneWatchdog: Watchdog {
     /// The freshness bound for a region exit's fix and the recency bound for the last recorded point.
@@ -51,6 +59,8 @@ public final class PhoneWatchdog: Watchdog {
 
     /// Expiry waits for at most this many drain outcomes before it decides on the state it finds.
     nonisolated static let settleRounds = 3
+    /// Expiry waits for a settling drain at most this long, well inside the background grant.
+    nonisolated static let settleSeconds = 5
 
     let centre: any WatchdogNotificationCentre
     let settings: any WatchdogSettings
@@ -112,6 +122,7 @@ public final class PhoneWatchdog: Watchdog {
     public func appDidLaunch(authorization: LocationAuthorization) async {
         // Build 3 could leave either a pending location trigger or an already delivered alert.
         await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle])
+        await reconcileExplicitStop()
         guard let reason = Self.reason(for: authorization) else {
             if authorization == .always, episode.isLocationEpisodeOpen() {
                 episode.setLocationEpisodeOpen(false)
@@ -189,12 +200,14 @@ public final class PhoneWatchdog: Watchdog {
             record("suppressed", ["reason": .string("stopped")])
             return
         }
+        adoptInheritedEpisode(for: state.generation)
         // A recovery belongs to the recording it was started for: an older recording's neither blocks
         // this exit nor carries over.
         if let current = recovery, current.generation != state.generation {
             record("abandoned", [:])
             endRecovery()
         }
+        followProbe(state)
         if state.isPossiblyAsleep {
             sleepingExit(event, state: state, now: now)
         } else {
@@ -219,6 +232,29 @@ public final class PhoneWatchdog: Watchdog {
             await notifications?.value
             return .rearmTracking
         }
+    }
+
+    /// An explicit stop (the shell's "Stop and exit"): ends any recovery, closes the stopped episode (so an
+    /// alert being scheduled retires itself) and queues the removal of a delivered stopped alert. The shell
+    /// awaits the returned task before it exits. The stop is persisted until a later episode opens, so if
+    /// the process dies first, the next launch takes the alert and the episode back (`appDidLaunch`).
+    @discardableResult
+    public func trackingStopped() -> Task<Void, Never> {
+        endRecovery()
+        episode.setStopPending(true)
+        if episode.isStoppedEpisodeOpen() { retireEpisode() }
+        let centre = centre
+        return enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+    }
+
+    /// After an explicit stop no later episode opened: any stopped alert and episode left are the stopped
+    /// recording's, so they go.
+    func reconcileExplicitStop() async {
+        guard episode.isStopPending() else { return }
+        episode.setStopPending(false)
+        if episode.isStoppedEpisodeOpen() { retireEpisode() }
+        let centre = centre
+        await enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }.value
     }
 
     /// Returns once every queued alert scheduling and removal has run.

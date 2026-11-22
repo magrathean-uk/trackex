@@ -125,8 +125,8 @@ extension PhoneTrackingEngine {
     }
 
     func resumeSettleWaiters() {
-        let waiters = settleWaiters
-        settleWaiters = []
+        let waiters = settleWaiters.values
+        settleWaiters = [:]
         for waiter in waiters { waiter.resume() }
     }
 

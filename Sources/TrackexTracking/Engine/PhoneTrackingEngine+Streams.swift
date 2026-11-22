@@ -171,16 +171,31 @@ extension PhoneTrackingEngine {
                     carried?.run = replacement
                     probing = carried
                 }
-            } else if let candidate = disposition.validCandidate, !candidate.zones.isEmpty,
-                      let snapshot, Self.unchanged(candidate.zones, in: snapshot) {
-                enterSleep(candidate)
             } else {
-                let invalidated = disposition.invalidated || disposition.candidate != nil
-                reopen(cause: invalidated ? "sleep_invalidated" : "sleep_cleared")
+                sleepOrReopen(after: disposition)
             }
         default:
             break
         }
+    }
+
+    /// A drain without an explicit reopen sleeps on its candidate if the candidate still matches the latest
+    /// snapshot and no newer fix nobody heard lies confidently outside it; otherwise a new stream opens.
+    func sleepOrReopen(after disposition: Disposition) {
+        guard let candidate = disposition.validCandidate, !candidate.zones.isEmpty, let snapshot,
+              Self.unchanged(candidate.zones, in: snapshot) else {
+            let invalidated = disposition.invalidated || disposition.candidate != nil
+            reopen(cause: invalidated ? "sleep_invalidated" : "sleep_cleared")
+            return
+        }
+        if let unheard = disposition.unheard, unheard.timestamp > candidate.fixTime,
+           Self.isConfidentlyOutside(unheard, candidate.circles) {
+            recordUnheardExit()
+            newestEvidence = max(newestEvidence ?? unheard.timestamp, unheard.timestamp)
+            reopen(cause: "unheard_exit")
+            return
+        }
+        enterSleep(candidate)
     }
 
     /// The stream finished on its own (the live stream gave up after its bounded restarts): release the
