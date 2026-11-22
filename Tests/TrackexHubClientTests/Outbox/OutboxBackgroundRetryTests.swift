@@ -99,6 +99,28 @@ struct OutboxBackgroundRetryTests {
         #expect(stub.requests.count == 3, "the held batch is not sent again by itself")
     }
 
+    @Test func aConnectionLostAfterRefusalHeadersIsCountedAndTheThirdHoldsTheBatch() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            StubResponse.json(400, #"{"error":{"code":"invalid_body","message":"bad"}}"#).cutInBody()
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 1))
+
+        await rig.outbox.flush()
+        for attempt in 1...2 {
+            try await eventually("upload \(attempt) backing off") { await rig.outbox.nextRetry != nil }
+            #expect(try await rig.outbox.status().quarantinedOperations == 0, "one cut refusal is not trusted")
+            #expect(stub.requests.count == attempt)
+            await rig.outbox.flush(trigger: .backgroundSession)
+        }
+        try await eventually("held after the third") { try await rig.outbox.status().quarantinedOperations == 1 }
+        #expect(stub.requests.count == 3)
+        #expect(await rig.hub.calls.isEmpty)
+        #expect(try await rig.outbox.status().quarantineReasons == ["unverified_refusal"])
+        #expect(rig.log.events.contains { $0.fields["reason"] == .string("transport_after_refusal") })
+    }
+
     @Test func aReplyAfterThePairingChangedIsNotTrusted() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)

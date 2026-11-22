@@ -17,9 +17,12 @@ enum BackgroundUploadOutcome: Sendable, Equatable {
     /// `StoreOutbox.maxUnverifiedRefusals`th as a refusal, so the same body cannot reach the hub
     /// without bound.
     case unverifiedRefusal
-    /// No reply, a 5xx, a 401, a 408, 425 or 429, a reply that fails its schema, or any other reply
-    /// on a connection whose pin was not verified.
+    /// A 5xx, a 401, a 408, 425 or 429, a reply that fails its schema, or any other reply on a
+    /// connection whose pin was not verified.
     case failed
+    /// No reply at all: the task ended before any response headers arrived. The hub may still be
+    /// working on the request, so this says nothing about whether its points will land.
+    case lost
 }
 
 /// Uploads outbox batches through a background `URLSession` (interface 2), so a batch handed over
@@ -298,8 +301,13 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     /// diagnostics line. `pinned` is the task's own proof (see the type's notes).
     private func outcome(of task: URLSessionTask, error: Error?, body: Data, pinned: Bool)
         -> (BackgroundUploadOutcome, String?) {
-        guard error == nil else { return (.failed, "transport") }
-        guard let http = task.response as? HTTPURLResponse else { return (.failed, "no_response") }
+        guard let http = task.response as? HTTPURLResponse else { return (.lost, error == nil ? "no_response" : "transport") }
+        // The connection failed after the headers: a refusal-class status is counted like a complete one
+        // without pin proof (its body cannot be trusted), anything else backs off.
+        guard error == nil else {
+            let outcome = Self.unpinnedOutcome(status: http.statusCode)
+            return outcome == .unverifiedRefusal ? (outcome, "transport_after_refusal") : (.failed, "transport")
+        }
         guard pinned else {
             return (Self.unpinnedOutcome(status: http.statusCode), "unpinned")
         }

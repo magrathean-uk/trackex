@@ -325,4 +325,48 @@ extension OutboxStaleRescueTests {
         #expect(try await rig.outbox.status().quarantinedOperations == 0)
         #expect(await rig.outbox.nextRetry == nil)
     }
+
+    @Test func aRefusedRescueWhoseTaskEndsWithNoReplyHoldsTheDeleteUntilARelaunchFindsTheTaskGone() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .dropped
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        try await rig.commit(outboxTrack(from: 0, count: 3))
+
+        await rig.outbox.flush()
+        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
+        let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
+        _ = try await deletions.delete(.day(outboxDay1))
+        await rig.hub.script(.fail(.rejected(status: 422, code: "invalid_feature", message: "")))
+        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+        await rig.outbox.flush()
+        try #require(await rig.hub.calls == [.ingest(3)])
+
+        // The task's connection fails before any reply: the hub may still finish that request.
+        gate.signal()
+        try await eventually("the task ended with no reply") {
+            rig.log.events.contains { $0.fields["reason"] == .string("transport") }
+        }
+        try await eventually("its completion was settled") { await !rig.uploader.isUploading(1) }
+        await rig.outbox.flush(trigger: .backgroundSession)
+        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(3)], "a transport failure releases nothing")
+        #expect(try await rig.store.operation(1)?.state == .inFlight)
+        #expect(try await deletions.pending().count == 1)
+
+        // A relaunch: a new outbox over the same store finds no task for the batch, so the refusal stands.
+        let relaunched = StoreOutbox(
+            store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
+            now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: rig.uploader, diagnostics: rig.log)
+        await relaunched.flush(trigger: .relaunch)
+        try await eventually("the delete was released") { try await deletions.pending().isEmpty }
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        #expect(try await rig.store.operation(1)?.state == .acknowledged)
+        #expect(stub.requests.count == 1)
+    }
 }

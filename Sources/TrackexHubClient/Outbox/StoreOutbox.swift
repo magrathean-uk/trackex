@@ -25,7 +25,8 @@ import TrackexStore
 /// head batch's task older than `staleUploadAge` sends the exact body that task submitted, when that
 /// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
 /// acknowledges it and only then cancels the stale task. A refused rescue keeps the batch, and every
-/// operation behind it, waiting until that task reports, since the task may still land. A rescue that
+/// operation behind it, waiting until that task reports with a reply, since the task may still land;
+/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A rescue that
 /// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
 /// `staleUploadAge` later.
 /// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
@@ -50,6 +51,9 @@ public actor StoreOutbox: Outbox {
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
     /// than `staleUploadAge` later.
     var rescueAttempts: [Int64: Date] = [:]
+    /// Batches whose in-process rescue was refused and whose task then ended with no reply: they wait
+    /// for a relaunch (a new outbox), since the hub may still finish that request.
+    var lostAfterRefusal: Set<Int64> = []
     /// The coalesced in-process check for a background task reaching `staleUploadAge`.
     var staleCheckAt: Date?
     var staleCheck: Task<Void, Never>?
@@ -221,8 +225,10 @@ public actor StoreOutbox: Outbox {
     }
 
     private func sendBatch(_ operation: OutboxOperation) async throws {
-        // A refused rescue waits for the original task; once that task is gone, the refusal stands.
+        // A refused rescue waits for the original task's own report; once a later process finds that
+        // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
         if let uploader, operation.state == .inFlight, let code = operation.errorCode {
+            if lostAfterRefusal.contains(operation.id) { throw OutboxWaiting() }
             if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
             try await refused(operation.id, code: code)
             return

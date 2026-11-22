@@ -174,6 +174,41 @@ import TrackexStore
         #expect(track.map { stored[HubKey($0)]?.breakBefore } == [false, false, nil, true, false, true])
     }
 
+    @Test func aHeldPointWhoseEdgeToAPointOnTheHubCrossesALaterDeletedAreaIsHeldBack() async throws {
+        let rig = try OutboxRig()
+        // Metres (north, east): the held point is off to the east; only its edge to the point the hub
+        // already holds passes through the circle, so no break the phone can send stops that line.
+        let places: [(north: Double, east: Double)] = [(0, 0), (50, 40), (100, 0)]
+        let track = places.enumerated().map { index, place in
+            let base = outboxTrack(from: Double(index) * 10, count: 1, startMetres: place.north)[0]
+            let metresPerDegree = Contract.earthRadiusMetres * cos(base.latitude * .pi / 180) * .pi / 180
+            return Point(
+                timestamp: base.timestamp, utcOffsetMinutes: 0, latitude: base.latitude,
+                longitude: base.longitude + place.east / metresPerDegree, altitude: 100, horizontalAccuracy: 5,
+                speed: 1.5, course: 0, source: .phone, event: nil)
+        }
+        try await rig.commit(track)
+        await rig.hub.refuse([track[1]])
+        await rig.outbox.flush()
+        #expect(try await rig.outbox.status().quarantinedPoints == 1)
+        #expect(await rig.hub.stored.count == 2)
+
+        let deletions = rig.coordinator()
+        let centre = Coordinate(
+            latitude: (track[1].latitude + track[2].latitude) / 2, longitude: (track[1].longitude + track[2].longitude) / 2)
+        let ticket = try await deletions.delete(.area(ZoneCircle(centre: centre, radiusMetres: 10)))
+        #expect(ticket.localDeleted == 0)
+        await rig.outbox.flush()
+        #expect(try await deletions.pending().isEmpty, "the hub delete ran before Send again")
+
+        await rig.hub.stopRefusing()
+        #expect(try await rig.outbox.sendQuarantinedAgain() == 0)
+        #expect(await rig.hub.stored[HubKey(track[1])] == nil, "the held point is not sent after the delete")
+        let status = try await rig.outbox.status()
+        #expect(status.quarantinedPoints == 1)
+        #expect(status.quarantineReasons == [PhoneStore.deletedAreaCode])
+    }
+
     @Test func sendAgainLeavesARefusedDeleteHeldWithItsReason() async throws {
         let rig = try OutboxRig()
         let track = outboxTrack(from: 0, count: 1)

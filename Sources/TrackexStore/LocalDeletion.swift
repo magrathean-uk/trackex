@@ -8,7 +8,8 @@ extension PhoneStore {
     /// inside the circle) with its marker and pending-upload row, drops batches not yet sent that are
     /// left empty, appends the hub `delete` operation to the FIFO behind every earlier operation
     /// (a batch in flight finishes first) and records the permanent tombstone with `deleted_at` now.
-    /// The ticket's id is the delete operation's id.
+    /// The ticket's id is the delete operation's id. An area delete first sets breaks on points held in
+    /// batches and marks the ones to hold back from Send again (`AreaDeleteHolds`).
     public func deleteLocally(_ target: DeletionTarget) async throws -> DeletionTicket {
         if case .area(let circle) = target { try validateRadius(circle.radiusMetres) }
         let nowMs = clock().storeMilliseconds
@@ -29,17 +30,13 @@ extension PhoneStore {
         _ target: DeletionTarget, nowMs: Int64, store: PhoneStore, _ db: Database
     ) throws -> DeletionTicket {
         let removed: Int
+        var heldBack: Set<Int64> = []
         switch target {
         case .day(let day):
             try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day.description])
             removed = db.changesCount
         case .area(let circle):
-            let ids = try pointIDs(inside: circle, db)
-            try markBreaks(across: circle, db)
-            for id in ids {
-                try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
-            }
-            removed = ids.count
+            (removed, heldBack) = try removePoints(inside: circle, db)
         }
         try store.step(.matchingPointsDeleted)
 
@@ -66,6 +63,9 @@ extension PhoneStore {
                 nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed
             ])
         let operation = db.lastInsertedRowID
+        for id in heldBack {
+            try db.execute(sql: "UPDATE pending_upload SET held_by = ? WHERE point_id = ?", arguments: [operation, id])
+        }
         try store.step(.deleteOperationQueued)
 
         try db.execute(
@@ -81,27 +81,19 @@ extension PhoneStore {
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
     }
 
-    /// Before an area's points are removed, every point held in a batch (queued, in flight or
-    /// quarantined) gets `break_before` where the hub's delete-area sets it: its predecessor in its
-    /// source's sequence is about to be removed, or the raw edge from that predecessor passes inside
-    /// the circle (hub-v1 interface 5). The hub marks only the points it holds when the delete runs, so
-    /// without this a batch refused now and sent again after the delete could draw a line through the
-    /// deleted area; Overland carries the flag as `trackex_break`. A deleted day needs no break, since
-    /// no segment crosses a local day boundary. Points not yet in a batch are left as they are.
-    private static func markBreaks(across circle: ZoneCircle, _ db: Database) throws {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT p.id, p.lat, p.lon, q.lat AS previous_lat, q.lon AS previous_lon
-            FROM point p
-            JOIN pending_upload u ON u.point_id = p.id AND u.batch_id IS NOT NULL
-            JOIN point q ON q.id = (SELECT r.id FROM point r WHERE r.source = p.source AND r.t_ms < p.t_ms
-                                    ORDER BY r.t_ms DESC LIMIT 1)
-            WHERE p.break_before = 0
-            """)
-        for row in rows where entersCircle(
-            from: Coordinate(latitude: row["previous_lat"], longitude: row["previous_lon"]),
-            to: Coordinate(latitude: row["lat"], longitude: row["lon"]), circle: circle) {
-            try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [row["id"] as Int64])
+    /// Removes the area's points after setting the breaks `AreaDeleteHolds` finds for points held in
+    /// batches; returns how many were removed and the held points to hold back from Send again.
+    private static func removePoints(inside circle: ZoneCircle, _ db: Database) throws -> (Int, Set<Int64>) {
+        let ids = try pointIDs(inside: circle, db)
+        var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
+        try plan.run(db)
+        for id in plan.breaks {
+            try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [id])
         }
+        for id in ids {
+            try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
+        }
+        return (ids.count, plan.held)
     }
 
     /// Whether the straight edge passes strictly inside the circle (an end inside counts), in the

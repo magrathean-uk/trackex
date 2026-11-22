@@ -146,6 +146,8 @@ extension PhoneStore {
     /// (acknowledged with no points and no upload time). A new id means a background completion still
     /// being settled for the old one is never taken for the new send. Quarantined deletes stay held with
     /// their reason: the hub request has no time cutoff, so a late replay could delete newer points.
+    /// Points a later area delete holds back (`AreaDeleteHolds`) stay in the quarantined batch with the
+    /// reason `deletedAreaCode` once the hub may have run that delete (it is no longer queued or held).
     /// Returns how many batches moved.
     public func requeueQuarantined() async throws -> Int {
         try await writer.write { db in
@@ -153,16 +155,42 @@ extension PhoneStore {
                 SELECT id, COALESCE(order_key, id) AS place, created_ms FROM outbox_operation
                 WHERE state = 'quarantined' AND kind = 'batch' ORDER BY COALESCE(order_key, id), id
                 """)
+            var moved = 0
             for row in held {
                 let old: Int64 = row["id"]
-                let batch = try Self.insertBatch(db, createdMs: row["created_ms"], place: row["place"], root: nil)
-                try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE batch_id = ?", arguments: [batch, old])
-                try db.execute(
-                    sql: "UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL WHERE id = ?", arguments: [old])
+                let counts = try Row.fetchOne(db, sql: """
+                    SELECT COUNT(*) AS total, COALESCE(SUM(\(Self.heldBackByDelete)), 0) AS kept
+                    FROM pending_upload WHERE batch_id = ?
+                    """, arguments: [old])
+                let total: Int = counts?["total"] ?? 0
+                let kept: Int = counts?["kept"] ?? 0
+                if kept == 0 || kept < total {
+                    let batch = try Self.insertBatch(db, createdMs: row["created_ms"], place: row["place"], root: nil)
+                    try db.execute(
+                        sql: "UPDATE pending_upload SET batch_id = ? WHERE batch_id = ? AND NOT (\(Self.heldBackByDelete))",
+                        arguments: [batch, old])
+                    moved += 1
+                }
+                if kept > 0 {
+                    try db.execute(
+                        sql: "UPDATE outbox_operation SET error_code = ? WHERE id = ?", arguments: [Self.deletedAreaCode, old])
+                } else {
+                    try db.execute(
+                        sql: "UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL WHERE id = ?", arguments: [old])
+                }
             }
-            return held.count
+            return moved
         }
     }
+
+    /// The quarantine reason of points held back by a later area delete.
+    public static let deletedAreaCode = "deleted_area"
+
+    /// A `pending_upload` row held back by an area delete the hub may have run.
+    private static let heldBackByDelete = """
+        pending_upload.held_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox_operation d
+            WHERE d.id = pending_upload.held_by AND d.state IN ('queued', 'quarantined'))
+        """
 
     private static func insertBatch(_ db: Database, createdMs: Int64, place: Int64, root: Int64?) throws -> Int64 {
         try db.execute(

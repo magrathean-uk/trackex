@@ -65,14 +65,27 @@ extension StoreOutbox {
                 failed()
                 return false
             }
-        case .failed:
-            guard let refusedInProcess else {
-                failed()
-                return false
-            }
-            // The task ended without landing, and the hub refused this exact body in process.
-            try await refused(operation, code: refusedInProcess)
+        case .failed, .lost:
+            return try await settleUnlanded(operation, lost: outcome == .lost, refusedInProcess: refusedInProcess)
         }
+        return true
+    }
+
+    /// The task ended without landing. Without a kept refusal this backs off. With one, a reply settles
+    /// it (the hub refused this exact body in process); no reply settles nothing, since the hub may still
+    /// finish the task's request, so the batch and everything behind it wait until a relaunch finds the
+    /// task gone (`sendBatch`).
+    private func settleUnlanded(_ operation: Int64, lost: Bool, refusedInProcess: String?) async throws -> Bool {
+        guard let refusedInProcess else {
+            failed()
+            return false
+        }
+        guard !lost else {
+            lostAfterRefusal.insert(operation)
+            diagnostics.record("refused_task_lost", operation: operation)
+            return false
+        }
+        try await refused(operation, code: refusedInProcess)
         return true
     }
 
@@ -138,8 +151,9 @@ extension StoreOutbox {
     /// cancelled. A permanent refusal does not settle what the task itself will do, so the refusal's
     /// code is kept on the batch (`PhoneStore.holdRefusal`), the task is left running and nothing
     /// behind the batch is released: the task's completion settles it (an acknowledgement stands; any
-    /// other outcome goes through `refused` with the kept code), or, when the task is gone, the next
-    /// pass does. Anything else leaves the batch with its task, as before the rescue existed: no body
+    /// other reply goes through `refused` with the kept code). A task that ends with no reply settles
+    /// nothing, since the hub may still finish its request; the first pass of a later process that finds
+    /// the task gone applies the kept code. Anything else leaves the batch with its task, as before the rescue existed: no body
     /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
     /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
