@@ -4,7 +4,7 @@ set -euo pipefail
 . "$(dirname "$0")/_common.sh"
 
 xcodegen generate --quiet
-xcodebuild build -jobs 4 \
+xcodebuild build -jobs 3 \
   -project Trackex.xcodeproj -scheme Trackex \
   -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$BUILD_DIR/xcode" \
