@@ -46,13 +46,31 @@ private actor ChartsHistory: HistoryReading {
 private actor ChartsDeletions: DeletionCoordinator {
     var script: [DeletionState]
     var failDelete = false
+    var holdDelete = false
+    private var held: CheckedContinuation<Void, Never>?
+    private var entered: CheckedContinuation<Void, Never>?
     private(set) var targets: [DeletionTarget] = []
 
     init(script: [DeletionState]) { self.script = script }
     func setFailDelete(_ value: Bool) { failDelete = value }
+    func setHoldDelete(_ value: Bool) { holdDelete = value }
+    func release() { held?.resume(); held = nil }
+
+    /// Returns once `delete` is parked on its hold, so a release can never run before the hold exists.
+    func waitUntilHeld() async {
+        if held != nil { return }
+        await withCheckedContinuation { entered = $0 }
+    }
 
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
         if failDelete { throw ChartsStubError() }
+        if holdDelete {
+            await withCheckedContinuation { continuation in
+                held = continuation
+                entered?.resume()
+                entered = nil
+            }
+        }
         targets.append(target)
         return DeletionTicket(id: DeletionID(rawValue: 1), target: target, localDeleted: 11)
     }
@@ -272,6 +290,37 @@ struct ChartsDayModelTests {
         #expect(model.deletionBanner != nil)
         model.askToDelete()
         #expect(model.deletion == .confirming)
+    }
+
+    @Test("Export is allowed only on a loaded day, and not while a deletion runs or after it")
+    func exportGate() async {
+        let rig = make(script: [.pending(localDeleted: 11)])
+        let model = rig.model
+        let deletions = rig.deletions
+        #expect(!model.canExport)
+        await model.load()
+        #expect(model.canExport)
+        await deletions.setHoldDelete(true)
+        model.askToDelete()
+        let task = Task { await model.confirmDelete() }
+        await deletions.waitUntilHeld()
+        #expect(model.deletion == .running)
+        #expect(!model.canExport)
+        await deletions.release()
+        await task.value
+        #expect(model.dayIsGone)
+        #expect(!model.canExport)
+    }
+
+    @Test("A failed local delete leaves the day exportable")
+    func exportAfterLocalFailure() async {
+        let rig = make()
+        let model = rig.model
+        await rig.deletions.setFailDelete(true)
+        await model.load()
+        model.askToDelete()
+        await model.confirmDelete()
+        #expect(model.canExport)
     }
 
     @Test("A refused deletion says the day is still on the hub and leaves it gone on this phone")

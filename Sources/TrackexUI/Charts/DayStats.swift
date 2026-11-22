@@ -35,28 +35,8 @@ public struct DayStats: Sendable, Hashable {
 
 /// Route segments of a day's points and the lines the glow renderer draws.
 public enum DayRoute {
-    /// Splits time-ordered points by interface 3: before a `breakBefore` point, after an `arrived`
-    /// point, where consecutive points are more than `Contract.segmentGapSeconds` apart, and at a
-    /// source switch.
-    public static func segments(of points: [Point]) -> [[Point]] {
-        var result: [[Point]] = []
-        var current: [Point] = []
-        for point in points.sorted(by: { $0.timestamp < $1.timestamp }) {
-            if let last = current.last {
-                let splits = point.breakBefore
-                    || last.event == .arrived
-                    || point.timestamp.timeIntervalSince(last.timestamp) > Contract.segmentGapSeconds
-                    || point.source != last.source
-                if splits {
-                    result.append(current)
-                    current = []
-                }
-            }
-            current.append(point)
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
-    }
+    /// Splits points into route segments by interface 3 (`RouteSegments.split`).
+    public static func segments(of points: [Point]) -> [[Point]] { RouteSegments.split(points) }
 
     /// The day's lines: each segment of at least two points is cut into stretches whose edges fall
     /// on the same stop of the speed ramp, one line per stretch with the stretch's mean speed, so the

@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexImport
 import TrackexUI
 
 /// The day screen the map pushes for a tapped route. It reads the day the map set in the
@@ -38,6 +39,7 @@ struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var expanded = false
     @State private var scrubX: Double?
+    @State private var gpx = GPXExportJob()
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -88,6 +90,7 @@ struct DayMapScreen: View {
             await model.load()
             await model.loadNeighbours()
         }
+        .dayGPXExport(gpx, day: model.day, allowed: model.canExport)
         .onChange(of: model.deletion) { _, state in
             if state == .confirmed { dismiss() }
         }
@@ -238,14 +241,31 @@ struct DayMapScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .glassCard(stableFill: true)
-            Button(role: .destructive) { model.askToDelete() } label: {
-                Label("Delete this day", systemImage: "trash")
-                    .font(TTType.bodyEmphasized)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.buttonHeight)
+            HStack(spacing: TTSpace.s) {
+                Button(role: .destructive) { model.askToDelete() } label: {
+                    Label("Delete this day", systemImage: "trash")
+                        .font(TTType.bodyEmphasized)
+                        .frame(maxWidth: .infinity, minHeight: TTLayout.buttonHeight)
+                }
+                .foregroundStyle(Color.statusError)
+                .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                .accessibilityIdentifier("day.delete")
+                if model.canExport, !model.points.isEmpty {
+                    Button {
+                        gpx.start(
+                            day: model.day, points: model.points, clipCircles: model.clipCircles,
+                            allowed: { [model] in model.canExport })
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(TTType.bodyEmphasized)
+                            .foregroundStyle(Color.textPrimary)
+                            .frame(width: TTLayout.buttonHeight, height: TTLayout.buttonHeight)
+                    }
+                    .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                    .accessibilityLabel("Export this day as GPX")
+                    .accessibilityIdentifier("day.exportGPX")
+                }
             }
-            .foregroundStyle(Color.statusError)
-            .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-            .accessibilityIdentifier("day.delete")
         }
     }
 
