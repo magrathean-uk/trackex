@@ -26,4 +26,16 @@ public enum Contract {
     public static let circleRadiusRange: ClosedRange<Double> = 10...5000
     /// `schema` value of both watch application contexts.
     public static let watchContextSchema = 1
+    /// `device_id` of every imported point (`health`, `gpx`, `timeline`), whatever install sent it
+    /// (DEC-054), so a re-import after a reinstall repeats its idempotency keys.
+    public static let importDeviceID: String = "import"
+
+    /// The `device_id` a point of `source` is uploaded under (interface 2): the install's identifier
+    /// for live and Overland points, `importDeviceID` for imported ones.
+    public static func uploadDeviceID(for source: PointSource, install: String) -> String {
+        switch source {
+        case .health, .gpx, .timeline: importDeviceID
+        case .phone, .watch, .overland: install
+        }
+    }
 }

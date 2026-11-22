@@ -6,6 +6,10 @@ use super::StoreError;
 
 const MS_PER_DAY: i64 = 86_400_000;
 
+/// The `device_id` every imported point (`health`, `gpx`, `timeline`) is stored and keyed under,
+/// whatever install sent it (DEC-054), so a re-import after a reinstall gives the same keys.
+pub const IMPORT_DEVICE_ID: &str = "import";
+
 /// Origin of a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -28,6 +32,11 @@ impl Source {
             Self::Timeline => "timeline",
             Self::Overland => "overland",
         }
+    }
+
+    /// Whether points of this source are imports, keyed under [`IMPORT_DEVICE_ID`].
+    pub fn is_import(self) -> bool {
+        matches!(self, Self::Health | Self::Gpx | Self::Timeline)
     }
 }
 

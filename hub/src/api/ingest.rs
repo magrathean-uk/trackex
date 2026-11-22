@@ -251,8 +251,8 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
     }
-    let device_id = p.device_id.unwrap_or_default();
-    if device_id.chars().count() > MAX_DEVICE_ID_LEN {
+    let sent_device_id = p.device_id.unwrap_or_default();
+    if sent_device_id.chars().count() > MAX_DEVICE_ID_LEN {
         return Err(format!("device_id longer than {MAX_DEVICE_ID_LEN}"));
     }
     let source = match p.trackex_source.as_deref() {
@@ -263,6 +263,12 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         Some("gpx") => Source::Gpx,
         Some("timeline") => Source::Timeline,
         Some(other) => return Err(format!("unknown trackex_source {other:?}")),
+    };
+    // Imports are keyed under one install-independent id (DEC-054), before the deleted-key check.
+    let device_id = if source.is_import() {
+        points::IMPORT_DEVICE_ID.to_owned()
+    } else {
+        sent_device_id
     };
     let event = match p.trackex_event.as_deref() {
         None => None,

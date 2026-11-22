@@ -206,8 +206,17 @@ fn expected(bytes: &[u8]) -> Expected {
         .iter()
         .map(|f| {
             let p = &f.properties;
+            // Imports are keyed under `import` whatever device_id they carry (DEC-054).
+            let import = matches!(
+                p.trackex_source.as_deref(),
+                Some("health" | "gpx" | "timeline")
+            );
             (
-                p.device_id.clone(),
+                if import {
+                    Some("import".to_owned())
+                } else {
+                    p.device_id.clone()
+                },
                 p.timestamp.clone(),
                 p.trackex_source.clone(),
             )
