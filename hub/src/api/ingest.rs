@@ -110,8 +110,9 @@ pub fn is_deleted(
 }
 
 /// Stores a validated batch in one transaction: a point whose key is deleted is dropped, one
-/// whose key is stored (earlier or in this batch) is ignored. The cached geometry of every day
-/// that gained a point is cleared so it is rebuilt. Returns the number of points added.
+/// whose key is stored (earlier or in this batch) is ignored, except that its `break_before`
+/// sets the stored point's. The cached geometry of every day that gained a point or a break is
+/// cleared so it is rebuilt. Returns the number of points added.
 pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, StoreError> {
     store_batch_counts(conn, batch).map(|c| c.added)
 }
@@ -151,6 +152,8 @@ pub fn store_batch_counts(
         }
         if points::insert_point(&tx, p)? {
             added += 1;
+            days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+        } else if p.break_before && points::set_break(&tx, &p.device_id, p.ts_ms, p.source)? {
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
         }
     }

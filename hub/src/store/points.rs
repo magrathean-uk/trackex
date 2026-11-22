@@ -98,7 +98,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 }
 
 /// Inserts a point unless its idempotency key is already stored (the first write wins and
-/// nothing is updated). Returns whether a row was added.
+/// nothing is updated; see [`set_break`]). Returns whether a row was added.
 pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError> {
     let added = conn.execute(
         "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
@@ -124,6 +124,22 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
         ],
     )?;
     Ok(added == 1)
+}
+
+/// Sets `break_before` on the stored point with this key, so a duplicate carrying a break never
+/// leaves a line across a deleted area. Returns whether the flag changed.
+pub fn set_break(
+    conn: &Connection,
+    device_id: &str,
+    ts_ms: i64,
+    source: Source,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE points SET break_before = 1
+         WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3 AND break_before = 0",
+        params![device_id, ts_ms, source.as_str()],
+    )?;
+    Ok(changed == 1)
 }
 
 /// Number of stored points.

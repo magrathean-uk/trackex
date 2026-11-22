@@ -427,3 +427,138 @@ fn migration_4_rekeys_stored_imports() {
     let after: Vec<Vec<String>> = tables.iter().map(|(t, o)| dump(conn, t, o)).collect();
     assert_eq!(before, after);
 }
+
+/// A database at schema version 3 (migrations 1 to 3 only).
+fn open_v3(db: &TempDb) -> Connection {
+    let conn = Connection::open(&db.0).unwrap();
+    for (i, sql) in migrations::MIGRATIONS[..3].iter().enumerate() {
+        conn.execute_batch(sql).unwrap();
+        conn.pragma_update(None, "user_version", i as i64 + 1)
+            .unwrap();
+    }
+    conn
+}
+
+/// The reviewer's sequence: a health track under B, its first point after a deleted area
+/// replayed under A (which sorts before B), then the area deleted. Delete-area sets
+/// `break_before` on the A copy only, as it comes first in the source sequence. Migration 4 keeps
+/// the B row (the first write) and must carry the break over, so no line joins across the area.
+#[test]
+fn migration_4_keeps_a_break_from_any_copy() {
+    let db = TempDb::new("migrate-4-break");
+    let t = |k: i64| D14 + k * 20_000;
+    let original;
+    {
+        let conn = open_v3(&db);
+        let b: Vec<i64> = [0, 1, 3, 4]
+            .into_iter()
+            .map(|k| add(&conn, &seed(UUID_B, t(k), Source::Health, false)))
+            .collect();
+        original = b[2];
+        add(&conn, &seed(UUID_A, t(3), Source::Health, true));
+        conn.execute(
+            "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, 'health')",
+            params![UUID_B, t(2)],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert_eq!(
+        ids(
+            conn,
+            &format!(
+                "SELECT id FROM points WHERE source = 'health' AND ts_ms = {}",
+                t(3)
+            )
+        ),
+        [original]
+    );
+    // t0, t1, t3 (with the break), t4.
+    let flags: String = conn
+        .query_row(
+            "SELECT group_concat(break_before, '') FROM
+             (SELECT break_before FROM points WHERE source = 'health' ORDER BY ts_ms)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(flags, "0010");
+}
+
+/// Ingest follows the same rule: a duplicate carrying `trackex_break` sets `break_before` on the
+/// stored point and clears that day's geometry; a duplicate without it changes nothing.
+#[test]
+fn duplicate_import_with_a_break_sets_it_on_the_stored_point() {
+    let db = TempDb::new("ingest-break");
+    let mut store = Store::open(&db.0).unwrap();
+    let p = seed("import", D14, Source::Health, false);
+    let counts = store_batch_counts(store.conn_mut(), std::slice::from_ref(&p)).unwrap();
+    assert_eq!(counts.added, 1);
+    let cache = |conn: &Connection| {
+        conn.execute(
+            "INSERT OR REPLACE INTO day_geometry (day, level, geojson, vertex_count)
+             VALUES ('2026-06-14', 0, '{}', 0)",
+            [],
+        )
+        .unwrap();
+    };
+    let geometry = |conn: &Connection| scalar(conn, "SELECT count(*) FROM day_geometry");
+    let flag = |conn: &Connection| scalar(conn, "SELECT break_before FROM points");
+
+    cache(store.conn());
+    let counts = store_batch_counts(store.conn_mut(), std::slice::from_ref(&p)).unwrap();
+    assert_eq!(
+        counts,
+        BatchCounts {
+            added: 0,
+            dropped_deleted: 0
+        }
+    );
+    assert_eq!((flag(store.conn()), geometry(store.conn())), (0, 1));
+
+    let with_break = seed("import", D14, Source::Health, true);
+    let counts = store_batch_counts(store.conn_mut(), &[with_break]).unwrap();
+    assert_eq!(counts.added, 0);
+    assert_eq!((flag(store.conn()), geometry(store.conn())), (1, 0));
+    assert_eq!(scalar(store.conn(), "SELECT count(*) FROM points"), 1);
+}
+
+/// The geometry clear of migration 4 looks deleted keys up by (source, ts_ms) through an index,
+/// so its time scales with the import rows, not import rows times deleted keys.
+#[test]
+fn migration_4_geometry_clear_uses_an_index_on_deleted_keys() {
+    let db = TempDb::new("migrate-4-plan");
+    let store = Store::open(&db.0).unwrap();
+    let sql: String = migrations::MIGRATIONS[3]
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let clear = sql
+        .split(';')
+        .map(str::trim)
+        .find(|s| s.starts_with("DELETE FROM day_geometry"))
+        .expect("geometry clear statement");
+    let mut stmt = store
+        .conn()
+        .prepare(&format!("EXPLAIN QUERY PLAN {clear}"))
+        .unwrap();
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let plan = rows.join("\n");
+    assert!(
+        rows.iter()
+            .any(|r| r.starts_with("SEARCH d USING") && r.contains("deleted_keys_by_source")),
+        "{plan}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r == "SCAN d" || r.starts_with("SCAN d ")),
+        "{plan}"
+    );
+}
