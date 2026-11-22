@@ -8,55 +8,53 @@ public enum HealthImportTrigger: String, Sendable {
     case manual
 }
 
-public enum HealthImportOutcome: Sendable, Equatable {
+public enum HealthImportOutcome: Sendable, Hashable {
+    /// The run ended or was cancelled (`cancelled` set); the report has what it imported.
     case imported(HealthImportReport)
-    /// The Health store was inaccessible; the anchor is unchanged and a retry is armed.
-    case deferred
-    case failed(String)
+    /// The Health store was inaccessible; the anchor is unchanged and a retry is armed. The report has
+    /// what was imported before that.
+    case deferred(HealthImportReport)
+    /// The run stopped on an error; the report has what was imported before it.
+    case failed(String, HealthImportReport)
 }
 
-/// What the coordinator tells the screen: progress of run `run`, or that the run has ended (imported,
-/// deferred or failed). Runs are numbered from 1 in the order they start.
+/// What the coordinator tells the screen about run `run`: it has started, how far it has got, and
+/// how it ended (imported, cancelled, deferred or failed). Runs are numbered from 1 in the order they
+/// start, whatever started them.
 public struct HealthImportUpdate: Sendable, Hashable {
-    public var run: Int
-    public var progress: HealthImportProgress?
-    public var finished: Bool
-
-    public init(run: Int, progress: HealthImportProgress? = nil, finished: Bool = false) {
-        self.run = run
-        self.progress = progress
-        self.finished = finished
+    public enum Event: Sendable, Hashable {
+        case started
+        case progress(HealthImportProgress)
+        case finished(HealthImportOutcome)
     }
+
+    public var run: Int
+    public var event: Event
+
+    public init(run: Int, _ event: Event) {
+        self.run = run
+        self.event = event
+    }
+
+    public var progress: HealthImportProgress? { if case let .progress(p) = event { p } else { nil } }
+    public var outcome: HealthImportOutcome? { if case let .finished(o) = event { o } else { nil } }
+    public var finished: Bool { outcome != nil }
 }
 
-/// The progress to show, from updates that may arrive out of order (each hops to the main actor on its
-/// own task): nothing of a run that has finished, and never a step back within a run.
-public struct HealthProgressTracker: Sendable, Hashable {
-    public private(set) var shown: HealthImportProgress?
-    /// How many runs have ended (imported, deferred or failed), whatever started them: the signal for
-    /// screens that must read the new data once a run is over.
-    public private(set) var finishedRuns = 0
-    private var shownRun = 0
-    private var finishedRun = 0
+public typealias HealthProgressTracker = ImportRunTracker<HealthImportProgress>
 
-    public init() {}
-
+extension ImportRunTracker where Progress == HealthImportProgress {
     public mutating func apply(_ update: HealthImportUpdate) {
-        if update.finished {
-            finishedRuns += 1
-            finishedRun = max(finishedRun, update.run)
-            if shownRun <= finishedRun { shown = nil }
-            return
+        switch update.event {
+        case .started: start(update.run)
+        case let .progress(step): progress(update.run, step)
+        case .finished: finish(update.run)
         }
-        guard update.run > finishedRun, update.run >= shownRun, let progress = update.progress else { return }
-        if update.run == shownRun, let current = shown, current.done > progress.done { return }
-        shownRun = update.run
-        shown = progress.done < progress.total ? progress : nil
     }
 }
 
 /// Runs the Health route import at launch, on every background delivery and when protected data
-/// becomes available again. Runs never overlap; a trigger that arrives during a run causes one more.
+/// becomes available again. Runs never overlap; triggers that arrive during a run cause one more.
 public actor HealthImportCoordinator {
     public static let protectedDataName: Notification.Name = {
         #if canImport(UIKit)
@@ -71,11 +69,30 @@ public actor HealthImportCoordinator {
     private let diagnostics: (any DiagnosticsLog)?
     private let center: NotificationCenter
     private let protectedDataName: Notification.Name
-    private var inFlight: Task<HealthImportOutcome, Never>?
-    private var rerun: HealthImportTrigger?
+    /// A run, started or queued. Every trigger is answered by one run: the one it starts, or the queued
+    /// one it joins. Each run is a task of its own, so a cancel reaches that run only.
+    private struct Slot {
+        let id: Int
+        let task: Task<HealthImportOutcome, Never>
+        var trigger: HealthImportTrigger
+    }
+
+    /// The run executing.
+    private var current: Slot?
+    /// Its number, as the screen shows it.
+    private var currentRun: Int?
+    /// The one run queued behind it: every trigger that arrives meanwhile joins it, so they share one
+    /// fresh query that starts once the current run has ended, cancelled or not.
+    private var queued: Slot?
+    private var slots = 0
+    /// First-time setup (registering background delivery) is running, and whether Cancel was tapped.
+    private var settingUp = false
+    private var setupCancelled = false
     private var observer: (any NSObjectProtocol)?
     private var updates: (@Sendable (HealthImportUpdate) -> Void)?
     private var runCount = 0
+    /// Test seam: told of every trigger as `run` receives it, before it queues or starts anything.
+    private var triggerObserver: (@Sendable (HealthImportTrigger) -> Void)?
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
@@ -88,19 +105,25 @@ public actor HealthImportCoordinator {
         self.protectedDataName = protectedDataName
     }
 
-    /// Receives the progress of every run (any trigger) as routes finish, and one finished update per
-    /// run whatever its outcome; it must return at once. Set it before `launch()` to see the first run.
+    /// Receives the start, progress and outcome of every run (any trigger); it must return at once.
+    /// Set it before `launch()` to see the first run.
     public func setProgressHandler(_ handler: (@Sendable (HealthImportUpdate) -> Void)?) {
         updates = handler
     }
 
+    func observeTriggers(_ observer: (@Sendable (HealthImportTrigger) -> Void)?) {
+        triggerObserver = observer
+    }
+
     /// Called once per process launch (background relaunches included): registers background delivery,
-    /// watches for protected data and runs one import.
+    /// watches for protected data and runs one import. A cancel while registering drops that import.
     @discardableResult
     public func launch() async -> HealthImportOutcome {
         observer = center.addObserver(forName: protectedDataName, object: nil, queue: nil) { [weak self] _ in
             Task { await self?.run(.protectedDataAvailable) }
         }
+        settingUp = true
+        setupCancelled = false
         do {
             try await source.startBackgroundDelivery { [weak self] finished in
                 Task {
@@ -111,40 +134,89 @@ public actor HealthImportCoordinator {
         } catch {
             log(.wake, .launch, ["error": .string(String(describing: error)), "stage": .string("register")])
         }
+        settingUp = false
+        if setupCancelled {
+            setupCancelled = false
+            log(.wake, .launch, ["result": .string("cancelled"), "stage": .string("register")])
+            return .imported(Self.notStarted)
+        }
         return await run(.launch)
     }
 
-    /// A trigger that arrives during a run asks for one more run and returns only once that work has
-    /// finished, with the outcome of the last run, so a background delivery is never told "finished"
-    /// while the import it triggered is still queued and a manual caller sees the real result.
+    /// A trigger that arrives during a run joins the one run queued behind it and returns only once that
+    /// run has finished, with its outcome, so a background delivery is never told "finished" while the
+    /// import it triggered is still queued (even when the run before it is cancelled) and a manual caller
+    /// sees the real result.
     @discardableResult
     public func run(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
-        if let inFlight {
-            rerun = trigger
-            return await inFlight.value
+        triggerObserver?(trigger)
+        if var waiting = queued {
+            waiting.trigger = trigger
+            queued = waiting
+            return await waiting.task.value
         }
-        let task = Task { await self.drain(trigger) }
-        inFlight = task
+        slots += 1
+        let id = slots
+        if let previous = current?.task {
+            let task = Task {
+                _ = await previous.value
+                return await self.startQueued(id)
+            }
+            queued = Slot(id: id, task: task, trigger: trigger)
+            return await task.value
+        }
+        let task = Task { await self.execute(id, trigger) }
+        current = Slot(id: id, task: task, trigger: trigger)
         return await task.value
     }
 
-    /// Runs `trigger`, then every queued rerun. Clears `inFlight` with no suspension after the last
-    /// look at `rerun`, so a trigger can never queue behind a run that has already stopped.
-    private func drain(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
-        var outcome = await runOnce(trigger)
-        while let next = rerun {
-            rerun = nil
-            outcome = await runOnce(next)
+    /// Stops run `number` (the run the screen shows) after its current commit; the run queued behind it
+    /// still runs its own query. A cancel for a run that is no longer executing does nothing, so it never
+    /// stops a newer run. With no number (the screen shows no run yet) it stops the run executing and,
+    /// during first-time setup, drops the import that would follow it. Routes already committed stay
+    /// (and are skipped by the next run); the cancelled run reports how many.
+    public func cancel(run number: Int? = nil) {
+        if let number {
+            guard number == currentRun else { return }
+        } else if settingUp {
+            setupCancelled = true
         }
-        inFlight = nil
+        current?.task.cancel()
+    }
+
+    /// Makes the queued run current once the run before it has ended, then runs it.
+    private func startQueued(_ id: Int) async -> HealthImportOutcome {
+        guard let slot = queued, slot.id == id else { return .imported(Self.notStarted) }
+        queued = nil
+        current = slot
+        return await execute(id, slot.trigger)
+    }
+
+    /// Runs one import and clears `current` with no suspension after it, so a trigger that arrives
+    /// later starts a new run or joins the queued one, never a run that has ended.
+    private func execute(_ id: Int, _ trigger: HealthImportTrigger) async -> HealthImportOutcome {
+        let outcome = await runOnce(trigger)
+        if current?.id == id {
+            current = nil
+            currentRun = nil
+        }
         return outcome
+    }
+
+    /// The report of an import cancelled before it started.
+    private static var notStarted: HealthImportReport {
+        var report = HealthImportReport()
+        report.cancelled = true
+        return report
     }
 
     private func runOnce(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         runCount += 1
         let number = runCount
+        currentRun = number
+        updates?(HealthImportUpdate(run: number, .started))
         let outcome = await importOnce(trigger, run: number)
-        updates?(HealthImportUpdate(run: number, finished: true))
+        updates?(HealthImportUpdate(run: number, .finished(outcome)))
         return outcome
     }
 
@@ -153,27 +225,35 @@ public actor HealthImportCoordinator {
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
         let clock = ContinuousClock()
         let started = clock.now
-        do {
-            let report = try await importer.run { updates?(HealthImportUpdate(run: number, progress: $0)) }
-            let elapsed = (clock.now - started) / .milliseconds(1) / 1000
-            if report.routesImported > 0 {
-                log(.import, trigger, [
-                    "workouts": .int(report.routesImported), "points": .int(report.pointsRead),
-                    "stored": .int(report.stored), "seconds": .double((elapsed * 10).rounded() / 10)
+        let (report, error) = await importer.importRoutes {
+            updates?(HealthImportUpdate(run: number, .progress($0)))
+        }
+        if let error {
+            if let error = error as? HealthImportError, error == .storeInaccessible {
+                log(.wake, trigger, [
+                    "result": .string("deferred"), "error": .string("store inaccessible"),
+                    "routes": .int(report.routesImported), "stored": .int(report.stored)
                 ])
+                return .deferred(report)
             }
             log(.wake, trigger, [
-                "result": .string("imported"), "routes": .int(report.routesImported),
-                "stored": .int(report.stored), "anchor_advanced": .bool(report.anchorAdvanced)
+                "result": .string("failed"), "error": .string(String(describing: error)),
+                "routes": .int(report.routesImported), "stored": .int(report.stored)
             ])
-            return .imported(report)
-        } catch HealthImportError.storeInaccessible {
-            log(.wake, trigger, ["result": .string("deferred"), "error": .string("store inaccessible")])
-            return .deferred
-        } catch {
-            log(.wake, trigger, ["result": .string("failed"), "error": .string(String(describing: error))])
-            return .failed(error.localizedDescription)
+            return .failed(error.localizedDescription, report)
         }
+        let elapsed = (clock.now - started) / .milliseconds(1) / 1000
+        if report.routesImported > 0 {
+            log(.import, trigger, [
+                "workouts": .int(report.routesImported), "points": .int(report.pointsRead),
+                "stored": .int(report.stored), "seconds": .double((elapsed * 10).rounded() / 10)
+            ])
+        }
+        log(.wake, trigger, [
+            "result": .string(report.cancelled ? "cancelled" : "imported"), "routes": .int(report.routesImported),
+            "stored": .int(report.stored), "anchor_advanced": .bool(report.anchorAdvanced)
+        ])
+        return .imported(report)
     }
 
     private func log(_ kind: DiagnosticsKind, _ trigger: HealthImportTrigger, _ extra: [String: DiagnosticsValue]) {

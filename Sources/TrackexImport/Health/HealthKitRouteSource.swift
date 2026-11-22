@@ -20,37 +20,51 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         let hkAnchor = try anchor.flatMap {
             try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            let query = HKAnchoredObjectQuery(
-                type: routeType, predicate: nil, anchor: hkAnchor, limit: HKObjectQueryNoLimit
-            ) { [self] _, added, _, newAnchor, error in
-                if let error { return continuation.resume(throwing: Self.map(error)) }
-                let found = (added ?? []).compactMap { $0 as? HKWorkoutRoute }
-                do {
-                    let data = try NSKeyedArchiver.archivedData(
-                        withRootObject: newAnchor as Any, requiringSecureCoding: true)
-                    lock.withLock { for route in found { routes[route.uuid] = route } }
-                    continuation.resume(returning: HealthRouteBatch(routeIDs: found.map(\.uuid), newAnchor: data))
-                } catch {
-                    continuation.resume(throwing: HealthImportError.readFailed(String(describing: error)))
-                }
+        // A cancel stops the query and the read ends at once; a late answer is ignored.
+        let once = ResumeOnce<HealthRouteBatch>()
+        let query = HKAnchoredObjectQuery(
+            type: routeType, predicate: nil, anchor: hkAnchor, limit: HKObjectQueryNoLimit
+        ) { [self] _, added, _, newAnchor, error in
+            guard !once.isFinished else { return }
+            if let error { return once.resume(.failure(Self.map(error))) }
+            let found = (added ?? []).compactMap { $0 as? HKWorkoutRoute }
+            do {
+                let data = try NSKeyedArchiver.archivedData(withRootObject: newAnchor as Any, requiringSecureCoding: true)
+                lock.withLock { for route in found { routes[route.uuid] = route } }
+                once.resume(.success(HealthRouteBatch(routeIDs: found.map(\.uuid), newAnchor: data)))
+            } catch {
+                once.resume(.failure(HealthImportError.readFailed(String(describing: error))))
             }
-            store.execute(query)
         }
+        return try await run(query, once)
     }
 
     public func points(ofRoute id: UUID) async throws -> [HealthRoutePoint] {
         guard let route = lock.withLock({ routes[id] }) else {
             throw HealthImportError.readFailed("route \(id) was not returned by the anchored query")
         }
-        return try await withCheckedThrowingContinuation { continuation in
-            let collector = LocationCollector()
-            let query = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
-                if let error { return continuation.resume(throwing: Self.map(error)) }
-                let points = collector.add(locations ?? [], done: done)
-                if let points { continuation.resume(returning: points) }
+        // A cancel stops the query, and the read ends at once whether or not HealthKit calls back.
+        let once = ResumeOnce<[HealthRoutePoint]>()
+        let collector = LocationCollector()
+        let query = HKWorkoutRouteQuery(route: route) { _, locations, done, error in
+            if let error { return once.resume(.failure(Self.map(error))) }
+            if let points = collector.add(locations ?? [], done: done) { once.resume(.success(points)) }
+        }
+        return try await run(query, once)
+    }
+
+    /// Executes `query` and returns what its handler passes to `once`. A cancel stops the query and
+    /// ends the read at once; a cancel that comes first means the query is never executed.
+    private func run<T: Sendable>(_ query: HKQuery, _ once: ResumeOnce<T>) async throws -> T {
+        let gate = QueryGate(store: store, query: query)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                once.attach(continuation)
+                gate.execute()
             }
-            store.execute(query)
+        } onCancel: {
+            gate.cancel()
+            once.resume(.failure(CancellationError()))
         }
     }
 
@@ -70,6 +84,35 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
     private static func map(_ error: Error) -> HealthImportError {
         if let hk = error as? HKError, hk.code == .errorDatabaseInaccessible { return .storeInaccessible }
         return .readFailed(String(describing: error))
+    }
+}
+
+/// Executes a query unless it was cancelled first, and stops it on cancel; the two never interleave.
+private final class QueryGate: @unchecked Sendable {
+    private let store: HKHealthStore
+    private let query: HKQuery
+    private let lock = NSLock()
+    private var cancelled = false
+    private var executed = false
+
+    init(store: HKHealthStore, query: HKQuery) {
+        self.store = store
+        self.query = query
+    }
+
+    func execute() {
+        lock.withLock {
+            guard !cancelled else { return }
+            executed = true
+            store.execute(query)
+        }
+    }
+
+    func cancel() {
+        lock.withLock {
+            cancelled = true
+            if executed { store.stop(query) }
+        }
     }
 }
 

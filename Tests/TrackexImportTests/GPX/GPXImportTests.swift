@@ -133,3 +133,74 @@ func gpxFixture(_ name: String) throws -> Data {
             + "xmlns=\"http://www.topografix.com/GPX/1/0\"><trk><trkseg>\(body)</trkseg></trk></gpx>"
     }
 }
+
+@Suite struct GPXCancelTests {
+    /// A GPX 1.0 file of `tracks` tracks of `count` points each.
+    static func file(tracks: Int, count: Int = 4) -> Data {
+        let body: String = (0..<tracks).map { (t: Int) -> String in
+            let points: String = (0..<count).map { (i: Int) -> String in
+                "<trkpt lat=\"\(10 + t).000000\" lon=\"-30.00\(i)000\"><time>2026-03-0\(t + 1)T12:00:\(10 + i)Z</time></trkpt>"
+            }.joined()
+            return "<trk><trkseg>\(points)</trkseg></trk>"
+        }.joined()
+        let xml: String = "<?xml version=\"1.0\"?><gpx version=\"1.0\" creator=\"t\" "
+            + "xmlns=\"http://www.topografix.com/GPX/1/0\">\(body)</gpx>"
+        return Data(xml.utf8)
+    }
+
+    @Test func aCancelMidFileKeepsWholeTracksAndCountsThem() async throws {
+        let store = try PhoneStore.inMemory()
+        let box = ImportTaskBox()
+        let sink = CancellingSink(store.pointSink, after: 2) { box.task?.cancel() }
+        let data = Self.file(tracks: 5)
+        let task = Task { () throws -> GPXImportSummary in
+            while box.task == nil { await Task.yield() }
+            return try await GPXImporter(sink: sink).importFile(data, fileID: "f")
+        }
+        box.task = task
+        let summary = try await task.value
+        #expect(summary.cancelled && summary.tracks == 5 && summary.tracksImported == 2)
+        #expect(summary.receipt.stored == 8 && sink.committed == 2)
+        #expect(try await store.pendingPoints().count == 8)
+
+        // Importing the same file again adds only the rest.
+        let again = try await GPXImporter(sink: store.pointSink).importFile(data, fileID: "f")
+        #expect(!again.cancelled && again.tracksImported == 5)
+        #expect(again.receipt.stored == 12 && again.receipt.duplicates == 8)
+        #expect(try await store.pendingPoints().count == 20)
+    }
+
+    @Test func aTaskCancelledBeforeAnyCommitImportsNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        let data = Self.file(tracks: 3)
+        let summary = try await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await GPXImporter(sink: store.pointSink).importFile(data, fileID: "f")
+        }.value
+        #expect(summary.cancelled && summary.tracksImported == 0 && summary.receipt.stored == 0)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    @Test func progressIsPointsCommittedOfPointsParsed() async throws {
+        let store = try PhoneStore.inMemory()
+        let seen = GPXProgressLog()
+        _ = try await GPXImporter(sink: store.pointSink).importFile(Self.file(tracks: 3), fileID: "f") { seen.add($0) }
+        #expect(seen.all == [(0, 12), (4, 12), (8, 12), (12, 12)].map { GPXImportProgress(done: $0.0, total: $0.1) })
+    }
+}
+
+final class GPXProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [GPXImportProgress] = []
+    var all: [GPXImportProgress] { lock.withLock { stored } }
+    func add(_ value: GPXImportProgress) { lock.withLock { stored.append(value) } }
+}
+
+final class ImportTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Task<GPXImportSummary, any Error>?
+    var task: Task<GPXImportSummary, any Error>? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
