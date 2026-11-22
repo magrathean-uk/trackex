@@ -112,9 +112,10 @@ public final class PhoneTrackingEngine {
         /// The reopen is a watchdog probe's alone (`probing` is pending in this drain): its restore withdraws
         /// it, and otherwise the replacement may return to the candidate the drain ends with.
         var probe = false
-        /// The newest fix nobody heard that arrived during the drain and said nothing against the candidate
-        /// it then had: re-checked against the candidate the drain actually ends with (N22 fix round 3).
-        var unheard: LocationSample?
+        /// Every fix nobody heard that arrived during the drain and said nothing against the candidate it
+        /// then had: each is re-checked against the candidate the drain actually ends with (N22 fix round 3).
+        /// All are kept, so a newer imprecise fix never hides an older precise one (N22 fix round 4).
+        var unheard: [LocationSample] = []
 
         /// A candidate this drain may still sleep on.
         var validCandidate: SleepCandidate? { invalidated ? nil : candidate }

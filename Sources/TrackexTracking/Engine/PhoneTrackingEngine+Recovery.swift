@@ -58,9 +58,9 @@ extension PhoneTrackingEngine {
 
     /// A fix nobody heard, newer than any evidence the recording has. Asleep: one confidently outside the
     /// sleep's zones (by more than its accuracy, as the fallback decides) wakes it. Draining: one confidently
-    /// outside the candidate drops it, so the drain reopens; any other is kept as the drain's newest pending
+    /// outside the candidate drops it, so the drain reopens; any other is kept with the drain's pending
     /// outside evidence, because a buffered fix can still replace the candidate, and is re-checked against
-    /// the candidate the drain actually ends with before it sleeps (`sleepOrReopen`, N22 fix round 3).
+    /// the candidate the drain actually ends with before it sleeps (`sleepOrReopen`, N22 fix rounds 3, 4).
     func standInForFallback(_ sample: LocationSample) {
         guard sample.horizontalAccuracy >= 0, newestEvidence.map({ sample.timestamp > $0 }) ?? true else { return }
         switch phase {
@@ -73,8 +73,8 @@ extension PhoneTrackingEngine {
             if let candidate = disposition.candidate, Self.isConfidentlyOutside(sample, candidate.circles) {
                 recordUnheardExit()
                 noteOutsideEvidence(at: sample.timestamp)
-            } else if disposition.unheard.map({ sample.timestamp > $0.timestamp }) ?? true {
-                disposition.unheard = sample
+            } else {
+                disposition.unheard.append(sample)
                 phase = .draining(run, disposition)
             }
         case .idle, .streaming:

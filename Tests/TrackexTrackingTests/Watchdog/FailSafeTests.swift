@@ -64,6 +64,29 @@ import TrackexCore
         rig.engine.stop()
     }
 
+    /// N22 fix round 4: the same drain receives a precise stand-in fix at 30 s confidently outside b, then a
+    /// newer one at 40 s too imprecise to say anything about b. The newer fix does not replace the precise
+    /// one: the drain still reopens instead of sleeping in b.
+    @Test func anImpreciseStandInFixDoesNotHideAPreciseOneOutsideTheFinalCandidate() async {
+        let source = ScriptedLocationSource(segments: [
+            [Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 220), Fix.event(at: 20, north: 440)], [], []
+        ], holdsOpen: true)
+        let rig = OwnershipRig(source, zones: [Zones.a, Zones.b])
+        rig.sink.hold { $0.contains { $0.timestamp == Fix.time(10) } }
+        rig.engine.start(launch: .user)
+        await settle("zone-entry commit held") { rig.sink.isHeld }
+        rig.engine.recover(unheard: UnheardLocationEvent(sample: Fix.sample(at: 30, north: 220), epoch: source.epoch))
+        rig.engine.recover(unheard: UnheardLocationEvent(
+            sample: Fix.sample(at: 40, north: 220, accuracy: 100), epoch: source.epoch))
+        #expect(rig.engine.watchdogState.phase == .settling, "both inside the candidate a: no decision yet")
+
+        rig.sink.release()
+        await settle("reopened instead of sleeping outside b") { source.updatesCount == 2 }
+        #expect(!rig.engine.isZoneSleeping)
+        #expect(rig.zoneTransitions().contains("unheard_exit"))
+        rig.engine.stop()
+    }
+
     // MARK: Major: the expiry's wait for a settling drain is bounded
 
     /// A confirmed recovery's replacement enters zone a and its zone-entry commit stays held (a long write

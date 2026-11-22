@@ -188,8 +188,9 @@ extension PhoneTrackingEngine {
             reopen(cause: invalidated ? "sleep_invalidated" : "sleep_cleared")
             return
         }
-        if let unheard = disposition.unheard, unheard.timestamp > candidate.fixTime,
-           Self.isConfidentlyOutside(unheard, candidate.circles) {
+        if let unheard = disposition.unheard
+            .filter({ $0.timestamp > candidate.fixTime && Self.isConfidentlyOutside($0, candidate.circles) })
+            .max(by: { $0.timestamp < $1.timestamp }) {
             recordUnheardExit()
             newestEvidence = max(newestEvidence ?? unheard.timestamp, unheard.timestamp)
             reopen(cause: "unheard_exit")
