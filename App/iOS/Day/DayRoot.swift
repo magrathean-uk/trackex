@@ -190,12 +190,7 @@ struct DayMapScreen: View {
             if let banner = model.deletionBanner {
                 Text(banner).font(TTType.caption).foregroundStyle(Color.statusError)
             }
-            HStack {
-                figure("Distance", DayFormat.distance(model.stats.distanceMetres))
-                figure("Duration", DayFormat.duration(model.stats.durationSeconds))
-                figure("Max speed", DayFormat.speed(model.stats.maxSpeed))
-                if expanded { figure("Mean speed", DayFormat.speed(model.stats.meanSpeed)) }
-            }
+            DayFigureGrid(stats: model.stats, expanded: expanded)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -268,16 +263,6 @@ struct DayMapScreen: View {
                 }
             }
         }
-    }
-
-    private func figure(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(title).font(TTType.caption).foregroundStyle(Color.textSecondary)
-            Text(value).font(expanded ? TTType.metricValue : TTType.metricSecondaryValue)
-                .minimumScaleFactor(0.7).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     private var deletedPanel: some View {

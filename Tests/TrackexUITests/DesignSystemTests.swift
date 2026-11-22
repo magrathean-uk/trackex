@@ -146,8 +146,8 @@ import Testing
         Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
         Swatch(.statusError, "StatusError", 0xFF6159, 1),
         Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
-        Swatch(.speedRamp0, "SpeedRamp0", 0x5B2A9E, 1),
-        Swatch(.speedRamp1, "SpeedRamp1", 0xA23593, 1),
+        Swatch(.speedRamp0, "SpeedRamp0", 0x7A45C8, 1),
+        Swatch(.speedRamp1, "SpeedRamp1", 0xC04BAF, 1),
         Swatch(.speedRamp2, "SpeedRamp2", 0xE2486A, 1),
         Swatch(.speedRamp3, "SpeedRamp3", 0xFA8E3F, 1),
         Swatch(.speedRamp4, "SpeedRamp4", 0xFCE68E, 1)
@@ -219,6 +219,17 @@ import Testing
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised, Color.surfaceControl])
     func tertiaryTextMeetsAA(surface: Color) {
         #expect(Self.contrast(.textTertiary, surface) >= 4.5)
+    }
+
+    /// The slow ramp stops are graphics on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and the
+    /// ramp still brightens from stop to stop (A11-14).
+    @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
+    func slowSpeedColoursStayVisible(surface: Color) {
+        #expect(Self.contrast(.speedRamp0, surface) >= 3)
+        #expect(Self.contrast(.speedRamp1, surface) >= 3)
+        let ramp: [Color] = [.speedRamp0, .speedRamp1, .speedRamp2, .speedRamp3, .speedRamp4]
+        let luminances = ramp.map(Self.luminance)
+        #expect(luminances == luminances.sorted())
     }
 
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])
