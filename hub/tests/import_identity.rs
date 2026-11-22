@@ -524,6 +524,41 @@ fn duplicate_import_with_a_break_sets_it_on_the_stored_point() {
     assert_eq!(scalar(store.conn(), "SELECT count(*) FROM points"), 1);
 }
 
+/// The cache lives under the stored row's day, so a replay at another UTC offset (its own local
+/// day differs) still clears the stored day and the track breaks there.
+#[test]
+fn duplicate_break_at_another_offset_clears_the_stored_points_day() {
+    let db = TempDb::new("ingest-break-offset");
+    let mut store = Store::open(&db.0).unwrap();
+    // 2026-06-14T00:10:00Z at +00:00 is 2026-06-14; the same instant at -01:00 is 2026-06-13.
+    let ts_ms = D14 - 8 * 3_600_000 - 50 * 60_000;
+    let mut stored = seed("import", ts_ms, Source::Health, false);
+    stored.utc_offset_min = 0;
+    store_batch_counts(store.conn_mut(), &[stored]).unwrap();
+    store
+        .conn()
+        .execute(
+            "INSERT INTO day_geometry (day, level, geojson, vertex_count)
+             VALUES ('2026-06-14', 0, '{}', 0), ('2026-06-13', 0, '{}', 0)",
+            [],
+        )
+        .unwrap();
+
+    let mut replay = seed("import", ts_ms, Source::Health, true);
+    replay.utc_offset_min = -60;
+    let counts = store_batch_counts(store.conn_mut(), &[replay]).unwrap();
+    assert_eq!(counts.added, 0);
+    assert_eq!(scalar(store.conn(), "SELECT break_before FROM points"), 1);
+    assert_eq!(
+        scalar(
+            store.conn(),
+            "SELECT count(*) FROM day_geometry WHERE day = '2026-06-14'"
+        ),
+        0,
+        "the stored point's day must be cleared"
+    );
+}
+
 /// The geometry clear of migration 4 looks deleted keys up by (source, ts_ms) through an index,
 /// so its time scales with the import rows, not import rows times deleted keys.
 #[test]

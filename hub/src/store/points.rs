@@ -1,6 +1,6 @@
 //! Point rows (interface 1) keyed by the interface 2 idempotency key.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::StoreError;
 
@@ -127,19 +127,23 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
 }
 
 /// Sets `break_before` on the stored point with this key, so a duplicate carrying a break never
-/// leaves a line across a deleted area. Returns whether the flag changed.
+/// leaves a line across a deleted area. Returns the stored row's `day` (the key its cached
+/// geometry lives under) when the flag changed, else `None`.
 pub fn set_break(
     conn: &Connection,
     device_id: &str,
     ts_ms: i64,
     source: Source,
-) -> Result<bool, StoreError> {
-    let changed = conn.execute(
-        "UPDATE points SET break_before = 1
-         WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3 AND break_before = 0",
-        params![device_id, ts_ms, source.as_str()],
-    )?;
-    Ok(changed == 1)
+) -> Result<Option<String>, StoreError> {
+    Ok(conn
+        .query_row(
+            "UPDATE points SET break_before = 1
+             WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3 AND break_before = 0
+             RETURNING day",
+            params![device_id, ts_ms, source.as_str()],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// Number of stored points.

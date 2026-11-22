@@ -153,8 +153,10 @@ pub fn store_batch_counts(
         if points::insert_point(&tx, p)? {
             added += 1;
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
-        } else if p.break_before && points::set_break(&tx, &p.device_id, p.ts_ms, p.source)? {
-            days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+        } else if p.break_before
+            && let Some(day) = points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?
+        {
+            days.insert(day);
         }
     }
     for day in &days {
