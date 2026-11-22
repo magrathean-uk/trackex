@@ -92,6 +92,10 @@ public struct GRDBPointSink: PointSink {
             if let id = try PointRows.insert(p, db) {
                 ids.append(id)
                 if let event = p.event { markers.append((id, event)) }
+                if stream == Self.streamKey(.phone), p.source == .phone, !p.synthetic, p.event == nil,
+                   receipt.insertedPhoneFix.map({ p.timestamp > $0.timestamp }) ?? true {
+                    receipt.insertedPhoneFix = p
+                }
             } else {
                 receipt.duplicates += 1
             }

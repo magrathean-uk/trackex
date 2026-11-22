@@ -242,7 +242,8 @@ final class AppModel {
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
         switch await services.watchdog.handleTap(reason) {
-        case .rearmTracking: startTrackingIfAllowed()
+        // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
+        case .rearmTracking: if permissions.locationAnswer() != .notAsked { services.engine.restart(.tap) }
         case .openLocationSettings: PermissionRequester.openSystemSettings()
         }
     }

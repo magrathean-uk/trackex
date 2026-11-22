@@ -10,7 +10,7 @@ import TrackexCore
         points[1].event = .arrived
         points[2].event = .left
         let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
-        #expect(receipt == PointSinkReceipt(stored: 4))
+        #expect(receipt == PointSinkReceipt(stored: 4, insertedPhoneFix: points[3]))
         #expect(try await store.pendingPoints() == points)
         #expect(try store.rowCount("pending_upload") == 4)
         #expect(try store.rowCount("marker") == 2)
@@ -47,6 +47,28 @@ import TrackexCore
         #expect(stored.filter(\.synthetic).count == 2)
         #expect(stored.contains { $0.synthetic && $0.breakBefore })
         #expect(receipt.stored == stored.count)
+    }
+
+    /// N22: the receipt names the newest real phone fix the transaction inserted, never an excluded input.
+    @Test func theReceiptNamesTheInsertedFixNotTheLatestInput() async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = ZoneCircle(centre: Coordinate(latitude: north(300), longitude: baseLon), radiusMetres: 50)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        let outside = makePoint(0, metresNorth: 200)
+        let held = try await store.pointSink.commit([outside], origin: .phone, endOfStream: false)
+        #expect(held.stored == 0 && held.insertedPhoneFix == nil, "the last point is held: nothing inserted")
+        // The next input lies inside: it is excluded, the held fix and the rim point are inserted.
+        let released = try await store.pointSink.commit([makePoint(10, metresNorth: 300)], origin: .phone, endOfStream: false)
+        #expect(released.stored == 2)
+        #expect(released.insertedPhoneFix?.timestamp == outside.timestamp, "the held fix, not the newer excluded input")
+        // Still inside, then out: only the re-entry rim point (synthetic) and a held fix follow.
+        let rimOnly = try await store.pointSink.commit([makePoint(20, metresNorth: 310)], origin: .phone, endOfStream: false)
+        #expect(rimOnly.insertedPhoneFix == nil)
+        let exit = try await store.pointSink.commit([makePoint(30, metresNorth: 450)], origin: .phone, endOfStream: false)
+        #expect(exit.insertedPhoneFix == nil, "a rim point alone is no fix; the outside fix is held")
+        let watch = try await store.pointSink.commit(
+            track(from: 100, count: 3, source: .watch), origin: .watch(WatchBatchKey(installID: UUID(), seq: 1)), endOfStream: true)
+        #expect(watch.insertedPhoneFix == nil, "only phone commits report a fix")
     }
 
     @Test func repeatedIdempotencyKeysAreDuplicates() async throws {

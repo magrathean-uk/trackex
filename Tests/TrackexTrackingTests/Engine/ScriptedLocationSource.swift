@@ -5,12 +5,27 @@ import TrackexCore
 
 /// A scripted `LocationSampleSource`. Each `updates()` call yields the next script segment in order,
 /// then finishes the stream unless `holdsOpen` is set or later segments remain (a stream the engine
-/// stops for a zone sleep stays open until cancelled, as liveUpdates does). Records the calls the
-/// engine makes, in order; `updatesCancelled` marks a stream the engine stopped.
+/// stops for a zone sleep stays open until it is closed, as liveUpdates does). Records the calls the
+/// engine makes, in order; `updatesCancelled` marks a stream the engine closed (`finishProducing`, the
+/// stream-seal acknowledgement). `push` adds events to the newest open stream and `endStream` ends it on
+/// its own, as a live stream that gave up.
 ///
-/// `waitUntilOutside` records its zones and suspends until `exitZones()`, unless `exitsAtOnce` is set.
+/// Each `waitUntilOutside` call owns its own waiter: `exitZones()` resumes the newest live wait (or the
+/// next one), and with `holdsCancelledWaits` a cancelled wait does not return until `releaseCancelled()`.
 final class ScriptedLocationSource: LocationSampleSource {
     enum Call: Equatable { case authorization, beginSessions, updates, updatesCancelled, waitUntilOutside([ZoneCircle]), invalidate }
+
+    private struct Wait {
+        var id: Int
+        var continuation: CheckedContinuation<Void, any Error>?
+        var cancelled = false
+    }
+
+    private struct Waits {
+        var list: [Wait] = []
+        var exits = 0
+        var next = 0
+    }
 
     let segments: [[LocationEvent]]
     let holdsOpen: Bool
@@ -18,19 +33,22 @@ final class ScriptedLocationSource: LocationSampleSource {
     let exitsAtOnce: Bool
     /// Finishes every stream once its segment is delivered, not only the last one.
     let endsEachStream: Bool
+    let holdsCancelledWaits: Bool
     private let log = Mutex<[Call]>([])
     private let nextSegment = Mutex(0)
-    private let waiter = Mutex<(continuation: CheckedContinuation<Void, any Error>?, exits: Int)>((nil, 0))
+    private let waits = Mutex(Waits())
+    private let open = Mutex<[AsyncStream<LocationEvent>.Continuation]>([])
 
     init(
         segments: [[LocationEvent]], holdsOpen: Bool = false, authorization: LocationAuthorization = .always,
-        exitsAtOnce: Bool = false, endsEachStream: Bool = false
+        exitsAtOnce: Bool = false, endsEachStream: Bool = false, holdsCancelledWaits: Bool = false
     ) {
         self.endsEachStream = endsEachStream
         self.segments = segments
         self.holdsOpen = holdsOpen
         self.grant = authorization
         self.exitsAtOnce = exitsAtOnce
+        self.holdsCancelledWaits = holdsCancelledWaits
     }
 
     convenience init(_ events: [LocationEvent], holdsOpen: Bool = false, authorization: LocationAuthorization = .always) {
@@ -38,6 +56,8 @@ final class ScriptedLocationSource: LocationSampleSource {
     }
 
     var calls: [Call] { log.withLock { $0 } }
+    var updatesCount: Int { calls.filter { $0 == .updates }.count }
+    var closedCount: Int { calls.filter { $0 == .updatesCancelled }.count }
 
     func note(_ call: Call) { log.withLock { $0.append(call) } }
 
@@ -52,57 +72,107 @@ final class ScriptedLocationSource: LocationSampleSource {
         return ScriptedSessions(source: self)
     }
 
-    func updates() -> AsyncStream<LocationEvent> {
+    func updates() -> LocationSubscription {
         note(.updates)
         let index = nextSegment.withLock { value in
             defer { value += 1 }
             return value
         }
         let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self)
-        continuation.onTermination = { [weak self] termination in
-            if case .cancelled = termination { self?.note(.updatesCancelled) }
-        }
         let events = index < segments.count ? segments[index] : []
         for event in events { continuation.yield(event) }
-        if !holdsOpen, endsEachStream || index >= segments.count - 1 { continuation.finish() }
-        return stream
+        if !holdsOpen, endsEachStream || index >= segments.count - 1 {
+            continuation.finish()
+        } else {
+            open.withLock { $0.append(continuation) }
+        }
+        let closed = Flag()
+        return LocationSubscription(stream: stream, finishProducing: { [weak self] in
+            guard !closed.isSet else { return }
+            closed.set()
+            self?.note(.updatesCancelled)
+            continuation.finish()
+        })
+    }
+
+    /// Adds events to the newest stream (they are dropped once it is closed).
+    func push(_ events: LocationEvent...) {
+        guard let continuation = open.withLock({ $0.last }) else { return }
+        for event in events { continuation.yield(event) }
+    }
+
+    /// Ends the newest stream on its own.
+    func endStream() {
+        open.withLock { $0.last }?.finish()
     }
 
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         note(.waitUntilOutside(zones))
         if exitsAtOnce { return }
+        let id = waits.withLock { state in
+            defer { state.next += 1 }
+            return state.next
+        }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                let resumeNow = waiter.withLock { state -> Bool in
+                // Cancelled before it parked: the cancellation handler found nothing to cancel.
+                let cancelled = Task.isCancelled
+                let resumeNow = waits.withLock { state -> Bool? in
+                    if cancelled {
+                        guard holdsCancelledWaits else { return false }
+                        state.list.append(Wait(id: id, continuation: continuation, cancelled: true))
+                        return nil
+                    }
                     if state.exits > 0 {
                         state.exits -= 1
                         return true
                     }
-                    state.continuation = continuation
-                    return false
+                    state.list.append(Wait(id: id, continuation: continuation))
+                    return nil
                 }
-                if resumeNow { continuation.resume() }
+                switch resumeNow {
+                case true?: continuation.resume()
+                case false?: continuation.resume(throwing: CancellationError())
+                case nil: break
+                }
             }
         } onCancel: {
-            let continuation = waiter.withLock { state in
-                defer { state.continuation = nil }
-                return state.continuation
+            let continuation = waits.withLock { state -> CheckedContinuation<Void, any Error>? in
+                guard let index = state.list.firstIndex(where: { $0.id == id }) else { return nil }
+                state.list[index].cancelled = true
+                if holdsCancelledWaits { return nil }
+                defer { state.list.remove(at: index) }
+                return state.list[index].continuation
             }
             continuation?.resume(throwing: CancellationError())
         }
     }
 
-    /// Delivers the zone exit event to the current (or the next) `waitUntilOutside`.
+    /// Delivers the zone exit event to the newest live wait, or to the next one.
     func exitZones() {
-        let continuation = waiter.withLock { state in
-            defer { state.continuation = nil }
-            if state.continuation == nil { state.exits += 1 }
-            return state.continuation
+        let continuation = waits.withLock { state -> CheckedContinuation<Void, any Error>? in
+            guard let index = state.list.lastIndex(where: { !$0.cancelled }) else {
+                state.exits += 1
+                return nil
+            }
+            defer { state.list.remove(at: index) }
+            return state.list[index].continuation
         }
         continuation?.resume()
     }
 
-    var isWaiting: Bool { waiter.withLock { $0.continuation != nil } }
+    /// Lets every held cancelled wait return.
+    func releaseCancelled() {
+        let held = waits.withLock { state -> [CheckedContinuation<Void, any Error>] in
+            let cancelled = state.list.filter(\.cancelled).compactMap(\.continuation)
+            state.list.removeAll(where: \.cancelled)
+            return cancelled
+        }
+        for continuation in held { continuation.resume(throwing: CancellationError()) }
+    }
+
+    var isWaiting: Bool { waits.withLock { $0.list.contains { !$0.cancelled } } }
+    var heldCancelledWaits: Int { waits.withLock { $0.list.filter(\.cancelled).count } }
 }
 
 @MainActor
@@ -147,12 +217,16 @@ final class RecordingPointSink: PointSink {
         }
         if fail { throw ScriptedFailure() }
         let filter = ZoneFilter()
-        log.withLock { log in
+        let kept = log.withLock { log -> [Point] in
             log.commits.append(Commit(points: points, origin: origin, endOfStream: endOfStream))
-            log.stored += filter.filter(points, zones: zones, state: &log.filter)
-            if endOfStream { log.stored += filter.finish(zones: zones, state: &log.filter) }
+            var kept = filter.filter(points, zones: zones, state: &log.filter)
+            if endOfStream { kept += filter.finish(zones: zones, state: &log.filter) }
+            log.stored += kept
+            return kept
         }
-        return PointSinkReceipt(stored: points.count)
+        // As the store: the newest real phone fix actually kept, not the newest input.
+        let inserted = kept.filter { $0.source == .phone && !$0.synthetic && $0.event == nil }.max { $0.timestamp < $1.timestamp }
+        return PointSinkReceipt(stored: points.count, insertedPhoneFix: origin == .phone ? inserted : nil)
     }
 
     func ackedSeq(installID: UUID) async throws -> Int { 0 }

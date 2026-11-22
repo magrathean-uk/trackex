@@ -104,3 +104,44 @@ enum WatchdogGeometry {
         return 2 * Contract.earthRadiusMetres * asin(min(1, sqrt(h)))
     }
 }
+
+/// What the watchdog reads from the engine, in the same main-actor turn as its decision.
+public struct WatchdogEngineState: Sendable, Hashable {
+    public enum Phase: Sendable, Hashable {
+        case idle
+        /// Streaming or draining.
+        case awake
+        case sleeping
+    }
+
+    public var phase: Phase
+    /// The circles of the current zone sleep; empty otherwise.
+    public var sleepingCircles: [ZoneCircle]
+    /// The time of the usable inside fix the current sleep rests on.
+    public var sleepEvidence: Date?
+    /// The engine's recording generation.
+    public var generation: Int
+    /// An explicit stop blocks automatic recovery.
+    public var stopped: Bool
+
+    public init(
+        phase: Phase, sleepingCircles: [ZoneCircle] = [], sleepEvidence: Date? = nil, generation: Int = 0,
+        stopped: Bool = false
+    ) {
+        self.phase = phase
+        self.sleepingCircles = sleepingCircles
+        self.sleepEvidence = sleepEvidence
+        self.generation = generation
+        self.stopped = stopped
+    }
+}
+
+/// Where the phone was when a region exit arrived, relative to the sleeping zones.
+enum WatchdogExitEvidence: String, Sendable {
+    /// Outside every sleeping circle by more than the fix's accuracy.
+    case outside
+    /// Inside a sleeping circle by at least the fix's accuracy.
+    case inside
+    /// No fix, a stale fix, or one within its accuracy of a rim.
+    case unknown
+}

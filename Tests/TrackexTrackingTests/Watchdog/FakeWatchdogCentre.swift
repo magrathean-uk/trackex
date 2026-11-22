@@ -68,10 +68,10 @@ enum WatchdogFixtures {
 @MainActor
 final class FakeWatchdogRegionMonitor: WatchdogRegionMonitoring {
     private(set) var circles: [ZoneCircle] = []
-    private var onExit: (@Sendable (WatchdogRegionExit) async -> Void)?
-    func start(onExit: @escaping @Sendable (WatchdogRegionExit) async -> Void) { self.onExit = onExit }
+    private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
+    func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void) { self.onExit = onExit }
     func monitor(_ circle: ZoneCircle) { circles.append(circle) }
-    func exit(_ event: WatchdogRegionExit) async { await onExit?(event) }
+    func exit(_ event: WatchdogRegionExit) { onExit?(event) }
 }
 
 actor WatchdogDelay {

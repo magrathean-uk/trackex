@@ -1,34 +1,66 @@
 import Foundation
 import TrackexCore
 
-/// Phone-only watchdog: region exits first check health, then try a silent restart. Only a failed
-/// restart alerts, once per persisted episode. A new recorded phone point ends that episode.
-public actor PhoneWatchdog: Watchdog {
-    private let centre: any WatchdogNotificationCentre
-    private let settings: any WatchdogSettings
-    private let log: (any DiagnosticsLog)?
-    private let clock: @Sendable () -> Date
-    private let episode: any WatchdogEpisodeStore
-    private let regionMonitor: (any WatchdogRegionMonitoring)?
-    private let recentPoint: @Sendable () async -> Date?
-    private let engineRunning: @Sendable () async -> Bool
-    private let restart: @Sendable () async -> Void
-    private let wait: @Sendable (Duration) async throws -> Void
-    private let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
-    private var armedCircle: ZoneCircle?
-    private var lastPoint: Point?
-    private var checkingExit = false
-    private var recovery: (id: UUID, circle: ZoneCircle)?
-    private var recoveryTask: Task<Void, Never>?
+/// Phone-only watchdog (N22): a region exit is classified and decided in one main-actor turn, together
+/// with the engine's phase.
+///
+/// - Asleep in a zone: a fresh fix confidently outside wakes the engine at once, whatever the age of the
+///   last recorded point or the alert episode. An inside fix is suppressed. A missing, stale or ambiguous
+///   fix starts one tentative probe per recovery, which can never alert on its own; later outside
+///   evidence promotes it, and a promotion that opens another stream gets one fresh grace period.
+/// - Awake or idle: a point at most 120 s old suppresses the exit; otherwise the engine restarts (reopens
+///   a running but silent stream, or starts an idle one) and a 60 s grace period starts. During an open
+///   stopped episode each such exit retries without a timer or a second alert.
+/// - Expiry decides from the recovery, the engine's phase and the last recorded point together: a
+///   tentative probe ends inconclusive, a new sleep resting on a newer inside fix is legitimate, an
+///   explicit stop or a new recording abandons it; otherwise the stopped alert is posted, once per
+///   persisted episode. A newer phone fix actually inserted by the current recording ends recovery and
+///   the episode. Alert scheduling and removal run in decision order, and scheduling re-checks its
+///   episode token.
+@MainActor
+public final class PhoneWatchdog: Watchdog {
+    /// The freshness bound for a region exit's fix and the recency bound for the last recorded point.
+    nonisolated static let freshSeconds: TimeInterval = 120
+    nonisolated static let graceSeconds = 60
+
+    struct Recovery {
+        var token: Int
+        var confirmed: Bool
+        /// A promotion or later wake already extended the deadline once.
+        var extended = false
+        let startedAt: Date
+        var generation: Int
+        let circle: ZoneCircle
+    }
+
+    let centre: any WatchdogNotificationCentre
+    let settings: any WatchdogSettings
+    let log: (any DiagnosticsLog)?
+    let clock: @MainActor () -> Date
+    let episode: any WatchdogEpisodeStore
+    let regionMonitor: (any WatchdogRegionMonitoring)?
+    let recentPoint: @MainActor () -> Date?
+    let engineState: @MainActor () -> WatchdogEngineState
+    let restart: @MainActor (EngineRestartCause) -> EngineRestartOutcome
+    let wait: @Sendable (Duration) async throws -> Void
+    let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
+    var armedCircle: ZoneCircle?
+    var lastPoint: Point?
+    var recovery: Recovery?
+    var timers = 0
+    var timerTask: Task<Void, Never>?
+    /// Changes whenever the stopped episode opens or closes, so a queued alert never outlives its episode.
+    var episodeToken = 0
+    var notifications: Task<Void, Never>?
 
     public init(
         centre: any WatchdogNotificationCentre, settings: any WatchdogSettings = DefaultWatchdogSettings(),
         episode: any WatchdogEpisodeStore = InMemoryWatchdogEpisodeStore(),
         regionMonitor: (any WatchdogRegionMonitoring)? = nil,
-        recentPoint: @escaping @Sendable () async -> Date? = { nil },
-        engineRunning: @escaping @Sendable () async -> Bool = { false },
-        restart: @escaping @Sendable () async -> Void = {},
-        log: (any DiagnosticsLog)? = nil, clock: @escaping @Sendable () -> Date = { Date() },
+        recentPoint: @escaping @MainActor () -> Date? = { nil },
+        engineState: @escaping @MainActor () -> WatchdogEngineState = { WatchdogEngineState(phase: .idle) },
+        restart: @escaping @MainActor (EngineRestartCause) -> EngineRestartOutcome = { _ in .started },
+        log: (any DiagnosticsLog)? = nil, clock: @escaping @MainActor () -> Date = { Date() },
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
     ) {
@@ -37,7 +69,7 @@ public actor PhoneWatchdog: Watchdog {
         self.episode = episode
         self.regionMonitor = regionMonitor
         self.recentPoint = recentPoint
-        self.engineRunning = engineRunning
+        self.engineState = engineState
         self.restart = restart
         self.log = log
         self.clock = clock
@@ -67,63 +99,52 @@ public actor PhoneWatchdog: Watchdog {
     }
 
     public func didRecord(_ point: Point) async {
+        recordedPhoneFix(point)
+    }
+
+    /// A phone fix a commit actually inserted (the engine reports only the current recording's). Ends a
+    /// recovery and the stopped episode, then moves the leave circle.
+    public func recordedPhoneFix(_ point: Point) {
         // Watch batches, old retries and duplicates cannot re-arm an episode.
         guard point.source == .phone else { return }
-        let persisted = await recentPoint()
-        let previous = [persisted, lastPoint?.timestamp].compactMap { $0 }.max()
+        let previous = [recentPoint(), lastPoint?.timestamp].compactMap { $0 }.max()
         guard previous.map({ point.timestamp > $0 }) ?? true else { return }
         lastPoint = point
-        if let recovery {
-            self.recovery = nil
-            recoveryTask?.cancel()
+        // Only a fix taken after the recovery began proves recording resumed: a held fix released by a
+        // later, excluded input is older and leaves the recovery to its expiry.
+        if let recovery, point.timestamp > recovery.startedAt {
+            endRecovery()
             record("self_restarted", ["distance_m": .double(WatchdogGeometry.distance(recovery.circle.centre, point.coordinate))])
         }
         // Only an open episode has an alert to take back.
         if episode.isStoppedEpisodeOpen() {
             episode.setStoppedEpisodeOpen(false)
-            await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
+            episodeToken += 1
+            let centre = centre
+            enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
         }
         let radius = currentRadius()
         if let armed = armedCircle, armed.radiusMetres == radius,
            WatchdogGeometry.distance(armed.centre, point.coordinate) < radius * WatchdogDefaults.moveThresholdFraction {
             return
         }
-        await recenter(point.coordinate)
+        recenter(point.coordinate)
     }
 
-    /// Called only by the region monitor, including after an iOS background relaunch.
-    public func regionDidExit(_ event: WatchdogRegionExit) async {
-        guard !checkingExit, recovery == nil, !episode.isStoppedEpisodeOpen() else { return }
-        checkingExit = true
-        let probed = await recentPoint()
-        let running = await engineRunning()
-        let recordedAt = [probed, lastPoint?.timestamp].compactMap { $0 }.max()
-        let age = recordedAt.map { max(0, clock().timeIntervalSince($0)) }
-        if running || age.map({ $0 <= 120 }) == true {
-            let fields: [String: DiagnosticsValue] = [
-                "seconds_since_last_point": age.map(DiagnosticsValue.double) ?? .string("unknown")
-            ]
-            record("suppressed", fields)
-            await recenter(event.coordinate ?? lastPoint?.coordinate ?? event.circle.centre)
-            checkingExit = false
+    /// Called only by the region monitor, synchronously on the main actor, including after an iOS
+    /// background relaunch.
+    public func regionDidExit(_ event: WatchdogRegionExit) {
+        let state = engineState()
+        let now = clock()
+        guard !state.stopped else {
+            record("suppressed", ["reason": .string("stopped")])
             return
         }
-        let id = UUID()
-        recovery = (id, event.circle)
-        await restart()
-        checkingExit = false
-        // The restart may already have committed a point while this actor was suspended.
-        guard recovery?.id == id else { return }
-        let wait = wait
-        let task = Task {
-            do { try await wait(.seconds(60)) } catch { return }
-            guard !Task.isCancelled else { return }
-            await self.recoveryExpired(id)
+        if state.phase == .sleeping {
+            sleepingExit(event, state: state, now: now)
+        } else {
+            awakeExit(event, now: now)
         }
-        recoveryTask = task
-        // iOS may suspend the app during the wait, which would stop the alert posting; `holdTime` keeps
-        // a background task open until the wait is over (the app passes `BackgroundTimeGrant`).
-        await holdTime { await task.value }
     }
 
     public func handleTap(_ reason: WatchdogReason) async -> WatchdogAction {
@@ -134,30 +155,32 @@ public actor PhoneWatchdog: Watchdog {
             await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
             return .openLocationSettings
         case .notRunningWhileMoving:
-            // Tapping retries recording, but only a recorded point ends a failed episode.
-            await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle, WatchdogIdentifiers.stoppedAlert])
+            // Tapping retries recording (the shell calls the engine's restart), but only a recorded
+            // point ends a failed episode.
+            let centre = centre
+            enqueueNotification {
+                await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle, WatchdogIdentifiers.stoppedAlert])
+            }
+            await notifications?.value
             return .rearmTracking
         }
     }
 
-    private func recoveryExpired(_ id: UUID) async {
-        guard recovery?.id == id else { return }
-        recovery = nil
-        episode.setStoppedEpisodeOpen(true)
-        record("alert", ["reason": .string(WatchdogReason.notRunningWhileMoving.rawValue)])
-        await centre.schedule(WatchdogNotification(
-            identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
-            title: "Tracking has stopped", body: "You are on the move but trackex is not recording. Tap to resume.",
-            trigger: .immediate))
+    /// Returns once every queued alert scheduling and removal has run.
+    func notificationsSettled() async {
+        while let tail = notifications {
+            await tail.value
+            if notifications == tail { break }
+        }
     }
 
-    private func recenter(_ coordinate: Coordinate) async {
+    func recenter(_ coordinate: Coordinate) {
         let circle = ZoneCircle(centre: coordinate, radiusMetres: currentRadius())
         armedCircle = circle
-        await regionMonitor?.monitor(circle)
+        regionMonitor?.monitor(circle)
     }
 
-    private static func reason(for authorization: LocationAuthorization) -> WatchdogReason? {
+    static func reason(for authorization: LocationAuthorization) -> WatchdogReason? {
         switch authorization {
         case .denied: .locationOff
         case .whenInUse, .reducedAccuracy: .locationDowngraded
@@ -165,12 +188,12 @@ public actor PhoneWatchdog: Watchdog {
         }
     }
 
-    private func currentRadius() -> Double {
+    func currentRadius() -> Double {
         let requested = settings.leaveRadiusMetres() ?? WatchdogDefaults.leaveRadiusMetres
         return min(WatchdogDefaults.maximumRadiusMetres, max(WatchdogDefaults.minimumRadiusMetres, requested))
     }
 
-    private func record(_ name: String, _ fields: [String: DiagnosticsValue]) {
+    func record(_ name: String, _ fields: [String: DiagnosticsValue]) {
         var fields = fields
         fields["watchdog"] = .string(name)
         let kind: DiagnosticsKind = name == "rearm" ? .rearm : (name == "alert" ? .alert : .wake)

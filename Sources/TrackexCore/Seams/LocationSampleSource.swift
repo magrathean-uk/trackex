@@ -64,6 +64,26 @@ public protocol LocationSessionHandle: AnyObject {
     func invalidate()
 }
 
+/// One update stream and the producer behind it (N22). `finishProducing` is idempotent: it seals
+/// admission, finishes the stream, unsubscribes the relay and cancels the producer. The consumer still
+/// receives every event already buffered, in order, before the stream ends; only cancelling the
+/// consuming task discards them.
+public struct LocationSubscription: Sendable {
+    public let stream: AsyncStream<LocationEvent>
+    public let finishProducing: @Sendable () -> Void
+    /// Events the stream's buffer dropped because it was full.
+    public let overflow: @Sendable () -> Int
+
+    public init(
+        stream: AsyncStream<LocationEvent>, finishProducing: @escaping @Sendable () -> Void,
+        overflow: @escaping @Sendable () -> Int = { 0 }
+    ) {
+        self.stream = stream
+        self.finishProducing = finishProducing
+        self.overflow = overflow
+    }
+}
+
 /// Core Location behind a protocol (Teslatlas pattern). Production wraps Core Location under
 /// `#if os(iOS) || os(watchOS)`; tests feed a scripted source on the macOS host.
 public protocol LocationSampleSource: Sendable {
@@ -73,9 +93,10 @@ public protocol LocationSampleSource: Sendable {
     /// `updates()` and synchronously within a background relaunch.
     @MainActor
     func beginSessions() -> any LocationSessionHandle
-    /// Live updates plus significant-change and visit events. Cancelling the consuming task stops them.
-    func updates() -> AsyncStream<LocationEvent>
-    /// Stops full-accuracy updates and returns once the device has left every given zone
-    /// (region exit or significant change). Throws `CancellationError` when cancelled.
+    /// Live updates plus significant-change and visit events, as one closeable subscription.
+    func updates() -> LocationSubscription
+    /// Returns once the device has left every given zone (region exit or significant change). Each call
+    /// owns its own conditions and waiter: cancelling it removes only what it registered and resolves only
+    /// its own wait. Throws `CancellationError` when cancelled.
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws
 }

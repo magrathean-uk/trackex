@@ -4,6 +4,7 @@ import Testing
 import TrackexCore
 @testable import TrackexTracking
 
+@MainActor
 @Suite struct WatchdogTests {
     private func make(radius: Double? = nil) -> (PhoneWatchdog, FakeWatchdogCentre) {
         let centre = FakeWatchdogCentre()
