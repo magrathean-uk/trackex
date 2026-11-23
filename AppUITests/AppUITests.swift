@@ -127,28 +127,6 @@ final class TrackexAppUITests: XCTestCase {
         checkExpandedStripAtLargestTextSize(app)
     }
 
-    /// Opens the expanded strip at the largest text size: every figure shows inside the screen, the strip
-    /// stays under the top chrome (it scrolls instead of growing), and MapKit's attribution, which the map
-    /// lifts above the strip, is not covered by it.
-    private func checkExpandedStripAtLargestTextSize(_ app: XCUIApplication) {
-        let strip = app.descendants(matching: .any).matching(identifier: "day.strip").firstMatch
-        XCTAssertTrue(strip.waitForExistence(timeout: 5), "the day strip shows")
-        strip.tap()  // the figures expand the strip
-        let screen = app.windows.firstMatch.frame
-        for figure in ["Distance", "Duration", "Max speed", "Mean speed"] {
-            let label = app.staticTexts[figure]
-            XCTAssertTrue(label.waitForExistence(timeout: 5), "\(figure) shows in the expanded strip")
-            XCTAssertTrue(screen.contains(label.frame), "\(figure) is inside the screen at the largest text size")
-        }
-        designShot(app, "design-day-strip-large-text")
-        let pill = app.descendants(matching: .any).matching(identifier: "day.pill").firstMatch
-        let stripFrame = app.descendants(matching: .any).matching(identifier: "day.strip").firstMatch.frame
-        XCTAssertGreaterThanOrEqual(stripFrame.minY, pill.frame.maxY, "the strip stays under the day pill")
-        let attribution = app.links["Legal"]
-        XCTAssertTrue(attribution.waitForExistence(timeout: 5), "MapKit's Legal link is on the day map")
-        XCTAssertLessThanOrEqual(attribution.frame.maxY, stripFrame.minY + 1, "the strip does not cover the map's attribution")
-    }
-
     /// The stop banner names the Location cause with one Fix button, and the status dot reads Tracking
     /// stopped meanwhile; with Location set to Always and precise the banner is gone. Each launch sets the
     /// Location setting through the app's UI-test launch argument, so the test never drives iOS Settings; with
@@ -185,7 +163,7 @@ final class TrackexAppUITests: XCTestCase {
 
     /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second
     /// to finish its transition; with TRACKEX_UI_SHOTS set, ui-test.sh exports it as `<name>.png`.
-    private func designShot(_ app: XCUIApplication, _ name: String) {
+    func designShot(_ app: XCUIApplication, _ name: String) {
         sleep(1)
         let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
         shot.name = name
