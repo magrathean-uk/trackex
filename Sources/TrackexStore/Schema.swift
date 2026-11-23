@@ -233,16 +233,17 @@ enum Schema {
                 """)
         }
         m.registerMigration("0016-zone-meta") { db in
-            // The zone list's revision (DEC-055), raised by every save and remove in the same transaction and
-            // kept with the list in the synchronisable Keychain snapshot. A store that already holds zones starts
-            // at 1, so it is backed up at the next launch; an empty one at 0 (never held a zone).
+            // Per-zone versions for the Keychain snapshot (DEC-055, DEC-061): every save and remove raises the
+            // zone's own version in the same transaction, and a removed zone leaves a small tombstone so a
+            // deletion is never undone by an older copy. Zones already stored start at version 1.
             try db.execute(sql: """
-                CREATE TABLE zone_meta (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    revision INTEGER NOT NULL
+                ALTER TABLE zone ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
+                ALTER TABLE zone ADD COLUMN modified_ms INTEGER NOT NULL DEFAULT 0;
+                CREATE TABLE zone_tombstone (
+                    id TEXT PRIMARY KEY,
+                    version INTEGER NOT NULL,
+                    modified_ms INTEGER NOT NULL
                 );
-                INSERT INTO zone_meta (id, revision)
-                    SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM zone) THEN 1 ELSE 0 END;
                 """)
         }
         return m

@@ -28,6 +28,8 @@ struct DiagnosticsScreen: View {
     @State private var exportWarning: String?
     @State private var confirmStop = false
     @State private var exporting = false
+    @State private var confirmReplaceBackup = false
+    @State private var zoneBackupText = ZoneRestore.diagnosticsText
 
     var body: some View {
         Form {
@@ -36,8 +38,24 @@ struct DiagnosticsScreen: View {
                 LabeledContent("Commit", value: model.identity.commit)
             }
             Section("Zones") {
-                // Read when the screen opens; a failed write is retried at the next zone change or launch.
-                Text(ZoneRestore.diagnosticsText)
+                // Read when the screen opens and after each action here; never a coordinate.
+                Text(zoneBackupText)
+                if ZoneRestore.backupUnreadable {
+                    if confirmReplaceBackup {
+                        Button("Replace with this phone's zones", role: .destructive) {
+                            ZoneRestore.backup?.replaceBackup()
+                            confirmReplaceBackup = false
+                            zoneBackupText = ZoneRestore.diagnosticsText
+                        }
+                        Button("Cancel") { confirmReplaceBackup = false }
+                    } else {
+                        Button("Replace zone backup") { confirmReplaceBackup = true }
+                    }
+                }
+                Button("Check zone backup now") {
+                    ZoneRestore.backup?.sync()
+                    zoneBackupText = ZoneRestore.diagnosticsText
+                }
             }
             Section("Watch") {
                 Stepper(

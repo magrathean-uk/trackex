@@ -11,15 +11,20 @@ final class ContextPublisher: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [Task<Void, Never>] = []
     private var heartbeat: Task<Void, Never>?
-    /// Returns once the launch zone restore has run (DEC-055); zones are never published before it.
+    /// Returns once the zones are settled (DEC-055, DEC-061); no context goes out before it, so the watch keeps
+    /// its own exclusions instead of receiving an empty list.
     private let restored: @Sendable () async -> Void
+    /// Set once the launch context (with the settled zones) went out; the heartbeat and settings edits wait for it.
+    private var zonesPublished = false
 
     init(
-        zoneStore: any ZoneStoring, settings: PilotSettingsStore, restored: @escaping @Sendable () async -> Void = {},
+        zoneStore: any ZoneStoring, settings: PilotSettingsStore, restored: (@Sendable () async -> Void)? = nil,
         send: @escaping PhoneContextPublisher.Send
     ) {
         self.zoneStore = zoneStore
-        self.restored = restored
+        self.restored = restored ?? {}
+        // Without a zone wait (tests) the heartbeat and settings edits publish from the start.
+        zonesPublished = restored == nil
         self.settings = settings
         let live = LivePilotContext(store: settings)
         let initial = settings.current
@@ -31,7 +36,7 @@ final class ContextPublisher: @unchecked Sendable {
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits.
     func launch(ack: WatchAck?) {
         let publisher = publisher, store = zoneStore, restored = restored
-        let zoneTask = Task {
+        let zoneTask = Task { [weak self] in
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
             await restored()
             // The first value from `updates()` is the stored set, so launch publishes it with the ack in one context.
@@ -41,6 +46,7 @@ final class ContextPublisher: @unchecked Sendable {
                 if first {
                     first = false
                     _ = try? await publisher.launch(zones: circles, ack: ack)
+                    self?.markPublished()
                 } else {
                     _ = try? await publisher.setZones(circles)
                 }
@@ -53,7 +59,7 @@ final class ContextPublisher: @unchecked Sendable {
     /// A Diagnostics edit publishes immediately; every send also reads the live controls to keep retries current.
     func settingsChanged() {
         let publisher = publisher
-        Task { _ = try? await publisher.publish() }
+        if published { Task { _ = try? await publisher.publish() } }
         restartHeartbeat()
     }
 
@@ -62,14 +68,20 @@ final class ContextPublisher: @unchecked Sendable {
         let interval = Duration.seconds(settings.current.heartbeatSeconds)
         lock.withLock {
             heartbeat?.cancel()
-            heartbeat = Task {
+            heartbeat = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: interval) } catch { return }
+                    guard let self else { return }
+                    guard self.published else { continue }
                     _ = try? await publisher.publish()
                 }
             }
         }
     }
+
+    private var published: Bool { lock.withLock { zonesPublished } }
+
+    private func markPublished() { lock.withLock { zonesPublished = true } }
 
     func stop() {
         lock.withLock { tasks.forEach { $0.cancel() }; tasks = []; heartbeat?.cancel(); heartbeat = nil }

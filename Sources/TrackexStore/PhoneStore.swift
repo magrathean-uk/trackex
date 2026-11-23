@@ -44,6 +44,9 @@ public final class PhoneStore: Sendable {
     let clock: @Sendable () -> Date
     let zoneFilter: any ZoneFiltering
     let fault: (@Sendable (StoreStep) throws -> Void)?
+    /// Called inside every zone edit's transaction, before it commits (DEC-061): the zone backup writes the
+    /// merged snapshot to the Keychain there. Unset, edits only touch the store.
+    public let zoneEditHook = ZoneEditHook()
 
     /// Opens (creating when absent) the database file and applies pending migrations.
     public convenience init(path: String, clock: @escaping @Sendable () -> Date = { Date() }) throws {

@@ -1,21 +1,32 @@
-/// The launch restore rule (DEC-055): the higher revision wins, so a deleted zone never comes back from
-/// an older snapshot.
+import Foundation
+
+/// The per-zone merge (DEC-061): union by id, and for one id the higher version wins; on equal versions the
+/// later modified time, then the deletion. Commutative, associative and idempotent, so the order in which two
+/// phones and a Keychain sync meet does not matter: every side converges on its next read, merge and write.
 public enum ZoneSnapshotMerge {
-    public enum Action: Sendable, Hashable {
-        /// The kept snapshot is newer: replace the local zones and revision with it.
-        case adoptRemote
-        /// The local store is newer, or nothing is kept yet: write the local snapshot.
-        case writeLocal
-        case none
+    public static func merge(_ a: ZoneSnapshot, _ b: ZoneSnapshot) -> ZoneSnapshot {
+        ZoneSnapshot(records: union(a.records, b.records))
     }
 
-    /// `local` is the store's revision, `remote` the kept snapshot's (nil when there is none). A store that
-    /// never held a zone (revision 0) writes nothing, so a fresh install cannot overwrite a kept snapshot that
-    /// iCloud Keychain has not delivered yet.
-    public static func merge(local: Int, remote: Int?) -> Action {
-        guard let remote else { return local > 0 ? .writeLocal : .none }
-        if remote > local { return .adoptRemote }
-        if local > remote { return .writeLocal }
-        return .none
+    /// Whether `a` wins over `b` for the same id. A full tie with different contents (two phones writing in the
+    /// same millisecond at the same version) falls back to a fixed order of the contents, so both sides agree.
+    public static func wins(_ a: ZoneRecord, over b: ZoneRecord) -> Bool {
+        if a.version != b.version { return a.version > b.version }
+        if a.modifiedMs != b.modifiedMs { return a.modifiedMs > b.modifiedMs }
+        if a.deleted != b.deleted { return a.deleted }
+        return tieKey(a) > tieKey(b)
+    }
+
+    static func union(_ a: [ZoneRecord], _ b: [ZoneRecord]) -> [ZoneRecord] {
+        var byID: [UUID: ZoneRecord] = [:]
+        for record in a + b {
+            if let kept = byID[record.id], !wins(record, over: kept) { continue }
+            byID[record.id] = record
+        }
+        return byID.values.sorted { $0.id.uuidString < $1.id.uuidString }
+    }
+
+    private static func tieKey(_ r: ZoneRecord) -> String {
+        "\(r.name ?? "")|\(r.lat ?? 0)|\(r.lon ?? 0)|\(r.radiusM ?? 0)"
     }
 }

@@ -25,11 +25,11 @@ import TrackexCore
         let items = InMemorySecureItemStore()
         let vault = KeychainZoneVault(items: items)
         #expect(try vault.load() == nil)
-        let snapshot = ZoneSnapshot(revision: 3, zones: [Zone(id: UUID(), name: "Z", circle: ZoneCircle(
-            centre: Coordinate(latitude: 10, longitude: -30), radiusMetres: 100))])
+        let snapshot = ZoneSnapshot(records: [ZoneRecord(zone: Zone(id: UUID(), name: "Z", circle: ZoneCircle(
+            centre: Coordinate(latitude: 10, longitude: -30), radiusMetres: 100)), version: 3, modifiedMs: 1)])
         try vault.save(snapshot)
         #expect(try vault.load() == snapshot)
         try items.save(Data("not json".utf8), account: KeychainZoneVault.account)
-        #expect(throws: DecodingError.self) { try vault.load() }
+        #expect(throws: ZoneSnapshotError.unreadable) { try vault.load() }
     }
 }

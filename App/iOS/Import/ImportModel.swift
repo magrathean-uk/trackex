@@ -270,8 +270,7 @@ final class ImportModel {
 extension ImportModel {
     /// Reads and previews the picked files as one task that `cancelFilePreview()` can stop; the previews
     /// wait for Import or Cancel and nothing is written before Import.
-    func startFileSelection(_ result: Result<[URL], Error>) {
-        guard !filesBlocked, zonesSettled else { return }
+    func selectFiles(_ result: Result<[URL], Error>) {
         errors = []
         fileNote = nil
         let urls: [URL]
@@ -298,8 +297,7 @@ extension ImportModel {
     }
 
     /// Import on the file previews: commits exactly the previewed files.
-    func confirmFilePreview() {
-        guard zonesSettled else { return }
+    func confirmFiles() {
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         let plans = previews.takeFiles()
         guard !plans.isEmpty else { return }

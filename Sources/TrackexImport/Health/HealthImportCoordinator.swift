@@ -232,8 +232,10 @@ public actor HealthImportCoordinator {
     private func execute(
         _ id: Int, _ trigger: HealthImportTrigger, plan: HealthImportPlan?, onStart: (@Sendable () -> Void)?
     ) async -> HealthImportOutcome {
-        onStart?()
-        let outcome = await runOnce(trigger, plan: plan)
+        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing.
+        let zonesOpen = await zonesSettled?() ?? true
+        if zonesOpen { onStart?() }
+        let outcome = await runOnce(trigger, plan: plan, zonesOpen: zonesOpen)
         if current?.id == id {
             current = nil
             currentRun = nil
@@ -248,22 +250,22 @@ public actor HealthImportCoordinator {
         return report
     }
 
-    private func runOnce(_ trigger: HealthImportTrigger, plan: HealthImportPlan?) async -> HealthImportOutcome {
+    private func runOnce(_ trigger: HealthImportTrigger, plan: HealthImportPlan?, zonesOpen: Bool) async -> HealthImportOutcome {
         runCount += 1
         let number = runCount
         currentRun = number
         updates?(HealthImportUpdate(run: number, .started))
-        let outcome = await importOnce(trigger, plan: plan, run: number)
+        let outcome = await importOnce(trigger, plan: plan, run: number, zonesOpen: zonesOpen)
         updates?(HealthImportUpdate(run: number, .finished(outcome)))
         return outcome
     }
 
     private func importOnce(
-        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int
+        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int, zonesOpen: Bool
     ) async -> HealthImportOutcome {
         let updates = updates
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
-        if let zonesSettled, await !zonesSettled() {
+        if !zonesOpen {
             log(.wake, trigger, ["result": .string("deferred"), "error": .string("zones not restored")])
             return .deferred(HealthImportReport())
         }

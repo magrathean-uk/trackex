@@ -5,12 +5,15 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// A vault in memory, with a switch that makes writes fail.
+/// A vault in memory (one iCloud Keychain item shared by every phone that uses it), with switches for a failed
+/// write, an unreadable item and another writer arriving between a read and the next write.
 final class MemoryVault: ZoneSnapshotVault, @unchecked Sendable {
     private struct State {
         var snapshot: ZoneSnapshot?
+        var unreadable: Data?
         var failWrites = false
         var writes = 0
+        var afterNextLoad: (@Sendable () -> Void)?
     }
 
     private let state = Mutex(State())
@@ -18,15 +21,29 @@ final class MemoryVault: ZoneSnapshotVault, @unchecked Sendable {
     init(_ snapshot: ZoneSnapshot? = nil) { state.withLock { $0.snapshot = snapshot } }
 
     var kept: ZoneSnapshot? { state.withLock { $0.snapshot } }
+    var keptBytes: Data? { state.withLock { $0.unreadable } }
     var writes: Int { state.withLock { $0.writes } }
     func failWrites(_ value: Bool) { state.withLock { $0.failWrites = value } }
+    func damage(_ bytes: Data) { state.withLock { $0.unreadable = bytes; $0.snapshot = nil } }
+    /// Runs once, right after the next load returns: a Keychain sync landing between read and write.
+    func afterNextLoad(_ body: @escaping @Sendable () -> Void) { state.withLock { $0.afterNextLoad = body } }
+    func put(_ snapshot: ZoneSnapshot) { state.withLock { $0.snapshot = snapshot; $0.unreadable = nil } }
 
-    func load() throws -> ZoneSnapshot? { state.withLock { $0.snapshot } }
+    func load() throws -> ZoneSnapshot? {
+        let (snapshot, unreadable, hook) = state.withLock { state in
+            defer { state.afterNextLoad = nil }
+            return (state.snapshot, state.unreadable, state.afterNextLoad)
+        }
+        hook?()
+        if unreadable != nil { throw ZoneSnapshotError.unreadable }
+        return snapshot
+    }
 
     func save(_ snapshot: ZoneSnapshot) throws {
         try state.withLock {
             if $0.failWrites { throw CocoaError(.fileWriteUnknown) }
             $0.snapshot = snapshot
+            $0.unreadable = nil
             $0.writes += 1
         }
     }
@@ -46,171 +63,241 @@ private func zone(_ name: String, metresNorth: Double = 0) -> Zone {
         centre: Coordinate(latitude: north(metresNorth), longitude: baseLon), radiusMetres: 100))
 }
 
-/// Zone revision, snapshot and replace in the phone store (DEC-055).
-@Suite struct ZoneRevisionTests {
-    @Test func saveAndRemoveRaiseTheRevisionWithTheChange() async throws {
+/// The store's edit hook holds its backup weakly (the app keeps it for the process); tests keep theirs here.
+private let livingBackups = Mutex<[ZoneBackup]>([])
+
+/// A phone: its own store and backup over the shared vault, the hook attached, launched once.
+private func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false) throws -> (PhoneStore, ZoneBackup) {
+    let store = try store ?? PhoneStore.inMemory()
+    let backup = ZoneBackup(store: store, vault: vault, noZonesConfirmed: { noZones })
+    backup.attach()
+    backup.sync()
+    livingBackups.withLock { $0.append(backup) }
+    return (store, backup)
+}
+
+/// Per-zone versions, tombstones and apply in the phone store (DEC-061).
+@Suite struct ZoneRecordStoreTests {
+    @Test func saveAndRemoveRaiseTheZonesOwnVersionAndRemoveLeavesATombstone() async throws {
         let store = try PhoneStore.inMemory()
         let zones = store.zoneStore
-        #expect(try zones.revision() == 0)
-        let a = zone("A")
+        #expect(try zones.snapshot().isEmpty)
+        let a = zone("A"), b = zone("B", metresNorth: 500)
         try await zones.save(a)
-        #expect(try zones.snapshot() == ZoneSnapshot(revision: 1, zones: [a]))
+        try await zones.save(b)
         var moved = a
-        moved.circle.radiusMetres = 120
+        moved.circle.radiusMetres = 200
         try await zones.save(moved)
-        #expect(try zones.revision() == 2)
+        #expect(try zones.snapshot().record(a.id)?.version == 2)
+        #expect(try zones.snapshot().record(b.id)?.version == 1)
         try await zones.remove(id: a.id)
-        #expect(try zones.snapshot() == ZoneSnapshot(revision: 3, zones: []))
+        let after = try zones.snapshot()
+        #expect(after.record(a.id)?.deleted == true && after.record(a.id)?.version == 3)
+        #expect(after.zones == [b])
+        #expect(try await zones.zones() == [b])
     }
 
-    @Test func aFailedSaveLeavesTheRevision() async throws {
+    @Test func aFailedSaveLeavesNothing() async throws {
         let store = try PhoneStore.inMemory()
         var bad = zone("A")
         bad.circle.radiusMetres = 1
         await #expect(throws: (any Error).self) { try await store.zoneStore.save(bad) }
-        #expect(try store.zoneStore.revision() == 0)
+        #expect(try store.zoneStore.snapshot().isEmpty)
     }
 
-    @Test func replaceWritesZonesAndRevisionTogetherAndFiresUpdates() async throws {
+    @Test func applyTakesOnlyWinningRecordsAndFiresUpdates() async throws {
         let store = try PhoneStore.inMemory()
         let zones = store.zoneStore
-        try await zones.save(zone("Old"))
+        let a = zone("A")
+        try await zones.save(a)
+        try await zones.save(a)
         var updates = zones.updates().makeAsyncIterator()
         _ = await updates.next()
-        let restored = ZoneSnapshot(revision: 9, zones: [zone("A"), zone("B", metresNorth: 500)])
-        try zones.replace(with: restored)
-        #expect(try zones.snapshot().revision == 9)
-        #expect(Set(try zones.snapshot().zones) == Set(restored.zones))
-        let emitted = await updates.next()
-        #expect(Set(emitted ?? []) == Set(restored.zones))
+        let b = zone("B", metresNorth: 500)
+        var renamed = a
+        renamed.name = "older"
+        let incoming = ZoneSnapshot(records: [
+            ZoneRecord(zone: renamed, version: 1, modifiedMs: 9), ZoneRecord(zone: b, version: 1, modifiedMs: 9)
+        ])
+        let added = try zones.apply(incoming)
+        #expect(added == [b.circle])
+        #expect(Set(try await zones.zones()) == [a, b])
+        #expect(Set(await updates.next() ?? []) == [a, b])
     }
 
-    @Test func replaceRefusesAnInvalidRadiusAndChangesNothing() async throws {
+    @Test func applyRefusesAnInvalidRadiusAndChangesNothing() async throws {
         let store = try PhoneStore.inMemory()
         let a = zone("A")
         try await store.zoneStore.save(a)
-        var bad = zone("B")
-        bad.circle.radiusMetres = 1
-        #expect(throws: (any Error).self) { try store.zoneStore.replace(with: ZoneSnapshot(revision: 5, zones: [bad])) }
-        #expect(try store.zoneStore.snapshot() == ZoneSnapshot(revision: 1, zones: [a]))
+        var bad = ZoneRecord(zone: zone("B"), version: 1, modifiedMs: 1)
+        bad.radiusM = 1
+        #expect(throws: (any Error).self) { try store.zoneStore.apply(ZoneSnapshot(records: [bad])) }
+        #expect(try await store.zoneStore.zones() == [a])
     }
 
-    @Test func migrationSeedsTheRevisionFromExistingZones() throws {
-        for withZone in [false, true] {
-            let queue = try DatabaseQueue()
-            // Every migration up to the one before zone_meta, then a zone (or none), then the rest.
-            try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
-            if withZone {
-                try queue.write { db in
-                    try db.execute(sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, 'Z', ?, ?, 100)",
-                                   arguments: [UUID().uuidString, baseLat, baseLon])
-                }
-            }
-            try Schema.migrator.migrate(queue)
-            let revision = try queue.read { db in try Int.fetchOne(db, sql: "SELECT revision FROM zone_meta WHERE id = 1") }
-            #expect(revision == (withZone ? 1 : 0))
+    @Test func migrationGivesExistingZonesVersionOne() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
+        try queue.write { db in
+            try db.execute(sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, 'Z', ?, ?, 100)",
+                           arguments: [UUID().uuidString, baseLat, baseLon])
         }
+        try Schema.migrator.migrate(queue)
+        let snapshot = try queue.read { db in try GRDBZoneStore.snapshot(db) }
+        #expect(snapshot.records.map(\.version) == [1])
     }
 }
 
-/// The launch restore and write-on-update (`ZoneBackup`).
+/// The backup: read, merge, write; edits saved before they commit; the settled gate (DEC-061).
 @Suite struct ZoneBackupTests {
-    @Test func launchAdoptsANewerRemote() async throws {
-        let store = try PhoneStore.inMemory()
-        let remote = ZoneSnapshot(revision: 4, zones: [zone("Home")])
-        let vault = MemoryVault(remote)
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        #expect(backup.restoreAtLaunch() == .adoptRemote)
-        #expect(try store.zoneStore.snapshot() == remote)
-        #expect(vault.writes == 0 && backup.status == .saved(revision: 4))
+    @Test func aFreshInstallWithNoSnapshotWritesNothingAndIsNotSettled() throws {
+        let vault = MemoryVault()
+        let (_, backup) = try phone(vault)
+        #expect(vault.kept == nil && vault.writes == 0)
+        #expect(backup.status.backup == .empty && !backup.settled)
     }
 
-    @Test func launchWritesANewerLocal() async throws {
+    @Test func anExistingPhoneWritesItsZonesAndIsSettled() async throws {
         let store = try PhoneStore.inMemory()
         try await store.zoneStore.save(zone("A"))
-        try await store.zoneStore.save(zone("B", metresNorth: 400))
-        let vault = MemoryVault(ZoneSnapshot(revision: 1, zones: [zone("Stale")]))
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        #expect(backup.restoreAtLaunch() == .writeLocal)
+        let vault = MemoryVault()
+        let (_, backup) = try phone(vault, store: store)
         #expect(vault.kept == (try store.zoneStore.snapshot()))
-        #expect(backup.status == .saved(revision: 2))
+        #expect(backup.status == .init(backup: .saved, settled: true, zoneCount: 1))
     }
 
-    @Test func launchDoesNothingOnEqualRevisions() async throws {
-        let store = try PhoneStore.inMemory()
-        let a = zone("A")
-        try await store.zoneStore.save(a)
-        let vault = MemoryVault(ZoneSnapshot(revision: 1, zones: [a]))
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        #expect(backup.restoreAtLaunch() == .none)
-        #expect(vault.writes == 0 && backup.status == .saved(revision: 1))
-    }
-
-    @Test func aFreshInstallWithNoSnapshotWritesNothing() throws {
-        let store = try PhoneStore.inMemory()
+    /// The review's sequence on two phones sharing the item: A deletes X, B edits Y from its stale list twice.
+    @Test func twoPhonesNeitherResurrectADeletionNorLoseAnEdit() async throws {
         let vault = MemoryVault()
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        #expect(backup.restoreAtLaunch() == .none)
-        #expect(vault.kept == nil && backup.status == .empty && backup.restoreFinished)
+        let x = zone("X"), y = zone("Y", metresNorth: 800)
+        let (storeA, _) = try phone(vault)
+        try await storeA.zoneStore.save(x)
+        try await storeA.zoneStore.save(y)
+        let (storeB, backupB) = try phone(vault)
+        #expect(Set(try await storeB.zoneStore.zones()) == [x, y])
+        try await storeA.zoneStore.remove(id: x.id)
+        var y2 = y
+        y2.name = "Y2"
+        try await storeB.zoneStore.save(y2)
+        y2.name = "Y3"
+        try await storeB.zoneStore.save(y2)
+        // A relaunches (or foregrounds) and B syncs again: both converge on the same list.
+        let (_, backupA) = try phone(vault, store: storeA)
+        backupB.sync()
+        backupA.sync()
+        #expect(try await storeA.zoneStore.zones() == [y2])
+        #expect(try await storeB.zoneStore.zones() == [y2])
+        #expect(vault.kept?.zones == [y2] && vault.kept?.record(x.id)?.deleted == true)
     }
 
-    @Test func aDeletedZoneDoesNotComeBackFromAnOlderSnapshot() async throws {
-        let store = try PhoneStore.inMemory()
-        let kept = zone("Kept"), gone = zone("Gone", metresNorth: 600)
-        try await store.zoneStore.save(kept)
-        try await store.zoneStore.save(gone)
+    /// Another phone's write lands between this phone's read and write; the next write of either side restores it.
+    @Test func aSyncBetweenReadAndWriteConvergesOnTheNextWrite() async throws {
         let vault = MemoryVault()
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        backup.restoreAtLaunch()
-        let older = try #require(vault.kept)
-        try await store.zoneStore.remove(id: gone.id)
-        // The removal's write failed, so the kept snapshot still lists the deleted zone at an older revision.
-        let relaunched = ZoneBackup(store: store.zoneStore, vault: MemoryVault(older))
-        #expect(relaunched.restoreAtLaunch() == .writeLocal)
-        #expect(try await store.zoneStore.zones() == [kept])
-    }
-
-    @Test func everyChangeIsWrittenAndAFailedWriteIsRetriedAtTheNextChange() async throws {
-        let store = try PhoneStore.inMemory()
-        let vault = MemoryVault()
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        backup.restoreAtLaunch()
-        vault.failWrites(true)
-        try await store.zoneStore.save(zone("A"))
-        backup.saveIfNewer()
-        #expect(vault.kept == nil)
-        #expect(backup.status == .failed(revision: 1, reason: "the backup could not be saved"))
-        vault.failWrites(false)
-        try await store.zoneStore.save(zone("B", metresNorth: 300))
-        backup.saveIfNewer()
-        #expect(vault.kept?.revision == 2 && vault.kept?.zones.count == 2)
-        #expect(backup.status == .saved(revision: 2))
-    }
-
-    @Test func followWritesOnZoneEdits() async throws {
-        let store = try PhoneStore.inMemory()
-        let vault = MemoryVault()
-        let backup = ZoneBackup(store: store.zoneStore, vault: vault)
-        backup.restoreAtLaunch()
-        backup.follow()
-        try await store.zoneStore.save(zone("A"))
-        for _ in 0..<200 where vault.kept?.revision != 1 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(vault.kept?.revision == 1)
-    }
-
-    @Test func restoredWaitsForTheLaunchRestore() async throws {
-        let store = try PhoneStore.inMemory()
-        let backup = ZoneBackup(store: store.zoneStore, vault: MemoryVault(ZoneSnapshot(revision: 2, zones: [zone("A")])))
-        let published = PublishedZones()
-        // What the watch context does: wait for the restore, then read the zones it hands on.
-        let publisher = Task {
-            await backup.restored()
-            published.set(try await store.zoneStore.zones())
+        let (storeA, backupA) = try phone(vault)
+        let (storeB, backupB) = try phone(vault)
+        let a = zone("A"), b = zone("B", metresNorth: 900)
+        let other = vault.kept
+        vault.afterNextLoad {
+            // B's edit reaches the item just after A read it.
+            Task { try? await storeB.zoneStore.save(b) }
+            for _ in 0..<500 where vault.kept == other { usleep(1000) }
         }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(published.value == nil)
-        backup.restoreAtLaunch()
-        try await publisher.value
-        #expect(published.value?.count == 1)
+        try await storeA.zoneStore.save(a)
+        for _ in 0..<500 where try await storeB.zoneStore.zones().isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(try await storeB.zoneStore.zones() == [b])
+        #expect(vault.kept?.zones == [a])
+        backupB.sync()
+        backupA.sync()
+        #expect(Set(try await storeA.zoneStore.zones()) == [a, b])
+        #expect(Set(try await storeB.zoneStore.zones()) == [a, b])
+        #expect(Set(vault.kept?.zones ?? []) == [a, b])
+    }
+
+    /// The edit is in the item before SQLite commits: deleting the app right after a delete keeps the zone deleted.
+    @Test func aDeletionSurvivesAnImmediateReinstall() async throws {
+        let vault = MemoryVault()
+        let gone = zone("Gone"), kept = zone("Kept", metresNorth: 700)
+        let (store, _) = try phone(vault)
+        try await store.zoneStore.save(gone)
+        try await store.zoneStore.save(kept)
+        try await store.zoneStore.remove(id: gone.id)
+        let (reinstalled, backup) = try phone(vault)
+        #expect(try await reinstalled.zoneStore.zones() == [kept])
+        #expect(backup.settled)
+    }
+
+    @Test func aFailedBackupWriteStillCommitsTheDeletionAndIsRetriedBeforeAReinstall() async throws {
+        let vault = MemoryVault()
+        let gone = zone("Gone"), kept = zone("Kept", metresNorth: 700)
+        let (store, backup) = try phone(vault)
+        try await store.zoneStore.save(gone)
+        try await store.zoneStore.save(kept)
+        vault.failWrites(true)
+        try await store.zoneStore.remove(id: gone.id)
+        #expect(try await store.zoneStore.zones() == [kept])
+        #expect(backup.status.backup == .notSaved(reason: "the backup could not be saved"))
+        #expect(vault.kept?.zones.count == 2)
+        // The retry (foreground or timer) saves it; a reinstall afterwards keeps the deletion.
+        vault.failWrites(false)
+        #expect(backup.sync().backup == .saved)
+        let (reinstalled, _) = try phone(vault)
+        #expect(try await reinstalled.zoneStore.zones() == [kept])
+    }
+
+    @Test func anUnreadableItemIsNeverOverwrittenUntilTheOwnerReplacesIt() async throws {
+        let vault = MemoryVault()
+        let garbage = Data("not a snapshot".utf8)
+        vault.damage(garbage)
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(zone("A"))
+        let (_, backup) = try phone(vault, store: store)
+        #expect(backup.status.backup == .unreadable && backup.settled)
+        try await store.zoneStore.save(zone("B", metresNorth: 400))
+        backup.sync()
+        #expect(vault.keptBytes == garbage && vault.writes == 0)
+        #expect(backup.replaceBackup().backup == .saved)
+        #expect(vault.kept?.zones.count == 2)
+    }
+
+    @Test func anUnreadableItemWithAnEmptyStoreIsNotSettled() throws {
+        let vault = MemoryVault()
+        vault.damage(Data("x".utf8))
+        let (_, backup) = try phone(vault)
+        #expect(backup.status == .init(backup: .unreadable, settled: false, zoneCount: 0))
+    }
+
+    @Test func noZonesToRestoreSettles() throws {
+        let (_, backup) = try phone(MemoryVault(), noZones: true)
+        #expect(backup.settled)
+    }
+
+    /// An unsettled launch holds everything that waits; a snapshot that arrives later is adopted, the points
+    /// recorded inside its zones meanwhile are discarded before release, and the waiters go on.
+    @Test func aLateSnapshotIsAdoptedPurgedAndReleases() async throws {
+        let vault = MemoryVault()
+        let (store, backup) = try phone(vault)
+        #expect(!backup.settled)
+        let released = PublishedZones()
+        let waiter = Task {
+            await backup.waitUntilSettled()
+            released.set(try await store.zoneStore.zones())
+        }
+        let handlerRan = Mutex(false)
+        backup.onSettled { handlerRan.withLock { $0 = true } }
+        // Tracking keeps recording: two points inside the home zone, one far outside it.
+        _ = try await store.pointSink.commit(
+            [makePoint(0), makePoint(10, metresNorth: 20), makePoint(20, metresNorth: 5000)], origin: .phone, endOfStream: true)
+        #expect(try store.rowCount("point") == 3)
+        backup.sync()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(released.value == nil && !handlerRan.withLock { $0 })
+        // iCloud Keychain delivers the old phone's snapshot.
+        let home = zone("Home")
+        vault.put(ZoneSnapshot(records: [ZoneRecord(zone: home, version: 3, modifiedMs: 1)]))
+        #expect(backup.sync().settled)
+        try await waiter.value
+        #expect(released.value == [home] && handlerRan.withLock { $0 })
+        #expect(try store.rowCount("point") == 1)
+        #expect(vault.writes == 0)
     }
 }

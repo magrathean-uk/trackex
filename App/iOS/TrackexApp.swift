@@ -127,11 +127,29 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
+    /// The outbox over a background upload session. Points wait for settled zones (DEC-061); the adoption that
+    /// settles them has already discarded unsent points inside the adopted zones, so the flush that follows sends none.
+    /// Runs after `openStore`, which installed the zone backup.
+    static func makeOutbox(
+        store: PhoneStore, hub: HubClient, keychain: KeychainStore, installID: String, log: JSONLinesDiagnosticsLog
+    ) -> StoreOutbox {
+        let root = supportDirectory()
+        let uploader = BackgroundBatchUploader(
+            secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
+            diagnostics: log)
+        let outbox = StoreOutbox(
+            store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
+            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) },
+            uploadsAllowed: { ZoneRestore.backup?.settled ?? false })
+        ZoneRestore.backup?.onSettled { Task { await outbox.flush() } }
+        return outbox
+    }
+
     /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
     /// imports or the watch context can use the empty list of a fresh store.
-    static func openStore(in root: URL) throws -> (PhoneStore, ZoneBackup) {
+    static func openStore(in root: URL, defaults: UserDefaults) throws -> (PhoneStore, ZoneBackup) {
         let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
-        return (store, ZoneRestore.start(store: store))
+        return (store, ZoneRestore.start(store: store, defaults: defaults))
     }
 
     /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
@@ -146,7 +164,7 @@ struct AppServices {
     ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let (store, zoneBackup) = try openStore(in: root)
+        let (store, zoneBackup) = try openStore(in: root, defaults: defaults)
         let identity = BuildInfo.identity()
         let installID = InstallIdentity.load(defaults: defaults)
         let log = JSONLinesDiagnosticsLog(
@@ -155,12 +173,7 @@ struct AppServices {
         _ = backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain, diagnostics: log)
-        let uploader = BackgroundBatchUploader(
-            secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
-            diagnostics: log)
-        let outbox = StoreOutbox(
-            store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
-            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
+        let outbox = makeOutbox(store: store, hub: hub, keychain: keychain, installID: installID, log: log)
         // The history cache is derived data: a folder that cannot be set up must not stop tracking, and the
         // cache copes with a missing folder (it just stays empty), so the build carries on without it.
         let history = HistoryStore(

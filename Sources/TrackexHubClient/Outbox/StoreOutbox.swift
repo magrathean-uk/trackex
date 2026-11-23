@@ -66,6 +66,8 @@ public actor StoreOutbox: Outbox {
     /// acknowledged once, then the task cancelled.
     static let staleUploadAge: TimeInterval = 30
     var attached = false
+    /// False while the zones are not settled (DEC-061): no batch is formed or sent, deletions still go.
+    let uploadsAllowed: @Sendable () -> Bool
 
     var running: Task<Void, Never>?
     var rerun = false
@@ -85,10 +87,12 @@ public actor StoreOutbox: Outbox {
         uploader: BackgroundBatchUploader? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
+        uploadsAllowed: @escaping @Sendable () -> Bool = { true }
     ) {
         self.init(store: store, hub: hub, deviceID: deviceID, backoff: backoff, now: now, sleep: sleep, fault: nil,
-                  uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime)
+                  uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime,
+                  uploadsAllowed: uploadsAllowed)
     }
 
     init(
@@ -97,8 +101,10 @@ public actor StoreOutbox: Outbox {
         fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil,
         diagnostics: (any DiagnosticsLog)? = nil,
         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
-        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        uploadsAllowed: @escaping @Sendable () -> Bool = { true }
     ) {
+        self.uploadsAllowed = uploadsAllowed
         self.deadlineSleep = deadlineSleep
         self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
@@ -170,7 +176,11 @@ public actor StoreOutbox: Outbox {
             while true {
                 try Task.checkCancellation()
                 if let head = try await store.operations().first(where: { $0.state != .quarantined }) {
+                    // A queued batch waits for settled zones (DEC-061); one already in flight finishes.
+                    if case .batch = head.kind, head.state == .queued, !uploadsAllowed() { return heldForZones() }
                     try await send(head)
+                } else if !uploadsAllowed() {
+                    return heldForZones()
                 } else if let formed = try await store.formBatch() {
                     signals.send()
                     let count = try await store.batchPoints(formed.id).count
@@ -278,38 +288,6 @@ public actor StoreOutbox: Outbox {
             try await store.acknowledgeBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
         }
-    }
-
-    /// A permanent refusal of an operation, from every send path (foreground, background completion,
-    /// unverified resend, stale rescue). A batch of several points is split in halves, so the good
-    /// points are sent and only the refused ones stay held (`PhoneStore.splitRefusedBatch` bounds the
-    /// splitting); a batch a deletion has emptied meanwhile is retired, since the hub accepted none of
-    /// it and nothing is left to hold; anything else is quarantined with the hub's code.
-    func refused(_ operation: Int64, code: String) async throws {
-        if try await store.splitRefusedBatch(operation) {
-            diagnostics.record("batch_split", operation: operation)
-        } else if case .batch? = try await store.operation(operation)?.kind,
-                  try await store.batchPoints(operation).isEmpty {
-            try await store.acknowledgeEmptyBatch(operation)
-            diagnostics.record("acknowledged", operation: operation)
-        } else {
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
-        }
-    }
-
-    /// "Send again": moves every quarantined batch back to the queue once, as a new operation in its
-    /// old place, and flushes. Quarantined deletes stay held with their reason. The flush keeps an
-    /// active backoff (the scheduled retry sends then); otherwise a drain starts or the running one
-    /// reads the queue again. A batch the hub refuses again is split or quarantined again with its new
-    /// code. Returns how many batches moved.
-    @discardableResult
-    public func sendQuarantinedAgain() async throws -> Int {
-        let moved = try await store.requeueQuarantined()
-        guard moved > 0 else { return 0 }
-        signals.send()
-        await flush(trigger: .sendAgain)
-        return moved
     }
 
     func step(_ step: OutboxStep) async throws {

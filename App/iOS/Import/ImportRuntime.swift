@@ -96,7 +96,7 @@ final class ImportRuntime {
         let importer = HealthRouteImporter(
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
             requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
-        let zoneGate = ZoneRestore.gate(zones: environment.zones, defaults: defaults)
+        let zoneGate = ZoneRestore.gate(defaults: defaults)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(
                 source: source, importer: importer, diagnostics: environment.diagnostics,

@@ -130,3 +130,32 @@ extension PhoneStore {
         }
     }
 }
+
+extension PhoneStore {
+    /// Removes points inside the circles that never left the phone (pending upload in no batch, or in a batch
+    /// not yet sent) and prunes batches left empty; no tombstone and no hub delete. Used when zones are adopted
+    /// late from the backup (DEC-061), before uploads resume, so nothing recorded inside them is sent.
+    @discardableResult
+    static func discardUnsentPoints(inside circles: [ZoneCircle], _ db: Database) throws -> Int {
+        var removed = 0
+        for circle in circles {
+            for id in try pointIDs(inside: circle, db) {
+                try db.execute(
+                    sql: """
+                        DELETE FROM point WHERE id = ? AND id IN (
+                            SELECT point_id FROM pending_upload
+                            WHERE batch_id IS NULL
+                               OR batch_id IN (SELECT id FROM outbox_operation WHERE state = 'queued'))
+                        """,
+                    arguments: [id])
+                removed += db.changesCount
+            }
+        }
+        try db.execute(sql: """
+            DELETE FROM outbox_operation
+            WHERE kind = 'batch' AND state = 'queued'
+              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE pending_upload.batch_id = outbox_operation.id)
+            """)
+        return removed
+    }
+}

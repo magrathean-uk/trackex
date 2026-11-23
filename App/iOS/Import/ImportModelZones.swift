@@ -28,4 +28,21 @@ extension ImportModel {
         await refreshZoneGate()
         return zonesSettled
     }
+
+    /// Reads and previews the picked files once the gate, read again now rather than taken from the screen,
+    /// is open (DEC-061).
+    func startFileSelection(_ result: Result<[URL], Error>) {
+        Task {
+            guard !filesBlocked, await zonesReady() else { return }
+            selectFiles(result)
+        }
+    }
+
+    /// Import on the file previews, once the gate (read again now) is open.
+    func confirmFilePreview() {
+        Task {
+            guard await zonesReady() else { return }
+            confirmFiles()
+        }
+    }
 }
