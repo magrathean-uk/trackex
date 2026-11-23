@@ -91,7 +91,7 @@ struct ZoneEditorView: View {
                 }
                 .font(TTType.bannerBody)
                 .padding(.horizontal, TTSpace.m)
-                .frame(height: 32)
+                .frame(minHeight: 32)
                 .background(Color.surfaceRaised.opacity(0.92), in: Capsule())
                 .ttMinimumTapTarget()
             }

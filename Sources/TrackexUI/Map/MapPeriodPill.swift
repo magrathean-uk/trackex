@@ -20,6 +20,7 @@ struct MapPeriodPill: View {
                 Text(model.filter.title)
                     .font(TTType.mapPill)
                     .foregroundStyle(Color.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
                     .accessibilityAddTraits(.isButton)
                     .accessibilityHint(model.isStripOpen ? "Closes the time strip" : "Opens the time strip")
                     .accessibilityAction { model.isStripOpen.toggle() }
@@ -33,10 +34,13 @@ struct MapPeriodPill: View {
                 Text(Self.dayCountText(model.visibleDays.count))
                     .font(TTType.mapPillDetail)
                     .foregroundStyle(Color.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .layoutPriority(-1)  // the count gives way before the title does
                     .accessibilityIdentifier("map.dayCount")
             }
             .padding(.horizontal, hasChevrons ? TTSpace.s : TTSpace.m + TTSpace.xs / 2)
-            .frame(height: TTLayout.pillHeight)
+            .frame(minHeight: TTLayout.pillHeight)
             .contentShape(Rectangle())
             .onTapGesture { model.isStripOpen.toggle() }
             if hasChevrons {
@@ -46,7 +50,7 @@ struct MapPeriodPill: View {
             }
         }
         .padding(.horizontal, TTSpace.xs)
-        .frame(height: TTLayout.pillHeight)
+        .frame(minHeight: TTLayout.pillHeight)
         .mapFloatingSurface(Capsule())
     }
 
@@ -61,7 +65,8 @@ struct MapPeriodPill: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .foregroundStyle(enabled ? Color.textPrimary : Color.textTertiary)
-                .frame(width: Self.chevronWidth, height: TTLayout.pillHeight)
+                .frame(width: Self.chevronWidth)
+                .frame(minHeight: TTLayout.pillHeight)
                 // The tap area is the 44 pt minimum, but it overflows the layout instead of widening the
                 // pill, so a long title does not push the capsule under the status dot.
                 .contentShape(Rectangle().inset(by: (Self.chevronWidth - TTLayout.minimumTapTarget) / 2))

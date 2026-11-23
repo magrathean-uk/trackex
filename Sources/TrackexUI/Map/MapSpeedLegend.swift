@@ -7,6 +7,10 @@ import SwiftUI
 public struct MapSpeedLegend: View {
     public init() {}
 
+    /// The tick row and the legend's width grow with the text size, so the numbers neither clip nor collide.
+    @ScaledMetric(relativeTo: .caption2) private var tickRowHeight = TTSpace.m
+    @ScaledMetric(relativeTo: .caption2) private var width = TTLayout.legendWidth
+
     /// Height of the ramp capsule.
     private static let rampHeight: CGFloat = 6
 
@@ -20,14 +24,14 @@ public struct MapSpeedLegend: View {
                 .frame(height: Self.rampHeight)
                 .clipShape(Capsule())
             Color.clear
-                .frame(height: TTSpace.m)
+                .frame(minHeight: tickRowHeight)
                 .overlay { tickLabels }
                 .foregroundStyle(Color.textSecondary)
         }
         .font(TTType.stripLabel)
         .padding(.horizontal, TTSpace.m)
         .padding(.vertical, TTSpace.s)
-        .frame(width: TTLayout.legendWidth)
+        .frame(width: min(width, TTLayout.legendWidth * 1.4))
         .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityText)
