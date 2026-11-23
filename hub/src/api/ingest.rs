@@ -110,8 +110,9 @@ pub fn is_deleted(
 }
 
 /// Stores a validated batch in one transaction: a point whose key is deleted is dropped, one
-/// whose key is stored (earlier or in this batch) is ignored. The cached geometry of every day
-/// that gained a point is cleared so it is rebuilt. Returns the number of points added.
+/// whose key is stored (earlier or in this batch) is ignored, except that its `break_before`
+/// sets the stored point's. The cached geometry of every day that gained a point or a break is
+/// cleared so it is rebuilt. Returns the number of points added.
 pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, StoreError> {
     store_batch_counts(conn, batch).map(|c| c.added)
 }
@@ -152,6 +153,10 @@ pub fn store_batch_counts(
         if points::insert_point(&tx, p)? {
             added += 1;
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+        } else if p.break_before
+            && let Some(day) = points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?
+        {
+            days.insert(day);
         }
     }
     for day in &days {
@@ -251,8 +256,8 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
     }
-    let device_id = p.device_id.unwrap_or_default();
-    if device_id.chars().count() > MAX_DEVICE_ID_LEN {
+    let sent_device_id = p.device_id.unwrap_or_default();
+    if sent_device_id.chars().count() > MAX_DEVICE_ID_LEN {
         return Err(format!("device_id longer than {MAX_DEVICE_ID_LEN}"));
     }
     let source = match p.trackex_source.as_deref() {
@@ -263,6 +268,12 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         Some("gpx") => Source::Gpx,
         Some("timeline") => Source::Timeline,
         Some(other) => return Err(format!("unknown trackex_source {other:?}")),
+    };
+    // Imports are keyed under one install-independent id (DEC-054), before the deleted-key check.
+    let device_id = if source.is_import() {
+        points::IMPORT_DEVICE_ID.to_owned()
+    } else {
+        sent_device_id
     };
     let event = match p.trackex_event.as_deref() {
         None => None,

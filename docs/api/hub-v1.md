@@ -97,16 +97,16 @@ Mapping to interface 1:
 | `horizontal_accuracy` | `horizontal_accuracy` (negative stored as -1) | -1 |
 | `altitude` | `altitude` | null |
 | `course` | `course` (negative stored as -1) | -1 |
-| `device_id` | idempotency key part, stored with the point | `""` |
+| `device_id` | idempotency key part, stored with the point (`import` for import sources) | `""` |
 | `trackex_source` | `source` | `overland` |
 | `trackex_event` | `event` | null |
 | `trackex_synthetic`, `trackex_break`, `trackex_keep` | `synthetic`, `break_before`, `keep` | false |
 
 Rules:
 - Unknown properties, unknown Feature members and unknown top-level members (Overland's `current`, `trip`) are ignored.
-- The phone sends its install identifier (a UUID persisted at first launch, independent of pairing) as `device_id` for every point it uploads, including relayed watch, Health and file points; the source keeps their keys apart.
+- The phone sends its install identifier (a UUID persisted at first launch, independent of pairing) as `device_id` for `phone` and `watch` points, and the literal `import` for `health`, `gpx` and `timeline` points. The hub stores and keys every `health`, `gpx` and `timeline` point under `import`, whatever `device_id` it carries (DEC-054), so a re-import after a reinstall repeats its keys; the source keeps the three import sources apart.
 - Validation is all or nothing: a batch with no `locations`, an empty or over-long `locations` array (more than 1000 is 400 `too_many_features`), a coordinate out of range, a timestamp that is not an ISO 8601 date-time with an offset, an impossible date, an unknown `trackex_source` or `trackex_event`, a flag that is not a boolean or a numeric property that is not a number is 400 `invalid_body` and stores nothing.
-- Idempotency key: (`device_id`, `timestamp` as a UTC instant in milliseconds, `source`). A feature whose key is already stored is ignored (the first write wins; nothing is updated); a repeated batch therefore changes nothing. Within one batch the first feature with a key wins.
+- Idempotency key: (`device_id`, `timestamp` as a UTC instant in milliseconds, `source`). A feature whose key is already stored is ignored (the first write wins; nothing is updated), except that a feature with `trackex_break` sets `break_before` on the stored point, so a copy carrying a break never leaves a line across a deleted area; a repeated batch therefore changes nothing. Migration 4 merges copies of an import key the same way: the first write is kept, with `break_before` if any copy had it. Within one batch the first feature with a key wins, with the same exception.
 - A feature whose key is in the deleted keys (interface 5) is dropped.
 - After storing, the hub rebuilds the geometry of every affected day.
 

@@ -38,6 +38,17 @@ struct HubClientRequestTests {
         #expect(Set(records.map(\.deviceID)) == ["install-1"])
     }
 
+    @Test func ingestSendsImportedPointsUnderImportAndLivePointsUnderTheInstall() async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("hub/valid/ingest-ok--reply.json")) }
+        let points = PointSource.allCases.map { samplePoint(source: $0) }
+        try await client.ingest(points, deviceID: "install-1")
+        let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
+        #expect(records.map(\.point) == points)
+        let ids = Dictionary(uniqueKeysWithValues: records.map { ($0.point.source, $0.deviceID) })
+        #expect(ids == [.phone: "install-1", .watch: "install-1", .overland: "install-1",
+                        .health: "import", .gpx: "import", .timeline: "import"])
+    }
+
     @Test(arguments: ["ingest-ok--not-ok.json", "ingest-ok--extra-member.json"])
     func ingestRefusesAnythingButExactOK(_ name: String) async throws {
         let (client, stub) = try await paired { _ in .file(200, fixture("hub/invalid/\(name)")) }

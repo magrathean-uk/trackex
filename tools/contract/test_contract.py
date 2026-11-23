@@ -271,6 +271,32 @@ class SwiftConstantsTests(unittest.TestCase):
         self.assertEqual(self.number("rimToleranceMetres"), ref.RIM_TOLERANCE_M)
         self.assertEqual(self.number("earthRadiusMetres"), ref.EARTH_RADIUS_M)
 
+    def test_import_device_id_matches_reference(self):
+        import re
+
+        self.assertEqual(self.values["importDeviceID"], json.dumps(ref.IMPORT_DEVICE_ID))
+        with open(os.path.join(ROOT, "hub", "src", "store", "points.rs"), encoding="utf-8") as f:
+            rust = re.search(r'pub const IMPORT_DEVICE_ID: &str = "([^"]*)";', f.read())
+        self.assertIsNotNone(rust)
+        self.assertEqual(rust.group(1), ref.IMPORT_DEVICE_ID)
+
+
+class ImportIdentityTests(unittest.TestCase):
+    """Interface 2 (DEC-054): imports are keyed under one install-independent device_id."""
+
+    def test_upload_device_id_per_source(self):
+        for source in ref.SOURCE_PRIORITY:
+            expected = "import" if source in ("health", "gpx", "timeline") else "install-1"
+            self.assertEqual(ref.upload_device_id(source, "install-1"), expected, source)
+
+    def test_import_sources_fixture_is_all_import(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        sources = {f["properties"]["trackex_source"] for f in batch["locations"]}
+        self.assertEqual(sources, set(ref.IMPORT_SOURCES))
+        for f in batch["locations"]:
+            p = f["properties"]
+            self.assertEqual(p["device_id"], ref.upload_device_id(p["trackex_source"], "any-install"))
+
 
 if __name__ == "__main__":
     unittest.main()

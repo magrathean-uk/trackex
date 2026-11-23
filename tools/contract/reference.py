@@ -18,6 +18,14 @@ RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
 # gpx and timeline share the "files" rank.
 SOURCE_RANK = {"phone": 0, "watch": 1, "health": 2, "gpx": 3, "timeline": 3, "overland": 4}
+# Interface 2 (DEC-054): imported points are keyed under this device_id, whatever install sent them.
+IMPORT_DEVICE_ID = "import"
+IMPORT_SOURCES = ("health", "gpx", "timeline")
+
+
+def upload_device_id(source, install_id):
+    """The device_id the phone sends, and the hub stores, for a point of `source`."""
+    return IMPORT_DEVICE_ID if source in IMPORT_SOURCES else install_id
 
 
 # ---------------------------------------------------------------- time and day keys
