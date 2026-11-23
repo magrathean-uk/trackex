@@ -48,4 +48,20 @@ import TrackexCore
         throttle.noteSent([], unacknowledged: [5], now: start.addingTimeInterval(2))
         #expect(throttle.resendable([batch(4)], ackDeleted: false, now: start.addingTimeInterval(3)).map(\.seq) == [4])
     }
+
+    /// Review major 4: a failed transfer schedules its own retry at the end of that batch's throttle window, so it
+    /// never waits for a later context, activation or flush; one retry is pending at a time.
+    @Test func aFailedTransferSchedulesOneRetryAfterItsThrottleWindow() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4, 5], unacknowledged: [4, 5], now: start)
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10)) == 50)
+        #expect(throttle.retryAfterFailure(seq: 5, now: start.addingTimeInterval(11)) == nil, "already pending")
+        throttle.retryRan()
+        // A batch whose window has passed, or one never sent here, retries at once or after one window.
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(90)) == 0)
+        throttle.retryRan()
+        #expect(throttle.retryAfterFailure(seq: 9, now: start) == WatchSyncThrottle.interval)
+        throttle.retryRan()
+        #expect(throttle.retryAfterFailure(seq: nil, now: start) == nil, "not a batch")
+    }
 }

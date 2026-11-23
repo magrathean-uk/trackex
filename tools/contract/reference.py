@@ -23,9 +23,18 @@ IMPORT_DEVICE_ID = "import"
 IMPORT_SOURCES = ("health", "gpx", "timeline")
 
 
-def upload_device_id(source, install_id):
-    """The device_id the phone sends, and the hub stores, for a point of `source`."""
-    return IMPORT_DEVICE_ID if source in IMPORT_SOURCES else install_id
+# Interface 7: largest watch seq, last_seq or acked_seq (2^53 - 1).
+MAX_WATCH_SEQ = 2**53 - 1
+
+
+def upload_device_id(source, install_id, watch_install=None):
+    """The device_id the phone sends, and the hub stores, for a point of `source`: `import` for imports, the watch
+    install of its batch for a watch point (DEC-059; the phone install when none was recorded), else the phone install."""
+    if source in IMPORT_SOURCES:
+        return IMPORT_DEVICE_ID
+    if source == "watch" and watch_install is not None:
+        return watch_install
+    return install_id
 
 
 # ---------------------------------------------------------------- time and day keys

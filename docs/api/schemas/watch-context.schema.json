@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Watch to phone application context (interface 7)",
-  "description": "Schema 1 carries no floor. Schema 2 adds acked_seq, the watch's floor: every batch 1..acked_seq of install_id was acknowledged and deleted on the watch; acked_seq <= last_seq (checked by the decoders, not expressible here).",
+  "description": "Schema 1 carries no floor. Schema 2 adds acked_seq, the watch's floor: every batch 1..acked_seq of install_id was acknowledged and deleted on the watch; acked_seq <= last_seq (checked by the decoders, not expressible here). Sequences are at most 2^53 - 1.",
   "oneOf": [
     {
       "type": "object",
@@ -23,7 +23,7 @@
           ]
         },
         "last_seq": {
-          "$ref": "defs.schema.json#/$defs/count"
+          "$ref": "defs.schema.json#/$defs/watch_seq"
         }
       },
       "required": [
@@ -54,10 +54,10 @@
           ]
         },
         "last_seq": {
-          "$ref": "defs.schema.json#/$defs/count"
+          "$ref": "defs.schema.json#/$defs/watch_seq"
         },
         "acked_seq": {
-          "$ref": "defs.schema.json#/$defs/count"
+          "$ref": "defs.schema.json#/$defs/watch_seq"
         }
       },
       "required": [

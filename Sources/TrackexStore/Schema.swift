@@ -7,7 +7,7 @@ enum Schema {
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
-        "0014-outbox-held-by-delete"
+        "0014-outbox-held-by-delete", "0015-watch-committed", "0016-point-watch-install"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -177,6 +177,21 @@ enum Schema {
             // The area delete operation that holds this point back from Send again: sent after that
             // delete, it would draw a line through the deleted area that no break of its own can stop.
             try db.execute(sql: "ALTER TABLE pending_upload ADD COLUMN held_by INTEGER")
+        }
+        m.registerMigration("0015-watch-committed") { db in
+            // committed_seq: the highest n such that this phone itself committed every batch 1...n. A watch floor
+            // (DEC-056) can lift acked_seq above it; watch_batch then keeps the records of batches committed between
+            // the two, so a batch at or below the floor that this phone never committed is still committed. Before
+            // the floor only commits moved acked_seq, so existing rows start equal.
+            try db.execute(sql: """
+                ALTER TABLE watch_ack ADD COLUMN committed_seq INTEGER NOT NULL DEFAULT 0 CHECK (committed_seq >= 0);
+                UPDATE watch_ack SET committed_seq = acked_seq;
+                """)
+        }
+        m.registerMigration("0016-point-watch-install") { db in
+            // The watch install a watch point was received from, its upload device_id (DEC-059); null for other
+            // sources and for watch points stored before, which go out under the phone install as they did.
+            try db.execute(sql: "ALTER TABLE point ADD COLUMN watch_install TEXT")
         }
         return m
     }

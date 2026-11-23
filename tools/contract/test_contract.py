@@ -268,6 +268,11 @@ class WatchFixtureTests(unittest.TestCase):
         committed = set(range(1, floor["acked_seq"] + 1)) | {batch["seq"]}
         self.assertEqual(after["ack"], {"install_id": floor["install_id"], "acked_seq": self.acked(committed)})
 
+    def test_sequence_bound(self):
+        self.assertEqual(load("watch", "invalid", "watch-batch--seq-overflow.json")["seq"], ref.MAX_WATCH_SEQ + 1)
+        ctx = load("watch", "invalid", "watch-context--seq-overflow.json")
+        self.assertEqual(ctx["acked_seq"], ref.MAX_WATCH_SEQ + 1)
+
     def test_batch_size_boundaries(self):
         self.assertEqual(len(load("overland", "valid", "overland-batch--max-1000-features.json")["locations"]), 1000)
         self.assertEqual(len(load("overland", "invalid", "overland-batch--1001-features.json")["locations"]), 1001)
@@ -303,6 +308,7 @@ class SwiftConstantsTests(unittest.TestCase):
         import re
 
         self.assertEqual(self.values["importDeviceID"], json.dumps(ref.IMPORT_DEVICE_ID))
+        self.assertEqual(self.number("maxWatchSeq"), ref.MAX_WATCH_SEQ)
         with open(os.path.join(ROOT, "hub", "src", "store", "points.rs"), encoding="utf-8") as f:
             rust = re.search(r'pub const IMPORT_DEVICE_ID: &str = "([^"]*)";', f.read())
         self.assertIsNotNone(rust)
@@ -316,6 +322,19 @@ class ImportIdentityTests(unittest.TestCase):
         for source in ref.SOURCE_PRIORITY:
             expected = "import" if source in ("health", "gpx", "timeline") else "install-1"
             self.assertEqual(ref.upload_device_id(source, "install-1"), expected, source)
+
+    def test_watch_points_go_out_under_their_watch_install(self):
+        # DEC-059: the phone install for phone points, the batch's watch install for watch points.
+        self.assertEqual(ref.upload_device_id("watch", "install-1", "watch-1"), "watch-1")
+        self.assertEqual(ref.upload_device_id("watch", "install-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("phone", "install-1", "watch-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("health", "install-1", "watch-1"), "import")
+        batch = load("overland", "valid", "overland-batch--watch-health-and-file-sources.json")
+        # The import points keep a phone id here on purpose: the hub keys them under `import` whatever they carry.
+        watch = [f["properties"] for f in batch["locations"] if f["properties"]["trackex_source"] == "watch"]
+        self.assertTrue(watch)
+        for p in watch:
+            self.assertEqual(p["device_id"], ref.upload_device_id("watch", "fixture-phone", "fixture-watch"))
 
     def test_import_sources_fixture_is_all_import(self):
         batch = load("overland", "valid", "overland-batch--import-sources.json")

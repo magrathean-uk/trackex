@@ -10,19 +10,20 @@ enum PointRows {
         point.synthetic, point.break_before, point.keep
         """
 
-    /// Inserts the point; nil when its idempotency key (timestamp, source) is already stored.
-    static func insert(_ p: Point, _ db: Database) throws -> Int64? {
+    /// Inserts the point; nil when its idempotency key (timestamp, source) is already stored. `watchInstall` is the
+    /// watch install a watch point came from (its upload `device_id`, DEC-059).
+    static func insert(_ p: Point, watchInstall: String? = nil, _ db: Database) throws -> Int64? {
         try db.execute(
             sql: """
                 INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy,
-                                   speed, course, source, event, synthetic, break_before, keep)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   speed, course, source, event, synthetic, break_before, keep, watch_install)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (t_ms, source) DO NOTHING
                 """,
             arguments: [
                 p.timestamp.storeMilliseconds, p.utcOffsetMinutes, p.day.description, p.latitude, p.longitude,
                 p.altitude, p.horizontalAccuracy, p.speed, p.course, p.source.rawValue, p.event?.rawValue,
-                p.synthetic, p.breakBefore, p.keep
+                p.synthetic, p.breakBefore, p.keep, watchInstall
             ])
         return db.changesCount == 1 ? db.lastInsertedRowID : nil
     }

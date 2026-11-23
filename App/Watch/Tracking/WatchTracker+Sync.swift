@@ -114,11 +114,21 @@ extension WatchTracker {
         await refreshQueueCounts()
     }
 
+    /// A failed batch transfer schedules its own resend after that batch's throttle window (`WatchSyncThrottle`), so
+    /// it does not wait for a later context, activation or flush.
     func transferFinished(seq: Int?, error: String?) {
         var fields: [String: DiagnosticsValue] = ["direction": .string(error == nil ? "delivered" : "failed")]
         if let seq { fields["seq"] = .int(seq) }
         if let error { fields["error"] = .string(error) }
         record(.transfer, fields)
+        guard error != nil, let delay = syncThrottle.retryAfterFailure(seq: seq, now: Date()) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            self?.enqueue { tracker in
+                tracker.syncThrottle.retryRan()
+                await tracker.resend(reason: "retry")
+            }
+        }
     }
 
     /// Publishes the watch context (schema 2, with the floor). After a phone context it goes out only when it

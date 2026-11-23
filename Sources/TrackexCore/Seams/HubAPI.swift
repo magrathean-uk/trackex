@@ -171,9 +171,9 @@ public protocol HubAPI: Sendable {
     func rotate() async throws -> HubCredential
     /// Revokes the bearer on the hub (401 counts as already revoked) and removes it from the Keychain.
     func revoke() async throws
-    /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`.
-    /// `deviceID` is the app install's stable identifier, part of the idempotency key.
-    func ingest(_ points: [Point], deviceID: String) async throws
+    /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`. Each point goes out
+    /// under `identity.deviceID(for:)`, part of the idempotency key.
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage>
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
@@ -198,4 +198,11 @@ public final class HubReach: Sendable {
 
     public var hasReached: Bool { reached.withLock { $0 } }
     public func markReached() { reached.withLock { $0 = true } }
+}
+
+extension HubAPI {
+    /// `ingest` from the phone install `deviceID`, with no recorded watch installs.
+    public func ingest(_ points: [Point], deviceID: String) async throws {
+        try await ingest(points, identity: UploadIdentity(install: deviceID))
+    }
 }

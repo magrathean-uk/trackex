@@ -149,12 +149,12 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     /// Writes the batch's body to a file and starts its upload task. Throws `HubError.notPaired` or
     /// `HubError.unauthorized` without uploading when there is no usable pairing, and
     /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
-    func upload(_ operation: Int64, points: [Point], deviceID: String) async throws {
+    func upload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         guard let stored = try credentials.load() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
         let body: Data
         do {
-            body = try OverlandCodec.encodeUpload(points, install: deviceID)
+            body = try OverlandCodec.encodeUpload(points, identity: identity)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {

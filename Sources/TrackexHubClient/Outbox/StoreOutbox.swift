@@ -240,16 +240,17 @@ public actor StoreOutbox: Outbox {
             try await sendStaleUpload(operation.id, uploader: uploader)
             return
         }
-        let points = try await store.batchPoints(operation.id)
+        let (points, watchInstalls) = try await store.batchUpload(operation.id)
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         if points.isEmpty {
             try await store.acknowledgeEmptyBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
         } else if let uploader {
-            try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+            try await uploader.upload(operation.id, points: points, identity: identity)
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()
         } else {
-            try await foregroundUpload(operation.id, points: points)
+            try await foregroundUpload(operation.id, points: points, identity: identity)
             try await step(.replied(operation.id))
             try await store.acknowledgeBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)

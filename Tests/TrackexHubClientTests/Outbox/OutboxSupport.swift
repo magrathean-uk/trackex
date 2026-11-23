@@ -116,7 +116,8 @@ actor ScriptedHub: HubAPI {
         return replies.isEmpty ? .success : replies.removeFirst()
     }
 
-    func ingest(_ points: [Point], deviceID: String) async throws {
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws {
+        let deviceID = identity.install
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
         if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {

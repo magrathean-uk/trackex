@@ -8,6 +8,8 @@ import Foundation
 ///   always goes out.
 /// - Resend: a resend triggered by a phone context sends a batch at most once every `interval`, unless that
 ///   context's ack deleted a batch. Activation and newly sealed batches are sent at once (`noteSent`).
+/// - Retry: a failed batch transfer schedules its own resend at the end of that batch's window
+///   (`retryAfterFailure`), so no batch waits for a later context, activation or flush.
 ///
 /// In memory only: a relaunch starts with nothing throttled.
 public struct WatchSyncThrottle: Sendable {
@@ -17,6 +19,7 @@ public struct WatchSyncThrottle: Sendable {
     private var lastPublished: WatchContext?
     private var lastPublishedAt: Date?
     private var lastSentAt: [Int: Date] = [:]
+    private var retryPending = false
 
     public init(interval: TimeInterval = WatchSyncThrottle.interval) {
         self.interval = interval
@@ -52,6 +55,18 @@ public struct WatchSyncThrottle: Sendable {
             lastSentAt[batch.seq].map { now.timeIntervalSince($0) >= interval } ?? true
         }
     }
+
+    /// After a failed transfer of batch `seq`: the delay until its retry, the end of its window (at once when that has
+    /// passed). Nil for a transfer that is not a batch, or while a retry is already pending; that retry resends
+    /// every unacknowledged batch without an outstanding transfer, unthrottled. Call `retryRan` when it runs.
+    public mutating func retryAfterFailure(seq: Int?, now: Date) -> TimeInterval? {
+        guard let seq, !retryPending else { return nil }
+        retryPending = true
+        let due = (lastSentAt[seq] ?? now).addingTimeInterval(interval)
+        return max(0, due.timeIntervalSince(now))
+    }
+
+    public mutating func retryRan() { retryPending = false }
 
     /// Records the batches that went out; forgets those no longer unacknowledged.
     public mutating func noteSent(_ seqs: [Int], unacknowledged: [Int], now: Date) {

@@ -15,7 +15,7 @@
         "horizontal_accuracy": 5.0,
         "altitude": 200.0,
         "course": 90.0,
-        "device_id": "fixture-phone",
+        "device_id": "fixture-watch",
         "trackex_source": "watch"
       }
     },
@@ -34,7 +34,7 @@
         "horizontal_accuracy": 5.0,
         "altitude": 200.0,
         "course": 90.0,
-        "device_id": "fixture-phone",
+        "device_id": "fixture-watch",
         "trackex_source": "watch"
       }
     },

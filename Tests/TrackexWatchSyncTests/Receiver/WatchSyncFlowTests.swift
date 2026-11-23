@@ -91,6 +91,60 @@ import TrackexStore
         #expect(acks == [nil, WatchAck(installID: install, ackedSeq: 3), WatchAck(installID: install, ackedSeq: 4)])
     }
 
+    /// A replayed context (the saved copy, or WatchConnectivity's received application context at activation) of
+    /// another install raises only that install's floor: it never replaces the current install or publishes its ack.
+    @Test func aReplayedContextOfAnotherInstallNeitherReplacesTheCurrentOneNorPublishesItsAck() async throws {
+        let (h, _) = try await resetWithFloorThree()
+        let installA = await h.watch.installID
+        let stored = ReceivedWatchContext(await h.watch.context(state: .full), receivedAt: Date())
+        // Install B (the watch app reinstalled) commits its first batch before sending a context of its own.
+        let installB = UUID()
+        try await h.transfer(WatchBatch(installID: installB, seq: 1, points: watchTrack(100..<105)))
+        #expect(h.installs.load() == installB)
+
+        try h.relaunchPhone()
+        let sentBefore = h.link.sent.count
+        h.phone.receiver.deliverStored(stored)
+        h.phone.receiver.deliver(.storedWatchContext(try WatchPayloadCodec.encode(stored.context)))
+        h.phone.receiver.finishInbox()
+        await h.phone.receiver.run(zones: [])
+        let acks = h.link.sent.dropFirst(sentBefore).map(\.ack)
+        #expect(acks == [WatchAck(installID: installB, ackedSeq: 1)], "only the launch context, with B's ack")
+        #expect(h.installs.load() == installB)
+        #expect(try await h.phone.sink.ackedSeq(installID: installA) == 3, "A's own floor is still applied")
+    }
+
+    /// The replay of the current install's own context applies and publishes as a live one does.
+    @Test func aReplayedContextOfTheCurrentInstallPublishesItsFloor() async throws {
+        let (h, _) = try await resetWithFloorThree()
+        let install = await h.watch.installID
+        h.installs.save(install)
+        let sentBefore = h.link.sent.count
+        await h.phone.receiver.receive(watchContext: try watchContext(h), replay: true)
+        #expect(h.link.sent.dropFirst(sentBefore).map(\.ack) == [WatchAck(installID: install, ackedSeq: 3)])
+    }
+
+    /// Review blocker: the phone committed and acknowledged batch 3, then lost its store; the watch deleted 3 but a
+    /// retransmission is still in flight. Floor 3 arriving first must not make the phone drop that only copy.
+    @Test func aRetransmissionThatArrivesAfterItsFloorIsStillCommitted() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        var batches: [WatchBatch] = []
+        for index in 0..<3 { batches.append(try await h.seal(watchTrack(index * 10..<index * 10 + 5))) }
+        for batch in batches { try await h.transfer(batch) }
+        try await h.deliverLatestContext()
+        #expect(await h.watch.floor == 3)
+
+        try h.resetPhone()
+        try await h.launchPhone()
+        await h.phone.receiver.receive(watchContext: try watchContext(h))
+        let late = try await h.transfer(batches[2])
+        #expect(!late.repeatedBatch)
+        #expect(try await h.pending().count == 5)
+        #expect(try await h.transfer(batches[2]).repeatedBatch)
+        #expect(try await h.pending().count == 5)
+    }
+
     /// A value saved by an older build has no `ackedSeq` and still loads, with no floor.
     @Test func aStoredContextFromAnOlderBuildLoadsWithoutAFloor() throws {
         let old = #"{"installID":"3F2A6C1E-8D4B-4F7A-9C2E-5B1D0A7E6F43","state":"full","lastSeq":6,"receivedAt":0}"#

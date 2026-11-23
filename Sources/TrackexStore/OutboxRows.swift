@@ -62,6 +62,27 @@ extension PhoneStore {
         }
     }
 
+    /// The points of one batch operation, in commit order, with the watch install each watch point came from (by
+    /// timestamp, which names one watch point in the store), so each goes out under its own `device_id` (DEC-059).
+    /// A watch point stored before that has none and goes out under the phone install.
+    public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
+        try await writer.read { db in
+            var watchInstalls: [Date: String] = [:]
+            let points = try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns), point.watch_install FROM point
+                JOIN pending_upload ON pending_upload.point_id = point.id
+                WHERE pending_upload.batch_id = ? ORDER BY point.id
+                """, arguments: [id]).map { row in
+                let point = PointRows.point(row)
+                if point.source == .watch, let install: String = row["watch_install"] {
+                    watchInstalls[point.timestamp] = install
+                }
+                return point
+            }
+            return (points, watchInstalls)
+        }
+    }
+
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
     public func operations() async throws -> [OutboxOperation] {
         try await writer.read { db in try Self.fetchOperations(db, includeAcknowledged: false) }

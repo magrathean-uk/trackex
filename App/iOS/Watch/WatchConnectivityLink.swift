@@ -194,6 +194,16 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
             return onActivated
         }
         handler?()
+        replayReceivedContext(session)
+    }
+
+    /// WatchConnectivity's cached copy of the watch's latest context, applied again at every activation: a floor it
+    /// delivered while the app died before saving it would otherwise be lost, since an identical context is not
+    /// delivered twice. As a replay it applies only to its own install.
+    private func replayReceivedContext(_ session: WCSession) {
+        guard let body = try? WatchPayloadCodec.body(of: session.receivedApplicationContext),
+              (try? WatchPayloadCodec.decodeWatchContext(body))?.ackedSeq != nil else { return }
+        hand(.storedWatchContext(body))
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}

@@ -113,9 +113,12 @@ private func decodeUUID(_ c: KeyedDecodingContainer<AnyKey>, _ name: String) thr
     return uuid
 }
 
-private func decodeCount(_ c: KeyedDecodingContainer<AnyKey>, _ name: String, minimum: Int = 0) throws -> Int {
+private func decodeCount(
+    _ c: KeyedDecodingContainer<AnyKey>, _ name: String, minimum: Int = 0, maximum: Int = .max
+) throws -> Int {
     let value = try c.decode(Int.self, forKey: AnyKey(name))
     try check(value >= minimum, "\(name) below \(minimum)")
+    try check(value <= maximum, "\(name) above \(maximum)")
     return value
 }
 
@@ -279,7 +282,8 @@ private struct WireBatch: Codable {
         try check(!points.isEmpty, "points is empty")
         try check(points.count <= Contract.maxWatchBatchPoints, "more than \(Contract.maxWatchBatchPoints) points")
         try check(points.allSatisfy { $0.source == .watch }, "a point's source is not watch")
-        value = WatchBatch(installID: try decodeUUID(c, "install_id"), seq: try decodeCount(c, "seq", minimum: 1), points: points)
+        let seq = try decodeCount(c, "seq", minimum: 1, maximum: Contract.maxWatchSeq)
+        value = WatchBatch(installID: try decodeUUID(c, "install_id"), seq: seq, points: points)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -303,8 +307,9 @@ private struct WireWatchContext: Codable {
         let floor = schema == Contract.watchFloorContextSchema
         try check(floor || schema == Contract.watchContextSchema, "unsupported schema \(schema)")
         let c = try requireMembers(decoder, floor ? Self.members.union(["acked_seq"]) : Self.members)
-        let lastSeq = try decodeCount(c, "last_seq")
-        let ackedSeq = floor ? try decodeCount(c, "acked_seq") : nil
+        // Bounded, so a floor can never make the phone count past `Int.max` (a context is saved before it is applied).
+        let lastSeq = try decodeCount(c, "last_seq", maximum: Contract.maxWatchSeq)
+        let ackedSeq = floor ? try decodeCount(c, "acked_seq", maximum: Contract.maxWatchSeq) : nil
         try check((ackedSeq ?? 0) <= lastSeq, "acked_seq above last_seq")
         value = WatchContext(
             installID: try decodeUUID(c, "install_id"), state: try c.decode(WatchState.self, forKey: AnyKey("watch_state")),

@@ -49,6 +49,17 @@ struct HubClientRequestTests {
                         .health: "import", .gpx: "import", .timeline: "import"])
     }
 
+    /// DEC-059: a watch point goes out under the watch install it came from.
+    @Test func ingestSendsWatchPointsUnderTheirWatchInstall() async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("hub/valid/ingest-ok--reply.json")) }
+        let watch = samplePoint(source: .watch)
+        let points = [samplePoint(), watch, samplePoint(source: .health)]
+        try await client.ingest(points, identity: UploadIdentity(install: "install-1", watchInstalls: [watch.timestamp: "watch-1"]))
+        let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
+        #expect(records.map(\.point) == points)
+        #expect(records.map(\.deviceID) == ["install-1", "watch-1", "import"])
+    }
+
     @Test(arguments: ["ingest-ok--not-ok.json", "ingest-ok--extra-member.json"])
     func ingestRefusesAnythingButExactOK(_ name: String) async throws {
         let (client, stub) = try await paired { _ in .file(200, fixture("hub/invalid/\(name)")) }

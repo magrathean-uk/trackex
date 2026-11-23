@@ -46,7 +46,7 @@ private enum Kind: String, CaseIterable {
 @Suite struct WatchPayloadCodecTests {
     @Test func fixturesExist() throws {
         #expect(try watchFixtures("valid").count == 19)
-        #expect(try watchFixtures("invalid").count == 20)
+        #expect(try watchFixtures("invalid").count == 22)
     }
 
     @Test func everyValidFixtureDecodesAndEncodesToTheSameJSON() throws {
@@ -143,6 +143,17 @@ private enum Kind: String, CaseIterable {
         for (schema, acked) in [("2", 4), ("1", 2), ("\"2\"", 2)] {
             #expect(throws: WatchPayloadError.self, "\(schema) \(acked)") {
                 try WatchPayloadCodec.decodeWatchContext(body(schema, ackedSeq: acked))
+            }
+        }
+        // Sequences are bounded, so applying a floor never overflows.
+        func seqs(_ last: Int, _ acked: Int) -> Data {
+            Data(#"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":\#(last),"acked_seq":\#(acked)}"#.utf8)
+        }
+        let max = Contract.maxWatchSeq
+        #expect(try WatchPayloadCodec.decodeWatchContext(seqs(max, max)).ackedSeq == max)
+        for (last, acked) in [(Int.max, Int.max), (max + 1, 0), (Int.max, max)] {
+            #expect(throws: WatchPayloadError.self, "\(last) \(acked)") {
+                try WatchPayloadCodec.decodeWatchContext(seqs(last, acked))
             }
         }
         // The phone context stays schema 1.

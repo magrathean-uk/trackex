@@ -13,6 +13,9 @@ public enum WatchInbound: Sendable, Hashable {
     case batch(Data)
     /// The watch's own application context.
     case watchContext(Data)
+    /// A watch context the phone already had: its saved copy at launch, or WatchConnectivity's
+    /// `receivedApplicationContext` at activation. It applies only to its own install (`receive(watchContext:replay:)`).
+    case storedWatchContext(Data)
     /// A presence ping: the watch asks whether the phone is near.
     case presencePing(PresencePing)
 }
@@ -121,6 +124,8 @@ public actor PhoneWatchReceiver {
                 }
             case .watchContext(let body):
                 await receive(watchContext: body)
+            case .storedWatchContext(let body):
+                await receive(watchContext: body, replay: true)
             case .presencePing(let ping):
                 await answer(ping)
             }
@@ -170,8 +175,9 @@ public actor PhoneWatchReceiver {
     }
 
     /// The watch's own application context, recorded for Diagnostics. A schema 2 context with a floor above 0
-    /// raises the stored `acked_seq` to it (`applyFloor`); a failure is recorded and changes nothing.
-    public func receive(watchContext body: Data) async {
+    /// raises the stored `acked_seq` to it (`applyFloor`); a failure is recorded and changes nothing. `replay` marks a
+    /// context the phone already had (`WatchInbound.storedWatchContext`).
+    public func receive(watchContext body: Data, replay: Bool = false) async {
         let context: WatchContext
         do {
             context = try WatchPayloadCodec.decodeWatchContext(body)
@@ -184,9 +190,10 @@ public actor PhoneWatchReceiver {
             "state": .string(context.state.rawValue), "last_seq": .int(context.lastSeq)
         ]
         if let floor = context.ackedSeq { fields["acked_seq"] = .int(floor) }
+        if replay { fields["replay"] = .bool(true) }
         record(.heartbeat, fields)
         do {
-            try await applyFloor(context)
+            try await applyFloor(context, replay: replay)
         } catch {
             record(.transfer, ["direction": .string("floor"), "install_id": .string(context.installID.uuidString),
                                "committed": .bool(false), "error": .string("\(error)")])
@@ -198,10 +205,16 @@ public actor PhoneWatchReceiver {
     /// the new acknowledgement, as after a batch commit. It also publishes when the floor did not move but the
     /// held acknowledgement is not the stored one for this install (the phone lost its install record). Returns nil
     /// for a schema 1 context or a floor of 0.
+    ///
+    /// A `replay` of another install than the current one raises only that install's stored floor: it never replaces
+    /// the current install or publishes that install's ack, which would supersede the current install's delivery.
     @discardableResult
-    public func applyFloor(_ context: WatchContext) async throws -> PointSinkReceipt? {
+    public func applyFloor(_ context: WatchContext, replay: Bool = false) async throws -> PointSinkReceipt? {
         guard let floor = context.ackedSeq, floor > 0 else { return nil }
         let installID = context.installID
+        if replay, let current = installs.load(), current != installID {
+            return try await sink.raiseFloor(installID: installID, ackedThrough: floor)
+        }
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(installID)
         let receipt = try await sink.raiseFloor(installID: installID, ackedThrough: floor)
@@ -221,10 +234,10 @@ public actor PhoneWatchReceiver {
 
     /// At launch: the last watch context the phone received, applied again after the launch context, so a floor
     /// that arrived before a crash or a store reset is not lost (WatchConnectivity does not redeliver an
-    /// unchanged context).
+    /// unchanged context). As a replay it applies only to its own install.
     public nonisolated func deliverStored(_ stored: ReceivedWatchContext?) {
         guard let stored, stored.ackedSeq != nil, let body = try? WatchPayloadCodec.encode(stored.context) else { return }
-        deliver(.watchContext(body))
+        deliver(.storedWatchContext(body))
     }
 
     /// A presence ping: first the answer, which echoes the ping id and carries the phone's last known fix so

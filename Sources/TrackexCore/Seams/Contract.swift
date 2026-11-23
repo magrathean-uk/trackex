@@ -28,16 +28,42 @@ public enum Contract {
     public static let watchContextSchema = 1
     /// `schema` value of the watch's application context with `acked_seq`, its floor (DEC-056).
     public static let watchFloorContextSchema = 2
+    /// Largest watch batch `seq`, `last_seq` or `acked_seq` (2^53 - 1, the largest integer every JSON reader keeps
+    /// exact); the decoders refuse more, so the phone can always count one past an acknowledged sequence.
+    public static let maxWatchSeq: Int = 9_007_199_254_740_991
     /// `device_id` of every imported point (`health`, `gpx`, `timeline`), whatever install sent it
     /// (DEC-054), so a re-import after a reinstall repeats its idempotency keys.
     public static let importDeviceID: String = "import"
 
-    /// The `device_id` a point of `source` is uploaded under (interface 2): the install's identifier
-    /// for live and Overland points, `importDeviceID` for imported ones.
-    public static func uploadDeviceID(for source: PointSource, install: String) -> String {
+    /// The `device_id` a point of `source` is uploaded under (interface 2): the phone install's identifier for phone
+    /// and Overland points, the watch install's (`watchInstall`, the batch's `install_id`) for watch points (DEC-059),
+    /// so a phone reinstall cannot store a retransmitted watch batch twice, and `importDeviceID` for imported ones.
+    /// A watch point with no recorded watch install (stored before DEC-059) goes out under `install`, as it did.
+    public static func uploadDeviceID(for source: PointSource, install: String, watchInstall: String? = nil) -> String {
         switch source {
         case .health, .gpx, .timeline: importDeviceID
-        case .phone, .watch, .overland: install
+        case .watch: watchInstall ?? install
+        case .phone, .overland: install
         }
+    }
+}
+
+/// The `device_id` of each point of one upload (interface 2, `Contract.uploadDeviceID`).
+public struct UploadIdentity: Sendable, Hashable {
+    /// The phone install's identifier.
+    public var install: String
+    /// The watch install each watch point was received from, by the point's timestamp (the phone store keys watch
+    /// points by timestamp, so one timestamp names one watch point).
+    public var watchInstalls: [Date: String]
+
+    public init(install: String, watchInstalls: [Date: String] = [:]) {
+        self.install = install
+        self.watchInstalls = watchInstalls
+    }
+
+    public func deviceID(for point: Point) -> String {
+        Contract.uploadDeviceID(
+            for: point.source, install: install,
+            watchInstall: point.source == .watch ? watchInstalls[point.timestamp] : nil)
     }
 }
