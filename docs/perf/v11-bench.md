@@ -1,0 +1,117 @@
+# v1.1 map-at-scale benchmark (V11-BENCH)
+
+Measurement only; no product behaviour changed. Synthetic data throughout (local metres around an open-ocean origin; no real coordinates, and none in this file). Machine: Apple M3 Pro, macOS 27.2, release builds, run through host slots on a shared, loaded Mac, so absolute times are indicative (fastest of 3 hub reads, fastest of 2 phone runs).
+
+## What was measured
+
+- **Generator** (`hub/examples/v11_bench/generator.rs`): fixed seed; walks and drives with noise and gaps, a Saturday watch hike, three zones (applied with the phone's own zone filter) and three deleted areas (removed through `POST /v1/points/delete-area`). History length is 100 days per 100k points, so 1M is about 2.7 years of dense tracking and 5M about 10 years. Two variants: **commute** (a repeated commute and a few outings, which the hub merges into few lines) and **wide** (every day drives somewhere new: the hard case for line count). 5M was run for commute only.
+- **Hub** (`scripts/bench-v11-hub.sh`, `cargo run --features bench --example v11_bench`, not in `cargo test`): ingest through the real `POST /v1/ingest/overland` path, then `GET /v1/tracks?period=all&level=L` following every cursor page, at each level the phone asks for (3 coarsest to 0 finest), loopback HTTP. Server time is wall time from request to last byte, summed over pages. RSS is the whole benchmark process (hub, client and generator), sampled with `ps` every 50 ms. Level 3 is read cold once (builds the cached geometry of every day), then warm.
+- **Phone** (`scripts/bench-v11-phone.sh`, test target `TrackexBenchTests`, opt-in by `TRACKEX_V11_DIR`, skipped by `scripts/swift-test.sh`): decodes the dumped hub pages with `HubWire.tracksPage`, loads them into `MapModel`, builds the draw input (projection, vertex skipping, `GlowRenderCore.path`) for the whole history and for a 5 km city view, then one CoreGraphics bitmap draw of a 1170 x 2532 viewport. Memory is `phys_footprint` from mach `task_info` above the process baseline. One process per size and level. Drawing on a device is not measured; the draw columns are macOS CoreGraphics and only a rough guide.
+
+Thresholds: reply over about 10 MB, prep time over 1 s, memory over 300 MB.
+
+## Results
+
+### Hub: ingest and storage
+
+| points sent | history | stored | ingest s | points/s | DB MiB | days | lines at all-time |
+|---|---|---|---|---|---|---|---|
+| 100,000 | commute | 95,949 | 3 | 31,891 | 24 | 100 | 355 |
+| 500,000 | commute | 479,314 | 16 | 30,215 | 113 | 500 | 1,734 |
+| 1,000,000 | commute | 959,012 | 31 | 30,932 | 225 | 1000 | 3,424 |
+| 5,000,000 | commute | 4,816,769 | 139 | 34,711 | 1124 | 3650 | 14,292 |
+| 100,000 | wide | 98,846 | 3 | 32,782 | 24 | 100 | 459 |
+| 500,000 | wide | 494,715 | 15 | 33,648 | 115 | 500 | 2,126 |
+| 1,000,000 | wide | 989,229 | 30 | 32,571 | 229 | 1000 | 4,211 |
+
+### Hub: all-time history reply (GET /v1/tracks?period=all, every page)
+
+| points | history | level | pages | reply MiB | vertices | server s (warm) | largest page s | peak RSS MiB |
+|---|---|---|---|---|---|---|---|---|
+| 100,000 | commute | 3 (cold) | 1 | 0.3 | 6,884 | 0.39 | 0.39 | 21 |
+| 100,000 | commute | 3 | 1 | 0.3 | 6,884 | 0.02 | 0.02 | 21 |
+| 100,000 | commute | 2 | 1 | 0.3 | 7,803 | 0.02 | 0.02 | 21 |
+| 100,000 | commute | 1 | 1 | 0.4 | 9,709 | 0.02 | 0.02 | 21 |
+| 100,000 | commute | 0 | 2 | 2.2 | 57,163 | 0.04 | 0.04 | 26 |
+| 500,000 | commute | 3 (cold) | 1 | 1.5 | 34,534 | 1.39 | 1.39 | 43 |
+| 500,000 | commute | 3 | 1 | 1.5 | 34,534 | 0.20 | 0.20 | 41 |
+| 500,000 | commute | 2 | 1 | 1.6 | 39,052 | 0.18 | 0.18 | 41 |
+| 500,000 | commute | 1 | 1 | 2.0 | 49,159 | 0.20 | 0.20 | 45 |
+| 500,000 | commute | 0 | 6 | 10.9 | 284,100 | 0.33 | 0.06 | 43 |
+| 1,000,000 | commute | 3 (cold) | 2 | 2.9 | 67,851 | 2.65 | 2.15 | 62 |
+| 1,000,000 | commute | 3 | 2 | 2.9 | 67,851 | 0.58 | 0.43 | 65 |
+| 1,000,000 | commute | 2 | 2 | 3.2 | 76,993 | 0.58 | 0.38 | 69 |
+| 1,000,000 | commute | 1 | 2 | 4.0 | 97,179 | 0.60 | 0.32 | 69 |
+| 1,000,000 | commute | 0 | 12 | 21.8 | 568,274 | 0.78 | 0.07 | 69 |
+| 5,000,000 | commute | 3 (cold) | 6 | 12.5 | 298,192 | 18.42 | 5.79 | 214 |
+| 5,000,000 | commute | 3 | 6 | 12.5 | 298,192 | 9.48 | 1.63 | 214 |
+| 5,000,000 | commute | 2 | 7 | 13.9 | 337,150 | 9.51 | 1.43 | 214 |
+| 5,000,000 | commute | 1 | 9 | 17.3 | 425,966 | 9.61 | 1.15 | 214 |
+| 5,000,000 | commute | 0 | 59 | 110.1 | 2,878,947 | 10.70 | 0.20 | 215 |
+| 100,000 | wide | 3 (cold) | 1 | 0.3 | 7,153 | 0.30 | 0.30 | 31 |
+| 100,000 | wide | 3 | 1 | 0.3 | 7,153 | 0.01 | 0.01 | 31 |
+| 100,000 | wide | 2 | 1 | 0.3 | 8,299 | 0.01 | 0.01 | 31 |
+| 100,000 | wide | 1 | 1 | 0.5 | 11,386 | 0.01 | 0.01 | 31 |
+| 100,000 | wide | 0 | 2 | 2.0 | 52,526 | 0.03 | 0.03 | 32 |
+| 500,000 | wide | 3 (cold) | 1 | 1.5 | 34,235 | 1.78 | 1.78 | 79 |
+| 500,000 | wide | 3 | 1 | 1.5 | 34,235 | 0.09 | 0.09 | 79 |
+| 500,000 | wide | 2 | 1 | 1.7 | 39,471 | 0.11 | 0.11 | 80 |
+| 500,000 | wide | 1 | 2 | 2.2 | 54,358 | 0.10 | 0.09 | 80 |
+| 500,000 | wide | 0 | 6 | 10.1 | 261,063 | 0.21 | 0.04 | 82 |
+| 1,000,000 | wide | 3 (cold) | 2 | 2.9 | 67,991 | 2.78 | 2.28 | 154 |
+| 1,000,000 | wide | 3 | 2 | 2.9 | 67,991 | 0.27 | 0.20 | 160 |
+| 1,000,000 | wide | 2 | 2 | 3.3 | 78,506 | 0.27 | 0.17 | 166 |
+| 1,000,000 | wide | 1 | 3 | 4.4 | 108,258 | 0.29 | 0.13 | 169 |
+| 1,000,000 | wide | 0 | 11 | 20.1 | 521,941 | 0.45 | 0.05 | 169 |
+
+### Phone: decode and map draw input (macOS, release build, one process per cell)
+
+| points | history | level | reply MiB | decode s | MapModel load s | held MiB | prep whole s | prep city s | peak MiB (decode) | draw whole s | draw 5 km s |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 100,000 | commute | 0 | 2.2 | 0.044 | 0.004 | 10 | 0.002 | 0.003 | 10 | 0.03 | 0.15 |
+| 100,000 | commute | 1 | 0.4 | 0.010 | 0.001 | 2 | 0.000 | 0.000 | 2 | 0.02 | 0.11 |
+| 100,000 | commute | 2 | 0.3 | 0.009 | 0.001 | 2 | 0.000 | 0.000 | 2 | 0.02 | 0.11 |
+| 100,000 | commute | 3 | 0.3 | 0.008 | 0.001 | 2 | 0.000 | 0.000 | 2 | 0.02 | 0.11 |
+| 500,000 | commute | 0 | 10.9 | 0.218 | 0.021 | 19 | 0.010 | 0.011 | 37 | 0.15 | 0.72 |
+| 500,000 | commute | 1 | 2.0 | 0.047 | 0.004 | 9 | 0.002 | 0.002 | 9 | 0.13 | 0.61 |
+| 500,000 | commute | 2 | 1.6 | 0.040 | 0.003 | 8 | 0.002 | 0.002 | 8 | 0.12 | 0.62 |
+| 500,000 | commute | 3 | 1.5 | 0.041 | 0.003 | 7 | 0.002 | 0.001 | 7 | 0.12 | 0.69 |
+| 1,000,000 | commute | 0 | 21.8 | 0.437 | 0.043 | 21 | 0.021 | 0.022 | 73 | 0.26 | 1.47 |
+| 1,000,000 | commute | 1 | 4.0 | 0.088 | 0.007 | 17 | 0.004 | 0.004 | 17 | 0.16 | 1.11 |
+| 1,000,000 | commute | 2 | 3.2 | 0.079 | 0.006 | 14 | 0.004 | 0.003 | 14 | 0.17 | 1.19 |
+| 1,000,000 | commute | 3 | 2.9 | 0.071 | 0.005 | 13 | 0.003 | 0.003 | 13 | 0.16 | 1.19 |
+| 5,000,000 | commute | 0 | 110.1 | 2.126 | 0.196 | 99 | 0.099 | 0.166 | 351 | 1.00 | 6.58 |
+| 5,000,000 | commute | 1 | 17.3 | 0.376 | 0.029 | 39 | 0.019 | 0.017 | 58 | 0.70 | 5.37 |
+| 5,000,000 | commute | 2 | 13.9 | 0.312 | 0.024 | 29 | 0.015 | 0.013 | 48 | 0.68 | 5.07 |
+| 5,000,000 | commute | 3 | 12.5 | 0.336 | 0.025 | 24 | 0.018 | 0.017 | 42 | 0.76 | 5.30 |
+| 100,000 | wide | 0 | 2.0 | 0.041 | 0.003 | 9 | 0.002 | 0.002 | 9 | 0.04 | 0.23 |
+| 100,000 | wide | 1 | 0.5 | 0.011 | 0.001 | 3 | 0.001 | 0.000 | 3 | 0.03 | 0.23 |
+| 100,000 | wide | 2 | 0.3 | 0.009 | 0.001 | 2 | 0.000 | 0.000 | 2 | 0.03 | 0.24 |
+| 100,000 | wide | 3 | 0.3 | 0.008 | 0.001 | 2 | 0.000 | 0.000 | 2 | 0.03 | 0.24 |
+| 500,000 | wide | 0 | 10.0 | 0.197 | 0.017 | 17 | 0.010 | 0.009 | 34 | 0.17 | 1.11 |
+| 500,000 | wide | 1 | 2.2 | 0.051 | 0.004 | 10 | 0.003 | 0.002 | 10 | 0.11 | 1.10 |
+| 500,000 | wide | 2 | 1.7 | 0.040 | 0.003 | 8 | 0.002 | 0.002 | 8 | 0.11 | 1.05 |
+| 500,000 | wide | 3 | 1.5 | 0.037 | 0.003 | 7 | 0.002 | 0.001 | 7 | 0.10 | 1.06 |
+| 1,000,000 | wide | 0 | 20.1 | 0.387 | 0.035 | 16 | 0.020 | 0.018 | 66 | 0.33 | 2.10 |
+| 1,000,000 | wide | 1 | 4.4 | 0.098 | 0.008 | 17 | 0.005 | 0.004 | 17 | 0.21 | 2.02 |
+| 1,000,000 | wide | 2 | 3.3 | 0.077 | 0.006 | 15 | 0.004 | 0.003 | 15 | 0.20 | 2.00 |
+| 1,000,000 | wide | 3 | 2.9 | 0.070 | 0.005 | 13 | 0.003 | 0.003 | 13 | 0.20 | 2.01 |
+
+Notes on the columns: "held MiB" is what the loaded `MapModel` costs; "peak MiB (decode)" is the highest footprint while decoding the pages. "Prep" is the path-building step; "draw" is one CoreGraphics draw of the same input.
+
+## Where each curve breaks
+
+- **Reply size (all pages together):** levels 3 to 1 stay under 10 MB up to 1M points (3 to 4.4 MiB). At 5M the coarsest level is already 12.5 MiB (commute). **Level 0 breaks first**: 10 to 11 MiB at 500k, 20 to 22 MiB at 1M, 110 MiB at 5M. Each page is capped near 2 MiB, so no single response is large; the total is what grows.
+- **Server time:** warm all-time reads are 0.1 to 0.6 s up to 1M, then **break at 5M** (about 9.5 s at every level, 1.6 s for the largest page; cold level 3 takes 18 s). The cost barely changes with level (level 3 and level 0 differ by about 10 percent although level 0 carries 10 times the vertices), so it is per-day or per-line work, not vertex volume; this was not profiled. Cold level 3 is already 2.6 to 2.8 s at 1M. A 304 revalidation still costs as much as building the reply (0.4 s at 1M commute, 1.7 s at 5M), because the hub builds and hashes the page to compute the tag.
+- **Phone prep time:** never breaks. Path building is 0.02 s at 1M and 0.1 s at 5M (level 0, whole history). Decode is 0.4 s at 1M and 2.1 s at 5M for level 0; **decode breaks 1 s only for level 0 at 5M**. The `MapModel` load itself is under 0.2 s everywhere.
+- **Phone memory:** held model is 13 to 21 MiB at 1M and 24 to 99 MiB at 5M. Decode peak at 1M is 13 to 17 MiB for levels 3 to 1 and 66 to 73 MiB for level 0; at 5M it is **351 MiB for level 0, over 300 MB**, and 42 to 58 MiB for levels 3 to 1.
+- **Drawing (macOS CoreGraphics, indicative only):** the 5 km city view costs 0.6 to 1.1 s at 500k, **1.1 to 2.1 s at 1M** and 5 to 6.6 s at 5M, because the renderer still walks every line of the history. This is the first thing to break on the phone side, and the case tiles solve.
+- **Hub memory:** peak 214 MiB at 5M reads, 154 to 178 MiB at 1M wide, under 80 MiB at 1M commute. Ingest runs at about 31k to 35k points/s and the SQLite file is about 225 MiB per million points (1.1 GiB at 5M). The 5M ingest and delete RSS readings (16 and 19 MiB) look wrong (sampler on a loaded host) and should be ignored.
+
+## Recommendation for the tile work
+
+Up to about 1M points the existing all-time reads are fine on the hub and the phone: replies are 3 to 4 MiB at levels 3 to 1, decode is under 0.1 s and the model holds under 20 MiB, so tiles are not needed for size or memory at the current scale. What breaks first as history grows is the renderer, not the data: a 5 km city view already takes over a second to draw at 1M points because every line of the history is drawn, and the 5M hub read takes 9.5 s warm. Tiles should therefore be keyed by zoom level and area (level 3 for the whole-history view, finer levels only for the viewport), so the phone requests and draws only what is on screen, and the hub should cache or precompute per-tile geometry with a cheap validator rather than rebuilding and hashing the full page for a 304 (the revalidation cost equals the build cost today). Level 0 for the whole history (22 MiB at 1M, 110 MiB at 5M, 351 MiB decode peak at 5M) should never be requested without an area. The per-day or per-line cost behind the flat 9.5 s at 5M should be profiled before the tile design fixes its granularity.
+
+## Reproduce
+
+In a host slot, from the repository root with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.

@@ -15,6 +15,15 @@ path = "src/lib.rs"
 name = "trackex-hub"
 path = "src/main.rs"
 
+[features]
+# Builds the v1.1 map-at-scale benchmark (examples/v11_bench); off by default, so cargo test skips it.
+bench = []
+
+[[example]]
+name = "v11_bench"
+path = "examples/v11_bench/main.rs"
+required-features = ["bench"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }

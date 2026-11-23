@@ -17,6 +17,8 @@ done
 args=(test --jobs 3 --scratch-path "$BUILD_DIR/spm")
 if [ ${#targets[@]} -eq 0 ]; then
   [ -z "$filter" ] || args+=(--filter "$filter")
+  # The v1.1 benchmark is opt-in (scripts/bench-v11-phone.sh), never part of the default run.
+  args+=(--skip TrackexBenchTests)
 else
   for t in "${targets[@]}"; do
     case "$t" in *Tests) ;; *) fail "'$t' is not a test target (names end in Tests)" ;; esac

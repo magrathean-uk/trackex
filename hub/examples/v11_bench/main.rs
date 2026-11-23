@@ -1,0 +1,486 @@
+//! v1.1 "map at scale" benchmark, hub side (task V11-BENCH). Measurement only.
+//!
+//! For each size it writes a deterministic synthetic history (see `generator`) through the hub's
+//! real ingest path (POST /v1/ingest/overland over loopback HTTP, batches of 1000), applies three
+//! deleted areas through POST /v1/points/delete-area, then asks for the all-time history the way
+//! the phone does: GET /v1/tracks?period=all&level=L at every level, following every cursor page,
+//! and GET /v1/days. It reports reply size, wall time (request sent to last byte read, loopback)
+//! and the peak resident size of this process (hub, client and generator share it; sampled with
+//! ps every 50 ms). The first level 3 read is cold: it builds the cached geometry of every day.
+//! Every reply page is dumped under the output directory, for the phone-side benchmark to decode.
+//!
+//! Run (in a host slot, from the repository root):
+//!   TRACKEX_BENCH_SIZES=100000,500000,1000000 CARGO_TARGET_DIR=$CLEAN_DEV_BUILDS/trackex/cargo \
+//!     cargo run --release -j 3 --manifest-path hub/Cargo.toml --features bench --example v11_bench
+//!
+//! Environment: TRACKEX_BENCH_SIZES (default 100000,500000,1000000), TRACKEX_BENCH_OUT (default
+//! $CLEAN_DEV_BUILDS/trackex/bench/v11), TRACKEX_BENCH_DUMP=0 to skip dumping the replies,
+//! TRACKEX_BENCH_VARIETY=wide (every day drives to places never visited before; the default repeats
+//! a commute and a few outings, which the hub merges into few lines), TRACKEX_BENCH_REPS (default 3) reads of each warm pass, of which the fastest is reported.
+//! The dumps hold synthetic coordinates and must never be committed.
+
+#[path = "../../tests/support/synth.rs"]
+mod synth;
+
+mod generator;
+
+use std::fmt::Write as _;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use synth::Hub;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+/// Peak resident size of this process between `start` and `stop`, sampled with ps.
+struct Sampler {
+    peak: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+fn rss_kb() -> u64 {
+    Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+impl Sampler {
+    fn start() -> Self {
+        let peak = Arc::new(AtomicU64::new(rss_kb()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (p, s) = (Arc::clone(&peak), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            while !s.load(Ordering::Relaxed) {
+                p.fetch_max(rss_kb(), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        Self { peak, stop, thread }
+    }
+
+    /// Peak in MiB.
+    fn stop(self) -> f64 {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.thread.join();
+        self.peak.fetch_max(rss_kb(), Ordering::Relaxed);
+        self.peak.load(Ordering::Relaxed) as f64 / 1024.0
+    }
+}
+
+struct Reply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+async fn http(
+    addr: SocketAddr,
+    bearer: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Reply {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Authorization: Bearer {bearer}\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    if !body.is_empty() {
+        head.push_str("Content-Type: application/json\r\n");
+    }
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let status = std::str::from_utf8(&raw[9..12]).unwrap().parse().unwrap();
+    raw.drain(..split + 4);
+    Reply { status, body: raw }
+}
+
+/// The `cursor` member at the end of a history reply.
+fn next_cursor(body: &[u8]) -> Option<String> {
+    let key = b"\"cursor\":";
+    let at = body.windows(key.len()).rposition(|w| w == key)? + key.len();
+    let rest = &body[at..];
+    if rest.starts_with(b"null") {
+        return None;
+    }
+    let text = std::str::from_utf8(&rest[1..]).ok()?;
+    Some(text[..text.find('"')?].to_owned())
+}
+
+#[derive(Default)]
+struct Pass {
+    pages: usize,
+    bytes: usize,
+    secs: f64,
+    max_page_secs: f64,
+    max_page_bytes: usize,
+    vertices: usize,
+    items: usize,
+    lines: usize,
+}
+
+/// Reads every page of `path` (a query without cursor), dumping each page as `<stem>-p<k>.json`.
+async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8]) -> Pass {
+    let mut pass = Pass::default();
+    let mut cursor: Option<String> = None;
+    loop {
+        let url = match &cursor {
+            Some(c) => format!("{path}&cursor={c}"),
+            None => path.to_owned(),
+        };
+        let started = Instant::now();
+        let reply = http(hub.addr, &hub.bearer, "GET", &url, &[], b"").await;
+        let secs = started.elapsed().as_secs_f64();
+        assert_eq!(reply.status, 200, "{path}");
+        pass.pages += 1;
+        pass.bytes += reply.body.len();
+        pass.secs += secs;
+        pass.max_page_secs = pass.max_page_secs.max(secs);
+        pass.max_page_bytes = pass.max_page_bytes.max(reply.body.len());
+        // A vertex is a [ followed by a number; a line or the coordinate list is [[ .
+        pass.vertices += reply
+            .body
+            .windows(2)
+            .filter(|w| w[0] == b'[' && (w[1].is_ascii_digit() || w[1] == b'-'))
+            .count();
+        pass.items += count(&reply.body, item);
+        pass.lines += count(&reply.body, b"\"mean_speed_mps\"");
+        if let Some((dir, stem)) = dump {
+            std::fs::write(
+                dir.join(format!("{stem}-p{}.json", pass.pages - 1)),
+                &reply.body,
+            )
+            .unwrap();
+        }
+        cursor = next_cursor(&reply.body);
+        if cursor.is_none() {
+            return pass;
+        }
+    }
+}
+
+fn count(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
+}
+
+fn db_bytes(hub: &Hub) -> u64 {
+    ["hub.sqlite", "hub.sqlite-wal"]
+        .iter()
+        .filter_map(|n| std::fs::metadata(hub.dir.join(n)).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / 1_048_576.0
+}
+
+fn pass_json(p: &Pass, peak_mib: f64) -> String {
+    format!(
+        concat!(
+            r#"{{"pages":{},"bytes":{},"mib":{:.2},"secs":{:.3},"max_page_secs":{:.3},"#,
+            r#""max_page_mib":{:.2},"vertices":{},"items":{},"lines":{},"peak_rss_mib":{:.0}}}"#
+        ),
+        p.pages,
+        p.bytes,
+        mib(p.bytes),
+        p.secs,
+        p.max_page_secs,
+        mib(p.max_page_bytes),
+        p.vertices,
+        p.items,
+        p.lines,
+        peak_mib
+    )
+}
+
+async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool) -> String {
+    let days = generator::days_for(target);
+    let (first, last) = generator::World::span(days);
+    let label = if wide {
+        format!("{target}-wide")
+    } else {
+        target.to_string()
+    };
+    let dir = out.join(&label);
+    let _ = std::fs::remove_dir_all(&dir);
+    if dump {
+        std::fs::create_dir_all(&dir).unwrap();
+    }
+    let dump_dir = dump.then_some(dir.as_path());
+    eprintln!("size {target}: {days} days, {first}..{last}");
+
+    let hub = Hub::start(&format!("v11-{label}")).await;
+    let idle = rss_kb() as f64 / 1024.0;
+    let mut world = generator::World::new();
+    world.wide = wide;
+
+    // Ingest through the real path; only the hub calls are timed.
+    let sampler = Sampler::start();
+    let (per_day, extra) = (target / days as usize, target % days as usize);
+    let mut ingest_secs = 0.0;
+    let mut sent = 0usize;
+    for d in 0..days {
+        let budget = per_day + usize::from((d as usize) < extra);
+        let raw = world.day(d, days, budget);
+        let (phone, watch) = world.filtered(raw);
+        let mut features: Vec<String> = phone
+            .iter()
+            .map(|p| synth::feature(p, "bench-phone"))
+            .collect();
+        features.extend(watch.iter().map(|p| synth::feature(p, "bench-watch")));
+        sent += features.len();
+        let started = Instant::now();
+        hub.ingest(&features).await;
+        ingest_secs += started.elapsed().as_secs_f64();
+        if d % 500 == 499 {
+            eprintln!("  ingested {} days, {sent} points", d + 1);
+        }
+    }
+    let ingest_peak = sampler.stop();
+    let stored: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM points", [], |r| r.get(0))
+        .unwrap();
+    let synthetic: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM points WHERE synthetic = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let db_after_ingest = db_bytes(&hub);
+
+    // Deleted areas through the real endpoint.
+    let sampler = Sampler::start();
+    let started = Instant::now();
+    let mut deleted = Vec::new();
+    for c in &world.deleted {
+        let body = format!(
+            r#"{{"lat":{},"lon":{},"radius_m":{}}}"#,
+            c.lat, c.lon, c.radius_m
+        );
+        let reply = http(
+            hub.addr,
+            &hub.bearer,
+            "POST",
+            "/v1/points/delete-area",
+            &[],
+            body.as_bytes(),
+        )
+        .await;
+        assert_eq!(reply.status, 200);
+        let text = String::from_utf8(reply.body).unwrap();
+        deleted.push(
+            text.trim_matches(|c: char| !c.is_ascii_digit())
+                .parse::<usize>()
+                .unwrap(),
+        );
+    }
+    let delete_secs = started.elapsed().as_secs_f64();
+    let delete_peak = sampler.stop();
+
+    // All-time tracks at every level; the first read builds the geometry of every day. Every other
+    // pass is read `reps` times and the fastest is reported (the machine is shared; one sample is noise).
+    let tracks = |level: u8| format!("/v1/tracks?period=all&level={level}");
+    let mut passes = Vec::new();
+    for (name, level, keep, reps) in [
+        ("l3_cold", 3u8, true, 1),
+        ("l3", 3, false, reps),
+        ("l2", 2, true, reps),
+        ("l1", 1, true, reps),
+        ("l0", 0, true, reps),
+    ] {
+        let stem = format!("tracks-L{level}");
+        let mut best: Option<(Pass, f64)> = None;
+        for rep in 0..reps {
+            let sampler = Sampler::start();
+            let dump = (keep && rep == 0)
+                .then(|| dump_dir.map(|d| (d, stem.as_str())))
+                .flatten();
+            let pass = read_all(
+                &hub,
+                &tracks(level),
+                dump,
+                b"\"type\":\"Feature\",\"geometry\"",
+            )
+            .await;
+            let peak = sampler.stop();
+            if best.as_ref().is_none_or(|(b, _)| pass.secs < b.secs) {
+                best = Some((pass, peak));
+            }
+        }
+        let (pass, peak) = best.unwrap();
+        eprintln!(
+            "  {name}: {} pages, {:.1} MiB, {:.2} s, peak {peak:.0} MiB",
+            pass.pages,
+            mib(pass.bytes),
+            pass.secs
+        );
+        passes.push((name, pass_json(&pass, peak)));
+    }
+
+    // A revalidation with the current tag: the hub still builds and hashes the whole page.
+    let first_page = http(hub.addr, &hub.bearer, "GET", &tracks(3), &[], b"").await;
+    drop(first_page);
+    let tag = {
+        let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+        let head = format!(
+            "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
+            tracks(3),
+            hub.bearer
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut raw = Vec::new();
+        stream.read_to_end(&mut raw).await.unwrap();
+        let text =
+            String::from_utf8_lossy(&raw[..raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap()])
+                .into_owned();
+        text.lines()
+            .find_map(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("etag:")
+                    .then(|| l[5..].trim().to_owned())
+            })
+            .unwrap()
+    };
+    let mut revalidate_secs = f64::MAX;
+    for _ in 0..reps {
+        let started = Instant::now();
+        let revalidated = http(
+            hub.addr,
+            &hub.bearer,
+            "GET",
+            &tracks(3),
+            &[("If-None-Match", &tag)],
+            b"",
+        )
+        .await;
+        revalidate_secs = revalidate_secs.min(started.elapsed().as_secs_f64());
+        assert_eq!(revalidated.status, 304);
+    }
+
+    // The days list over the whole span (the map's distance bars).
+    let sampler = Sampler::start();
+    let days_pass = read_all(
+        &hub,
+        &format!("/v1/days?from={first}&to={last}"),
+        dump_dir.map(|d| (d, "days")),
+        b"\"date\":",
+    )
+    .await;
+    let days_peak = sampler.stop();
+    let db_final = db_bytes(&hub);
+
+    if dump {
+        let circle = |c: &synth::Circle| {
+            format!(
+                r#"{{"lat":{},"lon":{},"radius_m":{}}}"#,
+                c.lat, c.lon, c.radius_m
+            )
+        };
+        let list = |cs: &[synth::Circle]| cs.iter().map(circle).collect::<Vec<_>>().join(",");
+        let mut meta = String::new();
+        write!(
+            meta,
+            r#"{{"target":{target},"stored":{stored},"days":{days},"first":"{first}","last":"{last}","zones":[{}],"deleted":[{}]}}"#,
+            list(&world.zones),
+            list(&world.deleted)
+        )
+        .unwrap();
+        std::fs::write(dir.join("meta.json"), meta).unwrap();
+    }
+
+    let mut line = String::new();
+    write!(
+        line,
+        concat!(
+            r#"{{"target":{},"wide":{},"days":{},"sent":{},"stored":{},"synthetic":{},"deleted_by_area":{:?},"#,
+            r#""ingest_secs":{:.1},"ingest_points_per_sec":{:.0},"ingest_peak_rss_mib":{:.0},"#,
+            r#""idle_rss_mib":{:.0},"delete_area_secs":{:.1},"delete_peak_rss_mib":{:.0},"#,
+            r#""db_mib_after_ingest":{:.0},"db_mib_final":{:.0},"revalidate_l3_secs":{:.3},"#,
+            r#""days_list":{}"#
+        ),
+        target,
+        wide,
+        days,
+        sent,
+        stored,
+        synthetic,
+        deleted,
+        ingest_secs,
+        sent as f64 / ingest_secs,
+        ingest_peak,
+        idle,
+        delete_secs,
+        delete_peak,
+        db_after_ingest as f64 / 1_048_576.0,
+        db_final as f64 / 1_048_576.0,
+        revalidate_secs,
+        pass_json(&days_pass, days_peak),
+    )
+    .unwrap();
+    for (name, json) in &passes {
+        write!(line, r#","{name}":{json}"#).unwrap();
+    }
+    line.push('}');
+    line
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() {
+    let sizes: Vec<usize> = std::env::var("TRACKEX_BENCH_SIZES")
+        .unwrap_or_else(|_| "100000,500000,1000000".to_owned())
+        .split(',')
+        .map(|s| {
+            s.trim()
+                .parse()
+                .expect("TRACKEX_BENCH_SIZES is a comma list of numbers")
+        })
+        .collect();
+    let out = std::env::var_os("TRACKEX_BENCH_OUT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(
+                std::env::var_os("CLEAN_DEV_BUILDS")
+                    .expect("set CLEAN_DEV_BUILDS or TRACKEX_BENCH_OUT"),
+            )
+            .join("trackex/bench/v11")
+        });
+    let dump = std::env::var("TRACKEX_BENCH_DUMP").map_or(true, |v| v != "0");
+    let wide = std::env::var("TRACKEX_BENCH_VARIETY").is_ok_and(|v| v == "wide");
+    let reps: usize = std::env::var("TRACKEX_BENCH_REPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3);
+    std::fs::create_dir_all(&out).unwrap();
+    for size in sizes {
+        let line = run_size(size, &out, dump, reps, wide).await;
+        println!("{line}");
+        let mut log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(out.join("hub-results.jsonl"))
+            .unwrap();
+        std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes()).unwrap();
+    }
+}
