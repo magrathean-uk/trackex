@@ -75,6 +75,8 @@ final class ImportModel {
     var runs: [ImportRun] = []
     /// Undos done in this process.
     var undoCount = 0
+    /// Whether imports may run (DEC-055); read when the screen opens and after every gate answer.
+    var zoneState: ZoneImportGate.State = .restoring
     /// What the latest undo did, or why it waited.
     var undoNote: String?
 
@@ -138,7 +140,7 @@ final class ImportModel {
 
     /// Onboarding: asks once, then previews the Health import.
     func allowHealthAndImport() async {
-        guard !healthBlocked else { return }
+        guard !healthBlocked, await zonesReady() else { return }
         errors = []
         healthNote = nil
         do {
@@ -155,7 +157,7 @@ final class ImportModel {
     /// Nothing is written and the Health anchor does not move. Before Health importing is confirmed an
     /// empty preview is shown too, so its Import can turn on background import.
     func previewHealth() async {
-        guard !healthBlocked else { return }
+        guard !healthBlocked, await zonesReady() else { return }
         errors = []
         healthNote = nil
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
@@ -179,6 +181,7 @@ final class ImportModel {
     /// Import on the Health preview: imports exactly the previewed routes. While another import runs the
     /// preview stays for a later Import and nothing is recorded.
     func confirmHealthPreview() async {
+        guard await zonesReady() else { return }
         let busy = healthRunning || fileRunning
         guard let plan = previews.takeHealth(blocked: busy) else {
             if busy, previews.health != nil {
@@ -268,7 +271,7 @@ extension ImportModel {
     /// Reads and previews the picked files as one task that `cancelFilePreview()` can stop; the previews
     /// wait for Import or Cancel and nothing is written before Import.
     func startFileSelection(_ result: Result<[URL], Error>) {
-        guard !filesBlocked else { return }
+        guard !filesBlocked, zonesSettled else { return }
         errors = []
         fileNote = nil
         let urls: [URL]
@@ -296,6 +299,7 @@ extension ImportModel {
 
     /// Import on the file previews: commits exactly the previewed files.
     func confirmFilePreview() {
+        guard zonesSettled else { return }
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         let plans = previews.takeFiles()
         guard !plans.isEmpty else { return }

@@ -35,6 +35,10 @@ struct DiagnosticsScreen: View {
                 LabeledContent("Build", value: model.identity.buildNumber)
                 LabeledContent("Commit", value: model.identity.commit)
             }
+            Section("Zones") {
+                // Read when the screen opens; a failed write is retried at the next zone change or launch.
+                Text(ZoneRestore.diagnosticsText)
+            }
             Section("Watch") {
                 Stepper(
                     "Stale after \(model.settings.staleAfterSeconds) s",

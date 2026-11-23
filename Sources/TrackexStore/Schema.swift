@@ -7,7 +7,7 @@ enum Schema {
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
-        "0014-outbox-held-by-delete", "0015-import-undo"
+        "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-meta"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -230,6 +230,19 @@ enum Schema {
                 BEGIN UPDATE rules_revision SET value = value + 1; END;
                 CREATE TRIGGER rules_import_undone AFTER UPDATE OF undone_ms ON import_run
                 BEGIN UPDATE rules_revision SET value = value + 1; END;
+                """)
+        }
+        m.registerMigration("0016-zone-meta") { db in
+            // The zone list's revision (DEC-055), raised by every save and remove in the same transaction and
+            // kept with the list in the synchronisable Keychain snapshot. A store that already holds zones starts
+            // at 1, so it is backed up at the next launch; an empty one at 0 (never held a zone).
+            try db.execute(sql: """
+                CREATE TABLE zone_meta (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    revision INTEGER NOT NULL
+                );
+                INSERT INTO zone_meta (id, revision)
+                    SELECT 1, CASE WHEN EXISTS (SELECT 1 FROM zone) THEN 1 ELSE 0 END;
                 """)
         }
         return m

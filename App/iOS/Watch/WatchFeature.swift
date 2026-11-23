@@ -164,7 +164,8 @@ struct WatchRuntime {
             .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
         let link = WatchConnectivityLink(watchLogDirectory: watchLogs)
         let context = ContextPublisher(
-            zoneStore: environment.zones, settings: settings, send: { try link.send($0) })
+            zoneStore: environment.zones, settings: settings, restored: { await ZoneRestore.restored() },
+            send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
@@ -174,6 +175,7 @@ struct WatchRuntime {
         // A context sent before activation fails; once activated, the launch context goes out again.
         link.setOnActivated {
             Task {
+                await ZoneRestore.restored()
                 let stored = try? await zones.zones().map(\.circle)
                 _ = try? await receiver.launch(zones: stored)
             }
@@ -182,6 +184,7 @@ struct WatchRuntime {
         // The launch context (stored zones and acked_seq) goes out before any batch is handled, so no
         // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
         let run = Task {
+            await ZoneRestore.restored()
             let stored = try? await zones.zones().map(\.circle)
             await receiver.run(zones: stored)
         }

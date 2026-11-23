@@ -3,7 +3,8 @@ import GRDB
 import TrackexCore
 
 /// The `ZoneStoring` implementation over `PhoneStore`: the zone table read by `PointSink` and the
-/// watch context publisher.
+/// watch context publisher. Every save and remove raises the zone revision (`zone_meta`) in the same
+/// transaction, so the Keychain snapshot (`ZoneBackup`) can tell a newer list from an older one (DEC-055).
 public struct GRDBZoneStore: ZoneStoring {
     let store: PhoneStore
 
@@ -28,13 +29,55 @@ public struct GRDBZoneStore: ZoneStoring {
                     zone.id.uuidString, zone.name, zone.circle.centre.latitude, zone.circle.centre.longitude,
                     zone.circle.radiusMetres
                 ])
+            try Self.raiseRevision(db)
         }
     }
 
     public func remove(id: UUID) async throws {
         try await store.writer.write { db in
             try db.execute(sql: "DELETE FROM zone WHERE id = ?", arguments: [id.uuidString])
+            try Self.raiseRevision(db)
         }
+    }
+
+    /// The zone list and its revision, read together. Synchronous: the launch restore runs it before anything
+    /// else reads the zones.
+    public func snapshot() throws -> ZoneSnapshot {
+        try store.writer.read { db in
+            ZoneSnapshot(revision: try Self.revision(db), zones: try Self.fetchZones(db))
+        }
+    }
+
+    /// The zone revision alone.
+    public func revision() throws -> Int {
+        try store.writer.read { db in try Self.revision(db) }
+    }
+
+    /// Replaces every zone and the revision with `snapshot` in one transaction; `updates()` then emits the new
+    /// list. Refuses the whole snapshot when any radius is out of range, so a damaged item changes nothing.
+    public func replace(with snapshot: ZoneSnapshot) throws {
+        let zones = snapshot.zones
+        for zone in zones { try validateRadius(zone.circle.radiusMetres) }
+        try store.writer.write { db in
+            try db.execute(sql: "DELETE FROM zone")
+            for zone in zones {
+                try db.execute(
+                    sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, ?, ?, ?, ?)",
+                    arguments: [
+                        zone.id.uuidString, zone.name, zone.circle.centre.latitude, zone.circle.centre.longitude,
+                        zone.circle.radiusMetres
+                    ])
+            }
+            try db.execute(sql: "UPDATE zone_meta SET revision = ? WHERE id = 1", arguments: [snapshot.revision])
+        }
+    }
+
+    static func revision(_ db: Database) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT revision FROM zone_meta WHERE id = 1") ?? 0
+    }
+
+    static func raiseRevision(_ db: Database) throws {
+        try db.execute(sql: "UPDATE zone_meta SET revision = revision + 1 WHERE id = 1")
     }
 
     public func updates() -> AsyncStream<[Zone]> {

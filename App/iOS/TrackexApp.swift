@@ -73,6 +73,8 @@ struct AppServices {
     let hub: HubClient
     let watchdog: PhoneWatchdog
     let engine: PhoneTrackingEngine
+    /// The zone snapshot in the synchronisable Keychain item (DEC-055), restored before anything reads the zones.
+    let zoneBackup: ZoneBackup
     let supportDirectory: URL
     let lastPhonePoint: @Sendable () async -> Point?
     /// True once the engine has handed over a real fix in this process (not only a restored state).
@@ -125,6 +127,13 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
+    /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
+    /// imports or the watch context can use the empty list of a fresh store.
+    static func openStore(in root: URL) throws -> (PhoneStore, ZoneBackup) {
+        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
+        return (store, ZoneRestore.start(store: store))
+    }
+
     /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
     /// each change of location access while the app runs. Opens the store first, before the settings, the
     /// install id or any other folder is read or written: before the first unlock after a restart that open
@@ -137,7 +146,7 @@ struct AppServices {
     ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
+        let (store, zoneBackup) = try openStore(in: root)
         let identity = BuildInfo.identity()
         let installID = InstallIdentity.load(defaults: defaults)
         let log = JSONLinesDiagnosticsLog(
@@ -182,7 +191,7 @@ struct AppServices {
             watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
-            supportDirectory: root,
+            zoneBackup: zoneBackup, supportDirectory: root,
             lastPhonePoint: {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()

@@ -10,6 +10,48 @@ private struct PilotZones: ZoneStoring {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
+/// The launch restore, opened by the test.
+private actor RestoreLatch {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private(set) var waiting = false
+
+    func wait() async {
+        if isOpen { return }
+        waiting = true
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+private final class SentCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
+}
+
+/// Zones that exist only once the restore has run; read before it, the list would be empty.
+private struct RestoredZones: ZoneStoring {
+    let after: [Zone]
+
+    func zones() async throws -> [Zone] { after }
+    func save(_ zone: Zone) async throws {}
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> {
+        let zones = after
+        return AsyncStream { continuation in
+            continuation.yield(zones)
+        }
+    }
+}
+
 private actor PilotSendStub {
     let sent: AsyncStream<PhoneContext>.Continuation
     private var failNext = true
@@ -54,6 +96,31 @@ private actor PilotSendStub {
         var sleep = ZoneSleepTracker()
         let zones = ZoneSet(circles: changed.zones)
         #expect(sleep.update(coordinate: storedZone.centre, accuracy: 10, zones: zones) == .enter(storedZone))
+    }
+
+    /// DEC-055: the launch context carries the zones only after the launch restore, never the empty list of a
+    /// store that has not been restored yet.
+    @Test func contextIsNotPublishedBeforeTheZoneRestore() async throws {
+        let zone = Zone(id: UUID(), name: "Z", circle: ZoneCircle(centre: Coordinate(latitude: 1, longitude: 1), radiusMetres: 200))
+        let restore = RestoreLatch()
+        let sentCount = SentCount()
+        let (sent, input) = AsyncStream<PhoneContext>.makeStream()
+        var contexts = sent.makeAsyncIterator()
+        let phone = ContextPublisher(
+            zoneStore: RestoredZones(after: [zone]), settings: settings(),
+            restored: { await restore.wait() },
+            send: { context in
+                sentCount.add()
+                input.yield(context)
+            })
+        defer { phone.stop(); input.finish() }
+        phone.launch(ack: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await restore.waiting)
+        #expect(sentCount.value == 0)
+        await restore.open()
+        let first = try #require(await contexts.next())
+        #expect(first.zones == [zone.circle])
     }
 
     @Test func keepsPhaseOutOfTheContext() throws {

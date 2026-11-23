@@ -99,11 +99,16 @@ public actor HealthImportCoordinator {
     private var runCount = 0
     /// Test seam: told of every trigger as `run` receives it, before it queues or starts anything.
     private var triggerObserver: (@Sendable (HealthImportTrigger) -> Void)?
+    /// The zone gate (DEC-055): while it is shut every run defers without reading Health, so the anchor does
+    /// not move and nothing is lost. Nil runs ungated.
+    private let zonesSettled: (@Sendable () async -> Bool)?
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
-        center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName
+        center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName,
+        zonesSettled: (@Sendable () async -> Bool)? = nil
     ) {
+        self.zonesSettled = zonesSettled
         self.source = source
         self.importer = importer
         self.diagnostics = diagnostics
@@ -258,6 +263,10 @@ public actor HealthImportCoordinator {
     ) async -> HealthImportOutcome {
         let updates = updates
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
+        if let zonesSettled, await !zonesSettled() {
+            log(.wake, trigger, ["result": .string("deferred"), "error": .string("zones not restored")])
+            return .deferred(HealthImportReport())
+        }
         let clock = ContinuousClock()
         let started = clock.now
         let progress: @Sendable (HealthImportProgress) -> Void = { updates?(HealthImportUpdate(run: number, .progress($0))) }

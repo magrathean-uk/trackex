@@ -11,9 +11,15 @@ final class ContextPublisher: @unchecked Sendable {
     private let lock = NSLock()
     private var tasks: [Task<Void, Never>] = []
     private var heartbeat: Task<Void, Never>?
+    /// Returns once the launch zone restore has run (DEC-055); zones are never published before it.
+    private let restored: @Sendable () async -> Void
 
-    init(zoneStore: any ZoneStoring, settings: PilotSettingsStore, send: @escaping PhoneContextPublisher.Send) {
+    init(
+        zoneStore: any ZoneStoring, settings: PilotSettingsStore, restored: @escaping @Sendable () async -> Void = {},
+        send: @escaping PhoneContextPublisher.Send
+    ) {
         self.zoneStore = zoneStore
+        self.restored = restored
         self.settings = settings
         let live = LivePilotContext(store: settings)
         let initial = settings.current
@@ -24,8 +30,10 @@ final class ContextPublisher: @unchecked Sendable {
 
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits.
     func launch(ack: WatchAck?) {
-        let publisher = publisher, store = zoneStore
+        let publisher = publisher, store = zoneStore, restored = restored
         let zoneTask = Task {
+            // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
+            await restored()
             // The first value from `updates()` is the stored set, so launch publishes it with the ack in one context.
             var first = true
             for await edited in store.updates() {

@@ -16,6 +16,7 @@ struct ImportView: View {
 
     var body: some View {
         List {
+            if !model.zonesSettled { zoneGateSection }
             healthSection
             if model.previews.healthChecking {
                 Section {
@@ -111,10 +112,15 @@ struct ImportView: View {
                 ImportRunsSection(model: model)
             }
         }
+        .onAppear {
+            // Also on the way back from the zone editor, so zones added there open the gate.
+            Task { await model.refreshZoneGate() }
+        }
         .task {
             // Recent imports and where each undo stands with the hub; a cheap read of the store.
             while !Task.isCancelled {
                 await model.refreshRuns()
+                await model.refreshZoneGate()
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -195,9 +201,9 @@ struct ImportView: View {
                     .foregroundStyle(Color.textPrimary)
                 Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
                     .buttonStyle(CapsuleButtonStyle())
-                    .disabled(model.healthBlocked)
+                    .disabled(model.healthBlocked || !model.zonesSettled)
             } else {
-                accentButton("Import Health routes now", busy: model.healthBlocked) {
+                accentButton("Import Health routes now", busy: model.healthBlocked || !model.zonesSettled) {
                     Task { await model.previewHealth() }
                 }
             }
@@ -222,7 +228,7 @@ struct ImportView: View {
 
     private var filesSection: some View {
         Section {
-            accentButton("Choose GPX files", busy: model.filesBlocked) { picking = true }
+            accentButton("Choose GPX files", busy: model.filesBlocked || !model.zonesSettled) { picking = true }
         } header: {
             TTListSectionHeader("Files")
         } footer: {
@@ -260,6 +266,36 @@ struct ImportView: View {
                 .foregroundStyle(Color.textSecondary)
         } label: {
             Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        }
+        .listRowBackground(Color.surfaceRaised)
+    }
+}
+
+/// The zone gate: shown instead of imports until the zones are settled.
+extension ImportView {
+    /// Imports wait for the zones (DEC-055): after a reinstall they come back from the Keychain backup, and on a
+    /// first install the owner adds them or says there are none.
+    fileprivate var zoneGateSection: some View {
+        Section {
+            if model.zoneState == .restoring {
+                Text("Restoring your zones...").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            } else {
+                Text("Your zones are not restored, so an import now could add points from inside them. Add your "
+                    + "zones first, or import without them.")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textPrimary)
+                NavigationLink {
+                    FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
+                } label: {
+                    Text("Add zones").font(TTType.rowTitle).foregroundStyle(Color.trackexAccent)
+                }
+                accentButton("Import without zones", busy: false) { Task { await model.importWithoutZones() } }
+                    .accessibilityHint("Imports may run without zones until Trackex is closed.")
+                accentButton("No zones to restore", busy: false) { Task { await model.noZonesToRestore() } }
+                    .accessibilityHint("You have no zones to bring back. Imports run without asking again.")
+            }
+        } header: {
+            TTListSectionHeader("Zones not restored")
         }
         .listRowBackground(Color.surfaceRaised)
     }

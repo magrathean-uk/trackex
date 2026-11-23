@@ -64,6 +64,11 @@ final class ImportRuntime {
     let recorder: (any ImportRecording)?
     /// Whether the owner has confirmed Health importing; launch and background delivery wait for it.
     let confirmation: HealthConfirmation
+    /// Imports wait until the zones are settled (DEC-055); Health runs started by launch or background delivery
+    /// defer without moving the anchor while it is shut.
+    let zoneGate: ZoneImportGate
+    /// The zone editor, for the gate's "Add zones".
+    let environment: AppEnvironment
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
@@ -91,9 +96,13 @@ final class ImportRuntime {
         let importer = HealthRouteImporter(
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
             requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
+        let zoneGate = ZoneRestore.gate(zones: environment.zones, defaults: defaults)
         let created = ImportRuntime(
-            coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
+            coordinator: HealthImportCoordinator(
+                source: source, importer: importer, diagnostics: environment.diagnostics,
+                zonesSettled: { await zoneGate.zonesSettled() }),
             importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
+            zoneGate: zoneGate, environment: environment,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
             requestUpload: requestUpload)
         // Before anything reads the confirmation: an install from before previews keeps its delivery.
@@ -111,9 +120,11 @@ final class ImportRuntime {
 
     private init(
         coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
-        recorder: (any ImportRecording)?, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
-        requestUpload: @escaping @Sendable () -> Void
+        recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, environment: AppEnvironment, access: HealthAccess,
+        sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void
     ) {
+        self.zoneGate = zoneGate
+        self.environment = environment
         self.coordinator = coordinator
         self.importer = importer
         self.previewer = previewer
