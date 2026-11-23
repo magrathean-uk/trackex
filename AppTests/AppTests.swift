@@ -40,6 +40,7 @@ struct ScriptedHub: HubAPI {
         -> HubResult<TracksPage> { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, timestamps: [Date]) async throws -> Int { throw HubError.notPaired }
 }
 
 let credential = HubCredential(

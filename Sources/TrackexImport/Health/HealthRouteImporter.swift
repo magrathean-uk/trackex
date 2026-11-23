@@ -71,6 +71,8 @@ public struct HealthRouteImporter: Sendable {
     private let source: any HealthRouteSource
     private let state: any HealthImportStateStoring
     private let sink: any PointSink
+    /// The sink of one run, when every run is recorded as an import run of its own (undo, IMP-12).
+    private let runSink: (@Sendable () -> any PointSink)?
     private let utcOffsetMinutes: @Sendable (Date) -> Int
     private let requestUpload: (@Sendable () -> Void)?
     private let concurrency: Int
@@ -79,16 +81,19 @@ public struct HealthRouteImporter: Sendable {
     /// `requestUpload` is called once at the end of a run that stored points (also when the run stops
     /// on an error after some routes were stored); it is how a plain, non-flushing `sink` still gets
     /// the new points sent. It must return at once. `backgroundTime`, when set, is called before each
-    /// chunk of routes and returns the function that ends that stretch of background time.
+    /// chunk of routes and returns the function that ends that stretch of background time. `runSink`, when
+    /// set, gives the sink each run commits through instead of `sink` (one import run per Health run).
     public init(
         source: any HealthRouteSource, state: any HealthImportStateStoring, sink: any PointSink,
         utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 },
         requestUpload: (@Sendable () -> Void)? = nil, concurrency: Int = HealthRouteImporter.defaultConcurrency,
-        backgroundTime: (@Sendable () async -> @Sendable () async -> Void)? = nil
+        backgroundTime: (@Sendable () async -> @Sendable () async -> Void)? = nil,
+        runSink: (@Sendable () -> any PointSink)? = nil
     ) {
         self.source = source
         self.state = state
         self.sink = sink
+        self.runSink = runSink
         self.utcOffsetMinutes = utcOffsetMinutes
         self.requestUpload = requestUpload
         self.concurrency = max(1, concurrency)
@@ -186,6 +191,7 @@ public struct HealthRouteImporter: Sendable {
         progress: (@Sendable (HealthImportProgress) -> Void)?
     ) async throws {
         progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
+        let sink = runSink?() ?? self.sink
         var start = 0
         while start < pending.count {
             if Task.isCancelled {
@@ -196,7 +202,7 @@ public struct HealthRouteImporter: Sendable {
             let end = await backgroundTime?()
             let offset = start
             do {
-                try await importChunk(chunk, into: &report) { done, pointsRead in
+                try await importChunk(chunk, sink: sink, into: &report) { done, pointsRead in
                     progress?(HealthImportProgress(done: offset + done, total: pending.count, pointsRead: pointsRead))
                 }
             } catch is CancellationError {
@@ -218,7 +224,7 @@ public struct HealthRouteImporter: Sendable {
     /// `CancellationError` once the current commit is done; reads still outstanding are cancelled and,
     /// if they do not stop, abandoned, so the run never waits for them.
     private func importChunk(
-        _ ids: [UUID], into report: inout HealthImportReport, routeDone: (_ done: Int, _ pointsRead: Int) -> Void
+        _ ids: [UUID], sink: any PointSink, into report: inout HealthImportReport, routeDone: (Int, Int) -> Void
     ) async throws {
         let source = source
         try await withThrowingTaskGroup(of: (UUID, [HealthRoutePoint]).self) { group in
@@ -237,7 +243,7 @@ public struct HealthRouteImporter: Sendable {
                     throw CancellationError()
                 }
                 if next < ids.count { startRead() }
-                try await commit(id, raw, into: &report)
+                try await commit(id, raw, sink: sink, into: &report)
                 done += 1
                 routeDone(done, report.pointsRead)
                 if Task.isCancelled {
@@ -290,14 +296,14 @@ public struct HealthRouteImporter: Sendable {
         return HealthImportPlan(preview: tally.preview, routeIDs: pending, anchor: anchor, newAnchor: batch.newAnchor)
     }
 
-    private func commit(_ id: UUID, _ raw: [HealthRoutePoint], into report: inout HealthImportReport) async throws {
+    private func commit(_ id: UUID, _ raw: [HealthRoutePoint], sink: any PointSink, into report: inout HealthImportReport)
+        async throws {
         let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
         report.pointsRead += points.count
         report.skipped += skipped
         // Commit and record in a task of its own, which a cancel of the run does not reach: a route is
         // written and recorded whole or not started. A commit the store took always counts, even when
         // recording the route fails afterwards; that error then stops the run.
-        let sink = sink
         let state = state
         let (receipt, recordError) = try await Task { () throws -> (PointSinkReceipt, (any Error)?) in
             var receipt = PointSinkReceipt()

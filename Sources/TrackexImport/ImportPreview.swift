@@ -15,6 +15,25 @@ public protocol ImportPreviewing: Sendable {
 
 extension GRDBPointSink: ImportPreviewing {}
 
+/// Import runs and their undo (IMP-12, DEC-058), for the Import screen. `GRDBPointSink` is the
+/// implementation: each GPX file and each Health run commits through a sink of its own, so its points can
+/// be listed and undone as one import, and nothing else (tracking or another import) is touched.
+public protocol ImportRecording: Sendable {
+    /// The sink for one new import of `source`; its points are recorded under one import run.
+    func importSink(_ source: PointSource, title: String) -> any PointSink
+    /// The newest import runs that stored points, newest first.
+    func importRuns(limit: Int) async throws -> [ImportRun]
+    /// Removes the run's points at once and queues the hub delete of their keys; the points removed.
+    @discardableResult
+    func undoImport(_ id: Int64) async throws -> Int
+}
+
+extension GRDBPointSink: ImportRecording {
+    public func importSink(_ source: PointSource, title: String) -> any PointSink {
+        importing(source, title: title)
+    }
+}
+
 /// What an import would do if it were committed now: shown before "Import", nothing written.
 public struct ImportPreview: Sendable, Hashable {
     /// GPX tracks, or Health workout routes not imported before.

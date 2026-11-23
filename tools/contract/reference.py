@@ -141,6 +141,29 @@ def delete_area(points, circle):
     return sorted(remaining, key=sort_key), deleted
 
 
+def delete_keys(points, source, timestamps):
+    """Apply interface 5 delete-keys (an import undo, DEC-058): remove the points whose key is
+    (IMPORT_DEVICE_ID, timestamp, source) and set break_before on every remaining point that
+    followed a removed one in its source sequence. Return (remaining points, deleted count,
+    deleted keys); every named key is a deleted key, stored or not."""
+    if source not in IMPORT_SOURCES:
+        raise ValueError(f"{source!r} is not an import source")
+    keys = {(IMPORT_DEVICE_ID, int(round(parse_utc(t).timestamp() * 1000)), source) for t in timestamps}
+    remaining, deleted = [], 0
+    for seq in source_sequences(points).values():
+        removed_before = False
+        for p in seq:
+            if (p.get("device_id", ""), epoch_ms(p), p["source"]) in keys:
+                deleted += 1
+                removed_before = True
+                continue
+            if removed_before:
+                p["break_before"] = True
+            removed_before = False
+            remaining.append(p)
+    return sorted(remaining, key=sort_key), deleted, keys
+
+
 # ---------------------------------------------------------------- interface 3 segments
 
 def displayed(points):

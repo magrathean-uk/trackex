@@ -1,0 +1,82 @@
+import SwiftUI
+import TrackexCore
+import TrackexImport
+import TrackexStore
+import TrackexUI
+
+/// "Recent imports": each GPX file or Health run that stored points, with "Undo import" (IMP-12). Undo asks
+/// first, removes the import's points from the phone at once and tells the hub through the outbox.
+struct ImportRunsSection: View {
+    let model: ImportModel
+    @State private var pendingUndo: ImportRun?
+
+    var body: some View {
+        Section {
+            if let note = model.undoNote {
+                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+            }
+            ForEach(model.runs) { run in
+                runRow(run)
+            }
+        } header: {
+            TTListSectionHeader("Recent imports")
+        } footer: {
+            Text("Undo removes only the points that import added. Importing the same file again later adds nothing.")
+                .font(TTType.footnote)
+        }
+        .listRowBackground(Color.surfaceRaised)
+        .confirmationDialog(
+            "Undo \(pendingUndo?.title ?? "this import")?", isPresented: undoBinding, titleVisibility: .visible,
+            presenting: pendingUndo
+        ) { run in
+            Button("Undo import", role: .destructive) { Task { await model.undo(run) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { run in
+            Text("Removes the \(run.pointCount.formatted()) points it added, from this iPhone and from the hub.")
+        }
+    }
+
+    private var undoBinding: Binding<Bool> {
+        Binding(get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } })
+    }
+
+    private func runRow(_ run: ImportRun) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: TTSpace.xs) {
+                Text(run.title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text(detail(run))
+                    .font(TTType.caption.monospacedDigit())
+                    .foregroundStyle(Color.textSecondary)
+                if let state = undoState(run) {
+                    Text(state.text).font(TTType.caption).foregroundStyle(state.colour)
+                }
+            }
+            Spacer()
+            if run.undone == nil {
+                Button("Undo import") { pendingUndo = run }
+                    .buttonStyle(.borderless)
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(model.undoBlocked ? Color.textTertiary : Color.trackexAccent)
+                    .disabled(model.undoBlocked)
+                    .accessibilityHint("Asks first, then removes the points this import added.")
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func detail(_ run: ImportRun) -> String {
+        let days = run.firstDay == run.lastDay
+            ? run.firstDay.description : "\(run.firstDay.description) to \(run.lastDay.description)"
+        let created = run.created.formatted(date: .abbreviated, time: .shortened)
+        return "\(run.pointCount.formatted()) points, \(days). Imported \(created)."
+    }
+
+    private func undoState(_ run: ImportRun) -> (text: String, colour: Color)? {
+        switch run.hubUndo {
+        case nil: nil
+        case .pending?: ("Undone on this iPhone. Waiting to remove it from the hub.", Color.statusPending)
+        case .done?: ("Undone.", Color.statusOK)
+        case .refused(let code)?: ("Undone on this iPhone. The hub refused the removal (\(code)).", Color.statusError)
+        }
+    }
+}

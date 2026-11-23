@@ -1,5 +1,6 @@
 """Tests for the contract checker, the schema validator and the fixture semantics."""
 import json
+from datetime import datetime
 import math
 import os
 import shutil
@@ -297,6 +298,48 @@ class ImportIdentityTests(unittest.TestCase):
             p = f["properties"]
             self.assertEqual(p["device_id"], ref.upload_device_id(p["trackex_source"], "any-install"))
 
+
+
+class DeleteKeysTests(unittest.TestCase):
+    """Interface 5 delete-keys (DEC-058): an import undo removes exactly the named import keys."""
+
+    @staticmethod
+    def stored(batch):
+        """The batch as the hub stores it: interface 1 points with their device_id."""
+        points = []
+        for f in batch["locations"]:
+            p = f["properties"]
+            local = datetime.fromisoformat(p["timestamp"])
+            points.append({
+                "timestamp": ref.format_utc(local),
+                "utc_offset_min": int(local.utcoffset().total_seconds() // 60),
+                "lat": f["geometry"]["coordinates"][1], "lon": f["geometry"]["coordinates"][0],
+                "source": p["trackex_source"], "device_id": ref.upload_device_id(p["trackex_source"], "x"),
+                "break_before": bool(p.get("trackex_break", False)),
+            })
+        return points
+
+    def test_gpx_undo_removes_only_named_gpx_keys(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        undo = load("hub", "valid", "delete-keys--gpx-import.json")
+        remaining, deleted, keys = ref.delete_keys(self.stored(batch), undo["source"], undo["timestamps"])
+        self.assertEqual(deleted, 2)
+        self.assertEqual(len(keys), 3)  # the third key is not stored but is still tombstoned
+        self.assertEqual([p["source"] for p in remaining].count("gpx"), 1)
+        self.assertEqual([p["source"] for p in remaining].count("health"), 3)
+        self.assertEqual([p["source"] for p in remaining].count("timeline"), 2)
+        breaks = [(p["source"], p["timestamp"]) for p in remaining if p["break_before"]]
+        self.assertEqual(breaks, [("gpx", "2026-06-16T08:00:40Z")])
+
+    def test_request_names_no_coordinates(self):
+        schema = strict_load(os.path.join(ROOT, "docs", "api", "schemas", "delete-keys.schema.json"))
+        self.assertEqual(set(schema["properties"]), {"source", "timestamps"})
+        self.assertEqual(set(schema["properties"]["source"]["enum"]), set(ref.IMPORT_SOURCES))
+        self.assertFalse(schema["additionalProperties"])
+
+    def test_tracking_sources_are_refused(self):
+        with self.assertRaises(ValueError):
+            ref.delete_keys([], "phone", ["2026-06-16T08:00:00Z"])
 
 if __name__ == "__main__":
     unittest.main()

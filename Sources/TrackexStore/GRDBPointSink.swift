@@ -15,9 +15,35 @@ import TrackexCore
 /// never adds rim points or breaks.
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
+    /// The import run the points this sink stores belong to; nil for tracking and plain commits.
+    let importRun: ImportRunTag?
 
     public init(store: PhoneStore) {
         self.store = store
+        importRun = nil
+    }
+
+    init(store: PhoneStore, importRun: ImportRunTag?) {
+        self.store = store
+        self.importRun = importRun
+    }
+
+    /// The newest import runs, newest first (`PhoneStore.importRuns`).
+    public func importRuns(limit: Int) async throws -> [ImportRun] {
+        try await store.importRuns(limit: limit)
+    }
+
+    /// Undoes one import run (`PhoneStore.undoImport`); the points removed locally.
+    @discardableResult
+    public func undoImport(_ id: Int64) async throws -> Int {
+        try await store.undoImport(id)
+    }
+
+    /// A sink for one new import (a GPX file or a Health run) of `source`: every point it stores is
+    /// recorded under one import run, created by the first commit that stores a point, so the run can
+    /// be listed and undone as a whole (IMP-12).
+    public func importing(_ source: PointSource, title: String) -> GRDBPointSink {
+        GRDBPointSink(store: store, importRun: ImportRunTag(token: UUID().uuidString, source: source, title: title))
     }
 
     public func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
@@ -82,16 +108,22 @@ public struct GRDBPointSink: PointSink {
         try store.step(.tombstonesApplied)
 
         var ids: [Int64] = []
+        var days: [LocalDay] = []
         var markers: [(Int64, PointEvent)] = []
         for p in kept {
             if let id = try PointRows.insert(p, db) {
                 ids.append(id)
+                days.append(p.day)
                 if let event = p.event { markers.append((id, event)) }
             } else {
                 receipt.duplicates += 1
             }
         }
         receipt.stored += ids.count
+        if let importRun {
+            let nowMs = store.clock().storeMilliseconds
+            try PhoneStore.record(importRun, points: zip(ids, days).map { (id: $0, day: $1) }, nowMs: nowMs, db)
+        }
         try store.step(.pointsWritten)
 
         for (id, event) in markers {
@@ -122,10 +154,15 @@ public struct GRDBPointSink: PointSink {
         return ((filtered, inside), state)
     }
 
-    /// The points no tombstone covers. Reads only.
+    /// The points no tombstone covers and whose key no import undo removed. Reads only.
     private static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> [Point] {
         let tombstones = try Tombstone.fetchAll(db)
-        return points.filter { p in !tombstones.contains { $0.covers(p) } }
+        let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
+        return try points.filter { p in
+            guard !tombstones.contains(where: { $0.covers(p) }) else { return false }
+            let key = StoredPointKey(p)
+            return try !(Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false)
+        }
     }
 
     // MARK: Import preview
@@ -162,13 +199,13 @@ public struct GRDBPointSink: PointSink {
     }
 
     /// The zones and deletions a commit applies, as they stand now. An import preview captures it before
-    /// its dry run; the import's commit compares it with the current one, so a zone edited or a day or area
-    /// deleted since the preview is never committed under counts the owner did not see.
+    /// its dry run; the import's commit compares it with the current one, so a zone edited, a day or area
+    /// deleted or an import undone since the preview is never committed under counts the owner did not see.
+    /// It is a persisted counter that every such write raises, so an edit that is later reverted still
+    /// counts as a change.
     public func rulesRevision() async throws -> StoreRulesRevision {
         try await store.writer.read { db in
-            let row = try Row.fetchOne(db, sql: "SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS last FROM tombstone")
-            return StoreRulesRevision(
-                zones: try GRDBZoneStore.circles(db), tombstones: row?["n"] ?? 0, lastTombstone: row?["last"] ?? 0)
+            StoreRulesRevision(value: try Int64.fetchOne(db, sql: "SELECT value FROM rules_revision WHERE id = 1") ?? 0)
         }
     }
 
@@ -296,10 +333,8 @@ public struct CommitPreview: Sendable, Hashable {
     public init() {}
 }
 
-/// The zones and deletions in force, from `GRDBPointSink.rulesRevision`: equal values mean a commit applies
-/// the same zones and deletions. Tombstones are only ever added, so their count and last id stand for them.
+/// The zones and deletions in force, from `GRDBPointSink.rulesRevision`: equal values mean no zone, deletion
+/// or import undo was written in between (the store raises the counter on each, in the same transaction).
 public struct StoreRulesRevision: Sendable, Hashable {
-    let zones: [ZoneCircle]
-    let tombstones: Int
-    let lastTombstone: Int64
+    let value: Int64
 }

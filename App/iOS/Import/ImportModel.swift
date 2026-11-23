@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TrackexCore
 import TrackexImport
+import TrackexStore
 import UIKit
 
 /// One line of the report: what an import read and what became of it.
@@ -68,7 +69,14 @@ final class ImportModel {
 
     /// Import runs that have ended: Health runs from any trigger (launch, background delivery, button) and
     /// file imports. The map reads the history again when this changes.
-    var finishedRuns: Int { healthTracker.finishedRuns + fileTracker.finishedRuns }
+    var finishedRuns: Int { healthTracker.finishedRuns + fileTracker.finishedRuns + undoCount }
+
+    /// The newest imports, each with "Undo import" (IMP-12); read on screen and after every import or undo.
+    var runs: [ImportRun] = []
+    /// Undos done in this process.
+    var undoCount = 0
+    /// What the latest undo did, or why it waited.
+    var undoNote: String?
 
     private var healthTracker = HealthProgressTracker()
     /// The Health run on screen when Cancel was tapped; 0 when none had started (first-time setup).
@@ -78,7 +86,7 @@ final class ImportModel {
     private var fileTask: Task<Void, Never>?
     private var progressAttached = false
 
-    private let runtime: ImportRuntime
+    let runtime: ImportRuntime
 
     init(runtime: ImportRuntime) {
         self.runtime = runtime
@@ -294,37 +302,45 @@ extension ImportModel {
         startImport(plans, previewer: previewer)
     }
 
-    /// Imports the plans in order as one task that `cancelFiles()` can stop. When the zones or deletions
-    /// changed since the preview, the file in hand and the files after it are previewed again and shown
-    /// for a second confirmation instead of being committed under counts the owner did not see.
+    /// Imports the plans in order as one task that `cancelFiles()` can stop, and stops at the first file that
+    /// does not go in whole (`GPXImportQueue`). When the zones or deletions changed since the preview, the file
+    /// in hand and the files after it are previewed again and shown for a second confirmation instead of being
+    /// committed under counts the owner did not see; after a failure the files after it are not started.
     private func startImport(_ plans: [GPXImportPlan], previewer: any ImportPreviewing) {
         guard !fileRunning else { return }
         fileCancelling = false
         fileText = "Importing files"
         updateIdleTimer()
         fileTask = Task {
-            var stale: [GPXImportPlan] = []
-            for (index, plan) in plans.enumerated() {
-                if Task.isCancelled {
-                    let left = plans.count - index
-                    fileNote = "Cancelled: \(left) file\(left == 1 ? " was" : "s were") not started."
-                    break
-                }
-                if await !importFile(plan, previewer: previewer) {
-                    stale = Array(plans[index...])
-                    break
-                }
+            let result = await GPXImportQueue.run(plans.map(\.fileID)) { index in
+                await importFile(plans[index], previewer: previewer)
             }
             fileText = nil
             fileCancelling = false
-            if !stale.isEmpty { previewAgain(stale, previewer: previewer) }
+            if let index = result.stoppedAt {
+                fileNote = Self.stopNote(result, file: plans[index].fileID)
+                if result.stop == .stale { previewAgain(Array(plans[index...]), previewer: previewer) }
+            }
             updateIdleTimer()
+            await refreshRuns()
+        }
+    }
+
+    /// What the run's stop means for the files: which went in, and which were not started.
+    private static func stopNote(_ result: GPXQueueResult, file: String) -> String? {
+        let n = result.notStarted
+        let rest = n == 0 ? "" : " \(n) later file\(n == 1 ? " was" : "s were") not started."
+        let done = result.imported.isEmpty ? "" : " Imported in full: \(result.imported.joined(separator: ", "))."
+        switch result.stop {
+        case .cancelled?: return n == 0 ? nil : "Cancelled:\(rest)\(done)"
+        case .failed?: return "\(file) could not be imported.\(rest)\(done)"
+        case .stale?: return "Zones or deletions changed since the preview. Check the new counts and import again.\(done)"
+        default: return nil
         }
     }
 
     /// Shows `stale` again, previewed under the zones and deletions in force now, for a second Import.
     private func previewAgain(_ stale: [GPXImportPlan], previewer: any ImportPreviewing) {
-        fileNote = "Zones or deletions changed since the preview. Check the new counts and import again."
         previews.refreshFiles(
             stale, sink: runtime.sink, previewer: previewer,
             failed: { [weak self] in self?.errors.append("The files could not be checked again: \($0)") },
@@ -334,21 +350,27 @@ extension ImportModel {
             })
     }
 
-    /// Commits one plan; false when it stopped because the zones or deletions changed since its preview.
-    private func importFile(_ plan: GPXImportPlan, previewer: any ImportPreviewing) async -> Bool {
+    /// Commits one plan through a sink of its own, so the file is one import run that can be undone.
+    private func importFile(_ plan: GPXImportPlan, previewer: any ImportPreviewing) async -> GPXFileOutcome {
         fileText = "Importing \(plan.fileID)"
         fileRuns += 1
         let run = fileRuns
         fileTracker.start(run)
         defer { fileTracker.finish(run) }
-        let importer = GPXImporter(sink: runtime.sink)
+        let sink = runtime.recorder?.importSink(.gpx, title: plan.fileID) ?? runtime.sink
+        let importer = GPXImporter(sink: sink)
         let progress: @Sendable (GPXImportProgress) -> Void = { [weak self] step in
             Task { @MainActor [weak self] in self?.fileTracker.progress(run, step) }
         }
-        var current = true
+        var outcome = GPXFileOutcome.imported
         do {
             let s = try await importer.importPlan(plan, checkingWith: previewer, progress: progress)
-            current = !s.rulesChanged
+            let current = !s.rulesChanged
+            if s.rulesChanged {
+                outcome = .stale
+            } else if s.cancelled {
+                outcome = .cancelled
+            }
             if s.tracksImported > 0 || current {
                 var line = ImportReportLine(
                     title: plan.fileID, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
@@ -365,9 +387,10 @@ extension ImportModel {
             }
         } catch {
             errors.append("\(plan.fileID): \(error.localizedDescription)")
+            outcome = .failed
         }
         // Points committed before a failure stay, so ask for the upload either way: once per file.
         runtime.requestUpload()
-        return current
+        return outcome
     }
 }

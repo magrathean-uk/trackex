@@ -133,8 +133,11 @@ public protocol HubAPI: Sendable {
     func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<TracksPage>
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    func deleteKeys(source: PointSource, timestamps: [Date]) async throws -> Int
 }
 ```
+
+`deleteKeys` (DEC-058) is the hub side of an import undo: one import source and 1 to 1000 timestamps; anything else is refused before a byte is sent.
 
 Typed requests for hub-v1 interfaces 2, 4, 5 and 6 over a session pinned to `HubCredential.tlsPin` (SHA-256 of the leaf DER; any other certificate is `HubError.pinMismatch` before a byte is sent). The bearer lives only in the Keychain. `ingest` returns only on exactly `{"result":"ok"}`; `deviceID` is `AppEnvironment.installID`. History calls return `.notModified` on 304 and `.fresh(value, etag:)` otherwise. `rotate` sets `HubCredential.atMaxLifetime` when the reply carries `"reason":"max_lifetime"` (G must re-pair). Errors map to `HubError`: 401 `unauthorized` on bearer routes, 401 `invitation_invalid` from `pair` is `rejected(status: 401, code: "invitation_invalid", message:)`, other 4xx `rejected(status:code:message:)`, 5xx `server`, no connection `unreachable`, a 2xx body that fails its schema `malformedReply`.
 

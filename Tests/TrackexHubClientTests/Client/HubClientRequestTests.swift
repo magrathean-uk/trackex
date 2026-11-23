@@ -127,6 +127,28 @@ struct HubClientRequestTests {
         #expect(sent == expected)
     }
 
+    @Test func deleteKeysSendsTheContractBodyWithoutCoordinates() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"deleted":2}"#) }
+        let expected = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("hub/valid/delete-keys--gpx-import.json"))) as? [String: Any])
+        let texts = try #require(expected["timestamps"] as? [String])
+        let dates = try texts.map { text in
+            try #require(HubWire.utcDate(text))
+        }
+        #expect(try await client.deleteKeys(source: .gpx, timestamps: dates) == 2)
+        let request = try #require(stub.requests.last)
+        #expect(request.method == "POST")
+        #expect(request.path == "/v1/points/delete-keys")
+        let sent = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        #expect(Set(sent.keys) == ["source", "timestamps"])
+        #expect(sent["source"] as? String == "gpx")
+        #expect(sent["timestamps"] as? [String] == texts)
+        let before = stub.requests.count
+        await #expect(throws: HubError.self) { _ = try await client.deleteKeys(source: .phone, timestamps: dates) }
+        await #expect(throws: HubError.self) { _ = try await client.deleteKeys(source: .gpx, timestamps: []) }
+        #expect(stub.requests.count == before)
+    }
+
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

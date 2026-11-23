@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DELETE /v1/days/{date} and POST /v1/points/delete-area reply (interface 5)",
+  "title": "DELETE /v1/days/{date}, POST /v1/points/delete-area and POST /v1/points/delete-keys reply (interface 5)",
   "type": "object",
   "properties": {
     "deleted": {

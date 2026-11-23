@@ -182,6 +182,9 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    /// `POST /v1/points/delete-keys` (DEC-058): removes and tombstones the keys (`import`, timestamp,
+    /// `source`) of an undone import; 1 to 1000 timestamps of one import source, no coordinates.
+    func deleteKeys(source: PointSource, timestamps: [Date]) async throws -> Int
 }
 
 /// Whether one history read's own connection got through TLS verification against the pin. A read binds a

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/points/delete-keys request (interface 5, import undo)",
+  "description": "Keys (import, timestamp, source) of one import's points; no coordinates.",
+  "type": "object",
+  "properties": {
+    "source": {
+      "enum": [
+        "health",
+        "gpx",
+        "timeline"
+      ]
+    },
+    "timestamps": {
+      "type": "array",
+      "items": {
+        "$ref": "defs.schema.json#/$defs/utc_timestamp"
+      },
+      "minItems": 1,
+      "maxItems": 1000
+    }
+  },
+  "required": [
+    "source",
+    "timestamps"
+  ],
+  "additionalProperties": false
+}

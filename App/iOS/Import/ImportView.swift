@@ -107,6 +107,16 @@ struct ImportView: View {
             ForEach(model.report) { line in
                 Section { reportRows(line) } header: { TTListSectionHeader(line.title) }
             }
+            if !model.runs.isEmpty || model.undoNote != nil {
+                ImportRunsSection(model: model)
+            }
+        }
+        .task {
+            // Recent imports and where each undo stands with the hub; a cheap read of the store.
+            while !Task.isCancelled {
+                await model.refreshRuns()
+                try? await Task.sleep(for: .seconds(5))
+            }
         }
         .scrollContentBackground(.hidden)
         .background(Color.surfaceBase)

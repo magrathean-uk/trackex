@@ -5,6 +5,7 @@
 //! `not_found` only for a valid bearer.
 
 pub mod delete;
+pub mod delete_keys;
 pub mod history;
 pub mod ingest;
 
@@ -219,6 +220,7 @@ fn route_template(path: &str) -> &'static str {
         "/v1/ingest/overland" => "/v1/ingest/overland",
         "/v1/days" => "/v1/days",
         "/v1/points/delete-area" => "/v1/points/delete-area",
+        "/v1/points/delete-keys" => "/v1/points/delete-keys",
         "/v1/tracks" => "/v1/tracks",
         _ => match path.strip_prefix("/v1/days/") {
             Some(date) if !date.is_empty() && !date.contains('/') => "/v1/days/{date}",
@@ -288,6 +290,7 @@ pub fn router(state: ApiState) -> Router {
             get(history::day_detail).delete(delete::day),
         )
         .route("/v1/points/delete-area", post(delete::area))
+        .route("/v1/points/delete-keys", post(delete_keys::keys))
         .route("/v1/tracks", get(history::tracks))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(

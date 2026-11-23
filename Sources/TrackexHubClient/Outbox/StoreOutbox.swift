@@ -5,7 +5,8 @@ import TrackexStore
 
 /// The `Outbox` over the phone store and `HubAPI` (interface 8, docs/api/swift-seams.md).
 ///
-/// One FIFO of `batch` and `delete` operations in the store. A pass sends the oldest operation that
+/// One FIFO of `batch` and `delete` operations in the store (a delete by day, by area or of an undone
+/// import's keys). A pass sends the oldest operation that
 /// is neither acknowledged nor quarantined; when there is none it forms the next batch (at most
 /// `Contract.maxOverlandFeatures` pending points, one transaction) and sends that. A batch's points
 /// leave pending state only after `HubAPI.ingest` returned (exactly `{"result":"ok"}`); a batch a
@@ -211,6 +212,15 @@ public actor StoreOutbox: Outbox {
                 switch target {
                 case .day(let day): deleted = try await hub.deleteDay(day)
                 case .area(let circle): deleted = try await hub.deleteArea(circle)
+                }
+                try await step(.replied(operation.id))
+                try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
+                diagnostics.record("acknowledged", operation: operation.id)
+            case .undoImport:
+                // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
+                var deleted = 0
+                if let keys = try await store.undoKeys(operation: operation.id) {
+                    deleted = try await hub.deleteKeys(source: keys.source, timestamps: keys.timestamps)
                 }
                 try await step(.replied(operation.id))
                 try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)

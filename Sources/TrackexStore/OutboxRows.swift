@@ -5,6 +5,9 @@ import TrackexCore
 public enum OutboxOperationKind: Sendable, Hashable {
     case batch
     case delete(DeletionTarget)
+    /// The hub delete of an import undo (DEC-058): the keys of the import run's points, in chunks of at
+    /// most 1000 per operation (`PhoneStore.undoKeys(operation:)`).
+    case undoImport(Int64)
 }
 
 public enum OutboxOperationState: String, Sendable, Hashable {
@@ -142,7 +145,8 @@ extension PhoneStore {
     static func fetchOperations(_ db: Database, where filter: String, arguments: StatementArguments) throws
         -> [OutboxOperation] {
         try Row.fetchAll(db, sql: """
-            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
+            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.delete_import,
+                   o.local_deleted,
                    o.hub_deleted, o.error_code,
                    (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
             FROM outbox_operation o \(filter) ORDER BY COALESCE(o.order_key, o.id), o.id
@@ -151,7 +155,9 @@ extension PhoneStore {
             let stateText: String = row["state"]
             var kind = OutboxOperationKind.batch
             if kindText == "delete" {
-                if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
+                if let run: Int64 = row["delete_import"] {
+                    kind = .undoImport(run)
+                } else if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
                     kind = .delete(.day(day))
                 } else {
                     kind = .delete(.area(ZoneCircle(
