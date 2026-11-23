@@ -4,7 +4,8 @@
     report.py summary <logs>...              measured value of Q1 to Q9 per protocol phase
     report.py check <report.md>              the pilot report names build and commit, every
                                              question has a measured value, both bars pass or fail
-    report.py outing --logs <dir> [--hub]    every phone-less outing meets the takeover rules
+    report.py outing --logs <dir> [--hub]    every phone-less outing meets the takeover rules (--hub: delivery
+                                             read from the hub database, read-only over ssh)
     report.py zone-sleep --logs <dir>        every zone stay sleeps GPS and recovers near the edge
 
 Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always fails.
@@ -26,6 +27,8 @@ import sys
 import urllib.parse
 from collections import Counter
 from pathlib import Path
+
+import hubdb
 
 EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
 FIRST_POINT_BAR_M = 300.0
@@ -444,6 +447,20 @@ def days_around(points):
     return dates
 
 
+def hub_watch_counts_db(dates):
+    """Counts the hub's watch points per timestamp (ms) over the given days from the read-only database."""
+    days = sorted(dates)
+    if not all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in days):
+        raise InputError("hub: malformed day")
+    listed = ",".join(f"'{d}'" for d in days)
+    try:
+        found = hubdb.rows(f"SELECT ts_ms, count(*) FROM points WHERE source = 'watch' AND day IN ({listed}) "
+                           f"GROUP BY ts_ms;")
+        return Counter({int(ts): int(n) for ts, n in found})
+    except (hubdb.HubDBError, ValueError, TypeError) as error:
+        raise InputError(f"hub: {error}") from error
+
+
 # Commands
 
 
@@ -467,12 +484,17 @@ def cmd_outing(args):
     if not found:
         print("FAIL no phone-less outing in the logs")
         return 1
-    if args.hub:
-        url = args.hub_url or os.environ.get("TRACKEX_HUB_URL")
-        if not url:
-            raise InputError("hub: --hub needs --hub-url or TRACKEX_HUB_URL")
+    if args.hub or args.hub_api:
         all_points = [p for _, s, e in found for p in outing_points(s, e, events)]
-        counts = hub_watch_counts(url, hub_token(args.token_ref), args.fingerprint, days_around(all_points))
+        if args.hub_api:
+            url = args.hub_url or os.environ.get("TRACKEX_HUB_URL")
+            if not url:
+                raise InputError("hub: --hub-api needs --hub-url or TRACKEX_HUB_URL")
+            counts = hub_watch_counts(url, hub_token(args.token_ref), args.fingerprint, days_around(all_points))
+        else:
+            if args.hub_db:
+                os.environ["TRACKEX_HUB_DB"] = args.hub_db
+            counts = hub_watch_counts_db(days_around(all_points))
         delivered = {"hub": True, "counts": counts}
     else:
         delivered = {"hub": False, "counts": delivered_counts(events)}
@@ -685,8 +707,11 @@ def main(argv=None):
     outing = sub.add_parser("outing", help="check every phone-less outing")
     outing.add_argument("--logs", required=True)
     outing.add_argument("--since", help="only lines at or after this ISO 8601 time, e.g. 2026-11-23T00:00:00Z")
-    outing.add_argument("--hub", action="store_true", help="check delivery on the hub instead of the phone")
-    outing.add_argument("--hub-url", help="hub base URL (default TRACKEX_HUB_URL)")
+    outing.add_argument("--hub", action="store_true",
+                        help="check delivery on the hub's database, read-only over ssh (see tools/pilot/hubdb.py)")
+    outing.add_argument("--hub-db", help="read this local copy of the hub database instead of ssh (TRACKEX_HUB_DB)")
+    outing.add_argument("--hub-api", action="store_true", help="check delivery through the hub API instead (needs a tool bearer)")
+    outing.add_argument("--hub-url", help="hub base URL for --hub-api (default TRACKEX_HUB_URL)")
     outing.add_argument("--fingerprint", help="SHA-256 fingerprint of the hub certificate (https)")
     outing.add_argument("--token-ref", default=DEFAULT_TOKEN_REF, help="1Password reference read through op-cached")
     zone = sub.add_parser("zone-sleep", help="check every zone stay")
