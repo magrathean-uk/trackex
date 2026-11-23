@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import TrackexCore
 import TrackexUI
 
@@ -71,9 +72,13 @@ struct MapRoot: View {
             Task { await model.reloadIfStale() }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model.trimForBackground() }
             guard phase == .active else { return }
             readTracking()
             Task { await model.reloadIfStale() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            model.trimForBackground()
         }
         .onChange(of: shellStatus.outbox?.lastUploadAt) {
             // New points reached the hub: show them, without waiting for the next foreground.
