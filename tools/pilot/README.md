@@ -1,6 +1,6 @@
 # Pilot report tool
 
-`report.py` reads the diagnostics logs exported from both devices (kept in `~/dev/machine/records/trackex/pilot/`, never in this repository) and judges the M01 pilot. Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always fails.
+`report.py` reads the diagnostics logs exported from both devices (kept in `~/dev/records/trackex/pilot/`, never in this repository) and judges the M01 pilot. Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always fails.
 
 - `report.py summary <logs>...`: the measured value of Q1 to Q9 for each protocol phase ("no data" when nothing was logged for that question in that phase).
 - `report.py check docs/pilot/M01-watch-handover.md`: the report has a `build:` line, a `commit:` line (a commit hash), a `## Q<n>` section with a `measured:` line for each of Q1 to Q9, and the lines `bar 300 m: pass|fail` and `bar 150 m: pass|fail`. Empty, `TBD`, `-`, `n/a`, `none`, `no data` and similar placeholders count as absent, on the `build:`, `commit:` and `measured:` lines alike.
@@ -10,6 +10,26 @@
 Each failure prints `FAIL outing <id>: <rule>: ...` or `FAIL stay <n>: <rule>: ...`. Output never repeats a coordinate; times are offsets within the outing or stay.
 
 Tests: `python3 -m unittest discover -s tools/pilot` (synthetic logs and a stub hub serving `fixtures/history/`).
+
+## Getting the watch log
+
+Primary route, a direct pull from the watch (proven 23 Nov 2026 on build 11, watch unlocked and near the Mac):
+
+```
+xcrun devicectl list devices    # the watch must show "available (paired)"
+xcrun devicectl device copy from --device <watch UDID> --domain-type appDataContainer \
+  --domain-identifier com.magrathean.trackex.watchkitapp \
+  --source "Library/Application Support/trackex/diagnostics" --destination <dir>/watch
+```
+
+The watch keeps its log under lowercase `trackex/`; the phone keeps its own under `Trackex/`. A wrong-case or otherwise missing path fails with `Failed to retrieve the file node ... CoreDeviceError error 7000`, which is what broke the 09:46 pull on 23 Nov. `device info files` with the same domain and `--subdirectory` lists the files first. A tunnel error (CoreDevice 4000, RemotePairing 1001) means the watch is asleep or out of reach: wake it, keep it near the Mac and retry, or use the phone route.
+
+Fallback through the phone, when the watch cannot be reached:
+
+1. On the iPhone open Diagnostics (five taps on the Settings build line) and tap Export logs; or on the watch hold the status screen for a second and tap Export logs to phone. The phone asks the watch over WatchConnectivity, the watch sends one file holding all its rotated diagnostics files, and the phone keeps only the newest copy in `Library/Application Support/Pilot/watch-logs/` (`<uuid>-trackex-diagnostics-watch-<build>-<commit>.jsonl`). The export waits up to two minutes; a file that arrives later is still kept.
+2. Share the export from the share sheet (the phone log and the watch copy), or pull the phone container: `--device <iPhone> --domain-identifier com.magrathean.trackex --source "Library/Application Support/Pilot/watch-logs"` (and `Library/Application Support/Trackex/diagnostics` for the phone log).
+
+Then run `report.py outing --logs <dir>` and `report.py zone-sleep --logs <dir>`. The report reads every `*.jsonl` below `<dir>` and counts a line found in more than one file once, so a direct watch pull beside the phone's copy does no harm.
 
 ## Known limit
 

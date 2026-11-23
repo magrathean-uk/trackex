@@ -81,12 +81,18 @@ def log_files(paths):
 
 
 def load_events(paths):
+    """Every line of the logs, oldest first. A line already read from another file is skipped, so a watch log
+    pulled from the watch and the copy the phone received (Pilot/watch-logs) count once."""
     events = []
+    seen = set()
     for path in log_files(paths):
+        here = set()
         with open(path, encoding="utf-8") as handle:
             for number, line in enumerate(handle, 1):
-                if not line.strip():
+                key = line.strip()
+                if not key or key in seen:
                     continue
+                here.add(key)
                 where = f"{path.name}:{number}"
                 try:
                     obj = json.loads(line)
@@ -100,6 +106,7 @@ def load_events(paths):
                                         obj["kind"], obj["fields"], where))
                 except (ValueError, TypeError, KeyError) as error:
                     raise InputError(f"{where}: not a diagnostics line ({error})") from error
+        seen |= here
     if not events:
         raise InputError("the logs hold no diagnostics line")
     events.sort(key=lambda e: e.t)

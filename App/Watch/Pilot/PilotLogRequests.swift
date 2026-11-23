@@ -20,7 +20,7 @@ actor PilotLogRequests {
         var errorDescription: String? {
             switch self {
             case .unavailable: "Watch log transfer is unavailable. Open both apps and retry Export logs."
-            case .timedOut: "Watch logs have not arrived. Keep both apps open and retry Export logs."
+            case .timedOut: "Watch logs have not arrived yet. They are kept when they arrive; export again later."
             }
         }
     }
@@ -32,8 +32,10 @@ actor PilotLogRequests {
 
     private var pending: [String: Pending] = [:]
 
+    /// The default wait covers a full watch log (up to 20 MB of rotated files) over Bluetooth; a file that
+    /// arrives after it is still kept and goes out with the next export or phone container pull.
     func request(
-        timeout: Duration = .seconds(30), send: @Sendable (String) throws -> Void
+        timeout: Duration = .seconds(120), send: @Sendable (String) throws -> Void
     ) async throws -> URL {
         let id = UUID().uuidString
         return try await withTaskCancellationHandler {
