@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -193,8 +194,8 @@ struct MapStripTests {
     @Test("The pill's day count reads 1 day, n days, grouped")
     func dayCount() {
         let gb = Locale(identifier: "en_GB")
-        #expect(MapPeriodPill.dayCountText(1, locale: gb) == "1 day")
-        #expect(MapPeriodPill.dayCountText(0, locale: gb) == "0 days")
-        #expect(MapPeriodPill.dayCountText(1284, locale: gb) == "1,284 days")
+        #expect(MapBar<EmptyView>.dayCountText(1, locale: gb) == "1 day")
+        #expect(MapBar<EmptyView>.dayCountText(0, locale: gb) == "0 days")
+        #expect(MapBar<EmptyView>.dayCountText(1284, locale: gb) == "1,284 days")
     }
 }

@@ -5,12 +5,11 @@ import TrackexUI
 
 /// The all-time map screen and the root of the shell's one `NavigationStack`. A tapped route pushes the
 /// `DayFeature` entry for its day; coming back reads the history again, so a day deleted there is gone
-/// from the map. The menu button opens Zones, Import, Sync and Settings through `openMapMenuItem`; the
-/// status dot top left opens Sync the same way. While Location is not Always and precise, the stop banner
-/// sits under the top row (above the bottom right buttons while the time strip is open) and the status
-/// dot is red. The overlay draws with
-/// `GlowRenderCore` itself rather than `environment.renderer`, which the shell still fills with a
-/// stand-in that draws nothing.
+/// from the map. The trailing cell of the map bar opens Status through `openMapMenuItem`; while an issue
+/// other than a stop leads it shows that issue's glyph and short word. While Location is not Always and
+/// precise, the stop row sits under the bar. Speed sits alone at the bottom trailing corner, its legend at
+/// the bottom leading corner. The overlay draws with `GlowRenderCore` itself rather than
+/// `environment.renderer`, which the shell still fills with a stand-in that draws nothing.
 struct MapRoot: View {
     let environment: AppEnvironment
     @State private var model: MapModel
@@ -29,28 +28,32 @@ struct MapRoot: View {
         ZStack(alignment: .top) {
             GlowMapView(model: model, renderer: GlowRenderCore())
                 .ignoresSafeArea()
-            MapControls(model: model, leading: {
-                MapStatusDot(state: dotState) { openMenuItem(.sync) }
+            status
+            MapControls(model: model, status: {
+                MapStatusCell(label: StatusButtonLabel(statusInputs)) {
+                    model.isStripOpen = false  // Status opens over the map, not over an open strip
+                    openMenuItem(.status)
+                }
             }, below: {
                 if let cause = stopCause {
                     MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
                 }
             })
-                .padding(.horizontal, TTSpace.screenPadding)
+                .padding(.horizontal, TTLayout.mapEdgeInset)
                 .padding(.top, TTLayout.mapChromeTop)
+        }
+        .overlay(alignment: .bottomLeading) {
             if model.colourBySpeed {
-                VStack {
-                    Spacer()
-                    MapSpeedLegend()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(TTSpace.screenPadding)
-                        .padding(.bottom, TTLayout.mapAttributionClearance)
-                }
+                MapSpeedLegend()
+                    .padding(.leading, TTLayout.mapEdgeInset)
+                    // Clear of the speed button at the trailing edge and of Apple's attribution below.
+                    .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset + TTSpace.s)
+                    .padding(.bottom, TTLayout.mapAttributionClearance)
             }
-            status
         }
         .overlay(alignment: .bottomTrailing) {
-            menu.padding(TTLayout.mapEdgeInset)
+            MapSpeedButton(isOn: $model.colourBySpeed)
+                .padding(TTLayout.mapEdgeInset)
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $model.openedDay) { day in
@@ -90,18 +93,17 @@ struct MapRoot: View {
         .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
     }
 
-    private var dotState: MapStatusDotState {
-        MapStatusDotState(MapStatusInputs(
-            outbox: shellStatus.outbox, history: model.displayedFreshness,
-            notificationsAllowed: shellStatus.notificationsAllowed, trackingRuns: trackingRuns))
+    /// The one Status snapshot the bar cell reads; the stop row reads the same Location setting.
+    private var statusInputs: StatusInputs {
+        StatusInputs(
+            outbox: shellStatus.outbox, history: model.displayedFreshness, location: location,
+            pairingLoss: shellStatus.pairingLoss, notificationsAllowed: shellStatus.notificationsAllowed)
     }
 
-    /// Tracking runs only with Location set to Always and precise; the stop banner names the cause.
+    /// Tracking runs only with Location set to Always and precise; the stop row names the cause.
     private func readTracking() {
         location = PermissionRequester.currentLocationSetting()
     }
-
-    private var trackingRuns: Bool { location?.allowsTracking ?? true }
 
     private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
 
@@ -110,23 +112,6 @@ struct MapRoot: View {
         (shellStatus.outbox?.pendingPoints ?? 0) > 0
             ? "Your first points are waiting to upload."
             : "No routes yet. Trackex records as you move."
-    }
-
-    private var menu: some View {
-        Menu {
-            ForEach(MapMenuItem.allCases) { item in
-                Button { openMenuItem(item) } label: { Label(item.title, systemImage: item.systemImage) }
-                    .accessibilityIdentifier("map.menu.\(item.rawValue)")
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
-                .background(TTUI.barSurface, in: Circle())
-                .overlay { Circle().stroke(TTUI.hairline, lineWidth: 0.5) }
-        }
-        .accessibilityLabel("Menu")
-        .accessibilityIdentifier("map.menu")
     }
 
     @ViewBuilder private var status: some View {
@@ -154,6 +139,51 @@ struct MapRoot: View {
                     .allowsHitTesting(false)
                     .accessibilityIdentifier("map.empty")
             }
+        }
+    }
+}
+
+/// The trailing cell of the map bar (`map.menu`, "Status"): a neutral ellipsis while healthy, checking or
+/// stopped, otherwise the leading issue's glyph in its tint and a short word in primary text. One tap opens
+/// Status. The cell is at least 44 x 44 pt.
+struct MapStatusCell: View {
+    let label: StatusButtonLabel
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: TTSpace.xs) {
+                Image(systemName: label.symbol)
+                    .font(label.word == nil ? TTType.bodyEmphasized : TTType.caption)
+                    .foregroundStyle(colour)
+                if let word = label.word {
+                    let text = Text(word)
+                        .font(TTType.caption)
+                        .foregroundStyle(Color.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if label.isSavedCopy {
+                        text.accessibilityIdentifier("map.stale")
+                    } else {
+                        text
+                    }
+                }
+            }
+            .padding(.horizontal, label.word == nil ? 0 : TTSpace.s)
+            .frame(minWidth: TTLayout.minimumTapTarget, minHeight: TTLayout.minimumTapTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Status")
+        .accessibilityValue(label.accessibilityValue)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("map.menu")
+    }
+
+    private var colour: Color {
+        switch label.tone {
+        case .ok, .neutral: .textPrimary
+        case .pending: .statusPending
+        case .error: .statusError
         }
     }
 }

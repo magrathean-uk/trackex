@@ -22,7 +22,7 @@ struct MapTimeStrip: View {
         .font(TTType.stripLabel)
         .padding(TTSpace.m)
         .frame(maxWidth: .infinity)
-        .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .gesture(DragGesture(minimumDistance: TTSpace.l).onEnded { value in
             if value.translation.height < 0 { model.isStripOpen = false }
         })

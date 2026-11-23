@@ -11,7 +11,7 @@ import Testing
         (.restricted, .fullAccuracy, .locationOff),
         (.authorizedAlways, .reducedAccuracy, .preciseOff),
         (.authorizedAlways, .fullAccuracy, nil),
-        (.notDetermined, .fullAccuracy, nil)
+        (.notDetermined, .fullAccuracy, .notSetUp)
     ])
     func cause(authorisation: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization, expected: MapStopCause?) {
         let setting = LocationSetting(authorisation: authorisation, accuracy: accuracy)
@@ -23,6 +23,7 @@ import Testing
         #expect(MapStopCause.whileUsing.message == "Location is set to While Using")
         #expect(MapStopCause.locationOff.message == "Location is off")
         #expect(MapStopCause.preciseOff.message == "Precise location is off")
+        #expect(MapStopCause.notSetUp.message == "Location is not set up")
     }
 
     /// The UI tests' launch argument names each state; anything else, or no value, leaves iOS in charge.

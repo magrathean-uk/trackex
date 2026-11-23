@@ -71,11 +71,13 @@ struct OnboardingDots: View {
 /// by cause as the map's stop banner names it.
 enum LocationNote {
     static func text(for setting: LocationSetting) -> String? {
-        guard let cause = MapStopCause(setting) else { return nil }
+        // Not answered yet is not a cause here: onboarding is about to ask.
+        guard let cause = MapStopCause(setting), cause != .notSetUp else { return nil }
         let fix: String = switch cause {
         case .whileUsing: "Choose Always in Settings"
         case .locationOff: "Turn Location on in Settings and choose Always"
         case .preciseOff: "Turn Precise Location on in Settings"
+        case .notSetUp: ""
         }
         return "\(cause.message). \(fix), or continue and trackex will remind you."
     }

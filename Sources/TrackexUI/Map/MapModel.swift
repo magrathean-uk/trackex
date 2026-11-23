@@ -45,7 +45,7 @@ public final class MapModel {
     public private(set) var isStale = false
     /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
     public private(set) var staleCause: HistoryCacheCause?
-    /// Where the level on screen came from and when, for the status dot and the Sync sheet. It follows
+    /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
     public private(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.

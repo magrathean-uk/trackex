@@ -1,0 +1,185 @@
+import SwiftUI
+import TrackexCore
+import TrackexUI
+
+/// Status > Upload details (`status.uploadDetail`): the queue, the full last upload, where the map's history
+/// came from and why a saved copy shows, the waiting points and deletions explained, and anything held back
+/// with the hub's own reason codes and Send again. Automatic flushing carries on regardless.
+struct StatusUploadDetail: View {
+    let model: AppModel
+    let history: HistoryFreshness?
+
+    var body: some View {
+        let status = model.outboxStatus
+        ScrollView {
+            VStack(alignment: .leading, spacing: TTSpace.m) {
+                StatusGroup(notes: [
+                    SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
+                    SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 },
+                    SyncText.deletionsNote(status)
+                ]) {
+                    StatusValueRow(title: "Queue", value: SyncText.queue(status))
+                    StatusDivider()
+                    StatusValueRow(title: "Last upload", value: SettingsText.lastUpload(status))
+                    StatusDivider()
+                    StatusValueRow(title: "History", value: SyncText.history(history))
+                    StatusDivider()
+                    StatusValueRow(title: "Pending deletions", value: SyncText.count(status?.pendingDeletions))
+                }
+                if SyncText.hasHeldBack(status) {
+                    heldBack(status)
+                }
+            }
+            .padding(.horizontal, TTSpace.l)
+            .padding(.vertical, TTSpace.m)
+        }
+        .background(Color.surfaceBase)
+        .navigationTitle("Upload details")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .accessibilityIdentifier("status.uploadDetail")
+    }
+
+    private func heldBack(_ status: OutboxStatus?) -> some View {
+        StatusGroup(title: "Held back", notes: [SyncText.uploadNote(status)]) {
+            StatusValueRow(
+                title: "Held back points", value: SyncText.count(status?.quarantinedPoints),
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
+            StatusDivider()
+            StatusValueRow(title: "Held back operations", value: SyncText.operations(status?.quarantinedOperations))
+            if let reason = SyncText.heldBackReason(status) {
+                StatusDivider()
+                StatusValueRow(title: "Hub reason", value: reason, selectable: true)
+            }
+            StatusDivider()
+            Button("Send again") { Task { await model.sendHeldBackAgain() } }
+                .font(TTType.rowTitle)
+                .foregroundStyle(SyncText.canSendAgain(status) ? Color.trackexAccent : Color.textTertiary)
+                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                .padding(.horizontal, TTSpace.m)
+                .contentShape(Rectangle())
+                .disabled(!SyncText.canSendAgain(status))
+                .accessibilityLabel(SyncText.sendAgainLabel(status))
+                .accessibilityIdentifier("sync.sendAgain")
+        }
+    }
+}
+
+/// Status > Hub (`status.hubDetail`): the address, the pairing and its expiry, and Pair or Pair again, which
+/// asks first before forgetting a valid pairing.
+struct StatusHubDetail: View {
+    let model: AppModel
+    @State private var showPairing = false
+    @State private var confirmPairAgain = false
+    @State private var pairingError: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TTSpace.m) {
+                StatusGroup(notes: [pairingError]) {
+                    StatusValueRow(title: "Address", value: SettingsText.hubAddress(model.router.pairing), selectable: true)
+                    StatusDivider()
+                    StatusValueRow(title: "Pairing", value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
+                    StatusDivider()
+                    Button {
+                        // Nothing to remove when the pairing is already lost: go straight to a new invitation.
+                        if model.router.pairingLoss != nil {
+                            showPairing = true
+                        } else {
+                            confirmPairAgain = true
+                        }
+                    } label: {
+                        Text(model.router.pairingLoss == .notPaired ? "Pair" : "Pair again")
+                            .font(TTType.rowTitle)
+                            .foregroundStyle(Color.trackexAccent)
+                            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                            .padding(.horizontal, TTSpace.m)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("settings.pairAgain")
+                }
+            }
+            .padding(.horizontal, TTSpace.l)
+            .padding(.vertical, TTSpace.m)
+        }
+        .background(Color.surfaceBase)
+        .navigationTitle("Hub")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .accessibilityIdentifier("status.hubDetail")
+        .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
+            Button("Pair again", role: .destructive) { Task { await pairAgain() } }
+        } message: {
+            Text("This removes the pairing from this iPhone only. Your history on the hub is not touched. "
+                + "You need a new invitation from the hub.")
+        }
+        .pairingSheet(isPresented: $showPairing, model: model)
+        .task { await model.router.refresh() }
+    }
+
+    private func pairAgain() async {
+        pairingError = await model.forgetPairing()
+        if pairingError == nil { showPairing = true }
+    }
+}
+
+/// Rows on one raised surface, with an optional caption above and footnotes below.
+struct StatusGroup<Content: View>: View {
+    var title: String?
+    var notes: [String?] = []
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TTSpace.s) {
+            if let title { TTListSectionHeader(title) }
+            VStack(spacing: 0) { content }
+                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            ForEach(notes.compactMap { $0 }, id: \.self) { note in
+                Text(note)
+                    .font(TTType.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// A read-only title and value, side by side where they fit, the value under the title where they do not.
+struct StatusValueRow: View {
+    let title: String
+    let value: String
+    var tint: Color?
+    var selectable = false
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
+                titleText
+                Spacer(minLength: TTSpace.s)
+                valueText.multilineTextAlignment(.trailing)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                titleText
+                valueText
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, TTSpace.m)
+        .padding(.vertical, TTSpace.s)
+        .frame(minHeight: TTLayout.minimumTapTarget)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var titleText: some View {
+        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder private var valueText: some View {
+        let text = Text(value)
+            .font(TTType.rowTitle.monospacedDigit())
+            .foregroundStyle(tint ?? Color.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+        if selectable { text.textSelection(.enabled) } else { text }
+    }
+}

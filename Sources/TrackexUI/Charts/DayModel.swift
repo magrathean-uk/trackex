@@ -133,7 +133,8 @@ public final class DayModel {
                 deletion = .confirmed
             case .quarantined:
                 deletion = .failed(
-                    "The hub refused to delete this day, so it is still on the hub. The refused request is counted in Settings.")
+                    "The hub refused to delete this day, so it is still on the hub. "
+                        + "The refused request is counted in Upload details in Status.")
             }
         }
     }

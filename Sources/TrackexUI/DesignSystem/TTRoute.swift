@@ -33,6 +33,11 @@ public enum TTRoute {
     /// The all-time glow colour (`routeGlow`, `#FF9E33`); also the fallback for an unknown speed.
     public static let glow = CGColor(srgbRed: 1.0, green: 0x9E / 255, blue: 0x33 / 255, alpha: 1)
 
+    /// The base-map veil: `surfaceRaised` (`#131518`) at `TTOpacity.mapVeil`, composited over the muted
+    /// cartography so each sRGB component lands halfway between the land colour and the surface.
+    public static let mapVeil = CGColor(
+        srgbRed: 0x13 / 255, green: 0x15 / 255, blue: 0x18 / 255, alpha: CGFloat(TTOpacity.mapVeil))
+
     /// The five speed stops, slow to fast, evenly spaced on the ramp (`speedRamp0` to `speedRamp4`).
     public static let speedStops: [CGColor] = [
         (0x7A, 0x45, 0xC8), (0xC0, 0x4B, 0xAF), (0xE2, 0x48, 0x6A), (0xFA, 0x8E, 0x3F), (0xFC, 0xE6, 0x8E)

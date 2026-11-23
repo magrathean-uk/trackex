@@ -8,28 +8,28 @@ import TrackexUI
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-@Suite struct SyncHeadlineTests {
+@Suite struct StatusHeadlineTests {
     @Test func stoppedTrackingComesBeforeEverythingElse() {
         let quiet = OutboxStatus()
-        let stopped = SyncHeadline(quiet, history: hubFresh, stopped: .locationOff)
+        let stopped = StatusHeadline(quiet, history: hubFresh, stopped: .locationOff)
         #expect(stopped.title == "Tracking stopped" && stopped.tone == .error)
         let withTrouble = OutboxStatus(pendingPoints: 5, quarantinedPoints: 3)
-        #expect(SyncHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
-        #expect(SyncHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
+        #expect(StatusHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
+        #expect(StatusHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
     }
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(SyncHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
-        #expect(SyncHeadline(quiet, history: hubFresh).tone == .ok)
-        let unknown = SyncHeadline(quiet, history: nil)
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
+        let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
     }
 
     @Test func heldBackPointsUsePlainWords() {
-        let held = SyncHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
+        let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
         #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(SyncHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
         #expect(note.contains("Send again"))
