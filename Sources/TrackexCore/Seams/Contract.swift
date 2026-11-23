@@ -30,7 +30,8 @@ public enum Contract {
     public static let watchFloorContextSchema = 2
     /// Largest watch batch `seq`, `last_seq` or `acked_seq` (2^53 - 1, the largest integer every JSON reader keeps
     /// exact); the decoders refuse more, so the phone can always count one past an acknowledged sequence.
-    public static let maxWatchSeq: Int = 9_007_199_254_740_991
+    /// On the watch (arm64_32) `Int` is 32 bits, so there the limit is `Int.max - 1`, which still leaves room for one more.
+    public static let maxWatchSeq: Int = Int(clamping: min(Int64(9_007_199_254_740_991), Int64(Int.max) - 1))
     /// `device_id` of every imported point (`health`, `gpx`, `timeline`), whatever install sent it
     /// (DEC-054), so a re-import after a reinstall repeats its idempotency keys.
     public static let importDeviceID: String = "import"
