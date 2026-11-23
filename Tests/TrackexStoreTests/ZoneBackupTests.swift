@@ -66,6 +66,13 @@ func backupZone(_ name: String, metresNorth: Double = 0) -> Zone {
 /// The store's edit hook holds its backup weakly (the app keeps it for the process); tests keep theirs here.
 let livingBackups = Mutex<[ZoneBackup]>([])
 
+/// A store an earlier build created (DEC-062): never a fresh install, so it never waits for its zones.
+func upgradedStore() throws -> PhoneStore {
+    let queue = try DatabaseQueue()
+    try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
+    return try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
+}
+
 /// A phone: its own store and backup over the shared vault, the hook attached, launched once.
 func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false) throws -> (PhoneStore, ZoneBackup) {
     let store = try store ?? PhoneStore.inMemory()
@@ -182,7 +189,7 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
     }
 
     @Test func anExistingPhoneWritesItsZonesAndIsSettled() async throws {
-        let store = try PhoneStore.inMemory()
+        let store = try upgradedStore()
         try await store.zoneStore.save(backupZone("A"))
         let vault = MemoryVault()
         let (_, backup) = try phone(vault, store: store)
@@ -272,7 +279,7 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
         let vault = MemoryVault()
         let garbage = Data("not a snapshot".utf8)
         vault.damage(garbage)
-        let store = try PhoneStore.inMemory()
+        let store = try upgradedStore()
         try await store.zoneStore.save(backupZone("A"))
         let (_, backup) = try phone(vault, store: store)
         #expect(backup.status.backup == .unreadable && backup.settled)

@@ -34,6 +34,63 @@ import TrackexCore
         #expect(chosen.settled)
     }
 
+    /// N22 fix 3: saving a zone on a fresh install is not a choice. Its own write read back from the item is not an
+    /// adoption either; only "Done adding zones" (or the other choices, kept by the caller) settles it.
+    @Test func savingAZoneOnAFreshInstallDoesNotSettleUntilTheOwnerIsDone() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("trackex.sqlite").path
+        let vault = MemoryVault()
+        let (store, backup) = try phone(vault, store: try PhoneStore(path: path))
+        try await store.zoneStore.save(backupZone("Work"))
+        #expect(!backup.settled && vault.kept?.zones.count == 1)
+        #expect(!backup.sync().settled)
+        let (_, relaunched) = try phone(vault, store: try PhoneStore(path: path))
+        #expect(!relaunched.settled)
+        let (_, done) = try phone(vault, store: try PhoneStore(path: path), noZones: true)
+        #expect(done.settled)
+    }
+
+    /// An adopted snapshot settles for good: the relaunch finds the same records here and in the item.
+    @Test func anAdoptedSnapshotStaysSettledAfterARelaunch() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("trackex.sqlite").path
+        let vault = MemoryVault(ZoneSnapshot(records: [ZoneRecord(zone: backupZone("Home"), version: 2, modifiedMs: 1)]))
+        let (_, first) = try phone(vault, store: try PhoneStore(path: path))
+        #expect(first.settled)
+        let (_, relaunched) = try phone(vault, store: try PhoneStore(path: path))
+        #expect(relaunched.settled)
+    }
+
+    /// N22 fix 3: edits run one at a time. A save that stalls in the Keychain and a later save of the same zone end
+    /// with the later edit both in SQLite and in the item.
+    @Test func twoOverlappingSavesKeepTheLaterEditInTheStoreAndTheItem() async throws {
+        let vault = MemoryVault()
+        let (store, _) = try phone(vault, store: try upgradedStore())
+        let zone = backupZone("A")
+        try await store.zoneStore.save(zone)
+        let entered = Mutex(false), release = DispatchSemaphore(value: 0)
+        vault.afterNextLoad {
+            entered.withLock { $0 = true }
+            release.wait()
+        }
+        var first = zone, later = zone
+        first.circle.radiusMetres = 150
+        later.circle.radiusMetres = 250
+        let slow = Task { try await store.zoneStore.save(first) }
+        for _ in 0..<1000 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+        let quick = Task { try await store.zoneStore.save(later) }
+        try await Task.sleep(for: .milliseconds(100))
+        release.signal()
+        try await slow.value
+        try await quick.value
+        #expect(try await store.zoneStore.zones().map(\.circle.radiusMetres) == [250])
+        #expect(vault.kept?.zones.map(\.circle.radiusMetres) == [250])
+    }
+
     /// DEC-062 item 3: the edit's version is above the item's record of that zone, so a newer remote record that
     /// this phone has not merged yet never wins over a fresh local edit.
     @Test func aFreshEditWinsOverANewerRemoteRecordOfTheSameZone() async throws {
