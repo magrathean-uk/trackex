@@ -12,16 +12,14 @@ struct ZoneEditorView: View {
     @State var position: MapCameraPosition
     /// The point under the cross, as last converted after the camera stopped.
     @State private var mapCentre: Coordinate?
-    /// The panel's measured height from the screen's bottom edge, and the space the top bar covers.
+    /// The panel's measured height, whole points, above the bottom safe area.
     @State var panelHeight: CGFloat = 0
-    @State private var topInset: CGFloat = 0
-    @State private var bottomInset: CGFloat = 0
-    @State private var mapSize: CGSize = .zero
+    /// The screen as the container measured it. Nothing on this screen sizes the container, so neither the
+    /// panel nor the camera can feed back into it.
+    @State private var screen = ZonesFrame()
     /// The map's last visible north-south span, in metres; recentring keeps the zoom.
     @State private var visibleMetres: Double = Self.startDistance
     @State var rowHeights: [UUID: CGFloat] = [:]
-    /// The coordinate the last `centre(on:metres:)` should bring under the cross.
-    @State private var pendingCentre: Coordinate?
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     let start: Coordinate?
@@ -38,13 +36,20 @@ struct ZoneEditorView: View {
     static let startDistance: Double = 1000
 
     private static func startPosition(_ fix: Coordinate?) -> MapCameraPosition {
-        guard let fix else { return .userLocation(fallback: .automatic) }
+        // A fixed fallback, not `.automatic`: automatic frames the map's content, and the veil covers the world.
+        guard let fix else {
+            let origin = CLLocationCoordinate2D(latitude: 0, longitude: 0)
+            return .userLocation(fallback: .camera(MapCamera(centerCoordinate: origin, distance: maximumCameraDistance)))
+        }
         let centre = CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude)
         return .camera(MapCamera(centerCoordinate: centre, distance: startDistance))
     }
 
+    // Layout runs one way only (UI test run 7 hung on a loop): the container's frame sizes the panel's room,
+    // the panel's content sizes the panel, and the panel's height sets the map's bottom safe area. The
+    // camera callback writes nothing that sizes the map, its safe area or the panel.
     var body: some View {
-        GeometryReader { geometry in
+        GeometryReader { _ in
             ZStack(alignment: .bottom) {
                 MapReader { proxy in
                     mapView(proxy)
@@ -52,18 +57,14 @@ struct ZoneEditorView: View {
                         .overlay(alignment: .bottom) { addHereButton(proxy) }
                 }
                 .ignoresSafeArea()
+                // Sized by its content: the ZStack offers the whole height, less the 8 pt kept clear under
+                // the bar, and the panel takes only what its rows or editor need.
                 panel
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
-            }
-            .onAppear {
-                topInset = geometry.safeAreaInsets.top
-                bottomInset = geometry.safeAreaInsets.bottom
-            }
-            .onChange(of: geometry.safeAreaInsets) { _, insets in
-                topInset = insets.top
-                bottomInset = insets.bottom
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { panelHeight = $0 }
+                    .padding(.top, TTSpace.s)
             }
         }
+        .onGeometryChange(for: ZonesFrame.self) { ZonesFrame($0) } action: { screen = $0 }
         .navigationTitle(model.draft == nil ? "Zones" : "Zone")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(TTUI.barSurface, for: .navigationBar)
@@ -107,22 +108,22 @@ struct ZoneEditorView: View {
     // MARK: The visible map
 
     /// The centre of the map left visible between the bar and the panel, in the map's own coordinates
-    /// (the map runs under both).
+    /// (the map runs under both). The map's safe area is that same band, so MapKit centres a region there.
     private var crossPoint: CGPoint {
-        let bottom = mapSize.height - panelHeight - bottomInset
-        return CGPoint(x: mapSize.width / 2, y: (topInset + max(topInset, bottom)) / 2)
+        let panelTop = screen.top + screen.size.height - panelHeight
+        return CGPoint(x: screen.mapSize.width / 2, y: (screen.top + max(screen.top, panelTop)) / 2)
     }
 
     /// The space left for the panel under the top bar, at most.
     var panelMaximumHeight: CGFloat {
-        max(TTLayout.minimumTapTarget * 3, mapSize.height - topInset - bottomInset - TTSpace.s)
+        max(TTLayout.minimumTapTarget * 3, screen.size.height - TTSpace.s)
     }
 
-    /// Moves the camera to `coordinate`, `metres` from the top to the bottom of the map. When the camera
-    /// stops, `correctCentre` moves it once more if the coordinate did not land under the cross.
+    /// Moves the camera to `coordinate`, `metres` from the top to the bottom of the map. The map's safe area
+    /// is the band between the bar and the panel, so MapKit centres the region under the cross.
     func centre(on coordinate: Coordinate, metres: Double) {
+        let mapSize = screen.mapSize
         guard mapSize.height > 0 else { return }
-        pendingCentre = coordinate
         let centre = CLLocationCoordinate2D(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let region = MKCoordinateRegion(
             center: centre, latitudinalMeters: metres, longitudinalMeters: metres * Double(mapSize.width / mapSize.height))
@@ -131,21 +132,6 @@ struct ZoneEditorView: View {
         } else {
             withAnimation(TTMotion.swapCurve) { position = .region(region) }
         }
-    }
-
-    /// After a `centre(on:metres:)`: shifts the camera north or south by however far the coordinate landed
-    /// from the cross, so a ring stays centred in the visible map whatever MapKit counts as the map's middle.
-    private func correctCentre(_ proxy: MapProxy, region: MKCoordinateRegion) {
-        guard let target = pendingCentre else { return }
-        pendingCentre = nil
-        let wanted = CLLocationCoordinate2D(latitude: target.latitude, longitude: target.longitude)
-        guard let landed = proxy.convert(wanted, to: .local), mapSize.height > 0 else { return }
-        let offset = landed.y - crossPoint.y
-        guard abs(offset) > 2 else { return }
-        let degreesPerPoint = region.span.latitudeDelta / Double(mapSize.height)
-        let centre = CLLocationCoordinate2D(
-            latitude: region.center.latitude - Double(offset) * degreesPerPoint, longitude: region.center.longitude)
-        position = .region(MKCoordinateRegion(center: centre, span: region.span))
     }
 
     private static let metresPerDegreeLatitude = 111_320.0
@@ -189,7 +175,7 @@ struct ZoneEditorView: View {
             .buttonStyle(.plain)
             .disabled(!canAddHere)
             .padding(.horizontal, TTSpace.l)
-            .padding(.bottom, panelHeight + bottomInset + TTSpace.s - TTLayout.compactBarInset)
+            .padding(.bottom, panelHeight + screen.bottom + TTSpace.s - TTLayout.compactBarInset)
             .accessibilityHint(canAddHere ? "Adds a zone at the cross on the map" : "Move the map to the place, then add the zone")
             .accessibilityIdentifier("zones.addHere")
         }
@@ -198,7 +184,7 @@ struct ZoneEditorView: View {
     /// The cross at the centre of the visible map while no zone is open: where "Add zone here" puts one.
     @ViewBuilder
     private var centreMark: some View {
-        if model.draft == nil, mapSize.height > 0 {
+        if model.draft == nil, screen.size.height > 0 {
             Image(systemName: "plus")
                 .font(TTType.bodyEmphasized)
                 .foregroundStyle(Color.trackexAccent)
@@ -211,7 +197,7 @@ struct ZoneEditorView: View {
     /// The farthest the camera may pull back. Further out MapKit swaps the muted street map for
     /// coloured land cover and city pins (M08 review), and a zone (radius at most 5 km) still
     /// fits well inside this.
-    private static let maximumCameraDistance: Double = 60000
+    static let maximumCameraDistance: Double = 60000
 
     private var offerBinding: Binding<Bool> {
         Binding(
@@ -235,15 +221,17 @@ struct ZoneEditorView: View {
         // The main map's configuration (GlowMapView.applyMapDefaults): flat, muted, no points of
         // interest, no traffic, dark. Attribution stays in the map above the panel.
         .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll, showsTraffic: false))
-        .safeAreaPadding(.top, topInset)
-        .safeAreaPadding(.bottom, panelHeight + bottomInset)
+        .safeAreaPadding(.top, screen.top)
+        .safeAreaPadding(.bottom, panelHeight + screen.bottom)
         .environment(\.colorScheme, .dark)
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { mapSize = $0 }
         .onMapCameraChange(frequency: .onEnd) { context in
-            correctCentre(proxy, region: context.region)
-            visibleMetres = context.region.span.latitudeDelta * Self.metresPerDegreeLatitude
-            mapCentre = coordinate(at: crossPoint, proxy)
+            // Only values nothing lays out from, and only when they changed: a stop that MapKit repeats
+            // (a safe-area change re-frames the camera) settles instead of invalidating the screen again.
+            let metres = context.region.span.latitudeDelta * Self.metresPerDegreeLatitude
+            if abs(metres - visibleMetres) > visibleMetres * 0.01 { visibleMetres = metres }
+            let centre = coordinate(at: crossPoint, proxy)
                 ?? Coordinate(latitude: context.region.center.latitude, longitude: context.region.center.longitude)
+            if centre != mapCentre { mapCentre = centre }
         }
         .gesture(
             LongPressGesture(minimumDuration: 0.5)
@@ -262,4 +250,26 @@ struct ZoneEditorView: View {
             .foregroundStyle(Color.trackexAccent.opacity(emphasised ? TTOpacity.medium : TTOpacity.light))
             .stroke(Color.trackexAccent, lineWidth: emphasised ? TTLayout.zoneStrokeSelected : TTLayout.zoneStroke)
     }
+}
+
+/// The Zones container's size inside the safe area and its insets. The map runs under the bar and the
+/// home indicator, so its size adds them back.
+struct ZonesFrame: Equatable {
+    var size: CGSize = .zero
+    var top: CGFloat = 0
+    var bottom: CGFloat = 0
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+
+    init() {}
+
+    init(_ proxy: GeometryProxy) {
+        size = proxy.size
+        top = proxy.safeAreaInsets.top
+        bottom = proxy.safeAreaInsets.bottom
+        leading = proxy.safeAreaInsets.leading
+        trailing = proxy.safeAreaInsets.trailing
+    }
+
+    var mapSize: CGSize { CGSize(width: size.width + leading + trailing, height: size.height + top + bottom) }
 }

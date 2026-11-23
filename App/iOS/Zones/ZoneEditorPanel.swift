@@ -37,7 +37,6 @@ extension ZoneEditorView {
         .padding(.top, TTSpace.m)
         .padding(.bottom, TTSpace.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(maxHeight: panelMaximumHeight, alignment: .top)
         .background {
             UnevenRoundedRectangle(topLeadingRadius: TTRadius.floating, topTrailingRadius: TTRadius.floating, style: .continuous)
                 .fill(Color.surfaceRaised)
@@ -193,7 +192,9 @@ extension ZoneEditorView {
                 List {
                     ForEach(model.zones) { zone in
                         row(zone)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { rowHeights[zone.id] = $0 }
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                if rowHeights[zone.id] != height { rowHeights[zone.id] = height }
+                            }
                             .listRowBackground(Color.surfaceRaised)
                             .listRowSeparatorTint(Color.hairline)
                             .listRowInsets(EdgeInsets())
