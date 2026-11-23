@@ -274,7 +274,7 @@ public actor PhoneWatchReceiver {
 
     /// The `ts` of each point, UTC epoch milliseconds, comma-separated: the watch's `fix` line carries the same.
     static func timestamps(of batch: WatchBatch) -> String {
-        batch.points.map { String(Int(($0.timestamp.timeIntervalSince1970 * 1000).rounded())) }.joined(separator: ",")
+        batch.points.map { String(Int64(($0.timestamp.timeIntervalSince1970 * 1000).rounded())) }.joined(separator: ",")
     }
 
     private func record(_ kind: DiagnosticsKind, _ fields: [String: DiagnosticsValue]) {

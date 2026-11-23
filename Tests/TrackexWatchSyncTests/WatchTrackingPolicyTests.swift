@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TrackexCore
 @testable import TrackexWatchSync
 
 private let t0 = Date(timeIntervalSince1970: 1_781_604_000)
@@ -98,12 +99,58 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(policy.handle(.moving, at: at(225)) == [])
         #expect(policy.handle(.tick, at: at(235)) == [])
         #expect(policy.state == .dormant && !policy.isTakeoverPending)
-        // Leaving asks the phone again at once, though within `pingInterval` of the last ping, and that wait,
-        // outside the zone, takes over.
-        #expect(policy.handle(.leftZone, at: at(240)) == [.sendPresencePing])
-        #expect(policy.heldInZoneSince == nil && policy.pendingTakeoverSince == at(240))
-        _ = policy.handle(.presenceTimeout, at: at(240 + WatchTrackingPolicy.presenceWait))
-        #expect(policy.state == .full && policy.phoneAbsent)
+        // Leaving takes over at the exit itself, with no second ping or wait.
+        #expect(policy.handle(.leftZone, at: at(240)) == [])
+        #expect(policy.state == .full && policy.phoneAbsent && policy.elsewhereSince == at(240))
+        #expect(policy.heldInZoneSince == nil && !policy.isTakeoverPending)
+    }
+
+    /// Review of round 1: the phone absent, the first wait runs out inside the zone (ping at 0 s, timeout at 30 s),
+    /// the watch leaves at 60 s, gets no answer and is detected back inside at 82 s. The outing is recorded from
+    /// the exit, and the re-entry is zone sleep within it, not a return to dormant. A second 30 s wait outside
+    /// would have put the first point over 330 m beyond the exit at 11 m/s.
+    @Test func leavingAZoneAfterAHeldWaitRecordsFromTheExitAndSurvivesAQuickReEntry() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.tick, at: at(181))
+        #expect(policy.handle(.moving, at: at(190)) == [.sendPresencePing])
+        let ping = try #require(policy.activePing)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        #expect(policy.heldInZoneSince == at(220))
+        _ = policy.handle(.leftZone, at: at(250))
+        #expect(policy.state == .full && policy.locationDemand == .full)
+        #expect(policy.elsewhereSince == at(250))
+        _ = policy.handle(.enteredZone, at: at(272))
+        #expect(policy.state == .zoneSleep)
+        #expect(policy.handle(.presenceTimeout, at: at(280)) == [])
+        #expect(policy.handle(.tick, at: at(280)) == [])
+        #expect(policy.state == .zoneSleep && policy.heldInZoneSince == nil)
+        _ = policy.handle(.leftZone, at: at(300))
+        #expect(policy.state == .full)
+        // The unanswered ping is still the one a late answer matches; its heartbeat ends the stretch.
+        #expect(policy.activePing?.id == ping.id)
+        #expect(policy.handle(.heartbeat, at: at(800)) == [.flush])
+        #expect(policy.state == .dormant)
+    }
+
+    /// Review of round 1: full tracking at 0.2 m/s, an accurate fix a second, run through the watch's spacing as
+    /// `WatchTracker` does (only a spaced point is `keptPoint`). The held points every 50 s must not starve the
+    /// movement evidence: at 600 s the wearer is still walking and tracking must go on.
+    @Test func aSlowWalkWithHeldPointsKeepsFullTracking() {
+        var policy = armedA()
+        takeOver(&policy, at: 200)
+        #expect(policy.state == .full)
+        let metresPerDegree = Contract.earthRadiusMetres * Double.pi / 180
+        var spacing = PointSpacing()
+        for second in 0...900 {
+            let now = at(230 + Double(second))
+            let fix = Point(timestamp: now, utcOffsetMinutes: 0, latitude: 50 + 0.2 * Double(second) / metresPerDegree,
+                            longitude: 10, altitude: nil, horizontalAccuracy: 3, speed: 0.2, course: 0, source: .watch)
+            if spacing.keep(fix, holdAfter: PointSpacing.watchHoldSeconds) == .spaced { _ = policy.handle(.keptPoint, at: now) }
+            _ = policy.handle(.tick, at: now)
+            #expect(policy.state == .full, "tracking ended at \(second) s")
+            if policy.state != .full { break }
+        }
     }
 
     @Test func aHeartbeatOrANearAnswerEndsTheHold() throws {
@@ -127,7 +174,8 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONEncoder().encode(policy))
         #expect(restored.heldInZoneSince == at(220))
         #expect(restored.handle(.moving, at: at(400)) == [])
-        #expect(restored.handle(.leftZone, at: at(410)) == [.sendPresencePing])
+        #expect(restored.handle(.leftZone, at: at(410)) == [])
+        #expect(restored.state == .full && restored.elsewhereSince == at(410))
     }
 
     @Test func restartUnderAEntersNeedsReArmWithOneAlertPerEpisode() {

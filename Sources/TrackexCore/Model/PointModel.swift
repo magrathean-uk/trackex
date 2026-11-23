@@ -3,9 +3,9 @@ import Foundation
 extension Point {
     /// The local calendar date at the point's own UTC offset (interface 1).
     public var day: LocalDay {
-        let local = timestamp.epochMilliseconds + utcOffsetMinutes * 60_000
+        let local = timestamp.epochMilliseconds + Int64(utcOffsetMinutes) * 60_000
         let days = CivilTime.floorDiv(CivilTime.floorDiv(local, 1000), 86_400)
-        let c = CivilTime.civilFromDays(days)
+        let c = CivilTime.civilFromDays(Int(days))
         // The civil algorithm only yields real dates, so this cannot be nil.
         return LocalDay(year: c.year, month: c.month, day: c.day)!
     }

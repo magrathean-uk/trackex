@@ -37,6 +37,8 @@ ZONE_EXIT_BAR_M = 150.0
 MOVING_SPEED_MPS = 1.0
 MAX_MOVING_GAP_S = 60.0
 NEAR_ANSWER_AFTER_END_S = 60.0
+# The presence answer's far distance (PresenceAnswer.farMetres): a false start needs the two fixes within it.
+NEAR_PROOF_M = 150.0
 KINDS = {"session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm", "import"}
 REQUIRED_TOUCHES = {"A": 0, "B": 1}
 DEFAULT_TOKEN_REF = "op://Personal/trackex-hub-tool/token"
@@ -237,12 +239,14 @@ def outing_points(start, end, events):
 
 
 def false_start(start, end, events):
-    """The verdict distance (m, or None when the answer has none) when an outing was a false start, else False.
+    """The verdict distance (m) when an outing was a false start, else False.
 
     A false start is not a phone-less outing: the watch went to zone sleep at its start and never to `full` (and
     kept no point) before it ended, and the phone answered the ping that started it with a `near` verdict before
     the end or within `NEAR_ANSWER_AFTER_END_S` after it (the phone's heartbeat ends the outing a moment before
-    its answer arrives). Nothing was recorded, so the outing rules have nothing to judge."""
+    its answer arrives). The answer must prove proximity: a `distance_m` (both sides had a fix) of at most
+    `NEAR_PROOF_M`. A `near` without fixes is only the fallback verdict and proves nothing. Nothing was recorded,
+    so the outing rules have nothing to judge."""
     if end is None:
         return False
     states = [e for e in session(events, "state") if e.device == "watch" and e.t <= end.t]
@@ -257,9 +261,11 @@ def false_start(start, end, events):
         return False
     ping = pings[-1]
     for answer in session(events, "presence_answer"):
+        distance = number(answer.f("distance_m"))
         if (answer.device == "watch" and answer.f("id") == ping.f("id") and answer.f("verdict") == "near"
-                and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S):
-            return number(answer.f("distance_m"))
+                and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S
+                and distance is not None and distance <= NEAR_PROOF_M):
+            return distance
     return False
 
 
@@ -541,9 +547,8 @@ def cmd_outing(args):
         if near is False:
             judged.append((name, start, end))
             continue
-        distance = "" if near is None else f" {fmt_m(near)} away"
-        print(f"FALSE START outing {name}: the phone answered near{distance} and the watch stayed in zone sleep; "
-              "not a phone-less outing, not judged")
+        print(f"FALSE START outing {name}: the phone answered near {fmt_m(near)} away and the watch stayed in zone "
+              "sleep; not a phone-less outing, not judged")
     if not judged:
         print(f"FAIL no phone-less outing in the logs ({len(found)} false start(s))")
         return 1

@@ -39,7 +39,7 @@ extension WatchTracker {
         let kept = keep != nil
         if kept {
             var fields: [String: DiagnosticsValue] = [
-                "ts": .int(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
+                "ts": .int64(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
                 "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
                 "kept": .bool(true), "full_accuracy": .bool(true), "demand": .string(takenUnder.name)
             ]

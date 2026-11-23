@@ -80,6 +80,7 @@ enum DiagnosticsLine {
         switch value {
         case .string(let string): quoted(string)
         case .int(let int): String(int)
+        case .int64(let int): String(int)
         case .double(let double): double.isFinite ? "\(double)" : "null"
         case .bool(let bool): bool ? "true" : "false"
         }

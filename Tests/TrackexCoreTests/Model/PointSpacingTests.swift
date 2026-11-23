@@ -6,7 +6,7 @@ import Testing
 private let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
 
 private func point(seconds: Double, northMetres: Double, accuracy: Double = 5, speed: Double = 1) -> Point {
-    Point(timestamp: Date(epochMilliseconds: Int(seconds * 1000)), utcOffsetMinutes: 0,
+    Point(timestamp: Date(epochMilliseconds: Int64(seconds * 1000)), utcOffsetMinutes: 0,
           latitude: 50 + northMetres / metresPerDegree, longitude: 10, altitude: nil,
           horizontalAccuracy: accuracy, speed: speed, course: 0, source: .phone)
 }
@@ -137,5 +137,43 @@ private func longestMovingGap(_ kept: [Point]) -> TimeInterval {
         #expect(b.keep(point(seconds: 120, northMetres: 3, accuracy: 51), holdAfter: 50) == nil)
         var c = spacing()
         #expect(c.keep(point(seconds: 120, northMetres: 3), holdAfter: nil) == nil)
+    }
+
+    /// Review of round 1: full tracking at 0.2 m/s, one accurate fix a second from the first. Holds every 50 s must
+    /// not move the 25 m reference, or no point is ever spaced (movement) and the stillness rule ends the walk.
+    @Test func aSlowWalkStillGivesASpacedPointEvery25Metres() {
+        var s = PointSpacing()
+        var spaced: [Double] = []
+        var held = 0
+        for second in 0...600 {
+            switch s.keep(point(seconds: Double(second), northMetres: 0.2 * Double(second)), holdAfter: PointSpacing.watchHoldSeconds) {
+            case .spaced: spaced.append(Double(second))
+            case .held: held += 1
+            case nil: break
+            }
+        }
+        // 25 m at 0.2 m/s is 125 s (a second more where rounding leaves it a hair short of 25 m).
+        let gaps = zip(spaced, spaced.dropFirst()).map { $1 - $0 }
+        #expect(spaced.count == 5 && gaps.allSatisfy { (125...126).contains($0) }, "spaced at \(spaced)")
+        #expect(held > 0)
+        #expect(s.lastSpaced?.timestamp == Date(epochMilliseconds: Int64((spaced.last ?? 0) * 1000)))
+    }
+
+    /// Review of round 1: phone fixes 30 m apart and 4.9996 s apart, the first on a whole second, are 5 s apart at
+    /// the wire's millisecond precision and both kept, as before the hold.
+    @Test func intervalIsComparedInWholeMilliseconds() {
+        func fix(_ seconds: Double, north: Double) -> Point {
+            Point(timestamp: Date(timeIntervalSince1970: 1_795_000_000 + seconds), utcOffsetMinutes: 0,
+                  latitude: 50 + north / metresPerDegree, longitude: 10, altitude: nil, horizontalAccuracy: 5,
+                  speed: 6, course: 0, source: .phone)
+        }
+        var s = PointSpacing()
+        let first = s.accept(fix(0, north: 0))
+        let roundedUp = s.accept(fix(4.9996, north: 30))
+        #expect(first && roundedUp)
+        var t = PointSpacing()
+        let start = t.accept(fix(0, north: 0))
+        let roundedDown = t.accept(fix(4.9994, north: 30))
+        #expect(start && !roundedDown)
     }
 }

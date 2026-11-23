@@ -16,41 +16,64 @@ public struct PointSpacing: Sendable, Hashable {
 
     /// Why a point was kept.
     public enum Keep: Sendable, Hashable {
-        /// At least 25 m and 5 s from the last kept point: the device moved.
+        /// At least 25 m from the last spaced point and 5 s after the last kept one: the device moved.
         case spaced
         /// Closer than 25 m but `holdAfter` seconds after the last kept point: the device stayed about put.
         case held
     }
 
-    /// The last point kept, or nil before the first.
+    /// The last point kept, held or spaced, or nil before the first.
     public private(set) var lastKept: Point?
+    /// The last point kept as `.spaced`: the 25 m reference. A held point never moves it, so a slow walk still
+    /// gives a spaced point (movement) every 25 m however many points it held in between.
+    public private(set) var lastSpaced: Point?
 
-    public init(lastKept: Point? = nil) { self.lastKept = lastKept }
+    /// Starts from `lastKept` as both references (the phone pipeline seeds it after a stay marker).
+    public init(lastKept: Point? = nil) {
+        self.lastKept = lastKept
+        lastSpaced = lastKept
+    }
 
     /// True and remembered when `point` is kept.
     public mutating func accept(_ point: Point) -> Bool {
         keep(point, holdAfter: nil) != nil
     }
 
-    /// How `point` is kept (and remembered), or nil when it is dropped. With `holdAfter`, an accurate point at
-    /// least that many seconds after the last kept one is kept as `.held` even when it is closer than 25 m.
+    /// How `point` is kept (and remembered), or nil when it is dropped. It must be 5 s after the last kept
+    /// point. `.spaced` needs 25 m from the last spaced point; with `holdAfter`, an accurate point at least that
+    /// many seconds after the last kept one is kept as `.held` even when it is closer.
     public mutating func keep(_ point: Point, holdAfter: TimeInterval?) -> Keep? {
         guard point.horizontalAccuracy >= 0, point.horizontalAccuracy <= Self.maximumAccuracyMetres else { return nil }
-        var kind = Keep.spaced
-        if let last = lastKept {
-            // Seconds from Date, not epoch milliseconds: Int is 32 bits on the watch (arm64_32).
-            let seconds = point.timestamp.timeIntervalSince(last.timestamp)
-            guard seconds >= Self.minimumIntervalSeconds else { return nil }
-            if point.distance(to: last) < Self.minimumDistanceMetres {
-                guard let holdAfter, seconds >= holdAfter else { return nil }
-                kind = .held
-            }
+        guard let last = lastKept else {
+            remember(point, as: .spaced)
+            return .spaced
         }
-        lastKept = point
-        return kind
+        let seconds = Self.seconds(from: last, to: point)
+        guard seconds >= Self.minimumIntervalSeconds else { return nil }
+        if point.distance(to: lastSpaced ?? last) >= Self.minimumDistanceMetres {
+            remember(point, as: .spaced)
+            return .spaced
+        }
+        guard let holdAfter, seconds >= holdAfter else { return nil }
+        remember(point, as: .held)
+        return .held
     }
 
-    public mutating func reset() { lastKept = nil }
+    public mutating func reset() {
+        lastKept = nil
+        lastSpaced = nil
+    }
+
+    private mutating func remember(_ point: Point, as kind: Keep) {
+        lastKept = point
+        if kind == .spaced { lastSpaced = point }
+    }
+
+    /// Seconds between the two points at the wire's millisecond precision, in 64-bit milliseconds (Int is
+    /// 32 bits on the watch, arm64_32).
+    private static func seconds(from earlier: Point, to later: Point) -> TimeInterval {
+        Double(later.timestamp.epochMilliseconds - earlier.timestamp.epochMilliseconds) / 1000
+    }
 
     /// The kept subset of `points`, in order, starting from this state.
     public mutating func filter(_ points: [Point]) -> [Point] {

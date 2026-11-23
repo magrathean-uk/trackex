@@ -30,3 +30,20 @@ public protocol ZoneFiltering: Sendable {
     /// Releases the held point at the end of a stream (session end, stationary, end of an import route).
     func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
 }
+
+extension ZoneFiltering {
+    /// `filter` for a live stream that may repeat itself: a point not later, to the millisecond, than the last
+    /// raw point the state saw (or than the point before it in `points`) is dropped first. After a relaunch on the
+    /// same boot Core Location can replay the fix the saved state already holds; filtered again it would be
+    /// released twice under the same timestamp.
+    public func filterLater(_ points: [Point], zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
+        var last = state.previousRaw?.timestamp.epochMilliseconds
+        let later = points.filter { point in
+            let time = point.timestamp.epochMilliseconds
+            if let last, time <= last { return false }
+            last = time
+            return true
+        }
+        return filter(later, zones: zones, state: &state)
+    }
+}

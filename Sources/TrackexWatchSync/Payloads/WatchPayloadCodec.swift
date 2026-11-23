@@ -141,18 +141,19 @@ enum UTCTimestamp {
         parts.second = Int(m.output.6)
         let calendar = utcCalendar
         guard parts.isValidDate(in: calendar), let whole = calendar.date(from: parts) else { return nil }
-        var millis = 0
+        var millis: Int64 = 0
         if let fraction = m.output.7 {
-            millis = Int(fraction.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0
+            millis = Int64(fraction.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0
         }
-        let ms = Int(whole.timeIntervalSince1970.rounded()) * 1000 + millis
+        // Int64: Int is 32 bits on the watch (arm64_32), and epoch milliseconds do not fit in it.
+        let ms = Int64(whole.timeIntervalSince1970.rounded()) * 1000 + millis
         return Date(timeIntervalSince1970: Double(ms) / 1000)
     }
 
     static func format(_ date: Date) -> String {
-        let totalMillis = Int((date.timeIntervalSince1970 * 1000).rounded())
-        let seconds = Int((Double(totalMillis) / 1000).rounded(.down))
-        let millis = totalMillis - seconds * 1000
+        let totalMillis = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        let seconds = Int64((Double(totalMillis) / 1000).rounded(.down))
+        let millis = Int(totalMillis - seconds * 1000)
         let c = utcCalendar.dateComponents(
             [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: Double(seconds)))
         var text = String(

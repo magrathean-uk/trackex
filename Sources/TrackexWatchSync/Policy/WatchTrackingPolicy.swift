@@ -18,8 +18,10 @@ import Foundation
 /// - A wait that runs out without an answer while the watch is inside a zone does not take over
 ///   (`heldInZoneSince`): nothing is recorded inside a zone anyway, and a phone left asleep there often answers
 ///   late (the queued ping reaches its app only when iOS next runs it; build 11 had four false outings at home).
-///   No further ping goes out while the watch stays in the zone; leaving it asks the phone afresh at once, and
-///   that ping's wait, outside the zone, takes over as usual. A far answer still takes over inside a zone.
+///   No further ping goes out while the watch stays in the zone. Leaving the zone takes over at once: the phone
+///   already had a whole wait to answer, and a second wait outside would put the first point too far beyond the
+///   exit (330 m at 11 m/s). A re-entry after that is zone sleep within the stretch, which only a heartbeat or
+///   stillness ends. A far answer still takes over inside a zone.
 ///
 /// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old and no near
 /// answer arrived in the last `nearAnswerValidity` seconds, or while the watch tracks after a takeover, until
@@ -98,7 +100,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     /// When the stillness rule last ended full tracking; an activity report from before it is refuted.
     public private(set) var stillSince: Date?
     /// When a presence wait ran out without an answer while the watch was inside a zone: the takeover waits
-    /// for the watch to leave the zone. A heartbeat, an answer or leaving the zone clears it.
+    /// for the watch to leave the zone and happens at the exit. A heartbeat or a near answer clears it.
     public private(set) var heldInZoneSince: Date?
 
     public init(staleAfter: TimeInterval) {
@@ -170,7 +172,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case .enteredZone, .leftZone:
             noteMovement(event, at: now)
             setInsideZone(event == .enteredZone)
-            if event == .leftZone { leftZoneWhileHeld() }
+            if event == .leftZone { leftZoneWhileHeld(at: now) }
         case let .launched(newBootID):
             actions = launched(bootID: newBootID, at: now)
         }
@@ -315,12 +317,13 @@ extension WatchTrackingPolicy {
         return []
     }
 
-    /// Leaving the zone a takeover waited in: the next evaluation asks the phone again at once, whatever
-    /// `pingInterval` says (the earlier ping went out at least `presenceWait` ago).
-    private mutating func leftZoneWhileHeld() {
+    /// Leaving the zone a takeover waited in takes over at the exit itself. The unanswered ping stays active, so
+    /// its late answer is still matched; the phone's heartbeat that comes with it ends the stretch.
+    private mutating func leftZoneWhileHeld(at now: Date) {
         guard heldInZoneSince != nil else { return }
         heldInZoneSince = nil
-        lastPingAt = nil
+        guard state == .dormant else { return }
+        takeOver(at: now)
     }
 
     /// One ping at a time, and at most one per `pingInterval`.
