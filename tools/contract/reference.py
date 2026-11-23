@@ -191,8 +191,13 @@ def displayed(points):
     return out
 
 
-def segments(day_points):
-    """Split one local day's displayed points into route segments."""
+def segments(day_points, deleted_keys=()):
+    """Split one local day's displayed points into route segments. `deleted_keys` holds
+    (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
+    a tombstone of that source lies strictly between them (DEC-060, derived, never stored)."""
+    deleted = {}
+    for _, t, source in deleted_keys:
+        deleted.setdefault(source, []).append(t)
     segs, current, prev = [], [], None
     for p in displayed(day_points):
         new = (
@@ -201,6 +206,7 @@ def segments(day_points):
             or prev["event"] == "arrived"
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
+            or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))
         )
         if new and current:
             segs.append(current)

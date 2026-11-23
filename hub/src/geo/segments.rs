@@ -2,6 +2,7 @@
 
 use crate::store::points::{Event, NewPoint};
 
+use super::gaps::DeletedGaps;
 use super::{OVERLAP_GAP_MS, SEGMENT_GAP_MS, haversine_m, rank, round_half_up};
 
 /// Indices of the displayed points of one local day, in order: a point is hidden when a point
@@ -29,8 +30,9 @@ pub fn displayed(points: &[NewPoint]) -> Vec<usize> {
 }
 
 /// Splits displayed points (indices into `points`) into route segments: a segment ends before a
-/// `break_before` point, after an `arrived` point, at a gap over 600 s and at a source switch.
-pub fn segments(points: &[NewPoint], shown: &[usize]) -> Vec<Vec<usize>> {
+/// `break_before` point, after an `arrived` point, at a gap over 600 s, at a source switch and
+/// where a tombstoned key of the source lies between two of its points (`gaps`, DEC-060).
+pub fn segments(points: &[NewPoint], shown: &[usize], gaps: &DeletedGaps) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     for &i in shown {
@@ -41,6 +43,7 @@ pub fn segments(points: &[NewPoint], shown: &[usize]) -> Vec<Vec<usize>> {
                 || prev.event == Some(Event::Arrived)
                 || p.ts_ms - prev.ts_ms > SEGMENT_GAP_MS
                 || p.source != prev.source
+                || gaps.between(p.source, prev.ts_ms, p.ts_ms)
             {
                 out.push(std::mem::take(&mut current));
             }
@@ -90,10 +93,11 @@ pub struct DaySummary {
     pub point_count: usize,
 }
 
-/// The interface 4 summary of one local day's points (interface 3 rule 2 order).
-pub fn summary(points: &[NewPoint]) -> DaySummary {
+/// The interface 4 summary of one local day's points (interface 3 rule 2 order), with the
+/// tombstoned keys between them.
+pub fn summary(points: &[NewPoint], gaps: &DeletedGaps) -> DaySummary {
     let shown = displayed(points);
-    let segs = segments(points, &shown);
+    let segs = segments(points, &shown, gaps);
     let distance: f64 = segs.iter().map(|s| segment_distance(points, s)).sum();
     let duration_ms: i64 = segs.iter().map(|s| segment_duration_ms(points, s)).sum();
     let max_speed = shown
@@ -143,16 +147,22 @@ mod tests {
         pts[1].speed = 7.5;
         pts[2].speed = 4384.29;
         pts[3].speed = 340.01;
-        assert_eq!(summary(&pts).max_speed_mps, Some(7.5));
+        assert_eq!(
+            summary(&pts, &DeletedGaps::default()).max_speed_mps,
+            Some(7.5)
+        );
         assert_eq!(pts[2].speed, 4384.29);
         // The limit itself is still plausible.
         pts[2].speed = MAX_PLAUSIBLE_SPEED_MPS;
-        assert_eq!(summary(&pts).max_speed_mps, Some(340.0));
+        assert_eq!(
+            summary(&pts, &DeletedGaps::default()).max_speed_mps,
+            Some(340.0)
+        );
         // With nothing plausible left the maximum is unknown.
         for p in &mut pts {
             p.speed = 5000.0;
         }
-        assert_eq!(summary(&pts).max_speed_mps, None);
+        assert_eq!(summary(&pts, &DeletedGaps::default()).max_speed_mps, None);
     }
 
     #[test]
@@ -182,8 +192,27 @@ mod tests {
         pts[8].source = Source::Watch;
         let shown: Vec<usize> = (0..pts.len()).collect();
         assert_eq!(
-            segments(&pts, &shown),
+            segments(&pts, &shown, &DeletedGaps::default()),
             vec![vec![0, 1], vec![2, 3], vec![4], vec![5, 6, 7], vec![8]]
+        );
+    }
+
+    #[test]
+    fn history_segments_end_where_a_tombstoned_key_of_the_source_lies_between() {
+        let pts: Vec<NewPoint> = [0, 10, 20, 30, 40]
+            .iter()
+            .map(|&t| pt(t, Source::Gpx))
+            .collect();
+        let shown: Vec<usize> = (0..pts.len()).collect();
+        // A gpx key at 25 s splits 20..30; a phone key at 5 s and a gpx key at 40 s (not strictly
+        // between) split nothing.
+        let gaps = DeletedGaps::from_keys(vec![
+            (Source::Phone, vec![5_000]),
+            (Source::Gpx, vec![25_000, 40_000]),
+        ]);
+        assert_eq!(
+            segments(&pts, &shown, &gaps),
+            vec![vec![0, 1, 2], vec![3, 4]]
         );
     }
 }

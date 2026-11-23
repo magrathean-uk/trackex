@@ -333,6 +333,19 @@ class DeleteKeysTests(unittest.TestCase):
         breaks = [(p["source"], p["timestamp"]) for p in remaining if p["break_before"]]
         self.assertEqual(breaks, [("gpx", "2026-06-16T08:00:40Z")])
 
+    def test_segments_break_across_a_deleted_key_only(self):
+        """DEC-060: a tombstone splits the pair of same-source points around it, in any arrival order."""
+        def pt(second):
+            return {"timestamp": f"2026-06-14T07:00:{second:02d}Z", "utc_offset_min": 0, "lat": 0.0, "lon": 0.0,
+                    "source": "gpx", "device_id": ref.IMPORT_DEVICE_ID, "event": None, "break_before": False}
+        points = [pt(s) for s in (0, 10, 20, 30, 40)]
+        tombstone = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(25)), "gpx")
+        other = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(5)), "health")
+        for order in (points, points[::-1]):
+            segs = ref.segments(order, [tombstone, other])
+            self.assertEqual([[p["timestamp"][-3:-1] for p in seg] for seg in segs], [["00", "10", "20"], ["30", "40"]])
+        self.assertEqual(len(ref.segments(points)), 1)
+
     def test_rows_of_another_run_or_no_run_are_kept(self):
         batch = load("overland", "valid", "overland-batch--import-sources.json")
         undo = load("hub", "valid", "delete-keys--gpx-import.json")

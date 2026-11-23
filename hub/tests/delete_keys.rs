@@ -394,35 +394,110 @@ async fn import_run_is_stored_for_imports_only() {
     }
 }
 
-fn break_of(conn: &Connection, source: &str, ts: i64) -> i64 {
-    conn.query_row(
-        "SELECT break_before FROM points WHERE source = ?1 AND ts_ms = ?2",
-        params![source, ts],
-        |r| r.get(0),
-    )
-    .unwrap()
+/// The number of gpx lines drawn for `DAY` at level 0 (breaks across tombstones are derived here).
+fn gpx_lines(conn: &Connection) -> usize {
+    let (lines, _) = hub::geo::day::cached_lines(conn, DAY, 0).unwrap();
+    lines.iter().filter(|l| l.source == "gpx").count()
 }
 
-/// DEC-060: a point stored after an undo gets a break when a tombstone lies in the gap before it.
+/// The gpx points of the `DAY` detail reply that carry `break_before`.
+async fn detail_breaks(hub: &Hub) -> Vec<i64> {
+    let detail: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
+    detail
+        .points
+        .iter()
+        .filter(|p| p.source == "gpx" && p.break_before)
+        .map(ts_ms)
+        .collect()
+}
+
+async fn day_distance(hub: &Hub) -> f64 {
+    let days: Days = hub
+        .get(&format!("/v1/days?from={DAY}&to={DAY}"))
+        .await
+        .json();
+    days.days[0].distance_m
+}
+
+/// DEC-060 as amended: a point stored after an undo is drawn apart from the point before the gap,
+/// with no stored break.
 #[tokio::test]
-async fn arriving_point_after_undone_keys_gets_a_break() {
+async fn arriving_point_after_undone_keys_is_drawn_apart() {
     let hub = Hub::start("delete-keys-gap").await;
     let prefix = track("gpx", T0, 5);
     let undone = track("gpx", T0 + 100_000, 5);
     hub.ingest(&run_features(&prefix, RUN_B)).await;
     hub.ingest(&run_features(&undone, RUN_A)).await;
     assert_eq!(undo(&hub, "gpx", &undone).await, 5);
-    let conn = hub.db();
-    assert!(breaks(&conn, "gpx").is_empty());
     // The rest of run B arrives later: its first point follows the removed keys.
     let later = track("gpx", T0 + 300_000, 3);
     hub.ingest(&run_features(&later, RUN_B)).await;
-    assert_eq!(breaks(&conn, "gpx"), [ts_ms(&later[0])]);
-    assert_eq!(break_of(&conn, "gpx", ts_ms(&later[1])), 0);
+    let conn = hub.db();
+    assert!(breaks(&conn, "gpx").is_empty());
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&later[0])]);
+}
+
+/// The reviewer's sequence: the undone span was the only stored one, then its right-hand
+/// survivor arrives before its left-hand one. The two are still drawn apart.
+#[tokio::test]
+async fn reverse_order_survivors_of_an_undone_span_are_drawn_apart() {
+    let hub = Hub::start("delete-keys-reverse").await;
+    let left = track("gpx", T0, 3);
+    let span = track("gpx", T0 + 60_000, 3);
+    let right = track("gpx", T0 + 120_000, 3);
+    hub.ingest(&run_features(&span, RUN_A)).await;
+    assert_eq!(undo(&hub, "gpx", &span).await, 3);
+    hub.ingest(&run_features(&right, RUN_B)).await;
+    hub.ingest(&run_features(&left, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(count(&conn, "gpx"), 6);
+    assert!(breaks(&conn, "gpx").is_empty());
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&right[0])]);
+}
+
+/// The reviewer's sequence: a stored prefix, an undone span, then two survivors beyond the gap
+/// in reverse order. Their edge stays; only the gap is broken.
+#[tokio::test]
+async fn two_survivors_beyond_the_gap_in_reverse_order_keep_their_edge() {
+    let hub = Hub::start("delete-keys-reverse-pair").await;
+    let prefix = track("gpx", T0, 3);
+    let span = track("gpx", T0 + 60_000, 3);
+    let beyond = track("gpx", T0 + 120_000, 2);
+    hub.ingest(&run_features(&prefix, RUN_B)).await;
+    hub.ingest(&run_features(&span, RUN_A)).await;
+    assert_eq!(undo(&hub, "gpx", &span).await, 3);
+    hub.ingest(&run_features(&beyond[1..], RUN_B)).await;
+    hub.ingest(&run_features(&beyond[..1], RUN_B)).await;
+    let conn = hub.db();
+    assert!(breaks(&conn, "gpx").is_empty());
+    // The prefix and the pair beyond the gap: two lines, the second one joining both survivors.
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&beyond[0])]);
+}
+
+/// An undo whose keys were never stored still splits the stored pair around them: the cached
+/// geometry and the stored day summary are recomputed.
+#[tokio::test]
+async fn tombstones_alone_split_a_stored_pair_and_refresh_the_day() {
+    let hub = Hub::start("delete-keys-tombstone-only").await;
+    let left = track("gpx", T0, 3);
+    let right = track("gpx", T0 + 120_000, 3);
+    hub.ingest(&run_features(&left, RUN_B)).await;
+    hub.ingest(&run_features(&right, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(gpx_lines(&conn), 1);
+    let joined = day_distance(&hub).await;
+    let never_stored = track("gpx", T0 + 60_000, 3);
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &never_stored).await, (0, 0));
+    assert_eq!(gpx_lines(&conn), 2);
+    assert!(day_distance(&hub).await < joined);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&right[0])]);
 }
 
 #[tokio::test]
-async fn arriving_point_without_a_tombstone_in_the_gap_gets_no_break() {
+async fn points_without_a_tombstone_between_them_stay_joined() {
     let hub = Hub::start("delete-keys-no-gap").await;
     let prefix = track("gpx", T0, 5);
     hub.ingest(&run_features(&prefix, RUN_B)).await;
@@ -436,6 +511,8 @@ async fn arriving_point_without_a_tombstone_in_the_gap_gets_no_break() {
     let conn = hub.db();
     assert!(breaks(&conn, "gpx").is_empty());
     assert_eq!(count(&conn, "gpx"), 9);
+    assert_eq!(gpx_lines(&conn), 1);
+    assert!(detail_breaks(&hub).await.is_empty());
 }
 
 /// The body must be an object and each timestamp must be exactly the schema's shape.

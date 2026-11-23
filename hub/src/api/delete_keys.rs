@@ -5,10 +5,12 @@
 //! ever reach imported points. In one transaction, per key: a stored row whose `import_run` equals
 //! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
 //! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
-//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). It then sets `break_before` on every remaining point that followed a removed
-//! point in its source sequence (the neighbour relation of `delete.rs`) and clears the cached
-//! geometry of every day that changed, taken from the stored rows. `day_index` follows through
-//! its triggers.
+//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). A tombstone with no
+//! stored row clears the geometry and summary of the day holding the next stored point of the source,
+//! since the line is broken across it when drawn (`geo::gaps`). It then sets `break_before` on every
+//! remaining point that followed a removed point in its source sequence (the neighbour relation of
+//! `delete.rs`) and clears the cached geometry of every day that changed, taken from the stored
+//! rows. `day_index` follows through its triggers.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -143,10 +145,16 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     let mut removed: HashSet<i64> = HashSet::new();
     let mut days: BTreeSet<String> = BTreeSet::new();
     let mut kept = 0;
+    // Days that only gained a tombstone between stored points: their cached geometry and summary
+    // are stale although no row of theirs changed.
+    let mut touched: BTreeSet<String> = BTreeSet::new();
     {
         let mut find = tx.prepare(
             "SELECT id, day, import_run FROM points
              WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
+        )?;
+        let mut next_day = tx.prepare(
+            "SELECT day FROM points WHERE source = ?1 AND ts_ms > ?2 ORDER BY ts_ms LIMIT 1",
         )?;
         let mut key = tx.prepare(
             "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, ?3)
@@ -166,7 +174,15 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
                 }
                 Some(_) => kept += 1,
                 None => {
-                    key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
+                    // A tombstone alone can split a stored pair (the break is derived when
+                    // geometry is drawn): the pair ends at the next stored point of the source.
+                    if key.execute(params![IMPORT_DEVICE_ID, ts, source])? > 0
+                        && let Some(day) = next_day
+                            .query_row(params![source, ts], |r| r.get(0))
+                            .optional()?
+                    {
+                        touched.insert(day);
+                    }
                 }
             }
         }
@@ -185,6 +201,10 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     }
     for day in &days {
         geometry::clear_day(&tx, day)?;
+    }
+    for day in touched.difference(&days) {
+        geometry::clear_day(&tx, day)?;
+        geometry::bump_generation(&tx, day)?;
     }
     tx.commit()?;
     Ok((removed.len(), kept))

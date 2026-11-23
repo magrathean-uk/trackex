@@ -10,6 +10,7 @@ use crate::store::StoreError;
 use crate::store::geometry;
 use crate::store::points::NewPoint;
 
+use super::gaps::DeletedGaps;
 use super::segments::{displayed, mean_speed, segments};
 use super::simplify::simplify;
 use super::{TOLERANCES_M, json_number};
@@ -23,11 +24,12 @@ pub struct Line {
     pub coordinates: Vec<[f64; 2]>,
 }
 
-/// The lines of one day at `level`, one per segment of two or more displayed points.
-pub fn day_lines(points: &[NewPoint], level: u8) -> Vec<Line> {
+/// The lines of one day at `level`, one per segment of two or more displayed points; `gaps` holds
+/// the tombstoned keys between them.
+pub fn day_lines(points: &[NewPoint], gaps: &DeletedGaps, level: u8) -> Vec<Line> {
     let tolerance = TOLERANCES_M[usize::from(level)];
     let shown = displayed(points);
-    segments(points, &shown)
+    segments(points, &shown, gaps)
         .into_iter()
         .filter(|seg| seg.len() >= 2)
         .map(|seg| Line {
@@ -154,8 +156,9 @@ fn write_levels(conn: &Connection, day: &str) -> Result<(), StoreError> {
     let points = geometry::day_points(conn, day)?;
     geometry::clear_day(conn, day)?;
     if !points.is_empty() {
+        let gaps = DeletedGaps::for_points(conn, &points)?;
         for level in 0..4u8 {
-            let lines = day_lines(&points, level);
+            let lines = day_lines(&points, &gaps, level);
             let vertices: usize = lines.iter().map(|l| l.coordinates.len()).sum();
             let count = u32::try_from(vertices).unwrap_or(u32::MAX);
             geometry::put(conn, day, level, &feature_text(day, &lines), count)?;
