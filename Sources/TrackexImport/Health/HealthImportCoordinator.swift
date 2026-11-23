@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 public enum HealthImportTrigger: String, Sendable {
@@ -102,13 +103,22 @@ public actor HealthImportCoordinator {
     /// The zone gate (DEC-055): while it is shut every run defers without reading Health, so the anchor does
     /// not move and nothing is lost. Nil runs ungated.
     private let zonesSettled: (@Sendable () async -> Bool)?
+    /// Told of every Health background delivery as it arrives, before anything else runs: such a delivery
+    /// can be the only wake a running app gets, so the shell runs its Location check on it (R1-ALERTS). The
+    /// delivery reports completion only once the check has returned or `wakeLimit` has passed, so iOS does
+    /// not suspend the app with the check half done (R1-ALERTS round 4).
+    private let wake: (@Sendable () async -> Void)?
+    private let wakeLimit: Duration
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
         center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName,
-        zonesSettled: (@Sendable () async -> Bool)? = nil
+        zonesSettled: (@Sendable () async -> Bool)? = nil, wake: (@Sendable () async -> Void)? = nil,
+        wakeLimit: Duration = .seconds(5)
     ) {
         self.zonesSettled = zonesSettled
+        self.wake = wake
+        self.wakeLimit = wakeLimit
         self.source = source
         self.importer = importer
         self.diagnostics = diagnostics
@@ -153,12 +163,33 @@ public actor HealthImportCoordinator {
         do {
             try await source.startBackgroundDelivery { [weak self] finished in
                 Task {
+                    // The Location check runs beside the import; completion waits for both (the check bounded).
+                    let woke = Task { await self?.wakeShell() }
                     await self?.run(.backgroundDelivery)
+                    await woke.value
                     finished()
                 }
             }
         } catch {
             log(.wake, .launch, ["error": .string(String(describing: error)), "stage": .string("register")])
+        }
+    }
+
+    /// Runs the shell's wake (its Location check) and returns when it has, or after `wakeLimit`.
+    private func wakeShell() async {
+        guard let wake else { return }
+        let limit = wakeLimit
+        let once = WakeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.set(continuation)
+            Task {
+                await wake()
+                once.resume()
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
         }
     }
 
@@ -311,4 +342,13 @@ public actor HealthImportCoordinator {
         fields["feature"] = .string("health-import")
         diagnostics?.record(DiagnosticsEvent(kind: kind, fields: fields))
     }
+}
+
+/// Resumes a continuation once, from whichever of two tasks gets there first.
+private final class WakeOnce: Sendable {
+    private let state = Mutex<CheckedContinuation<Void, Never>?>(nil)
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) { state.withLock { $0 = continuation } }
+
+    func resume() { state.withLock { $0.take() }?.resume() }
 }

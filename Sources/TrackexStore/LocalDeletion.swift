@@ -35,6 +35,12 @@ extension PhoneStore {
         case .day(let day):
             try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day.description])
             removed = db.changesCount
+            // A day already deleted here, waiting for the hub or acknowledged by it, gets no second hub
+            // delete and tombstone: nothing new was removed, so the earlier ticket stands and reports the
+            // day as deleted (R1-ALERTS rounds 3 and 4). A quarantined one may be deleted again.
+            if removed == 0, let earlier = try earlierDayDelete(day, db) {
+                return DeletionTicket(id: DeletionID(rawValue: earlier), target: target, localDeleted: 0)
+            }
         case .area(let circle):
             (removed, heldBack) = try removePoints(inside: circle, db)
         }
@@ -79,6 +85,15 @@ extension PhoneStore {
             ])
         try store.step(.tombstoneWritten)
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
+    }
+
+    /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.
+    private static func earlierDayDelete(_ day: LocalDay, _ db: Database) throws -> Int64? {
+        try Int64.fetchOne(db, sql: """
+            SELECT id FROM outbox_operation
+            WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight', 'acknowledged')
+            ORDER BY id DESC LIMIT 1
+            """, arguments: [day.description])
     }
 
     /// Removes the area's points after setting the breaks `AreaDeleteHolds` finds for points held in

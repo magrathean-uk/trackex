@@ -69,6 +69,9 @@ public actor StoreOutbox: Outbox {
 
     var running: Task<Void, Never>?
     var rerun = false
+    /// A relaunch or background-session flush joined a running pass: after it, even a failed one, the queue
+    /// is tried again at once (R1-ALERTS: the open after WireGuard came back was swallowed).
+    var rerunClearsBackoff = false
     var failures = 0
     var retryAt: Date?
     var retryTask: Task<Void, Never>?
@@ -130,6 +133,7 @@ public actor StoreOutbox: Outbox {
         if trigger.clearsBackoff { clearBackoff() }
         if let running {
             rerun = true
+            if trigger.clearsBackoff { rerunClearsBackoff = true }
             await running.value
             return
         }
@@ -159,8 +163,9 @@ public actor StoreOutbox: Outbox {
     private func drain() async {
         repeat {
             rerun = false
-            if await !pass() { break }
+            if await !pass(), !takeRerunAfterFailure() { break }
         } while rerun
+        rerunClearsBackoff = false
         running = nil
     }
 
@@ -208,14 +213,7 @@ public actor StoreOutbox: Outbox {
             case .batch:
                 try await sendBatch(operation)
             case .delete(let target):
-                let deleted: Int
-                switch target {
-                case .day(let day): deleted = try await hub.deleteDay(day)
-                case .area(let circle): deleted = try await hub.deleteArea(circle)
-                }
-                try await step(.replied(operation.id))
-                try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
-                diagnostics.record("acknowledged", operation: operation.id)
+                try await sendDelete(operation.id, target: target)
             case .undoImport:
                 // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
                 var reply = DeleteKeysReply(deleted: 0, kept: 0)
@@ -328,7 +326,7 @@ public actor StoreOutbox: Outbox {
         clearBackoff()
     }
 
-    private func clearBackoff() {
+    func clearBackoff() {
         failures = 0
         retryAt = nil
         retryTask?.cancel()

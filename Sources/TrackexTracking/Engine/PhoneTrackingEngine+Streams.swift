@@ -115,7 +115,11 @@ extension PhoneTrackingEngine {
             diagnostics.record(line)
         }
         if pipeline.stay != stayBefore { saveStay() }
-        if let fix = step.usableFix { noteUsable(fix, sleepZones: step.sleepZones, in: run) }
+        if pipeline.isStationary != wasStationary { noteActivity() }
+        if let fix = step.usableFix {
+            noteUsable(fix, sleepZones: step.sleepZones, in: run)
+            onUsableFix?()
+        }
         guard !step.points.isEmpty || step.endsStream else { return nil }
         return enqueueCommit(step.points, endOfStream: step.endsStream)
     }
@@ -228,6 +232,7 @@ extension PhoneTrackingEngine {
         case .resumed:
             pipeline.resume(at: now())
             pause.reset()
+            noteActivity()
             diagnostics.record(TrackingPipeline.session("resumed", at: now()))
             requestReopen(cause: WakeTrigger.pauseExit.rawValue)
         case .zoneSleep, .running:

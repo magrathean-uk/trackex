@@ -96,6 +96,32 @@ extension PhoneTrackingEngine {
         diagnostics.record(TrackingPipeline.session("start_blocked", at: now()))
     }
 
+    /// Whether the engine is recording movement (`moving`: a stream is open and not paused), has gone
+    /// legitimately quiet (an explicit stop, a zone sleep, a pause), or has no opinion (`nil`: idle
+    /// before a start or after a stream gave up, and a drain deciding on a sleep), which leaves the
+    /// silent-tracking alert as it is.
+    public var activity: TrackingActivity? {
+        if stopBlocked { return .quiet(.stop) }
+        switch phase {
+        case .idle: return nil
+        case .sleeping: return .quiet(.zoneSleep)
+        case .draining(_, let disposition) where disposition.validCandidate != nil: return nil
+        case .streaming, .draining: return pipeline.isStationary ? .quiet(.pause) : .moving
+        }
+    }
+
+    func phaseChanged() {
+        if !isDraining(phase) { resumeSettleWaiters() }
+        noteActivity()
+    }
+
+    /// Reports `activity` to `onActivity` when it changed.
+    func noteActivity() {
+        guard let current = activity, current != reportedActivity else { return }
+        reportedActivity = current
+        onActivity?(current)
+    }
+
     /// What the watchdog needs to classify a region exit, read in the same main-actor turn: the phase, the
     /// zones it may be asleep in, and the current probe with the zones it rests on now.
     public var watchdogState: WatchdogEngineState {

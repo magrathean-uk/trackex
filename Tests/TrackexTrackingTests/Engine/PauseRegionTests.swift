@@ -62,6 +62,23 @@ private struct WatchdogForwardingSink: PointSink {
         #expect(monitor.circles.map(\.centre) == [Fix.sample(at: 5, north: 0).coordinate])
     }
 
+    /// The silent-tracking alert follows the engine: moving while streaming, quiet on a pause, moving again
+    /// on the pause exit, quiet on the stop.
+    @Test func activityFollowsPauseResumeAndStop() async {
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource(segments: [[
+            Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
+        ], [.stationary(false), Fix.event(at: 400, north: 400)]], holdsOpen: true), pauseRegion: monitor)
+        var seen: [TrackingActivity] = []
+        rig.engine.onActivity = { seen.append($0) }
+        rig.engine.start(launch: .user)
+        await rig.settle { !monitor.circles.isEmpty }
+        rig.engine.pauseRegionDidExit(at: nil)
+        await rig.settle { rig.sink.points.contains { $0.timestamp == Fix.time(400) } }
+        rig.engine.stop()
+        #expect(seen == [.moving, .quiet(.pause), .moving, .quiet(.stop)])
+    }
+
     @Test func anExitWhilePausedResumesLiveUpdates() async {
         let monitor = FakePauseRegionMonitor()
         let rig = await pausedRig(monitor)

@@ -254,10 +254,11 @@ extension PhoneWatchdog {
         return enqueueNotification { [weak self] in
             guard let self, self.ownsEpisode(owner) else { return }
             guard self.isCurrentRecording(generation) else { return self.retireEpisode() }
-            await centre.schedule(WatchdogNotification(
+            let result = await centre.scheduleReporting(WatchdogNotification(
                 identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
                 title: "Tracking has stopped", body: "You are on the move but trackex is not recording. Tap to resume.",
                 trigger: .immediate))
+            self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.
             // A changed token means a later queued operation owns the alert now.
             guard self.ownsEpisode(owner), !self.isCurrentRecording(generation) else { return }

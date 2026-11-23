@@ -187,7 +187,8 @@ struct AppServices {
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
             regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
             engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: tracking.restoreProbedSleep(probe:),
-            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled, log: log,
+            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled,
+            currentAuthorization: { location.authorization() }, log: log,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
@@ -195,6 +196,11 @@ struct AppServices {
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
             zonesSettled: { zoneBackup.settled })
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
+        // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
+        // when it pauses, sleeps in a zone or is stopped.
+        engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
+        // Every usable fix pushes it, stored or not (an open stay stores nothing within its radius).
+        engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         let environment = AppEnvironment(

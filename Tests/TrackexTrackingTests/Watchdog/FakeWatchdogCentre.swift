@@ -10,6 +10,7 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var delivered: [WatchdogNotification] = []
         var scheduledIdentifiers: [String] = []
         var removedIdentifiers: [String] = []
+        var failures = 0
     }
 
     private let state = Mutex(State())
@@ -25,6 +26,20 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
             $0.delivered.removeAll { $0.identifier == notification.identifier }
             $0.delivered.append(notification)
         }
+    }
+
+    /// The next `count` adds fail as the notification centre would refuse them.
+    func failNextAdds(_ count: Int) { state.withLock { $0.failures = count } }
+
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        let fail = state.withLock { state -> Bool in
+            guard state.failures > 0 else { return false }
+            state.failures -= 1
+            return true
+        }
+        if fail { return .failed("UNErrorDomain 1") }
+        await schedule(notification)
+        return .scheduled(alertSetting: nil)
     }
 
     func remove(identifiers: [String]) async {

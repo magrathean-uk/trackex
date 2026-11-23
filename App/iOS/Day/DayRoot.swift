@@ -50,7 +50,9 @@ struct DayMapScreen: View {
 
     init(day: LocalDay, environment: AppEnvironment, step: @escaping (LocalDay) -> Void) {
         self.step = step
-        _model = State(initialValue: DayModel(day: day, history: environment.history, deletions: environment.deletions))
+        _model = State(initialValue: DayModel(
+            day: day, history: environment.history, deletions: environment.deletions,
+            diagnostics: environment.diagnostics))
     }
 
     var body: some View {
@@ -72,6 +74,11 @@ struct DayMapScreen: View {
                     Text(message)
                 } actions: {
                     Button("Try again") { Task { await model.load() } }
+                    // Offline and never cached: the day can still be deleted by its date.
+                    if model.canDelete {
+                        Button("Delete this day", role: .destructive) { model.askToDelete() }
+                            .accessibilityIdentifier("day.delete.unread")
+                    }
                 }
             case .ready:
                 if model.dayIsGone { deletedPanel }
@@ -89,7 +96,9 @@ struct DayMapScreen: View {
             "Delete this day?",
             isPresented: Binding(get: { model.deletion == .confirming }, set: { _ in })
         ) {
-            Button("Delete", role: .destructive) { Task { await model.confirmDelete() } }
+            // Synchronous: the state leaves `.confirming` inside the tap, so the question never comes back
+            // and the deletion cannot be lost between the alert closing and a task starting.
+            Button("Delete", role: .destructive) { model.confirmDelete() }
             Button("Cancel", role: .cancel) { model.cancelDelete() }
         } message: {
             Text("Every point of this day is removed from this phone and from the hub.")
