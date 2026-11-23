@@ -72,16 +72,62 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(policy.handle(.leftZone, at: at(250)) == [])
         #expect(policy.state == .full)
 
-        // Inside a zone when the phone goes missing: straight to zone sleep; heartbeat return flushes.
+        // Inside a zone when the phone goes missing: no takeover until the watch leaves the zone (below).
         var inside = armedA()
         _ = inside.handle(.enteredZone, at: at(10))
         #expect(inside.state == .dormant)
         takeOver(&inside, at: 200)
-        #expect(inside.state == .zoneSleep)
-        #expect(inside.handle(.heartbeat, at: at(300)) == [.flush])
-        #expect(inside.state == .dormant)
+        #expect(inside.state == .dormant && inside.heldInZoneSince == at(230))
+        #expect(inside.handle(.heartbeat, at: at(300)) == [])
+        #expect(inside.state == .dormant && inside.heldInZoneSince == nil)
         _ = inside.handle(.leftZone, at: at(310))
         #expect(inside.state == .dormant)
+    }
+
+    /// Build 11: four false outings at home, each a ping whose wait ran out while the phone, a few metres away,
+    /// was asleep and answered only when iOS next ran its app.
+    @Test func aWaitRunningOutInsideAZoneHoldsTheTakeoverUntilTheWatchLeaves() {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.tick, at: at(181))
+        #expect(policy.handle(.moving, at: at(190)) == [.sendPresencePing])
+        #expect(policy.handle(.presenceTimeout, at: at(220)) == [])
+        #expect(policy.state == .dormant && !policy.isTakeoverPending)
+        #expect(policy.heldInZoneSince == at(220))
+        // Moving about inside the zone asks nothing more and takes nothing over.
+        #expect(policy.handle(.moving, at: at(225)) == [])
+        #expect(policy.handle(.tick, at: at(235)) == [])
+        #expect(policy.state == .dormant && !policy.isTakeoverPending)
+        // Leaving asks the phone again at once, though within `pingInterval` of the last ping, and that wait,
+        // outside the zone, takes over.
+        #expect(policy.handle(.leftZone, at: at(240)) == [.sendPresencePing])
+        #expect(policy.heldInZoneSince == nil && policy.pendingTakeoverSince == at(240))
+        _ = policy.handle(.presenceTimeout, at: at(240 + WatchTrackingPolicy.presenceWait))
+        #expect(policy.state == .full && policy.phoneAbsent)
+    }
+
+    @Test func aHeartbeatOrANearAnswerEndsTheHold() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.moving, at: at(190))
+        let ping = try #require(policy.activePing)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        #expect(policy.heldInZoneSince != nil)
+        // The late near answer to the same ping: the phone counts as present, and leaving starts nothing.
+        #expect(policy.handle(presenceAnswer(ping.id, near: true), at: at(300)) == [])
+        #expect(policy.heldInZoneSince == nil && !policy.phoneAbsent)
+        #expect(policy.handle(.leftZone, at: at(310)) == [])
+        #expect(policy.state == .dormant)
+    }
+
+    @Test func aHoldSurvivesPersistence() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        takeOver(&policy, at: 190)
+        var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONEncoder().encode(policy))
+        #expect(restored.heldInZoneSince == at(220))
+        #expect(restored.handle(.moving, at: at(400)) == [])
+        #expect(restored.handle(.leftZone, at: at(410)) == [.sendPresencePing])
     }
 
     @Test func restartUnderAEntersNeedsReArmWithOneAlertPerEpisode() {
@@ -260,7 +306,8 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(current.lastMovement != nil)
         let data = try JSONEncoder().encode(current)
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let added = ["lastMovement", "activePing", "elsewhereSince", "armedAt", "stillSince", "answeredNearAt", "lastPingAt"]
+        let added = ["lastMovement", "activePing", "elsewhereSince", "armedAt", "stillSince", "answeredNearAt", "lastPingAt",
+                     "heldInZoneSince"]
         for key in added { object.removeValue(forKey: key) }
         let old = try JSONSerialization.data(withJSONObject: object)
         var policy = try JSONDecoder().decode(WatchTrackingPolicy.self, from: old)

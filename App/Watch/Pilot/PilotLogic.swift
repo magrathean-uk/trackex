@@ -171,6 +171,8 @@ enum PresenceOutcome: String, Equatable {
     case phoneFar = "phone_far"
     case takeover
     case notMoving = "not_moving"
+    /// The wait ran out inside a zone: the takeover waits for the watch to leave it.
+    case heldInZone = "held_in_zone"
     case cancelled
 
     /// The reason `WatchTracker` dispatches a far answer with.
@@ -182,6 +184,7 @@ enum PresenceOutcome: String, Equatable {
         if reason == farReason, after.isTracking { return .phoneFar }
         if !after.phoneAbsent { return .phoneNearby }
         if after.isTracking { return .takeover }
+        if after.heldInZoneSince != nil { return .heldInZone }
         return after.state == .dormant ? .notMoving : .cancelled
     }
 

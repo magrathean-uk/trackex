@@ -15,6 +15,11 @@ import Foundation
 ///   and asks for exactly one notification per episode (the episode ends at the re-arm tap); `reArmTapped`
 ///   returns to dormant.
 /// - Inside a zone, tracking sleeps its GPS (`zoneSleep`) and wakes on leaving.
+/// - A wait that runs out without an answer while the watch is inside a zone does not take over
+///   (`heldInZoneSince`): nothing is recorded inside a zone anyway, and a phone left asleep there often answers
+///   late (the queued ping reaches its app only when iOS next runs it; build 11 had four false outings at home).
+///   No further ping goes out while the watch stays in the zone; leaving it asks the phone afresh at once, and
+///   that ping's wait, outside the zone, takes over as usual. A far answer still takes over inside a zone.
 ///
 /// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old and no near
 /// answer arrived in the last `nearAnswerValidity` seconds, or while the watch tracks after a takeover, until
@@ -92,6 +97,9 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public private(set) var armedAt: Date?
     /// When the stillness rule last ended full tracking; an activity report from before it is refuted.
     public private(set) var stillSince: Date?
+    /// When a presence wait ran out without an answer while the watch was inside a zone: the takeover waits
+    /// for the watch to leave the zone. A heartbeat, an answer or leaving the zone clears it.
+    public private(set) var heldInZoneSince: Date?
 
     public init(staleAfter: TimeInterval) {
         self.staleAfter = staleAfter
@@ -162,6 +170,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case .enteredZone, .leftZone:
             noteMovement(event, at: now)
             setInsideZone(event == .enteredZone)
+            if event == .leftZone { leftZoneWhileHeld() }
         case let .launched(newBootID):
             actions = launched(bootID: newBootID, at: now)
         }
@@ -261,6 +270,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         lastPingAt = nil
         elsewhereSince = nil
         answeredNearAt = nil
+        heldInZoneSince = nil
     }
 
     private mutating func afterRestart() -> [Action] {
@@ -291,13 +301,26 @@ extension WatchTrackingPolicy {
     /// `presenceWait` has passed without an answer or a heartbeat and the watch is still moving.
     private mutating func evaluateTakeover(moving: Bool, at now: Date) -> [Action] {
         guard let since = pendingTakeoverSince else {
-            guard moving, phoneAbsent else { return [] }
+            guard moving, phoneAbsent, heldInZoneSince == nil else { return [] }
             return startPing(at: now)
         }
         guard now.timeIntervalSince(since) >= Self.presenceWait else { return [] }
         pendingTakeoverSince = nil
-        if moving { takeOver(at: now) }
+        guard moving else { return [] }
+        if insideZone {
+            heldInZoneSince = now
+        } else {
+            takeOver(at: now)
+        }
         return []
+    }
+
+    /// Leaving the zone a takeover waited in: the next evaluation asks the phone again at once, whatever
+    /// `pingInterval` says (the earlier ping went out at least `presenceWait` ago).
+    private mutating func leftZoneWhileHeld() {
+        guard heldInZoneSince != nil else { return }
+        heldInZoneSince = nil
+        lastPingAt = nil
     }
 
     /// One ping at a time, and at most one per `pingInterval`.
@@ -314,6 +337,7 @@ extension WatchTrackingPolicy {
     private mutating func takeOver(at now: Date) {
         elsewhereSince = now
         answeredNearAt = nil
+        heldInZoneSince = nil
         phoneAbsent = true
         state = trackingState
     }
@@ -327,6 +351,7 @@ extension WatchTrackingPolicy {
         lastHeartbeat = now
         heartbeatWasPingReply = reply
         pendingTakeoverSince = nil
+        heldInZoneSince = nil
         if let elsewhereSince, now > elsewhereSince, !reply { self.elsewhereSince = nil }
     }
 
@@ -341,6 +366,7 @@ extension WatchTrackingPolicy {
         pendingTakeoverSince = nil
         guard verdict == .far else {
             answeredNearAt = now
+            heldInZoneSince = nil
             return
         }
         guard state == .dormant, let lastMovement, now >= lastMovement,
