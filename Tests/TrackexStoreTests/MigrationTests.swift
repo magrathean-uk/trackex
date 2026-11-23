@@ -57,7 +57,7 @@ import TrackexCore
         do {
             let queue = try DatabaseQueue(path: db.path)
             try Schema.migrator.migrate(queue, upTo: "0010-watch-held")
-            try queue.write { db in
+            try await queue.write { db in
                 try db.execute(sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, 'Z', 0, 0, 100)",
                                arguments: [UUID().uuidString])
                 try db.execute(sql: "INSERT INTO watch_ack (install_id, acked_seq) VALUES ('w', 4)")
@@ -73,10 +73,12 @@ import TrackexCore
         #expect(try store.zoneStore.snapshot().records.map(\.version) == [1])
         #expect(try store.rowCount("point") == 2)
         let queue = try DatabaseQueue(path: db.path)
-        #expect(try queue.read { db in
+        let committed = try await queue.read { db in
             try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'w'")
-        } == 4)
-        #expect(try queue.read { db in try db.columns(in: "point").map(\.name) }.contains("watch_install"))
+        }
+        #expect(committed == 4)
+        let columns = try await queue.read { db in try db.columns(in: "point").map(\.name) }
+        #expect(columns.contains("watch_install"))
     }
 
     /// An empty build 10 store is still an upgrade: it does not wait for its zones.
