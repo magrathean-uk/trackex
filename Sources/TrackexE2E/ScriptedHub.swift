@@ -63,6 +63,10 @@ final class ScriptedHub: HubAPI, Sendable {
         try await deleting(.area(circle)) { try await real.deleteArea(circle) }
     }
 
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        try await recording { try await real.deleteKeys(source: source, run: run, timestamps: timestamps) }
+    }
+
     private func deleting(_ target: DeletionTarget, _ send: () async throws -> Int) async throws -> Int {
         let hooks = state.withLock { $0.hooks }
         try await hooks.beforeDelete?(target)

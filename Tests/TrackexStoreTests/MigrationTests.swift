@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 import TrackexCore
 @testable import TrackexStore
@@ -39,5 +40,36 @@ import TrackexCore
     @Test func inMemoryStoreMigrates() throws {
         let store = try PhoneStore.inMemory()
         #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+    }
+
+    /// The watch floor migrations come after the import undo one (0016 is left for another branch's zone meta).
+    @Test func watchFloorMigrationsFollowImportUndo() {
+        let ids = Schema.migrationIdentifiers
+        let undo = ids.firstIndex(of: "0015-import-undo")
+        let committed = ids.firstIndex(of: "0017-watch-committed")
+        let watchInstall = ids.firstIndex(of: "0018-point-watch-install")
+        #expect(undo != nil && committed != nil && watchInstall != nil)
+        if let undo, let committed, let watchInstall { #expect(undo < committed && committed < watchInstall) }
+    }
+
+    /// A store at 0015-import-undo gains committed_seq equal to its acked_seq and a null watch install.
+    @Test func upgradeFromImportUndoKeepsTheAckAsCommitted() throws {
+        let db = try TempDatabase()
+        do {
+            let queue = try DatabaseQueue(path: db.path)
+            try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
+            try queue.write { db in
+                try db.execute(sql: "INSERT INTO watch_ack (install_id, acked_seq) VALUES ('w', 7)")
+            }
+        }
+        let store = try db.open()
+        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+        let queue = try DatabaseQueue(path: db.path)
+        let committed = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'w'")
+        }
+        #expect(committed == 7)
+        let columns = try queue.read { db in try db.columns(in: "point").map(\.name) }
+        #expect(columns.contains("watch_install"))
     }
 }

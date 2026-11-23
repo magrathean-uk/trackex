@@ -19,7 +19,7 @@ private struct ActivityView: UIViewControllerRepresentable {
 }
 
 /// The hidden Diagnostics screen (opened by five taps on the Settings build line): build identity, the
-/// pilot watch settings and test zone, "exit in background", "stop relaunch services and exit" for the
+/// watch staleness threshold, "exit in background", "stop relaunch services and exit" for the
 /// device checks, the log export and the zones file for `tools/e2e/day-check.sh`.
 struct DiagnosticsScreen: View {
     let model: AppModel
@@ -42,9 +42,6 @@ struct DiagnosticsScreen: View {
                         get: { model.settings.staleAfterSeconds },
                         set: { value in model.update { $0.staleAfterSeconds = value } }),
                     in: PilotSettings.staleRange, step: 30)
-                Stepper(
-                    model.settings.phase.map { "Phase \($0)" } ?? "Phase not set",
-                    value: Binding(get: { model.settings.phase ?? 1 }, set: { model.announcePhase($0) }), in: 1...8)
             }
             Section("Tools") {
                 if model.exitArmed {

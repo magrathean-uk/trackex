@@ -73,7 +73,8 @@
         "altitude": 200.0,
         "course": -1.0,
         "device_id": "import",
-        "trackex_source": "gpx"
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
       }
     },
     {
@@ -92,7 +93,8 @@
         "altitude": 200.0,
         "course": -1.0,
         "device_id": "import",
-        "trackex_source": "gpx"
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
       }
     },
     {
@@ -111,7 +113,8 @@
         "altitude": 200.0,
         "course": -1.0,
         "device_id": "import",
-        "trackex_source": "gpx"
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
       }
     },
     {

@@ -1,0 +1,24 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.003,
+          50.004
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T09:00:00+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "gpx",
+        "trackex_import_run": "bad run!"
+      }
+    }
+  ]
+}

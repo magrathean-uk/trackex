@@ -1,0 +1,622 @@
+//! Interface 5 delete-keys (DEC-058, the import undo): `POST /v1/points/delete-keys` removes
+//! exactly the named keys under device `import`, tombstones every one of them so a replay or a
+//! batch still on its way cannot bring them back, breaks the line after the removed points,
+//! keeps `day_index` right and clears the cached geometry of the affected days. Synthetic
+//! coordinates only.
+
+#[path = "support/synth.rs"]
+mod synth;
+
+use hub::geo::format_utc_ms;
+use rusqlite::{Connection, params};
+use synth::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const UUID_A: &str = "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B";
+const RUN_A: &str = "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B";
+const RUN_B: &str = "7B1D2C3E-4F50-4A61-9B72-8C93A4B5C6D7";
+const RUN_H: &str = "11111111-2222-4333-8444-555555555555";
+const DAY: &str = "2026-06-14";
+
+/// `(deleted, kept)` of an exact `{"deleted":n,"kept":m}` reply.
+fn reply(body: &str) -> (u64, u64) {
+    body.strip_prefix("{\"deleted\":")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .and_then(|rest| rest.split_once(",\"kept\":"))
+        .and_then(|(d, k)| Some((d.parse().ok()?, k.parse().ok()?)))
+        .unwrap_or_else(|| panic!("not a delete-keys reply: {body}"))
+}
+
+/// A track of `n` points every 20 s from `start` (UTC ms) with the given source.
+fn track(source: &str, start: i64, n: i64) -> Vec<Point> {
+    (0..n)
+        .map(|i| {
+            let mut p = phone_point(start + i * 20_000, 50.0, 10.0 + i as f64 * 0.0005);
+            p.source = source.into();
+            p
+        })
+        .collect()
+}
+
+fn features(points: &[Point]) -> Vec<String> {
+    points.iter().map(|p| feature(p, UUID_A)).collect()
+}
+
+/// Features of an import run: the phone's `trackex_import_run` token on every point.
+fn run_features(points: &[Point], run: &str) -> Vec<String> {
+    points
+        .iter()
+        .map(|p| {
+            feature(p, UUID_A).replacen(
+                "\"properties\":{",
+                &format!("\"properties\":{{\"trackex_import_run\":\"{run}\","),
+                1,
+            )
+        })
+        .collect()
+}
+
+fn keys_body(source: &str, run: &str, points: &[Point]) -> String {
+    let ts: Vec<String> = points
+        .iter()
+        .map(|p| format!("\"{}\"", format_utc_ms(ts_ms(p))))
+        .collect();
+    format!(
+        r#"{{"source":"{source}","run":"{run}","timestamps":[{}]}}"#,
+        ts.join(",")
+    )
+}
+
+/// `POST /v1/points/delete-keys` with or without the hub's bearer; returns status and body.
+async fn post_keys(hub: &Hub, body: &str, bearer: bool) -> (u16, String) {
+    post(hub, "/v1/points/delete-keys", body, bearer).await
+}
+
+async fn post(hub: &Hub, path: &str, body: &str, bearer: bool) -> (u16, String) {
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let mut head = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: {}\r\nContent-Type: application/json\r\n",
+        body.len()
+    );
+    if bearer {
+        head.push_str(&format!("Authorization: Bearer {}\r\n", hub.bearer));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    // A refused request (401) may close the socket before the body is written or read.
+    let _ = stream.write_all(body.as_bytes()).await;
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw).await;
+    let raw = String::from_utf8(raw).unwrap();
+    let reply = raw.split_once("\r\n\r\n").unwrap().1.to_owned();
+    (raw[9..12].parse().unwrap(), reply)
+}
+
+/// Undoes `points` as import run `run`; returns (deleted, kept).
+async fn undo_run(hub: &Hub, source: &str, run: &str, points: &[Point]) -> (u64, u64) {
+    let (status, body) = post_keys(hub, &keys_body(source, run, points), true).await;
+    assert_eq!(status, 200, "{body}");
+    reply(&body)
+}
+
+/// The rows deleted by a gpx undo that owns the keys (run A).
+async fn undo(hub: &Hub, source: &str, points: &[Point]) -> u64 {
+    let (deleted, kept) = undo_run(hub, source, RUN_A, points).await;
+    assert_eq!(kept, 0);
+    deleted
+}
+
+fn count(conn: &Connection, source: &str) -> i64 {
+    conn.query_row(
+        "SELECT count(*) FROM points WHERE source = ?1",
+        params![source],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+fn breaks(conn: &Connection, source: &str) -> Vec<i64> {
+    let mut stmt = conn
+        .prepare("SELECT ts_ms FROM points WHERE source = ?1 AND break_before = 1 ORDER BY ts_ms")
+        .unwrap();
+    stmt.query_map(params![source], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// Phone tracking, a Health route at the very timestamps of import A, gpx import A and gpx
+/// import B right after it.
+struct Scene {
+    phone: Vec<Point>,
+    health: Vec<Point>,
+    a: Vec<Point>,
+    b: Vec<Point>,
+}
+
+async fn scene(hub: &Hub) -> Scene {
+    let s = Scene {
+        phone: track("phone", T0 - 3_600_000, 15),
+        health: track("health", T0, 10),
+        a: track("gpx", T0, 10),
+        b: track("gpx", T0 + 200_000, 6),
+    };
+    let mut all = features(&s.phone);
+    all.extend(run_features(&s.health, RUN_H));
+    all.extend(run_features(&s.a, RUN_A));
+    all.extend(run_features(&s.b, RUN_B));
+    hub.ingest(&all).await;
+    s
+}
+
+#[tokio::test]
+async fn undo_removes_only_that_imports_points() {
+    let hub = Hub::start("delete-keys-only").await;
+    let s = scene(&hub).await;
+    // Build the cached geometry and summary first, so the undo has something to clear.
+    let _: Tracks = hub
+        .get(&format!("/v1/tracks?period=day&at={DAY}&level=0"))
+        .await
+        .json();
+    let conn = hub.db();
+    let geometry_rows = |conn: &Connection| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM day_geometry WHERE day = ?1",
+            params![DAY],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(geometry_rows(&conn), 4);
+
+    assert_eq!(undo(&hub, "gpx", &s.a).await, 10);
+
+    assert_eq!(count(&conn, "phone"), s.phone.len() as i64);
+    assert_eq!(count(&conn, "health"), s.health.len() as i64);
+    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
+    let stored_gpx: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT ts_ms FROM points WHERE source = 'gpx' ORDER BY ts_ms")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(stored_gpx, s.b.iter().map(ts_ms).collect::<Vec<_>>());
+    // B's first point followed a removed point in the gpx sequence; nothing else got a break.
+    assert_eq!(breaks(&conn, "gpx"), [ts_ms(&s.b[0])]);
+    assert!(breaks(&conn, "health").is_empty());
+    assert!(breaks(&conn, "phone").is_empty());
+    // Exactly A's keys are tombstoned, under `import`.
+    let tombstoned: Vec<(String, i64, String)> = {
+        let mut stmt = conn
+            .prepare("SELECT device_id, ts_ms, source FROM deleted_keys ORDER BY ts_ms")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let expected: Vec<(String, i64, String)> =
+        s.a.iter()
+            .map(|p| ("import".to_owned(), ts_ms(p), "gpx".to_owned()))
+            .collect();
+    assert_eq!(tombstoned, expected);
+    // day_index follows; the day's geometry was cleared and rebuilds without A.
+    let indexed: i64 = conn
+        .query_row(
+            "SELECT point_count FROM day_index WHERE day = ?1",
+            params![DAY],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let remaining = (s.phone.len() + s.health.len() + s.b.len()) as i64;
+    assert_eq!(indexed, remaining);
+    assert_eq!(geometry_rows(&conn), 0);
+    let detail: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
+    assert_eq!(detail.points.len() as i64, remaining);
+    let days: Days = hub
+        .get(&format!("/v1/days?from={DAY}&to={DAY}"))
+        .await
+        .json();
+    assert_eq!(days.days[0].point_count as i64, remaining);
+}
+
+#[tokio::test]
+async fn replay_after_undo_stays_deleted() {
+    let hub = Hub::start("delete-keys-replay").await;
+    let s = scene(&hub).await;
+    assert_eq!(undo(&hub, "gpx", &s.a).await, 10);
+    // The same import sent again (a retried batch, or a re-import from any install) is dropped.
+    hub.ingest(&run_features(&s.a, RUN_A)).await;
+    let conn = hub.db();
+    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
+    // A second undo is idempotent.
+    assert_eq!(undo(&hub, "gpx", &s.a).await, 0);
+    // A key named before its point arrives (the undo overtook a batch) is dropped on arrival.
+    let late = track("gpx", T0 + 3_600_000, 4);
+    assert_eq!(undo(&hub, "gpx", &late).await, 0);
+    hub.ingest(&run_features(&late, RUN_A)).await;
+    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
+}
+
+#[tokio::test]
+async fn undo_never_reaches_tracking_or_another_source() {
+    let hub = Hub::start("delete-keys-scope").await;
+    let s = scene(&hub).await;
+    // Health shares A's timestamps; a gpx undo leaves it, and a phone undo is refused.
+    assert_eq!(undo(&hub, "gpx", &s.a).await, 10);
+    let conn = hub.db();
+    assert_eq!(count(&conn, "health"), s.health.len() as i64);
+    let (status, body) = post_keys(&hub, &keys_body("phone", RUN_A, &s.phone), true).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("invalid_body"), "{body}");
+    assert_eq!(count(&conn, "phone"), s.phone.len() as i64);
+    let (status, _) = post_keys(&hub, &keys_body("gpx", RUN_B, &s.b), false).await;
+    assert_eq!(status, 401);
+    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
+}
+
+/// The contract fixtures: the import-sources batch, then the gpx undo fixture, then a replay.
+#[tokio::test]
+async fn contract_fixture_round_trip() {
+    let hub = Hub::start("delete-keys-fixture").await;
+    let batch = std::fs::read_to_string(
+        repo_root().join("fixtures/overland/valid/overland-batch--import-sources.json"),
+    )
+    .unwrap();
+    let undo_body = std::fs::read_to_string(
+        repo_root().join("fixtures/hub/valid/delete-keys--gpx-import.json"),
+    )
+    .unwrap();
+    let (status, body) = post(&hub, "/v1/ingest/overland", &batch, true).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = post_keys(&hub, &undo_body, true).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reply(&body), (2, 0));
+    let (status, body) = post(&hub, "/v1/ingest/overland", &batch, true).await;
+    assert_eq!(status, 200, "{body}");
+    let conn = hub.db();
+    assert_eq!(count(&conn, "gpx"), 1);
+    assert_eq!(count(&conn, "health"), 3);
+    assert_eq!(count(&conn, "timeline"), 2);
+    let tombstones: i64 = conn
+        .query_row("SELECT count(*) FROM deleted_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tombstones, 3);
+    assert_eq!(breaks(&conn, "gpx").len(), 1);
+    for name in [
+        "delete-keys--1001-timestamps",
+        "delete-keys--empty",
+        "delete-keys--phone-source",
+        "delete-keys--offset-timestamp",
+        "delete-keys--with-coordinates",
+        "delete-keys--missing-run",
+        "delete-keys--bad-run",
+    ] {
+        let body =
+            std::fs::read_to_string(repo_root().join(format!("fixtures/hub/invalid/{name}.json")))
+                .unwrap();
+        let (status, reply) = post_keys(&hub, &body, true).await;
+        assert_eq!(status, 400, "{name}: {reply}");
+        assert!(reply.contains("invalid_body"), "{name}: {reply}");
+    }
+    let (status, body) = post_keys(
+        &hub,
+        &std::fs::read_to_string(
+            repo_root().join("fixtures/hub/valid/delete-keys--health-1000.json"),
+        )
+        .unwrap(),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+/// DEC-060: an undo carrying another run's token (or an old row with no token) deletes nothing,
+/// tombstones nothing and reports the rows as kept.
+#[tokio::test]
+async fn undo_by_another_run_keeps_the_rows() {
+    let hub = Hub::start("delete-keys-other-run").await;
+    let s = scene(&hub).await;
+    let conn = hub.db();
+    assert_eq!(undo_run(&hub, "gpx", RUN_H, &s.a).await, (0, 10));
+    assert_eq!(count(&conn, "gpx"), (s.a.len() + s.b.len()) as i64);
+    // Rows of an older client carry no token: also kept.
+    let old = track("gpx", T0 + 7_200_000, 3);
+    hub.ingest(&features(&old)).await;
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &old).await, (0, 3));
+    assert_eq!(
+        count(&conn, "gpx"),
+        (s.a.len() + s.b.len() + old.len()) as i64
+    );
+    let tombstones: i64 = conn
+        .query_row("SELECT count(*) FROM deleted_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tombstones, 0);
+    assert!(breaks(&conn, "gpx").is_empty());
+    // A mixed request: keys of run A plus keys that were never stored.
+    let mut mixed = s.a.clone();
+    mixed.extend(track("gpx", T0 + 3_600_000, 2));
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &mixed).await, (10, 0));
+    assert_eq!(count(&conn, "gpx"), (s.b.len() + old.len()) as i64);
+    let tombstones: i64 = conn
+        .query_row("SELECT count(*) FROM deleted_keys", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tombstones, 12);
+}
+
+/// The run token is stored for import sources only and the first write wins.
+#[tokio::test]
+async fn import_run_is_stored_for_imports_only() {
+    let hub = Hub::start("delete-keys-run-stored").await;
+    let phone = track("phone", T0, 2);
+    let gpx = track("gpx", T0, 2);
+    let mut batch = run_features(&phone, RUN_A);
+    batch.extend(run_features(&gpx, RUN_A));
+    hub.ingest(&batch).await;
+    hub.ingest(&run_features(&gpx, RUN_B)).await;
+    let conn = hub.db();
+    let runs = |source: &str| -> Vec<Option<String>> {
+        let mut stmt = conn
+            .prepare("SELECT import_run FROM points WHERE source = ?1 ORDER BY ts_ms")
+            .unwrap();
+        stmt.query_map(params![source], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert_eq!(runs("phone"), [None, None]);
+    assert_eq!(
+        runs("gpx"),
+        [Some(RUN_A.to_owned()), Some(RUN_A.to_owned())]
+    );
+    // A wrong type or pattern is a 400 and stores nothing.
+    for bad in [
+        "\"bad run\"",
+        "7",
+        "null",
+        "\"\"",
+        &format!("\"{}\"", "a".repeat(65)),
+    ] {
+        let f = feature(&gpx[0], UUID_A).replacen(
+            "\"properties\":{",
+            &format!("\"properties\":{{\"trackex_import_run\":{bad},"),
+            1,
+        );
+        let body = format!("{{\"locations\":[{f}]}}");
+        let (status, reply) = post(&hub, "/v1/ingest/overland", &body, true).await;
+        assert_eq!(status, 400, "{bad}: {reply}");
+        assert!(reply.contains("invalid_body"), "{bad}: {reply}");
+    }
+}
+
+/// The number of gpx lines drawn for `DAY` at level 0 (breaks across tombstones are derived here).
+fn gpx_lines(conn: &Connection) -> usize {
+    let (lines, _) = hub::geo::day::cached_lines(conn, DAY, 0).unwrap();
+    lines.iter().filter(|l| l.source == "gpx").count()
+}
+
+/// The gpx points of the `DAY` detail reply that carry `break_before`.
+async fn detail_breaks(hub: &Hub) -> Vec<i64> {
+    let detail: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
+    detail
+        .points
+        .iter()
+        .filter(|p| p.source == "gpx" && p.break_before)
+        .map(ts_ms)
+        .collect()
+}
+
+async fn day_distance(hub: &Hub) -> f64 {
+    let days: Days = hub
+        .get(&format!("/v1/days?from={DAY}&to={DAY}"))
+        .await
+        .json();
+    days.days[0].distance_m
+}
+
+/// DEC-060 as amended: a point stored after an undo is drawn apart from the point before the gap,
+/// with no stored break.
+#[tokio::test]
+async fn arriving_point_after_undone_keys_is_drawn_apart() {
+    let hub = Hub::start("delete-keys-gap").await;
+    let prefix = track("gpx", T0, 5);
+    let undone = track("gpx", T0 + 100_000, 5);
+    hub.ingest(&run_features(&prefix, RUN_B)).await;
+    hub.ingest(&run_features(&undone, RUN_A)).await;
+    assert_eq!(undo(&hub, "gpx", &undone).await, 5);
+    // The rest of run B arrives later: its first point follows the removed keys.
+    let later = track("gpx", T0 + 300_000, 3);
+    hub.ingest(&run_features(&later, RUN_B)).await;
+    let conn = hub.db();
+    assert!(breaks(&conn, "gpx").is_empty());
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&later[0])]);
+}
+
+/// The reviewer's sequence: the undone span was the only stored one, then its right-hand
+/// survivor arrives before its left-hand one. The two are still drawn apart.
+#[tokio::test]
+async fn reverse_order_survivors_of_an_undone_span_are_drawn_apart() {
+    let hub = Hub::start("delete-keys-reverse").await;
+    let left = track("gpx", T0, 3);
+    let span = track("gpx", T0 + 60_000, 3);
+    let right = track("gpx", T0 + 120_000, 3);
+    hub.ingest(&run_features(&span, RUN_A)).await;
+    assert_eq!(undo(&hub, "gpx", &span).await, 3);
+    hub.ingest(&run_features(&right, RUN_B)).await;
+    hub.ingest(&run_features(&left, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(count(&conn, "gpx"), 6);
+    assert!(breaks(&conn, "gpx").is_empty());
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&right[0])]);
+}
+
+/// The reviewer's sequence: a stored prefix, an undone span, then two survivors beyond the gap
+/// in reverse order. Their edge stays; only the gap is broken.
+#[tokio::test]
+async fn two_survivors_beyond_the_gap_in_reverse_order_keep_their_edge() {
+    let hub = Hub::start("delete-keys-reverse-pair").await;
+    let prefix = track("gpx", T0, 3);
+    let span = track("gpx", T0 + 60_000, 3);
+    let beyond = track("gpx", T0 + 120_000, 2);
+    hub.ingest(&run_features(&prefix, RUN_B)).await;
+    hub.ingest(&run_features(&span, RUN_A)).await;
+    assert_eq!(undo(&hub, "gpx", &span).await, 3);
+    hub.ingest(&run_features(&beyond[1..], RUN_B)).await;
+    hub.ingest(&run_features(&beyond[..1], RUN_B)).await;
+    let conn = hub.db();
+    assert!(breaks(&conn, "gpx").is_empty());
+    // The prefix and the pair beyond the gap: two lines, the second one joining both survivors.
+    assert_eq!(gpx_lines(&conn), 2);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&beyond[0])]);
+}
+
+/// An undo whose keys were never stored still splits the stored pair around them: the cached
+/// geometry and the stored day summary are recomputed.
+#[tokio::test]
+async fn tombstones_alone_split_a_stored_pair_and_refresh_the_day() {
+    let hub = Hub::start("delete-keys-tombstone-only").await;
+    let left = track("gpx", T0, 3);
+    let right = track("gpx", T0 + 120_000, 3);
+    hub.ingest(&run_features(&left, RUN_B)).await;
+    hub.ingest(&run_features(&right, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(gpx_lines(&conn), 1);
+    let joined = day_distance(&hub).await;
+    let never_stored = track("gpx", T0 + 60_000, 3);
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &never_stored).await, (0, 0));
+    assert_eq!(gpx_lines(&conn), 2);
+    assert!(day_distance(&hub).await < joined);
+    assert_eq!(detail_breaks(&hub).await, [ts_ms(&right[0])]);
+}
+
+/// The gpx lines drawn for `day` at level 0 (built and cached on first read).
+fn gpx_lines_on(conn: &Connection, day: &str) -> usize {
+    let (lines, _) = hub::geo::day::cached_lines(conn, day, 0).unwrap();
+    lines.iter().filter(|l| l.source == "gpx").count()
+}
+
+/// Mixed UTC offsets near midnight: the stored point right after a new tombstone lies on the next
+/// local day, while the pair the tombstone splits lies on the day before. The day of the previous
+/// stored point is refreshed too.
+#[tokio::test]
+async fn tombstone_refreshes_the_day_of_the_previous_point_across_midnight() {
+    let hub = Hub::start("delete-keys-midnight").await;
+    // 2026-06-15T00:00:00Z.
+    const MIDNIGHT: i64 = 1_781_481_600_000;
+    // Each point 0.0005 degrees of longitude east per 10 s, so every edge has a length.
+    let at = |ts: i64, offset: i32| {
+        let mut p = track("gpx", ts, 1).remove(0);
+        p.utc_offset_min = offset;
+        p.lon = 10.0 + (ts - MIDNIGHT + 60_000) as f64 / 10_000.0 * 0.0005;
+        p
+    };
+    // Local 2026-06-14 at UTC+0, local 2026-06-15 at UTC+1, then local 2026-06-14 at UTC-1.
+    let before = [at(MIDNIGHT - 60_000, 0), at(MIDNIGHT - 30_000, 0)];
+    let next = at(MIDNIGHT - 10_000, 60);
+    let after = at(MIDNIGHT + 10_000, -60);
+    let mut all = before.to_vec();
+    all.extend([next, after]);
+    hub.ingest(&run_features(&all, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
+    let days = |from: &str| format!("/v1/days?from={from}&to={from}");
+    let summary: Days = hub.get(&days("2026-06-14")).await.json();
+    let joined = summary.days[0].distance_m;
+
+    let never_stored = [at(MIDNIGHT - 20_000, 0)];
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &never_stored).await, (0, 0));
+    // The 2026-06-14 pair (second point, last point) straddles the tombstone: split and re-summed.
+    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
+    let lines = hub::geo::day::cached_lines(&conn, "2026-06-14", 0)
+        .unwrap()
+        .0;
+    assert!(lines.iter().all(|l| l.coordinates.len() == 2));
+    let summary: Days = hub.get(&days("2026-06-14")).await.json();
+    assert!(summary.days[0].distance_m < joined);
+}
+
+/// Two devices' points of one source share a timestamp across the 5000-point page boundary, after
+/// a tombstone: only the first of them is split from the point before; the second, first on page
+/// two, keeps its edge to the tied point that ends page one.
+#[tokio::test]
+async fn a_tied_point_opening_the_next_page_is_not_split_again() {
+    let hub = Hub::start("delete-keys-page-tie").await;
+    let start = T0 - 3 * 3_600_000;
+    let mut a: Vec<Point> = (0..4999)
+        .map(|i| phone_point(start + i * 1000, 50.0, 10.0 + i as f64 * 1e-6))
+        .collect();
+    let tied = start + 4999 * 1000 + 5000;
+    a.push(phone_point(tied, 50.0, 10.01));
+    let b = [phone_point(tied, 50.0, 10.01)];
+    let mut conn = hub.db();
+    insert_direct(&mut conn, &a, "a");
+    insert_direct(&mut conn, &b, "b");
+    conn.execute(
+        "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('x', ?1, 'phone')",
+        params![tied - 2000],
+    )
+    .unwrap();
+
+    let first: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
+    assert_eq!(first.points.len(), 5000);
+    let last = first.points.last().unwrap();
+    assert_eq!(ts_ms(last), tied);
+    assert!(last.break_before);
+    assert_eq!(
+        first.points.iter().filter(|p| p.break_before).count(),
+        1,
+        "only the point after the tombstone"
+    );
+    let cursor = first.cursor.unwrap();
+    let second: Detail = hub
+        .get(&format!("/v1/days/{DAY}?cursor={cursor}"))
+        .await
+        .json();
+    assert_eq!(second.points.len(), 1);
+    assert_eq!(ts_ms(&second.points[0]), tied);
+    assert!(!second.points[0].break_before);
+}
+
+#[tokio::test]
+async fn points_without_a_tombstone_between_them_stay_joined() {
+    let hub = Hub::start("delete-keys-no-gap").await;
+    let prefix = track("gpx", T0, 5);
+    hub.ingest(&run_features(&prefix, RUN_B)).await;
+    // Tombstones exist, but after the arriving points and in another source.
+    let far = track("gpx", T0 + 3_600_000, 3);
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &far).await, (0, 0));
+    let health = track("health", T0 + 100_000, 1);
+    assert_eq!(undo_run(&hub, "health", RUN_H, &health).await, (0, 0));
+    let next = track("gpx", T0 + 100_000, 4);
+    hub.ingest(&run_features(&next, RUN_B)).await;
+    let conn = hub.db();
+    assert!(breaks(&conn, "gpx").is_empty());
+    assert_eq!(count(&conn, "gpx"), 9);
+    assert_eq!(gpx_lines(&conn), 1);
+    assert!(detail_breaks(&hub).await.is_empty());
+}
+
+/// The body must be an object and each timestamp must be exactly the schema's shape.
+#[tokio::test]
+async fn delete_keys_body_is_strict_over_http() {
+    let hub = Hub::start("delete-keys-strict").await;
+    let s = scene(&hub).await;
+    for body in [
+        r#"["gpx",["2026-06-14T07:00:00Z"]]"#,
+        r#"["gpx","R1",["2026-06-14T07:00:00Z"]]"#,
+        r#"{"source":"gpx","run":"R1","timestamps":["2026-06-14t07:00:00Z"]}"#,
+        r#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00z"]}"#,
+    ] {
+        let (status, reply) = post_keys(&hub, body, true).await;
+        assert_eq!(status, 400, "{body}: {reply}");
+        assert!(reply.contains("invalid_body"), "{body}: {reply}");
+    }
+    assert_eq!(count(&hub.db(), "gpx"), (s.a.len() + s.b.len()) as i64);
+}

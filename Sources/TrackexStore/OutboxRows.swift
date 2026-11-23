@@ -5,6 +5,9 @@ import TrackexCore
 public enum OutboxOperationKind: Sendable, Hashable {
     case batch
     case delete(DeletionTarget)
+    /// The hub delete of an import undo (DEC-058): the keys of the import run's points, in chunks of at
+    /// most 1000 per operation (`PhoneStore.undoKeys(operation:)`).
+    case undoImport(Int64)
 }
 
 public enum OutboxOperationState: String, Sendable, Hashable {
@@ -52,35 +55,46 @@ extension PhoneStore {
         }
     }
 
-    /// The points of one batch operation, in commit order.
+    /// The points of one batch operation, in commit order, each import point with its run's token.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
-        try await writer.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
-                WHERE pending_upload.batch_id = ? ORDER BY point.id
-                """, arguments: [id]).map(PointRows.point)
-        }
+        try await writer.read { db in try Self.batchUpload(id, db).points }
     }
 
-    /// The points of one batch operation, in commit order, with the watch install each watch point came from (by
-    /// timestamp, which names one watch point in the store), so each goes out under its own `device_id` (DEC-059).
-    /// A watch point stored before that has none and goes out under the phone install.
+    /// Runs `body` with the batch's points as they stand (and the watch install of each watch point, as
+    /// `batchUpload`), holding the store's write lock, so no deletion or import undo commits between the read and
+    /// what `body` does with them (DEC-060: the background uploader creates its upload task in `body`, so a point
+    /// an undo removed is never submitted). Synchronous on purpose: nothing can suspend between the read and the
+    /// upload task.
+    public func withCurrentBatch<T>(
+        _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
+    ) throws -> T {
+        try writer.write { db in try body(Self.batchUpload(id, db)) }
+    }
+
+    /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
+    /// install each watch point came from (by timestamp, which names one watch point in the store), so each goes out
+    /// under its own `device_id` (DEC-059). A watch point stored before that has none and goes out under the phone
+    /// install.
     public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
-        try await writer.read { db in
-            var watchInstalls: [Date: String] = [:]
-            let points = try Row.fetchAll(db, sql: """
-                SELECT \(PointRows.columns), point.watch_install FROM point
-                JOIN pending_upload ON pending_upload.point_id = point.id
-                WHERE pending_upload.batch_id = ? ORDER BY point.id
-                """, arguments: [id]).map { row in
-                let point = PointRows.point(row)
-                if point.source == .watch, let install: String = row["watch_install"] {
-                    watchInstalls[point.timestamp] = install
-                }
-                return point
+        try await writer.read { db in try Self.batchUpload(id, db) }
+    }
+
+    private static func batchUpload(_ id: Int64, _ db: Database) throws -> (points: [Point], watchInstalls: [Date: String]) {
+        var watchInstalls: [Date: String] = [:]
+        let points = try Row.fetchAll(db, sql: """
+            SELECT \(PointRows.columns), point.watch_install, import_run.token AS import_token
+            FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+            LEFT JOIN import_run ON import_run.id = point.import_id
+            WHERE pending_upload.batch_id = ? ORDER BY point.id
+            """, arguments: [id]).map { row in
+            var point = PointRows.point(row)
+            point.importRun = row["import_token"]
+            if point.source == .watch, let install: String = row["watch_install"] {
+                watchInstalls[point.timestamp] = install
             }
-            return (points, watchInstalls)
+            return point
         }
+        return (points, watchInstalls)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
@@ -163,7 +177,8 @@ extension PhoneStore {
     static func fetchOperations(_ db: Database, where filter: String, arguments: StatementArguments) throws
         -> [OutboxOperation] {
         try Row.fetchAll(db, sql: """
-            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
+            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.delete_import,
+                   o.local_deleted,
                    o.hub_deleted, o.error_code,
                    (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
             FROM outbox_operation o \(filter) ORDER BY COALESCE(o.order_key, o.id), o.id
@@ -172,7 +187,9 @@ extension PhoneStore {
             let stateText: String = row["state"]
             var kind = OutboxOperationKind.batch
             if kindText == "delete" {
-                if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
+                if let run: Int64 = row["delete_import"] {
+                    kind = .undoImport(run)
+                } else if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
                     kind = .delete(.day(day))
                 } else {
                     kind = .delete(.area(ZoneCircle(

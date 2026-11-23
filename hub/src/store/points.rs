@@ -74,6 +74,13 @@ pub struct NewPoint {
     pub synthetic: bool,
     pub break_before: bool,
     pub keep: bool,
+    /// The import run that wrote the row (imports only), the token delete-keys must match.
+    pub import_run: Option<String>,
+}
+
+/// Whether `s` is an import run token: 1 to 64 ASCII letters, digits or hyphens.
+pub fn is_run_token(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// The local calendar date `YYYY-MM-DD` of `ts_ms + utc_offset_min`.
@@ -102,8 +109,9 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError> {
     let added = conn.execute(
         "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
-             horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+             horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep,
+             import_run)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (device_id, ts_ms, source) DO NOTHING",
         params![
             p.device_id,
@@ -121,6 +129,7 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
             p.synthetic,
             p.break_before,
             p.keep,
+            p.import_run,
         ],
     )?;
     Ok(added == 1)

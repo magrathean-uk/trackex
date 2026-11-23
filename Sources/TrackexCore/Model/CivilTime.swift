@@ -137,4 +137,7 @@ extension Date {
     var epochMilliseconds: Int { Int((timeIntervalSince1970 * 1000).rounded()) }
 
     init(epochMilliseconds: Int) { self.init(timeIntervalSince1970: Double(epochMilliseconds) / 1000) }
+
+    /// The `defs.utc_timestamp` wire form: UTC with `Z`, milliseconds only when not zero.
+    public var utcTimestampText: String { CivilTime.format(epochMilliseconds: epochMilliseconds, offsetMinutes: 0) }
 }

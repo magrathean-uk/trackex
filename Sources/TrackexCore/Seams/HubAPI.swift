@@ -182,6 +182,22 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    /// `POST /v1/points/delete-keys` (DEC-058, DEC-060): removes and tombstones the keys (`import`, timestamp,
+    /// `source`) of an undone import that its own run (`run`, the `trackex_import_run` token) wrote or that the
+    /// hub does not hold yet; 1 to 1000 timestamps of one import source, no coordinates.
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
+}
+
+/// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because
+/// another import run (or a client from before run tokens) wrote them (DEC-060).
+public struct DeleteKeysReply: Sendable, Hashable {
+    public var deleted: Int
+    public var kept: Int
+
+    public init(deleted: Int, kept: Int) {
+        self.deleted = deleted
+        self.kept = kept
+    }
 }
 
 /// Whether one history read's own connection got through TLS verification against the pin. A read binds a

@@ -40,6 +40,17 @@ struct HubKey: Hashable, Sendable {
     }
 }
 
+/// An import key as the hub's delete-keys names it: milliseconds and source (device `import`).
+struct UndoneKey: Hashable, Sendable {
+    let milliseconds: Int64
+    let source: PointSource
+
+    init(_ timestamp: Date, _ source: PointSource) {
+        milliseconds = Int64((timestamp.timeIntervalSince1970 * 1000).rounded())
+        self.source = source
+    }
+}
+
 struct SimulatedCrash: Error {}
 
 /// A scripted `HubAPI` that stores ingested points idempotently by key and deletes them by day or
@@ -57,11 +68,15 @@ actor ScriptedHub: HubAPI {
         case ingest(Int)
         case deleteDay(LocalDay)
         case deleteArea(ZoneCircle)
+        /// An import undo: its source and how many keys it named.
+        case deleteKeys(PointSource, Int)
     }
 
     private var replies: [Reply] = []
     private(set) var calls: [Call] = []
     private(set) var stored: [HubKey: Point] = [:]
+    /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
+    private(set) var undoneKeys: Set<UndoneKey> = []
     /// Features received that the hub already held (a resent batch).
     private(set) var repeatedFeatures = 0
     /// Points the hub refuses as invalid: an ingest holding any of them is refused whole, as the hub does
@@ -123,7 +138,7 @@ actor ScriptedHub: HubAPI {
         if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
         }
-        for point in points {
+        for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
             let key = HubKey(point, device: deviceID)
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
         }
@@ -137,6 +152,29 @@ actor ScriptedHub: HubAPI {
     func deleteArea(_ circle: ZoneCircle) async throws -> Int {
         let set = ZoneSet(circles: [circle])
         return try await delete(.deleteArea(circle)) { set.contains($0) }
+    }
+
+    /// The hub's rule (DEC-060): a named key stored by this run is removed and tombstoned, one not stored is
+    /// tombstoned, one stored by another run or without a run is kept.
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        let reply = await receive(.deleteKeys(source, timestamps.count))
+        if case .fail(let error) = reply { throw error }
+        var deleted = 0
+        var kept = 0
+        for t in timestamps {
+            let named = UndoneKey(t, source)
+            if let key = stored.keys.first(where: { UndoneKey($0.timestamp, $0.source) == named }) {
+                guard stored[key]?.importRun == run else {
+                    kept += 1
+                    continue
+                }
+                stored[key] = nil
+                deleted += 1
+            }
+            undoneKeys.insert(named)
+        }
+        if case .applyThenLose = reply { throw SimulatedCrash() }
+        return DeleteKeysReply(deleted: deleted, kept: kept)
     }
 
     private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {

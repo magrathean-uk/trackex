@@ -222,6 +222,18 @@ public actor HubClient: HubAPI {
         return try decode { try HubWire.deleted(response.body) }
     }
 
+    public func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        guard source.isImport, OverlandCodec.isImportRunToken(run),
+              (1...Contract.maxOverlandFeatures).contains(timestamps.count) else {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "not an import undo")
+        }
+        let body = try JSONSerialization.data(
+            withJSONObject: ["source": source.rawValue, "run": run, "timestamps": timestamps.map(\.utcTimestampText)],
+            options: [.sortedKeys])
+        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-keys", body: body))
+        return try decode { try HubWire.deleteKeysReply(response.body) }
+    }
+
     // MARK: Plumbing
 
     private static func cursorItem(_ cursor: String?) -> [(String, String)] {
@@ -262,6 +274,7 @@ public actor HubClient: HubAPI {
         case "/v1/device/rotate": "rotate"
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"
+        case "/v1/points/delete-keys": "delete_keys"
         case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
         default: "other"
         }

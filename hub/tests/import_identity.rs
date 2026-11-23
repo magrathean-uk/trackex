@@ -9,7 +9,7 @@ mod synth;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub::api::ingest::{BatchCounts, parse_batch, store_batch_counts};
-use hub::store::points::{IMPORT_DEVICE_ID, NewPoint, Source, insert_point};
+use hub::store::points::{IMPORT_DEVICE_ID, NewPoint, Source};
 use hub::store::{Store, migrations};
 use rusqlite::{Connection, params};
 use synth::*;
@@ -223,11 +223,35 @@ fn seed(device_id: &str, ts_ms: i64, source: Source, break_before: bool) -> NewP
         synthetic: false,
         break_before,
         keep: false,
+        import_run: None,
     }
 }
 
+/// Seeds a row into a database at schema version 3, which has no `import_run` column yet.
 fn add(conn: &Connection, p: &NewPoint) -> i64 {
-    assert!(insert_point(conn, p).unwrap());
+    conn.execute(
+        "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
+             horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        rusqlite::params![
+            p.device_id,
+            p.ts_ms,
+            p.utc_offset_min,
+            hub::store::points::day_key(p.ts_ms, p.utc_offset_min),
+            p.lat,
+            p.lon,
+            p.altitude,
+            p.horizontal_accuracy,
+            p.speed,
+            p.course,
+            p.source.as_str(),
+            p.event.map(|e| e.as_str()),
+            p.synthetic,
+            p.break_before,
+            p.keep,
+        ],
+    )
+    .unwrap();
     conn.last_insert_rowid()
 }
 
@@ -332,12 +356,27 @@ fn migration_4_rekeys_stored_imports() {
                 .unwrap();
             }
         }
-        phone_before = dump(&conn, "points WHERE source = 'phone'", "id");
+        // Migration 5 later appends the `import_run` column, NULL for these rows.
+        phone_before = dump(&conn, "points WHERE source = 'phone'", "id")
+            .into_iter()
+            .map(|row| format!("{row}|Null"))
+            .collect::<Vec<_>>();
+    }
+
+    // Migration 4 alone clears the cached geometry of the affected days only.
+    {
+        let conn = Connection::open(&db.0).unwrap();
+        conn.execute_batch(migrations::MIGRATIONS[3]).unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        assert_eq!(
+            dump(&conn, "(SELECT DISTINCT day FROM day_geometry)", "day"),
+            ["Text(\"2026-06-16\")"]
+        );
     }
 
     let store = Store::open(&db.0).unwrap();
     let conn = store.conn();
-    assert_eq!(migrations::version(conn).unwrap(), 4);
+    assert_eq!(migrations::version(conn).unwrap(), migrations::LATEST);
 
     // One row per (ts, source) for imports, all under `import`, and they are the first writes.
     assert_eq!(
@@ -409,11 +448,8 @@ fn migration_4_rekeys_stored_imports() {
             "day"
         )
     );
-    // Only the affected days lost their cached geometry.
-    assert_eq!(
-        dump(conn, "(SELECT DISTINCT day FROM day_geometry)", "day"),
-        ["Text(\"2026-06-16\")"]
-    );
+    // Migration 5 then clears every cached geometry once (DEC-060).
+    assert!(dump(conn, "(SELECT DISTINCT day FROM day_geometry)", "day").is_empty());
 
     // Re-running the migration changes nothing.
     let tables = [

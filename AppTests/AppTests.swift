@@ -40,6 +40,9 @@ struct ScriptedHub: HubAPI {
         -> HubResult<TracksPage> { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
 }
 
 let credential = HubCredential(
@@ -285,7 +288,6 @@ private enum NotAFeature {}
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
-        #expect(store.update { $0.phase = 3 }.configVersion == before)
         #expect(store.update { $0.staleAfterSeconds = 120 }.configVersion == before + 1)
     }
 
