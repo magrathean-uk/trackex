@@ -5,6 +5,7 @@ pub mod day;
 pub mod gaps;
 pub mod segments;
 pub mod simplify;
+pub mod tiles;
 pub mod visits;
 
 use crate::store::points::Source;

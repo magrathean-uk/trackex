@@ -171,6 +171,14 @@ First line of `fixtures/history/valid/tracks--zone-day-level3.json` (segment A: 
  "cursor":null}
 ```
 
+### `GET /v1/tiles/{z}/{x}/{y}` (v1.1, additive)
+
+One 512-pixel Web Mercator route tile of the all-time map, for zooms 2 to 16 (`x` and `y` are 0 to 2^z - 1, plain decimal); anything else is 400 `invalid_query`. Same bearer as every other `/v1/` route. Older hubs answer 404 `not_found`; nothing in the earlier replies changed.
+
+- Built only from the cached per-day geometry that `GET /v1/tracks` serves (never from raw points), at level 3 for z2 to 7, level 2 for z8 to 10, level 1 for z11 and 12 and level 0 for z13 to 16. Zone filtering, deletions and tombstone breaks therefore hold exactly as in `tracks`; every segment endpoint is a vertex of that geometry rounded to the tile's pixel grid (or the split point where a segment crosses the antimeridian). Segments longer than 5 km are not drawn.
+- Reply `application/octet-stream`, payload v1, little-endian: `u32` version 1, `u32` tile count (0 or 1), then `u32` z, `u32` x, `u32` y, `u32` blob length and the blob: segments of four `i16` (x1, y1, x2, y2) in pixels of this tile, sorted and without duplicates, at most 200 000 (the most often drawn win). Endpoints can lie outside 0 to 512 where a segment leaves the tile; the client clips. A tile with nothing in it is the 8 bytes `01 00 00 00 00 00 00 00`.
+- Strong `ETag`: a hash of the tile key, the payload version and every (day, generation) whose geometry bounds touch the tile. `If-None-Match` with it gives 304 without building anything. Any ingest, deletion or tombstone of a day raises its generation and drops every stored tile the day touched; the tile is built again on its next read.
+
 ### The hand-computed day (`fixtures/history/valid/`)
 
 Inputs: `overland-batch--zone-day.json` (53 features, uploaded once), `zones--zone-day.json` (zone Z, already applied by the phone) and `delete-area--detour-circle.json` (circle D, deleted after the upload). Expected replies after the deletion: `deleted--detour-circle.json`, `days--zone-day.json`, `day-detail--zone-day.json`, `tracks--zone-day-level0.json`, `tracks--zone-day-level3.json`. The scenario in local metres is in the docstring of `tools/contract/make_history.py`; the arithmetic:

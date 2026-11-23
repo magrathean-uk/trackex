@@ -375,15 +375,7 @@ fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
     };
     let tag = format!("\"{}\"", &token::hex(&token::sha256(body.as_bytes()))[..32]);
     let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
-    let matched = headers.get_all(IF_NONE_MATCH).iter().any(|v| {
-        v.to_str().is_ok_and(|v| {
-            v.split(',').any(|t| {
-                let t = t.trim();
-                t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
-            })
-        })
-    });
-    if matched {
+    if etag_matches(headers, &tag) {
         return (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response();
     }
     (
@@ -395,6 +387,18 @@ fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
         body,
     )
         .into_response()
+}
+
+/// Whether `If-None-Match` holds `tag` (or `*`), weak or strong.
+pub(super) fn etag_matches(headers: &HeaderMap, tag: &str) -> bool {
+    headers.get_all(IF_NONE_MATCH).iter().any(|v| {
+        v.to_str().is_ok_and(|v| {
+            v.split(',').any(|t| {
+                let t = t.trim();
+                t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
+            })
+        })
+    })
 }
 
 fn invalid_query(message: &str) -> ApiError {

@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod invitations;
 pub mod migrations;
 pub mod points;
+pub mod tiles;
 
 use std::fmt;
 use std::path::Path;

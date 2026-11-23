@@ -4,7 +4,7 @@
 //! real ingest path (POST /v1/ingest/overland over loopback HTTP, batches of 1000), applies three
 //! deleted areas through POST /v1/points/delete-area, then asks for the all-time history the way
 //! the phone does: GET /v1/tracks?period=all&level=L at every level, following every cursor page,
-//! and GET /v1/days. It reports reply size, wall time (request sent to last byte read, loopback)
+//! GET /v1/days and route tiles (GET /v1/tiles, v1.1: see `tile_passes`). It reports reply size, wall time (request sent to last byte read, loopback)
 //! and the peak resident size of this process (hub, client and generator share it; sampled with
 //! ps every 50 ms). The first level 3 read is cold: it builds the cached geometry of every day.
 //! Every reply page is dumped under the output directory, for the phone-side benchmark to decode.
@@ -379,6 +379,8 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         assert_eq!(revalidated.status, 304);
     }
 
+    let tiles = tile_passes(&hub, reps).await;
+
     // The days list over the whole span (the map's distance bars).
     let sampler = Sampler::start();
     let days_pass = read_all(
@@ -418,7 +420,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             r#""ingest_secs":{:.1},"ingest_points_per_sec":{:.0},"ingest_peak_rss_mib":{:.0},"#,
             r#""idle_rss_mib":{:.0},"delete_area_secs":{:.1},"delete_peak_rss_mib":{:.0},"#,
             r#""db_mib_after_ingest":{:.0},"db_mib_final":{:.0},"revalidate_l3_secs":{:.3},"#,
-            r#""days_list":{}"#
+            r#""days_list":{},"tiles":{}"#
         ),
         target,
         wide,
@@ -437,6 +439,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         db_final as f64 / 1_048_576.0,
         revalidate_secs,
         pass_json(&days_pass, days_peak),
+        tiles,
     )
     .unwrap();
     for (name, json) in &passes {
@@ -444,6 +447,130 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     }
     line.push('}');
     line
+}
+
+/// One read of each tile: total bytes, total seconds, the largest tile and each tile's tag.
+async fn read_tiles(hub: &Hub, tiles: &[(u8, u32, u32)], tags: Option<&[String]>) -> TilePass {
+    let mut pass = TilePass::default();
+    for (i, (z, x, y)) in tiles.iter().enumerate() {
+        let path = format!("/v1/tiles/{z}/{x}/{y}");
+        let headers: Vec<(&str, &str)> = tags
+            .map(|t| vec![("If-None-Match", t[i].as_str())])
+            .unwrap_or_default();
+        let started = Instant::now();
+        let reply = http_tagged(hub, &path, &headers).await;
+        pass.secs += started.elapsed().as_secs_f64();
+        assert_eq!(reply.0, if tags.is_some() { 304 } else { 200 });
+        pass.bytes += reply.2.len();
+        pass.max_bytes = pass.max_bytes.max(reply.2.len());
+        pass.tags.push(reply.1);
+    }
+    pass
+}
+
+#[derive(Default)]
+struct TilePass {
+    bytes: usize,
+    secs: f64,
+    max_bytes: usize,
+    tags: Vec<String>,
+}
+
+/// A GET returning status, ETag and body.
+async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let mut head = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {}\r\n",
+        hub.bearer
+    );
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let text = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status = text[9..12].parse().unwrap();
+    let tag = text
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("etag:")
+                .then(|| l[5..].trim().to_owned())
+        })
+        .unwrap_or_default();
+    (status, tag, raw[split + 4..].to_vec())
+}
+
+/// Tile reads (v1.1): the first read (which takes the bounds of every day), the whole history at
+/// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
+/// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
+async fn tile_passes(hub: &Hub, reps: usize) -> String {
+    let started = Instant::now();
+    let first = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
+    assert_eq!(first.0, 200);
+    let first_secs = started.elapsed().as_secs_f64();
+    let (min_x, min_y, max_x, max_y): (f64, f64, f64, f64) = hub
+        .db()
+        .query_row(
+            "SELECT min(min_x), min(min_y), max(max_x), max(max_y) FROM day_bounds",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let cover = |z: u8| {
+        let n = f64::from(1u32 << z);
+        let cell = |v: f64| ((v * n) as u32).min((1u32 << z) - 1);
+        let mut v = Vec::new();
+        for x in cell(min_x)..=cell(max_x) {
+            for y in cell(min_y)..=cell(max_y) {
+                v.push((z, x, y));
+            }
+        }
+        v
+    };
+    let overview_zoom = (2u8..=16).rev().find(|&z| cover(z).len() <= 4).unwrap_or(2);
+    let overview = cover(overview_zoom);
+    let (lat, lon): (f64, f64) = hub
+        .db()
+        .query_row("SELECT lat, lon FROM points ORDER BY id LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let (nx, ny) = hub::geo::tiles::normalised(lat, lon).unwrap();
+    let (cx, cy) = ((nx * 8192.0) as u32, (ny * 8192.0) as u32);
+    let city: Vec<(u8, u32, u32)> = (0..9)
+        .map(|i| (13u8, cx + i % 3 - 1, cy + i / 3 - 1))
+        .collect();
+    let mut out = format!(r#"{{"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#);
+    for (name, set) in [("overview", &overview), ("city_z13_3x3", &city)] {
+        let cold = read_tiles(hub, set, None).await;
+        let mut warm = f64::MAX;
+        let mut revalidate = f64::MAX;
+        for _ in 0..reps {
+            warm = warm.min(read_tiles(hub, set, None).await.secs);
+            revalidate = revalidate.min(read_tiles(hub, set, Some(&cold.tags)).await.secs);
+        }
+        eprintln!(
+            "  tiles {name}: {} tiles, {:.2} MiB, cold {:.3} s, warm {warm:.3} s, 304 {revalidate:.3} s",
+            set.len(),
+            mib(cold.bytes),
+            cold.secs
+        );
+        write!(
+            out,
+            r#","{name}":{{"tiles":{},"bytes":{},"max_tile_bytes":{},"cold_secs":{:.3},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
+            set.len(),
+            cold.bytes,
+            cold.max_bytes,
+            cold.secs
+        )
+        .unwrap();
+    }
+    out.push('}');
+    out
 }
 
 #[tokio::main(flavor = "multi_thread")]

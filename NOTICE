@@ -7,6 +7,7 @@ Licence texts are in LICENSES/.
 
 Donor | Licence | Use
 teslatlas-service | AGPL-3.0-only | own code, copied
+tesatlas-compute | Apache-2.0 | own code, tile rasterisation adapted into the hub (hub/src/geo/tiles.rs), Copyright 2026 MAGRATHEAN UK LTD
 unsaid | AGPL-3.0-only | own code, project setup pattern
 Codexex | AGPL-3.0-only | own code, copied
 Termex | AGPL-3.0-only | own code, release script pattern

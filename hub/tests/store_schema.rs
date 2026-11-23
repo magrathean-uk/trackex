@@ -101,6 +101,8 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         "day_geometry",
         "day_index",
         "day_summary",
+        "day_bounds",
+        "tiles",
     ] {
         assert!(!columns(conn, table).is_empty(), "missing table {table}");
     }

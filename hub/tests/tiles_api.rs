@@ -1,0 +1,317 @@
+//! v1.1 route tiles: `GET /v1/tiles/{z}/{x}/{y}` behind the bearer, a cheap strong ETag, tiles
+//! built only from the cached day geometry, and every ingest, deletion or tombstone dropping the
+//! tiles the day touched. Synthetic coordinates only.
+
+#[path = "support/synth.rs"]
+mod synth;
+
+use hub::geo::format_utc_ms;
+use hub::geo::tiles::{SegmentKey, decode, empty_payload, level_for_zoom, normalised, tile_pixel};
+use synth::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const DEVICE: &str = "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B";
+const RUN: &str = "7B1D2C3E-4F50-4A61-9B72-8C93A4B5C6D7";
+const DAY: &str = "2026-06-14";
+const LAT: f64 = 47.5;
+const LON: f64 = 19.0;
+
+struct Raw {
+    status: u16,
+    etag: Option<String>,
+    body: Vec<u8>,
+}
+
+/// One request with a binary reply.
+async fn send(hub: &Hub, method: &str, path: &str, bearer: bool, extra: &[(&str, &str)]) -> Raw {
+    send_body(hub, method, path, bearer, extra, "").await
+}
+
+async fn send_body(
+    hub: &Hub,
+    method: &str,
+    path: &str,
+    bearer: bool,
+    extra: &[(&str, &str)],
+    body: &str,
+) -> Raw {
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: {}\r\nContent-Type: application/json\r\n",
+        body.len()
+    );
+    if bearer {
+        head.push_str(&format!("Authorization: Bearer {}\r\n", hub.bearer));
+    }
+    for (k, v) in extra {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
+    let status = head[9..12].parse().unwrap();
+    let etag = head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.eq_ignore_ascii_case("etag").then(|| v.trim().to_owned())
+    });
+    Raw {
+        status,
+        etag,
+        body: raw[split + 4..].to_vec(),
+    }
+}
+
+async fn tile(hub: &Hub, z: u8, x: u32, y: u32) -> Raw {
+    let r = send(hub, "GET", &format!("/v1/tiles/{z}/{x}/{y}"), true, &[]).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    r
+}
+
+/// The tile holding `(lat, lon)` at `z`.
+fn tile_of(lat: f64, lon: f64, z: u8) -> (u32, u32) {
+    let (nx, ny) = normalised(lat, lon).unwrap();
+    let n = f64::from(1u32 << z);
+    ((nx * n) as u32, (ny * n) as u32)
+}
+
+/// `n` points of `source` every 20 s from 08:00 UTC on `DAY`, about 70 m apart going east from
+/// `(lat, lon)`.
+fn track(source: &str, lat: f64, lon: f64, n: i64) -> Vec<Point> {
+    let start = T0 - 3 * 3_600_000;
+    (0..n)
+        .map(|i| {
+            let mut p = phone_point(start + i * 20_000, lat, lon + i as f64 * 0.001);
+            p.source = source.into();
+            p
+        })
+        .collect()
+}
+
+fn features(points: &[Point], run: Option<&str>) -> Vec<String> {
+    points
+        .iter()
+        .map(|p| {
+            let f = feature(p, DEVICE);
+            match run {
+                Some(run) => f.replacen(
+                    "\"properties\":{",
+                    &format!("\"properties\":{{\"trackex_import_run\":\"{run}\","),
+                    1,
+                ),
+                None => f,
+            }
+        })
+        .collect()
+}
+
+fn count(hub: &Hub, sql: &str) -> i64 {
+    hub.db().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// Every vertex of the day's geometry at `level`, as served by `GET /v1/tracks`.
+async fn day_vertices(hub: &Hub, level: u8) -> Vec<[f64; 2]> {
+    let t: Tracks = hub
+        .get(&format!("/v1/tracks?period=day&at={DAY}&level={level}"))
+        .await
+        .json();
+    t.features
+        .iter()
+        .flat_map(|f| f.geometry.coordinates.iter().flatten().copied())
+        .collect()
+}
+
+/// Every endpoint of every segment of the tile is a vertex of the day geometry at the zoom's
+/// level, rounded to the tile's pixel grid.
+async fn assert_zone_safe(hub: &Hub, z: u8, x: u32, y: u32, segments: &[SegmentKey]) {
+    let vertices: Vec<(i32, i32)> = day_vertices(hub, level_for_zoom(z))
+        .await
+        .iter()
+        .map(|&[lon, lat]| {
+            let (nx, ny) = normalised(lat, lon).unwrap();
+            tile_pixel(nx, ny, z, x, y)
+        })
+        .collect();
+    for s in segments {
+        for p in [(s.x1, s.y1), (s.x2, s.y2)] {
+            let p = (i32::from(p.0), i32::from(p.1));
+            assert!(vertices.contains(&p), "z{z}: {p:?} is not a day vertex");
+        }
+    }
+}
+
+#[tokio::test]
+async fn tiles_need_the_bearer_and_a_valid_key_and_answer_empty_tiles_cheaply() {
+    let hub = Hub::start("tiles-auth").await;
+    let r = send(&hub, "GET", "/v1/tiles/2/1/1", false, &[]).await;
+    assert_eq!(r.status, 401);
+    let r = send(
+        &hub,
+        "GET",
+        "/v1/tiles/2/1/1",
+        false,
+        &[("Authorization", "Bearer 0000")],
+    )
+    .await;
+    assert_eq!(r.status, 401);
+    for bad in [
+        "/v1/tiles/1/0/0",
+        "/v1/tiles/17/0/0",
+        "/v1/tiles/2/4/0",
+        "/v1/tiles/2/0/4",
+        "/v1/tiles/2/x/0",
+        "/v1/tiles/2/-1/0",
+    ] {
+        let r = send(&hub, "GET", bad, true, &[]).await;
+        assert_eq!(r.status, 400, "{bad}");
+        assert!(
+            String::from_utf8_lossy(&r.body).contains("\"invalid_query\""),
+            "{bad}"
+        );
+    }
+    // An empty area: the 8-byte payload with a strong tag, a 304 on revalidation, nothing stored.
+    let r = tile(&hub, 2, 1, 1).await;
+    assert_eq!(r.body, empty_payload());
+    let tag = r.etag.unwrap();
+    assert!(tag.starts_with('"') && tag.len() == 34);
+    let r = send(
+        &hub,
+        "GET",
+        "/v1/tiles/2/1/1",
+        true,
+        &[("If-None-Match", &tag)],
+    )
+    .await;
+    assert_eq!((r.status, r.body.len()), (304, 0));
+    assert_eq!(r.etag.as_deref(), Some(tag.as_str()));
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+}
+
+#[tokio::test]
+async fn tiles_build_from_day_geometry_revalidate_without_rebuilding_and_follow_ingest_and_delete()
+{
+    let hub = Hub::start("tiles-life").await;
+    hub.ingest(&features(&track("phone", LAT, LON, 30), None))
+        .await;
+
+    // Built from the day geometry, at three zoom bands; every endpoint is a day vertex.
+    let z = 13;
+    let (x, y) = tile_of(LAT, LON + 0.01, z);
+    let first = tile(&hub, z, x, y).await;
+    let segments = decode(&first.body).unwrap();
+    assert!(!segments.is_empty());
+    assert_zone_safe(&hub, z, x, y, &segments).await;
+    for z2 in [8u8, 10, 16] {
+        let (x2, y2) = tile_of(LAT, LON + 0.01, z2);
+        let r = tile(&hub, z2, x2, y2).await;
+        let s = decode(&r.body).unwrap();
+        assert!(!s.is_empty(), "z{z2}");
+        assert_zone_safe(&hub, z2, x2, y2, &s).await;
+    }
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 4);
+    assert_eq!(count(&hub, "SELECT count(*) FROM day_bounds"), 1);
+    let tag = first.etag.clone().unwrap();
+
+    // A 304 and a current tile are answered from the validator and the stored row: a payload
+    // planted in the store comes back unchanged, so nothing was rebuilt.
+    let planted: Vec<u8> = [1u8, 0, 0, 0, 0, 0, 0, 0].to_vec();
+    hub.db()
+        .execute(
+            "UPDATE tiles SET payload = ?1 WHERE z = ?2",
+            rusqlite::params![planted, z],
+        )
+        .unwrap();
+    let path = format!("/v1/tiles/{z}/{x}/{y}");
+    let r = send(&hub, "GET", &path, true, &[("If-None-Match", &tag)]).await;
+    assert_eq!(r.status, 304);
+    let r = tile(&hub, z, x, y).await;
+    assert_eq!(
+        (r.body.clone(), r.etag.clone()),
+        (planted, Some(tag.clone()))
+    );
+
+    // Another day far away touches neither the tag nor the stored tile.
+    let mut far = track("phone", LAT + 5.0, LON + 5.0, 5);
+    for p in &mut far {
+        let t = ts_ms(p) - 86_400_000;
+        p.timestamp = format_utc_ms(t);
+    }
+    hub.ingest(&features(&far, None)).await;
+    let r = tile(&hub, z, x, y).await;
+    assert_eq!(r.etag.as_deref(), Some(tag.as_str()));
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 4);
+
+    // More points on the day drop every tile it touched; the next read builds the tile again.
+    let mut more = track("phone", LAT, LON + 0.03, 5);
+    for p in &mut more {
+        let t = ts_ms(p) + 3_600_000;
+        p.timestamp = format_utc_ms(t);
+    }
+    hub.ingest(&features(&more, None)).await;
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+    let r = tile(&hub, z, x, y).await;
+    assert_ne!(r.etag.as_deref(), Some(tag.as_str()));
+    let rebuilt = decode(&r.body).unwrap();
+    assert!(segments.iter().all(|s| rebuilt.contains(s)));
+    assert_zone_safe(&hub, z, x, y, &rebuilt).await;
+
+    // Deleting the day leaves no trace of it: no stored tile, no bounds, an empty tile.
+    let r = send(&hub, "DELETE", &format!("/v1/days/{DAY}"), true, &[]).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+    assert_eq!(
+        count(
+            &hub,
+            &format!("SELECT count(*) FROM day_bounds WHERE day = '{DAY}'")
+        ),
+        0
+    );
+    let r = tile(&hub, z, x, y).await;
+    assert_eq!(r.body, empty_payload());
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+}
+
+#[tokio::test]
+async fn tiles_follow_an_import_undo_and_a_tombstone_without_a_row() {
+    let hub = Hub::start("tiles-keys").await;
+    let points = track("gpx", LAT, LON, 20);
+    hub.ingest(&features(&points, Some(RUN))).await;
+    let z = 14;
+    let (x, y) = tile_of(LAT, LON + 0.005, z);
+    let before = tile(&hub, z, x, y).await;
+    let before_segments = decode(&before.body).unwrap();
+    assert!(!before_segments.is_empty());
+
+    // Undo three points in the middle of the run: the tile drops and comes back without them.
+    let ts: Vec<String> = points[4..7]
+        .iter()
+        .map(|p| format!("\"{}\"", format_utc_ms(ts_ms(p))))
+        .collect();
+    let body = format!(
+        r#"{{"source":"gpx","run":"{RUN}","timestamps":[{}]}}"#,
+        ts.join(",")
+    );
+    let r = send_body(&hub, "POST", "/v1/points/delete-keys", true, &[], &body).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+    let after = tile(&hub, z, x, y).await;
+    assert_ne!(after.etag, before.etag);
+    let after_segments = decode(&after.body).unwrap();
+    assert_ne!(after_segments, before_segments);
+    assert_zone_safe(&hub, z, x, y, &after_segments).await;
+
+    // A key with no stored row between two remaining points still breaks the line there, so the
+    // tile changes again.
+    let gap = format_utc_ms(ts_ms(&points[10]) + 10_000);
+    let body = format!(r#"{{"source":"gpx","run":"{RUN}","timestamps":["{gap}"]}}"#);
+    let r = send_body(&hub, "POST", "/v1/points/delete-keys", true, &[], &body).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let last = tile(&hub, z, x, y).await;
+    assert_ne!(last.etag, after.etag);
+    assert_zone_safe(&hub, z, x, y, &decode(&last.body).unwrap()).await;
+}
