@@ -51,10 +51,16 @@ final class TrackexAppUITests: XCTestCase {
         // map without the day; ui-test.sh then asks the hub whether the day is gone.
         openDayDetails(app)
         XCTAssertTrue(app.buttons["day.exportGPX"].waitForExistence(timeout: 5), "Day details offers Export GPX")
-        designShot(app, "design-day-details")
         let delete = app.buttons["day.delete"]
-        if !delete.isHittable { app.descendants(matching: .any)["day.detailsSheet"].firstMatch.swipeUp() }
         XCTAssertTrue(delete.waitForExistence(timeout: 5), "Day details offers Delete this day")
+        // The sheet opens at the medium detent with Delete below the fold: drag it up until the row is on screen.
+        let screen = app.windows.firstMatch.frame
+        for _ in 0..<6 where !screen.contains(delete.frame) {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(screen.contains(delete.frame), "Delete this day is on screen")
+        designShot(app, "design-day-details")
         delete.tap()
         let alert = app.alerts["Delete this day?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
@@ -348,7 +354,11 @@ extension TrackexAppUITests {
             usleep(500_000)
         }
         XCTAssertTrue(finish.exists, "onboarding reaches Finish after pairing")
-        XCTAssertTrue(app.buttons["onboarding.places"].exists, "places to leave out come before the import")
+        // A fresh install waits for its zones (DEC-062); the fixture has none to restore.
+        let noZones = app.buttons["zones.restoring.none"]
+        if noZones.exists { noZones.tap() }
+        XCTAssertTrue(
+            app.buttons["onboarding.places"].waitForExistence(timeout: 10), "places to leave out come before the import")
         finish.tap()
     }
 }

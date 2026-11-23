@@ -5,7 +5,8 @@ extension TrackexAppUITests {
     /// The map bar gives the period and its count the first row and the steps and Status their own 44 pt
     /// cells on the second; nothing is truncated.
     func checkMapBarAtLargestTextSize(_ app: XCUIApplication) {
-        let period = app.staticTexts["map.period"]
+        // The period is a button: it opens the time strip.
+        let period = app.descendants(matching: .any)["map.period"].firstMatch
         let count = app.staticTexts["map.dayCount"]
         XCTAssertTrue(period.waitForExistence(timeout: 10), "the period shows")
         XCTAssertFalse(period.label.contains("\u{2026}") || count.label.contains("\u{2026}"), "nothing is truncated")
@@ -47,8 +48,11 @@ extension TrackexAppUITests {
         }
         designShot(app, "design-day-details-large-text")
         let delete = app.buttons["day.delete"]
-        for _ in 0..<6 where !delete.isHittable { app.swipeUp() }
-        XCTAssertTrue(delete.isHittable, "Delete this day is reachable at the largest text size")
+        for _ in 0..<6 where !screen.contains(delete.frame) {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(screen.contains(delete.frame), "Delete this day is reachable at the largest text size")
         XCTAssertTrue(app.buttons["day.exportGPX"].exists, "Export GPX is reachable at the largest text size")
         XCTAssertGreaterThanOrEqual(delete.frame.height, 44, "Delete this day is a 44 pt row")
         designShot(app, "design-day-details-large-text-actions")
