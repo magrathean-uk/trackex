@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# Checks one day on the live hub over WireGuard against G's zones; reads only, writes nothing.
+# Checks one day on the live hub against G's zones; reads only, writes nothing. Default route: the hub's SQLite
+# database read-only (tools/e2e/day_check_db.py through tools/pilot/hubdb.py: ssh to the VPS and
+# sqlite3 -readonly, or TRACKEX_HUB_DB=<copy>); no credential needed. TRACKEX_DAYCHECK_ROUTE=api uses the hub API
+# instead (below).
 #   tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>
 # Fails when the day has no points, a point lies inside a zone, or a line at any level (0 to 3) of
-# GET /v1/tracks enters a zone. The zones file is a JSON array of {"lat","lon","radius_m"}; keep it
-# outside the repository. The hub URL, certificate pin and tool bearer come from op-cached (1Password
+# GET /v1/tracks (database route: a cached day_geometry line) enters a zone. The zones file is a JSON array of {"lat","lon","radius_m"}; keep it
+# outside the repository. API route only: the hub URL, certificate pin and tool bearer come from op-cached (1Password
 # item TRACKEX_DAYCHECK_ITEM, default op://Personal/trackex-hub-tool, fields hub_url, tls_pin and
 # bearer); they reach the checker in its environment and are never printed.
 set -euo pipefail
@@ -15,6 +18,10 @@ day="$1"
 zones="$3"
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
 [ -r "$zones" ] || { echo "day-check: cannot read zones file $zones" >&2; exit 2; }
+
+if [ "${TRACKEX_DAYCHECK_ROUTE:-db}" = "db" ]; then
+  exec python3 -I "$ROOT/tools/e2e/day_check_db.py" "$day" --zones "$zones"
+fi
 
 e2e_bin="${TRACKEX_E2E_BIN:-}"
 if [ -z "$e2e_bin" ]; then

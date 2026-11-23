@@ -66,6 +66,7 @@ snapshot() {
   printf '%s' "$rows" | shasum -a 256
 }
 mkdir -p "$work/cwd"
+export TRACKEX_DAYCHECK_ROUTE=api  # these checks cover the API route; the database route has test_day_check_db.py
 before="$(snapshot)"
 
 # check <name> <expected exit> <expected text> <day-check args...>
