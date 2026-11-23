@@ -223,6 +223,8 @@ public final class PhoneTrackingEngine {
     public var onRecorded: Recorded?
     /// Receives each change of `activity` (the shell forwards it to the watchdog's silent-tracking alert).
     public var onActivity: (@MainActor (TrackingActivity) -> Void)?
+    /// Told of every usable fix the stream receives, stored or not (for the silent-tracking alert).
+    public var onUsableFix: (@MainActor () -> Void)?
     var reportedActivity: TrackingActivity?
     var probe: ((Probe) -> Void)?
 

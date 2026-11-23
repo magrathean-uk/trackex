@@ -2,7 +2,8 @@ import Foundation
 
 extension AppModel {
     /// A commit or a notification centre call that never returns must not keep the app open: "Stop and
-    /// exit" exits after this many seconds whatever is still running, and says so in the log.
+    /// exit" exits after this many seconds whatever is still running (the diagnostics flush included), and
+    /// says so in the log.
     static let stopExitSeconds = 5
 
     /// For the device checks: stops the engine (no relaunch services) and the pause region, waits for the
@@ -13,13 +14,15 @@ extension AppModel {
         engine.stop()
         engine.stopPauseRegion()
         let watchdogStopped = services.watchdog.trackingStopped()
+        // `finish` blocks the main actor until it exits, so the other path never runs a second one.
         let finish = { (waited: String) in
             self.recordSession("stop_relaunch_services_exit", withFix: false, waited: waited)
-            log.flush()
+            // The flush is bounded too: a diagnostics writer stalled on disk I/O must not keep the app open.
+            _ = log.flush(within: .seconds(Self.flushSeconds))
             exit(0)
         }
         Task {
-            try? await Task.sleep(for: .seconds(Self.stopExitSeconds))
+            try? await Task.sleep(for: .seconds(Self.stopExitSeconds - Self.flushSeconds))
             finish("timed_out")
         }
         Task {
@@ -28,4 +31,7 @@ extension AppModel {
             finish("complete")
         }
     }
+
+    /// The diagnostics flush's share of `stopExitSeconds`.
+    static let flushSeconds = 2
 }

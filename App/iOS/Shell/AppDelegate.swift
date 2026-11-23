@@ -62,12 +62,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         let reason = notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
-        await MainActor.run {
-            ShellLauncher.shared.model?.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
-                "watchdog": .string("notification_presented"), "reason": .string(reason ?? "unknown")
+        let identifier = notification.request.identifier
+        // A Location alert whose cause is already gone (access restored while it was being added) is
+        // being taken back: it is not shown in front.
+        let present = await MainActor.run { () -> Bool in
+            guard let model = ShellLauncher.shared.model else { return true }
+            let show = PhoneWatchdog.presentable(identifier, authorization: model.environment.location.authorization())
+            model.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
+                "watchdog": .string(show ? "notification_presented" : "notification_stale"),
+                "reason": .string(reason ?? "unknown")
             ]))
+            return show
         }
-        return [.banner, .sound]
+        return present ? [.banner, .sound] : []
     }
 }
 

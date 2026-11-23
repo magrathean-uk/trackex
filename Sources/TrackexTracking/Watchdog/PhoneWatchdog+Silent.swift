@@ -8,6 +8,17 @@ import TrackexCore
 /// quiet (a pause, a zone sleep, an explicit stop), so it shows only when recording stopped without any
 /// of those: it never shows while tracking is healthy. Every arm, push and cancel is logged
 /// (`silent_alert`); the fire is the notification itself.
+///
+/// Every usable fix the engine receives pushes it too (`usableFixReceived`), stored or not: an open stay
+/// stores nothing while the phone stays within its radius, and that is healthy recording.
+///
+/// Ordering (R1-ALERTS round 3): each arm and cancel takes a new `silent.generation`. A cancel removes the
+/// request at once, never queued behind a push that is still waiting on the notification centre; a push
+/// whose generation is stale skips its add, and one whose add returns after a cancel removes what it added.
+///
+/// Known iOS limit (lead ruling, 23 Nov): an app already paused or asleep in a zone has no alert pending.
+/// If Always is revoked or Location Services switched off while it is suspended and no later wake comes
+/// (no unlock, upload, Health delivery, foreground or region event), no app code runs and nothing alerts.
 extension PhoneWatchdog {
     nonisolated static let silentSeconds: TimeInterval = 600
     nonisolated static let silentPushSeconds: TimeInterval = 60
@@ -36,6 +47,12 @@ extension PhoneWatchdog {
         armSilentAlert(action: "pushed")
     }
 
+    /// Any usable fix the current recording received, stored or not (`PhoneTrackingEngine.onUsableFix`):
+    /// pushes the pending alert like a stored fix does.
+    public func usableFixReceived() {
+        silentAlertFix()
+    }
+
     /// The location check found access fine: an alert that may be pending from an earlier recording is
     /// taken back, unless the phone is recording movement now (then its fixes keep pushing it, and a
     /// moving engine that stores nothing for ten minutes is exactly what it reports).
@@ -47,28 +64,43 @@ extension PhoneWatchdog {
     func armSilentAlert(action: String) {
         silent.pushedAt = clock()
         silent.maybePending = true
+        silent.generation += 1
+        let generation = silent.generation
         record("silent_alert", ["action": .string(action)])
         let centre = centre
         let fresh = action == "armed"
         enqueueNotification { [weak self] in
+            // A cancel or a newer arm since this was queued owns the request now.
+            guard let self, self.silent.generation == generation else { return }
             // A fresh arm also takes back one that already fired (recording has resumed). Scheduling
             // replaces the pending request; only a refusal adds a line.
             if fresh { await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert]) }
+            guard self.silent.generation == generation else { return }
             let result = await centre.scheduleReporting(Self.silentNotification)
+            // An await boundary: a cancel during the call already removed the request, perhaps before this
+            // add landed, so the stale add is taken back. A newer arm is queued behind this step.
+            if self.silent.generation != generation, !self.silent.maybePending {
+                await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert])
+                return
+            }
             if case .scheduled = result { return }
-            self?.recordNotification(result, reason: .notRunningWhileMoving)
+            self.recordNotification(result, reason: .notRunningWhileMoving)
         }
     }
 
-    /// Removes the pending alert. Logged once per armed alert (or once per process for one an earlier
-    /// process may have left pending), so frequent wakes do not fill the log.
-    func cancelSilentAlert(reason: String) {
+    /// Removes the pending alert at once, not behind queued scheduling (a push held in the notification
+    /// centre must not keep an old request alive through a legitimate quiet). Logged once per armed alert
+    /// (or once per process for one an earlier process may have left pending), so frequent wakes do not
+    /// fill the log. Returns the removal, which Stop and exit awaits.
+    @discardableResult
+    func cancelSilentAlert(reason: String) -> Task<Void, Never> {
         silent.pushedAt = nil
-        guard silent.maybePending else { return }
+        guard silent.maybePending else { return Task {} }
         silent.maybePending = false
+        silent.generation += 1
         record("silent_alert", ["action": .string("cancelled"), "reason": .string(reason)])
         let centre = centre
-        enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert]) }
+        return Task { await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert]) }
     }
 
     nonisolated static let silentNotification = WatchdogNotification(
@@ -86,4 +118,6 @@ struct SilentAlertState {
     var pushedAt: Date?
     /// An alert may be pending: true at launch (an earlier process may have left one) and after each arm.
     var maybePending = true
+    /// Moves on with every arm and cancel, so a queued or in-flight push that is stale drops its add.
+    var generation = 0
 }

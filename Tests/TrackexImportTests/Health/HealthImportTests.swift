@@ -219,6 +219,24 @@ final class UploadCounter: @unchecked Sendable {
         })
     }
 
+    /// R1-ALERTS: a Health delivery can be the only wake a running app gets; the shell checks Location on it.
+    @Test func aBackgroundDeliveryWakesTheShellOnceAndOtherTriggersDoNot() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let wakes = WakeCount()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), center: NotificationCenter(),
+            wake: { wakes.add() })
+        await coordinator.launch()
+        await coordinator.run(.manual)
+        #expect(wakes.value == 0)
+        let handler = try #require(health.deliveryHandler)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            handler { done.resume() }
+        }
+        #expect(wakes.value == 1)
+    }
+
     @Test func aManualTriggerDuringARunGetsTheResultOfTheRerun() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()
@@ -239,6 +257,13 @@ final class UploadCounter: @unchecked Sendable {
         }
         #expect(try await store.pendingPoints().count == 6)
     }
+}
+
+final class WakeCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }
 
 /// A source whose first route read waits until `open()` is called.

@@ -102,13 +102,17 @@ public actor HealthImportCoordinator {
     /// The zone gate (DEC-055): while it is shut every run defers without reading Health, so the anchor does
     /// not move and nothing is lost. Nil runs ungated.
     private let zonesSettled: (@Sendable () async -> Bool)?
+    /// Told of every Health background delivery as it arrives, before anything else runs: such a delivery
+    /// can be the only wake a running app gets, so the shell runs its Location check on it (R1-ALERTS).
+    private let wake: (@Sendable () -> Void)?
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
         center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName,
-        zonesSettled: (@Sendable () async -> Bool)? = nil
+        zonesSettled: (@Sendable () async -> Bool)? = nil, wake: (@Sendable () -> Void)? = nil
     ) {
         self.zonesSettled = zonesSettled
+        self.wake = wake
         self.source = source
         self.importer = importer
         self.diagnostics = diagnostics
@@ -178,6 +182,7 @@ public actor HealthImportCoordinator {
     @discardableResult
     public func run(_ trigger: HealthImportTrigger) async -> HealthImportOutcome {
         triggerObserver?(trigger)
+        if trigger == .backgroundDelivery { wake?() }
         if var waiting = queued.last, waiting.plan == nil {
             waiting.trigger = trigger
             queued[queued.count - 1] = waiting

@@ -38,6 +38,20 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
         writer.sync { state in state.synchronize() }
     }
 
+    /// Like `flush`, but returns after `limit` even when the writer is stalled (for example on disk I/O):
+    /// true when everything recorded so far is on disk. The flush keeps running on a background thread.
+    @discardableResult
+    public func flush(within limit: Duration) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        let writer = writer
+        DispatchQueue.global(qos: .userInitiated).async {
+            writer.sync { state in state.synchronize() }
+            done.signal()
+        }
+        let nanos = limit.components.seconds * 1_000_000_000 + limit.components.attoseconds / 1_000_000_000
+        return done.wait(timeout: .now() + .nanoseconds(Int(nanos))) == .success
+    }
+
     /// Every log file of this directory, oldest first.
     public func logFiles() -> [URL] {
         writer.sync { state in state.files(maxRotatedFiles: maxRotatedFiles) }

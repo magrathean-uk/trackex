@@ -116,7 +116,10 @@ extension PhoneTrackingEngine {
         }
         if pipeline.stay != stayBefore { saveStay() }
         if pipeline.isStationary != wasStationary { noteActivity() }
-        if let fix = step.usableFix { noteUsable(fix, sleepZones: step.sleepZones, in: run) }
+        if let fix = step.usableFix {
+            noteUsable(fix, sleepZones: step.sleepZones, in: run)
+            onUsableFix?()
+        }
         guard !step.points.isEmpty || step.endsStream else { return nil }
         return enqueueCommit(step.points, endOfStream: step.endsStream)
     }

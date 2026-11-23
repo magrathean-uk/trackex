@@ -88,6 +88,8 @@ public final class PhoneWatchdog: Watchdog {
     /// inherited from an earlier process (or is closed).
     var episodeOwner: Int?
     var notifications: Task<Void, Never>?
+    /// Numbers each location check, so an overlapping older check can tell a newer one ran.
+    var locationCheck = 0
     /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
     var silent = SilentAlertState()
 
@@ -123,72 +125,6 @@ public final class PhoneWatchdog: Watchdog {
 
     public func appDidLaunch(authorization: LocationAuthorization) async {
         await checkLocationAccess(authorization, trigger: "launch")
-    }
-
-    /// The location check behind `appDidLaunch`, run on every wake the shell gets (`trigger` names it: a
-    /// launch, the app coming to the front, an authorisation change, an unlock, a watch presence ping, an
-    /// upload session event). Core Location neither relaunches nor wakes an app that lost Always, so any
-    /// wake is the first chance to see the change. Every outcome is logged (`location_check`), and so is
-    /// the notification centre's answer (`notification`), so a walk can be judged from the log alone.
-    public func checkLocationAccess(_ authorization: LocationAuthorization, trigger: String) async {
-        // Build 3 could leave either a pending location trigger or an already delivered alert.
-        await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle])
-        await reconcileExplicitStop()
-        var fields: [String: DiagnosticsValue] = [
-            "trigger": .string(trigger), "authorization": .string(TrackingPipeline.name(of: authorization))
-        ]
-        guard let reason = Self.reason(for: authorization) else {
-            if authorization == .always, episode.isLocationEpisodeOpen() {
-                episode.setLocationEpisodeOpen(false)
-                fields["outcome"] = .string("closed")
-                record("location_check", fields)
-                silentAlertAccessFine()
-                await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
-            } else {
-                fields["outcome"] = .string("ok")
-                record("location_check", fields)
-                silentAlertAccessFine()
-            }
-            return
-        }
-        guard !episode.isLocationEpisodeOpen() else {
-            fields["outcome"] = .string("suppressed")
-            fields["reason"] = .string("episode_open")
-            if let delivered = await centre.isDelivered(WatchdogIdentifiers.locationAlert) {
-                fields["delivered"] = .bool(delivered)
-            }
-            record("location_check", fields)
-            return
-        }
-        episode.setLocationEpisodeOpen(true)
-        fields["outcome"] = .string("scheduled")
-        record("location_check", fields)
-        // The immediate alert says the same: the pre-armed one would only repeat it later.
-        cancelSilentAlert(reason: "location_alert")
-        record("alert", ["reason": .string(reason.rawValue)])
-        let result = await centre.scheduleReporting(WatchdogNotification(
-            identifier: WatchdogIdentifiers.locationAlert, reason: reason,
-            title: "Tracking is off", body: reason == .locationOff
-                ? "Location is switched off for trackex. Tap to restore it."
-                : "Location is limited for trackex. Tap to restore Always and precise location.",
-            trigger: .immediate))
-        recordNotification(result, reason: reason)
-    }
-
-    func recordNotification(_ result: WatchdogScheduleResult, reason: WatchdogReason) {
-        var fields: [String: DiagnosticsValue] = ["reason": .string(reason.rawValue)]
-        switch result {
-        case .scheduled(let alerts):
-            fields["result"] = .string("scheduled")
-            if let alerts { fields["alert_setting"] = .string(alerts) }
-        case .notAuthorised(let status):
-            fields["result"] = .string("not_authorised")
-            fields["status"] = .string(status)
-        case .failed(let code):
-            fields["result"] = .string("failed")
-            fields["error"] = .string(code)
-        }
-        record("notification", fields)
     }
 
     public func didRecord(_ point: Point) async {
@@ -285,6 +221,7 @@ public final class PhoneWatchdog: Watchdog {
             // Recording that resumes arms it again with its next stored fix.
             silent.pushedAt = nil
             silent.maybePending = false
+            silent.generation += 1
             await notifications?.value
             return .rearmTracking
         }
@@ -300,9 +237,15 @@ public final class PhoneWatchdog: Watchdog {
         episode.setStopPending(true)
         if episode.isStoppedEpisodeOpen() { retireEpisode() }
         silent.moving = false
-        cancelSilentAlert(reason: "stop")
+        // The silent alert goes at once, not behind queued scheduling, and the returned task waits for
+        // that removal first, so Stop and exit cannot leave it pending behind a held push.
+        let silentRemoved = cancelSilentAlert(reason: "stop")
         let centre = centre
-        return enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+        let stopped = enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+        return Task {
+            await silentRemoved.value
+            await stopped.value
+        }
     }
 
     /// After an explicit stop no later episode opened: any stopped alert and episode left are the stopped
@@ -329,7 +272,7 @@ public final class PhoneWatchdog: Watchdog {
         regionMonitor?.monitor(circle)
     }
 
-    static func reason(for authorization: LocationAuthorization) -> WatchdogReason? {
+    nonisolated static func reason(for authorization: LocationAuthorization) -> WatchdogReason? {
         switch authorization {
         case .denied: .locationOff
         case .whenInUse, .reducedAccuracy: .locationDowngraded

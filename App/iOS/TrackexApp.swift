@@ -198,6 +198,8 @@ struct AppServices {
         // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
         // when it pauses, sleeps in a zone or is stopped.
         engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
+        // Every usable fix pushes it, stored or not (an open stay stores nothing within its radius).
+        engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         let environment = AppEnvironment(

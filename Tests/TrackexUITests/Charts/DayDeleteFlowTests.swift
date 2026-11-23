@@ -52,6 +52,78 @@ struct DayDeleteFlowTests {
     }
 }
 
+/// R1-ALERTS round 3: a day already pending deletion, or scrubbed, offers no second delete from any
+/// path that opens it; a day that cannot be read can still be deleted.
+@MainActor
+@Suite("Day delete once")
+struct DayDeleteOnceTests {
+    private let day = LocalDay("2026-11-13")!
+
+    @Test("A day reopened while its deletion is pending shows as pending and cannot be deleted again")
+    func pendingDayIsNotDeletedTwice() async {
+        let log = DayDeleteLog()
+        // The cache was scrubbed by the first delete; the reopened screen (map, period pill's Open day,
+        // a day arrow) reads an empty day.
+        let history = ChartsHistory(points: [])
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        await deletions.setPending([DeletionTicket(id: DeletionID(rawValue: 7), target: .day(day), localDeleted: 11)])
+        let model = DayModel(day: day, history: history, deletions: deletions, diagnostics: log)
+        await model.load()
+        #expect(model.deletion == .pending)
+        #expect(model.dayIsGone)
+        #expect(!model.canDelete)
+        model.askToDelete()
+        #expect(model.confirmDelete() == nil)
+        #expect(await deletions.targets.isEmpty)
+        #expect(log.events == [
+            "day_delete_already_pending", "day_delete_ignored state=pending step=ask",
+            "day_delete_ignored state=pending step=confirm"
+        ])
+    }
+
+    @Test("Another day's pending deletion does not block this one")
+    func otherDayPendingDoesNotBlock() async {
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        let other = LocalDay("2026-11-12")!
+        await deletions.setPending([DeletionTicket(id: DeletionID(rawValue: 7), target: .day(other), localDeleted: 3)])
+        let model = DayModel(day: day, history: ChartsHistory(points: ChartsFixture.steady), deletions: deletions)
+        await model.load()
+        #expect(model.canDelete)
+        await model.confirmDelete()?.value
+        #expect(await deletions.targets == [.day(day)])
+    }
+
+    @Test("A scrubbed day with no points offers no delete")
+    func scrubbedDayOffersNoDelete() async {
+        let log = DayDeleteLog()
+        let deletions = ChartsDeletions(script: [])
+        let model = DayModel(day: day, history: ChartsHistory(points: []), deletions: deletions, diagnostics: log)
+        await model.load()
+        #expect(!model.canDelete)
+        #expect(model.confirmDelete() == nil)
+        #expect(await deletions.targets.isEmpty)
+        #expect(log.events == ["day_delete_ignored state=empty step=confirm"])
+    }
+
+    @Test("A day that cannot be read offline can still be deleted by its date")
+    func unreadableDayCanBeDeleted() async {
+        let history = ChartsHistory(points: ChartsFixture.steady)
+        await history.setFailing(true)
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        let model = DayModel(day: day, history: history, deletions: deletions)
+        await model.load()
+        guard case .failed = model.phase else {
+            Issue.record("expected the read to fail")
+            return
+        }
+        #expect(model.canDelete)
+        model.askToDelete()
+        await model.confirmDelete()?.value
+        #expect(await deletions.targets == [.day(day)])
+        #expect(model.dayIsGone && model.phase == .ready && model.deletion == .pending)
+    }
+}
+
 /// Records the day-delete lines as "event key=value ..." with sorted keys, without the fixed target field.
 private final class DayDeleteLog: DiagnosticsLog, @unchecked Sendable {
     private let lock = NSLock()

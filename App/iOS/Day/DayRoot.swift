@@ -74,6 +74,11 @@ struct DayMapScreen: View {
                     Text(message)
                 } actions: {
                     Button("Try again") { Task { await model.load() } }
+                    // Offline and never cached: the day can still be deleted by its date.
+                    if model.canDelete {
+                        Button("Delete this day", role: .destructive) { model.askToDelete() }
+                            .accessibilityIdentifier("day.delete.unread")
+                    }
                 }
             case .ready:
                 if model.dayIsGone { deletedPanel }

@@ -60,6 +60,16 @@ public final class DayModel {
 
     public func load() async {
         phase = .loading
+        // A day already deleted on this phone and waiting for the hub (opened again from the map, the
+        // period pill or a day arrow) shows as pending and offers no second delete.
+        if deletion == .idle, let ticket = try? await deletions.pending().first(where: { $0.target == .day(day) }) {
+            record("day_delete_already_pending")
+            dayIsGone = true
+            deletion = .pending
+            phase = .ready
+            Task { await follow(ticket) }
+            return
+        }
         do {
             let value = try await history.day(day)
             let circles = try await history.clipCircles()
@@ -107,10 +117,30 @@ public final class DayModel {
     /// a day before the hub answers, so a file shared after that would outlive the deletion.
     public var canExport: Bool { phase == .ready && !dayIsGone && deletion != .running }
 
+    /// Whether the screen offers Delete: not while a deletion runs, is pending or is done, not for a day
+    /// already gone from this phone, and not for a loaded day with no points (a deleted day's scrubbed
+    /// cache). A day that could not be read (offline, never cached) can still be deleted: the store
+    /// deletes by day without its detail.
+    public var canDelete: Bool { refusal == nil }
+
+    /// Why Delete is not offered now, for the log; nil when it is.
+    private var refusal: String? {
+        switch deletion {
+        case .running, .pending, .confirmed: return stateName
+        case .idle, .confirming, .failed: break
+        }
+        if dayIsGone { return "gone" }
+        switch phase {
+        case .loading: return "loading"
+        case .ready where points.isEmpty: return "empty"
+        case .ready, .failed: return nil
+        }
+    }
+
     /// Opens the one question. Logs either way; while a deletion runs or after it there is nothing to ask.
     public func askToDelete() {
-        guard deletion == .idle || isFailed || deletion == .confirming else {
-            record("day_delete_ignored", ["step": "ask", "state": stateName])
+        if let refusal {
+            record("day_delete_ignored", ["step": "ask", "state": refusal])
             return
         }
         deletion = .confirming
@@ -129,12 +159,9 @@ public final class DayModel {
     /// back while the deletion starts. The returned task runs the deletion and follows the hub.
     @discardableResult
     public func confirmDelete() -> Task<Void, Never>? {
-        switch deletion {
-        case .running, .pending, .confirmed:
-            record("day_delete_ignored", ["step": "confirm", "state": stateName])
+        if let refusal {
+            record("day_delete_ignored", ["step": "confirm", "state": refusal])
             return nil
-        case .idle, .confirming, .failed:
-            break
         }
         record("day_delete_confirmed", ["state": stateName])
         deletion = .running
@@ -154,6 +181,13 @@ public final class DayModel {
         record("day_delete_done", ["local_deleted": String(ticket.localDeleted)])
         dayIsGone = true
         deletion = .pending
+        // A day deleted without its detail (it could not be read) now shows as deleted.
+        if case .failed = phase { phase = .ready }
+        await follow(ticket)
+    }
+
+    /// Follows a queued day delete until the hub confirms or refuses it.
+    private func follow(_ ticket: DeletionTicket) async {
         for await state in deletions.updates(for: ticket.id) {
             switch state {
             case .pending:
@@ -184,11 +218,6 @@ public final class DayModel {
         case .confirmed: "confirmed"
         case .failed: "failed"
         }
-    }
-
-    private var isFailed: Bool {
-        if case .failed = deletion { return true }
-        return false
     }
 
     /// Text for the deletion banner, nil when no deletion has started.

@@ -85,7 +85,9 @@ actor ChartsDeletions: DeletionCoordinator {
             }
         }
     }
-    func pending() async throws -> [DeletionTicket] { [] }
+    var pendingTickets: [DeletionTicket] = []
+    func setPending(_ tickets: [DeletionTicket]) { pendingTickets = tickets }
+    func pending() async throws -> [DeletionTicket] { pendingTickets }
 }
 
 private struct Rig {

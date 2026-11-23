@@ -174,4 +174,18 @@ import TrackexStore
         #expect(log.names.contains("rerun_after_failure"))
         #expect(log.events.last { $0.fields["event"] == .string("acknowledged") }?.fields["hub_deleted"] == .int(3))
     }
+
+    /// R1-ALERTS round 3: deleting a day again while its first delete waits for the hub (the screen
+    /// reopened from the period pill) queues no second hub delete and no second tombstone.
+    @Test func aSecondDeleteOfAPendingDayQueuesNothing() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points)
+        await rig.outbox.flush()
+        let deletions = rig.coordinator()
+        let first = try await deletions.delete(.day(outboxDay1))
+        let second = try await deletions.delete(.day(outboxDay1))
+        #expect(second.id == first.id)
+        #expect(try await deletions.pending().map(\.id) == [first.id])
+        #expect(try await rig.store.tombstones().count == 1)
+    }
 }

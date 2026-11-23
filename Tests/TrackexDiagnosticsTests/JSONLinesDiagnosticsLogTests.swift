@@ -25,6 +25,17 @@ import TrackexCore
         objects.compactMap { ($0["fields"] as? [String: Any])?["i"] as? Int }
     }
 
+    /// R1-ALERTS round 3: Stop and exit's flush is bounded even when the writer is stalled on disk I/O.
+    @Test func aBoundedFlushReturnsWhileTheWriterIsStalled() throws {
+        let dir = try makeDirectory()
+        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
+        DiagnosticsFileWriter.shared(for: dir.standardizedFileURL).enqueue { _ in Thread.sleep(forTimeInterval: 1.5) }
+        let start = Date()
+        #expect(log.flush(within: .milliseconds(200)) == false)
+        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(log.flush(within: .seconds(10)))
+    }
+
     @Test func writesOneLineWithTheInterfaceKeys() throws {
         let dir = try makeDirectory()
         let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
