@@ -91,6 +91,14 @@ public struct PresenceAnswer: Sendable, Hashable {
         return gap > Self.farMetres + fix.horizontalAccuracy + watch.horizontalAccuracy + margin ? .far : .near
     }
 
+    /// Near with evidence: both fixes usable and current (as for `verdict`) and at most `farMetres` apart. The
+    /// fallback near (no phone fix, or a stale one) proves nothing, so only this may end a tracking stretch.
+    public func provesNear(watch: Fix?, at arrival: Date) -> Bool {
+        guard let gap = distance(watch: watch), let validAt, let watch,
+              Self.isCurrent(validAt, at: arrival), Self.isCurrent(watch.timestamp, at: arrival) else { return false }
+        return gap <= Self.farMetres
+    }
+
     /// Metres between the phone's fix and the watch's, when both are usable.
     public func distance(watch: Fix?) -> Double? {
         guard let fix, fix.isUsable, let watch, watch.isUsable else { return nil }

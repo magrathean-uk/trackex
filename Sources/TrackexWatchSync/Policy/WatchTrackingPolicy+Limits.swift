@@ -35,6 +35,29 @@ extension WatchTrackingPolicy {
         return true
     }
 
+    public func isPhoneAbsent(at now: Date) -> Bool {
+        if elsewhereSince != nil { return true }
+        if let answeredNearAt, now >= answeredNearAt, now.timeIntervalSince(answeredNearAt) <= Self.nearAnswerValidity {
+            return false
+        }
+        return isHeartbeatStale(at: now)
+    }
+
+    func isHeartbeatStale(at now: Date) -> Bool {
+        guard let reference = lastHeartbeat ?? armedAt else { return false }
+        let reply = lastHeartbeat != nil && heartbeatWasPingReply == true
+        let validity = reply ? min(staleAfter, Self.nearAnswerValidity) : staleAfter
+        return now.timeIntervalSince(reference) > validity
+    }
+
+    /// The phone publishes a context whenever a ping wakes it, so a heartbeat stamped while the watch waited
+    /// for an answer only shows that the phone replied, not that it travels with the watch.
+    func isPingReply(_ stamp: Date?) -> Bool {
+        guard let stamp, let lastPingAt else { return false }
+        let sinceAsked = stamp.timeIntervalSince(lastPingAt)
+        return sinceAsked >= -Self.clockSlack && sinceAsked <= Self.presenceWait + Self.clockSlack
+    }
+
     /// Whether an answer to `id` arriving now is matched to the latest ping.
     public func acceptsAnswer(to id: UUID, at now: Date) -> Bool {
         guard let activePing, activePing.id == id else { return false }

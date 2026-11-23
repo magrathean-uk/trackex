@@ -53,4 +53,38 @@ private func armedA() -> WatchTrackingPolicy {
         #expect(policy.state == .dormant)
     }
 
+    /// Review of round 3: the phone is elsewhere. Ping at 0 s, takeover outside at 31 s, a kept fix at 32 s, then a
+    /// matched answer without a phone fix at 33 s (the fallback near). It proves nothing: the outing keeps running
+    /// and the moving fix at 38 s is still recorded.
+    @Test func aNearAnswerWithoutAPhoneFixDoesNotEndAnOuting() throws {
+        var policy = armedA()
+        _ = policy.handle(.tick, at: at(181))
+        _ = policy.handle(.moving, at: at(190))
+        let ping = try #require(policy.activePing)
+        _ = policy.handle(.presenceTimeout, at: at(221))
+        #expect(policy.state == .full)
+        _ = policy.handle(.keptPoint, at: at(222))
+        #expect(policy.handle(.presenceAnswer(pingID: ping.id, verdict: .near), at: at(223)) == [])
+        #expect(policy.state == .full && policy.phoneAbsent)
+        _ = policy.handle(.keptPoint, at: at(228))
+        #expect(policy.state == .full && policy.locationDemand == .full)
+    }
+
+    /// Review of round 3: ping at 0 s, hold at 30 s, exit at 60 s, a genuine heartbeat at 550 s and no answer. Once
+    /// the ping's answer window is over, the next tick decides on that heartbeat (still fresh) and ends the outing.
+    @Test func aFreshHeartbeatEndsAHeldExitOutingOnceItsAnswerWindowIsOver() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.tick, at: at(181))
+        _ = policy.handle(.moving, at: at(190))
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        _ = policy.handle(.leftZone, at: at(250))
+        _ = policy.handle(.keptPoint, at: at(700))
+        #expect(policy.handle(.heartbeat, at: at(740)) == [])
+        #expect(policy.state == .full)
+        _ = policy.handle(.keptPoint, at: at(780))
+        #expect(policy.handle(.tick, at: at(791)) == [.flush])
+        #expect(policy.state == .dormant && !policy.phoneAbsent && policy.exitTakeoverPing == nil)
+    }
+
 }

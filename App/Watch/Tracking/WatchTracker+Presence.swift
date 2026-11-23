@@ -111,7 +111,8 @@ extension WatchTracker {
         record(.session, fields)
         if matched {
             let reason = verdict == .near ? "phone_near" : PresenceOutcome.farReason
-            dispatch(.presenceAnswer(pingID: answer.pingID, verdict: verdict), at: now, reason: reason)
+            let proven = answer.provesNear(watch: watch, at: now)
+            dispatch(.presenceAnswer(pingID: answer.pingID, verdict: verdict, proven: proven), at: now, reason: reason)
         }
         completeConnectivityTasksIfIdle()
     }

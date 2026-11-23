@@ -59,6 +59,13 @@ public struct PointSpacing: Sendable, Hashable {
         return .held
     }
 
+    /// Keeps `point` as the first point of an outing whatever its spacing (the watch's held-exit fix: the caller
+    /// has already bounded its accuracy). It becomes both references.
+    public mutating func anchor(_ point: Point) -> Keep {
+        remember(point, as: .spaced)
+        return .spaced
+    }
+
     public mutating func reset() {
         lastKept = nil
         lastSpaced = nil

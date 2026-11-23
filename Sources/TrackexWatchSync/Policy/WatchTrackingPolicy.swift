@@ -25,7 +25,9 @@ import Foundation
 ///   a heartbeat carries no ping id and may be the phone waking for the ping far away; a near answer ends it, and
 ///   once the ping is answered or its `answerWindow` is over a heartbeat or stillness ends it as usual. A far
 ///   answer still takes over inside a zone.
-/// - A near answer to the still active ping ends any tracking stretch (matched by ping id).
+/// - A proven near answer to the still active ping ends any tracking stretch (matched by ping id); a near without
+///   current fixes (the fallback verdict) or a far answer only settles the ping. A held exit's ping that goes
+///   unanswered through its `answerWindow` leaves the decision to the last genuine heartbeat.
 ///
 /// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old and no near
 /// answer arrived in the last `nearAnswerValidity` seconds, or while the watch tracks after a takeover, until
@@ -45,8 +47,10 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         /// A qualifying activity or distance signal.
         case moving
         /// The phone answered a ping, with the verdict the app took from it (`PresenceAnswer.verdict`).
-        /// Matched by the ping id and by the watch's own arrival time, never by the phone's clock.
-        case presenceAnswer(pingID: UUID, verdict: PresenceAnswer.Verdict)
+        /// Matched by the ping id and by the watch's own arrival time, never by the phone's clock. `proven`: the
+        /// near verdict rests on current fixes within `PresenceAnswer.farMetres` (`PresenceAnswer.provesNear`),
+        /// not on the fallback; only a proven near ends a tracking stretch.
+        case presenceAnswer(pingID: UUID, verdict: PresenceAnswer.Verdict, proven: Bool = false)
         /// The motion sensor reports the watch is still; a pending takeover is dropped.
         case stoppedMoving
         /// A point passed the spacing filter during a tracking stretch.
@@ -125,33 +129,10 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     /// The watch moved and waits for the phone to answer the presence ping.
     public var isTakeoverPending: Bool { pendingTakeoverSince != nil }
 
-    public func isPhoneAbsent(at now: Date) -> Bool {
-        if elsewhereSince != nil { return true }
-        if let answeredNearAt, now >= answeredNearAt, now.timeIntervalSince(answeredNearAt) <= Self.nearAnswerValidity {
-            return false
-        }
-        return isHeartbeatStale(at: now)
-    }
-
     /// The watch tracks after a takeover while the phone is in touch again, though not heard from since the
     /// takeover (for example after it answered from far away). The caption says the phone is elsewhere.
     public func isPhoneElsewhere(at now: Date) -> Bool {
         isTracking && elsewhereSince != nil && !isHeartbeatStale(at: now)
-    }
-
-    private func isHeartbeatStale(at now: Date) -> Bool {
-        guard let reference = lastHeartbeat ?? armedAt else { return false }
-        let reply = lastHeartbeat != nil && heartbeatWasPingReply == true
-        let validity = reply ? min(staleAfter, Self.nearAnswerValidity) : staleAfter
-        return now.timeIntervalSince(reference) > validity
-    }
-
-    /// The phone publishes a context whenever a ping wakes it, so a heartbeat stamped while the watch waited
-    /// for an answer only shows that the phone replied, not that it travels with the watch.
-    func isPingReply(_ stamp: Date?) -> Bool {
-        guard let stamp, let lastPingAt else { return false }
-        let sinceAsked = stamp.timeIntervalSince(lastPingAt)
-        return sinceAsked >= -Self.clockSlack && sinceAsked <= Self.presenceWait + Self.clockSlack
     }
 
     private var isTracking: Bool { state == .full || state == .zoneSleep }
@@ -169,8 +150,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             break
         case .moving, .keptPoint:
             noteMovement(event, at: now)
-        case let .presenceAnswer(pingID, verdict):
-            answered(pingID, verdict: verdict, at: now)
+        case let .presenceAnswer(pingID, verdict, proven):
+            answered(pingID, verdict: verdict, proven: proven, at: now)
         case .stoppedMoving:
             noteStill()
         case .arm, .reArmTapped, .stopPressed:
@@ -182,6 +163,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case let .launched(newBootID):
             actions = launched(bootID: newBootID, at: now)
         }
+        settleUnansweredExit(at: now)
         actions += evaluatePresence(at: now)
         actions += evaluateMotion(at: now)
         forgetStretch(wasTracking: wasTracking)
@@ -369,16 +351,26 @@ extension WatchTrackingPolicy {
         if let elsewhereSince, now > elsewhereSince, !reply, !awaitsExitAnswer(at: now) { self.elsewhereSince = nil }
     }
 
+    /// A held exit's ping that went unanswered through its `answerWindow`: the last genuine heartbeat (not a ping
+    /// reply) stamped after the takeover ends the stretch, as any heartbeat would have without the wait.
+    private mutating func settleUnansweredExit(at now: Date) {
+        guard exitTakeoverPing != nil, !awaitsExitAnswer(at: now) else { return }
+        exitTakeoverPing = nil
+        guard let elsewhereSince, let lastHeartbeat, lastHeartbeat > elsewhereSince,
+              heartbeatWasPingReply != true else { return }
+        self.elsewhereSince = nil
+    }
+
     /// The phone answered the latest ping. Near: the phone counts as present for `nearAnswerValidity` (by the
-    /// watch's clock), which is not a heartbeat; while the watch tracks, this ends the stretch. Far: a dormant
-    /// watch that is moving takes over at once; while the watch tracks, it changes nothing. An answer to an older
-    /// ping, or one later than `answerWindow`, changes nothing.
-    private mutating func answered(_ pingID: UUID, verdict: PresenceAnswer.Verdict, at now: Date) {
+    /// watch's clock), which is not a heartbeat; while the watch tracks, only a proven near ends the stretch. Far:
+    /// a dormant watch that is moving takes over at once; while the watch tracks, it changes nothing. An answer to
+    /// an older ping, or one later than `answerWindow`, changes nothing.
+    private mutating func answered(_ pingID: UUID, verdict: PresenceAnswer.Verdict, proven: Bool, at now: Date) {
         guard acceptsAnswer(to: pingID, at: now) else { return }
         activePing = nil
         exitTakeoverPing = nil
         if isTracking {
-            guard verdict == .near else { return }
+            guard verdict == .near, proven else { return }
             elsewhereSince = nil
             answeredNearAt = now
             return

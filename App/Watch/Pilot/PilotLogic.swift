@@ -185,6 +185,12 @@ enum FixAdmission {
         if takenUnder == .full { return true }
         return exitTakeover && accuracy >= 0 && accuracy <= WatchTrackingPolicy.usableAccuracy
     }
+
+    /// How an admitted point is kept: the exit fix of a held takeover is the outing's anchor, kept even where
+    /// spacing would drop it (its accuracy is already bounded by `admits`); any other point passes `PointSpacing`.
+    static func keep(_ point: Point, exitTakeover: Bool, spacing: inout PointSpacing) -> PointSpacing.Keep? {
+        exitTakeover ? spacing.anchor(point) : spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+    }
 }
 
 /// How a pending takeover ended, for the `presence_end` line (tools/pilot/README.md).

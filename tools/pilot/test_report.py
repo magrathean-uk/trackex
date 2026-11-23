@@ -197,12 +197,14 @@ class OutingTests(LogDirTest):
 
     def test_outing_at_home_without_a_near_answer_still_fails(self):
         # "fixless": a near verdict without fixes (the fallback) proves no proximity; "distant": over 150 m apart;
-        # "stale": both fixes 75 s old at the answer (review of round 2), the distance describes earlier positions.
+        # "stale": both fixes 75 s old at the answer (review of round 2), the distance describes earlier positions;
+        # "future": a negative age (review of round 3) is no fresh fix.
         for name, kwargs in (("far", {"verdict": "far"}), ("late", {"answer_after_end": 61}),
                              ("tracked", {"to_full": True}), ("fixless", {"distance": None}),
                              ("distant", {"distance": 151.0}), ("stale", {"distance": 8.0, "ages": (75.0, 75.0)}),
                              ("stale-phone", {"ages": (61.0, 5.0)}), ("stale-watch", {"ages": (5.0, 61.0)}),
-                             ("ageless", {"ages": (None, None)})):
+                             ("ageless", {"ages": (None, None)}), ("future", {"distance": 8.0, "ages": (-75.0, 10.0)}),
+                             ("future-watch", {"ages": (5.0, -1.0)})):
             with self.subTest(name):
                 shutil.rmtree(self.dir)
                 os.mkdir(self.dir)

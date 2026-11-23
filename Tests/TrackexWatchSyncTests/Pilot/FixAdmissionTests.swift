@@ -30,7 +30,7 @@ private struct Run {
         let exitTakeover = exitFirst && policy.state == .full
         if FixAdmission.admits(takenUnder: takenUnder, exitTakeover: exitTakeover, policy: policy,
                                transition: transition, accuracy: point.horizontalAccuracy),
-           spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds) != nil {
+           FixAdmission.keep(point, exitTakeover: exitTakeover, spacing: &spacing) != nil {
             kept.append(now)
         }
         if let transition, !exitFirst { apply(transition, at: now) }
@@ -70,6 +70,23 @@ private struct Run {
         run.receive(fix(105, north: 200), takenUnder: .full, nil)
         run.receive(fix(110, north: 250), takenUnder: .full, nil)
         #expect(run.kept == [at(60), at(105), at(110)])
+    }
+
+    /// Review of round 3: the same timeline with a 60 m-accuracy exit fix. Admission takes up to 65 m and spacing
+    /// would drop anything over 50 m, but the exit fix is the outing's anchor, so it is kept.
+    @Test func aCoarseExitFixOfAHeldTakeoverIsStillTheAnchor() throws {
+        var run = Run()
+        _ = run.policy.handle(.launched(bootID: "boot-1"), at: at(-300))
+        _ = run.policy.handle(.heartbeat, at: at(-300))
+        _ = run.policy.handle(.arm, at: at(-300))
+        _ = run.policy.handle(.enteredZone, at: at(-290))
+        _ = run.policy.handle(.tick, at: at(-1))
+        _ = run.policy.handle(.moving, at: at(0))
+        _ = run.policy.handle(.presenceTimeout, at: at(30))
+        run.receive(fix(60, north: 150, accuracy: 60), takenUnder: .dormant, .exit(zone))
+        #expect(run.policy.state == .full && run.kept == [at(60)])
+        run.receive(fix(82, north: 20), takenUnder: .full, .enter(zone))
+        #expect(run.kept == [at(60)])
     }
 
     /// The exit fix was taken under the dormant demand: only a usable accuracy makes it a point. An ordinary exit

@@ -273,9 +273,10 @@ def false_start(start, end, events):
 
 
 def fresh_fixes(answer):
-    """Whether both fixes behind a presence answer's distance were at most `NEAR_PROOF_AGE_S` old at the answer."""
+    """Whether both fixes behind a presence answer's distance were 0 to `NEAR_PROOF_AGE_S` old at the answer (a
+    negative age is a fix from the future and proves nothing)."""
     ages = [number(answer.f(key)) for key in ("phone_fix_age_s", "watch_fix_age_s")]
-    return all(age is not None and age <= NEAR_PROOF_AGE_S for age in ages)
+    return all(age is not None and 0 <= age <= NEAR_PROOF_AGE_S for age in ages)
 
 
 def check_outing(name, start, end, events, delivered):

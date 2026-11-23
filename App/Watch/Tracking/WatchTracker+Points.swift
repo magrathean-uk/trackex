@@ -40,7 +40,7 @@ extension WatchTracker {
             // A held point (a stop) keeps the route without gaps but is not movement for the stillness rule. A fix
             // replayed after a relaunch is not kept, so every fix logged as kept reaches the queue.
             if !snapshot.filterState.state.isReplay(point) {
-                keep = spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+                keep = FixAdmission.keep(point, exitTakeover: exitTakeover, spacing: &spacing)
             }
             if keep == .spaced { dispatch(.keptPoint, at: now) }
             if keep != nil { enqueue { tracker in await tracker.buffer([point]) } }
