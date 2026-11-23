@@ -57,7 +57,7 @@ func northFix(_ metres: Double, accuracy: Double = 10) -> PresenceAnswer.Fix {
         timestamp: Date(timeIntervalSince1970: 1_781_604_000))
 }
 
-/// An answer to `id` with a near or far verdict.
-func presenceAnswer(_ id: UUID, near: Bool) -> WatchTrackingPolicy.Event {
-    .presenceAnswer(pingID: id, verdict: near ? .near : .far)
+/// An answer to `id` with a near or far verdict; a near one is proven by current fixes unless `proven` says not.
+func presenceAnswer(_ id: UUID, near: Bool, proven: Bool? = nil) -> WatchTrackingPolicy.Event {
+    .presenceAnswer(pingID: id, verdict: near ? .near : .far, proven: proven ?? near)
 }

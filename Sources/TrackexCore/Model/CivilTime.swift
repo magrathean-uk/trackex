@@ -31,14 +31,15 @@ enum CivilTime {
         return CivilDate(year: year, month: month, day: day)
     }
 
-    static func floorDiv(_ a: Int, _ b: Int) -> Int {
+    static func floorDiv<T: BinaryInteger>(_ a: T, _ b: T) -> T {
         let q = a / b
         return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q
     }
 
     /// An ISO 8601 date-time with an explicit offset, as a UTC instant in milliseconds plus the offset.
     struct Stamp: Equatable {
-        var epochMilliseconds: Int
+        /// 64 bits: Int is 32 bits on the watch (arm64_32), and today's epoch milliseconds do not fit.
+        var epochMilliseconds: Int64
         var offsetMinutes: Int
     }
 
@@ -52,8 +53,8 @@ enum CivilTime {
               LocalDay(year: y, month: mo, day: d) != nil, h < 24, mi < 60, s < 60,
               let millis = scan.fraction(), let offset = scan.offset(), scan.atEnd
         else { return nil }
-        let seconds = daysFromCivil(year: y, month: mo, day: d) * 86_400 + h * 3600 + mi * 60 + s - offset * 60
-        return Stamp(epochMilliseconds: seconds * 1000 + millis, offsetMinutes: offset)
+        let seconds = Int64(daysFromCivil(year: y, month: mo, day: d)) * 86_400 + Int64(h * 3600 + mi * 60 + s - offset * 60)
+        return Stamp(epochMilliseconds: seconds * 1000 + Int64(millis), offsetMinutes: offset)
     }
 
     /// Byte cursor for `parse`.
@@ -111,13 +112,13 @@ enum CivilTime {
     }
 
     /// Formats the instant at the given offset: `Z` for 0, otherwise `+HH:MM`; milliseconds only when non-zero.
-    static func format(epochMilliseconds: Int, offsetMinutes: Int, utcDesignator: Bool = true) -> String {
-        let local = epochMilliseconds + offsetMinutes * 60_000
+    static func format(epochMilliseconds: Int64, offsetMinutes: Int, utcDesignator: Bool = true) -> String {
+        let local = epochMilliseconds + Int64(offsetMinutes) * 60_000
         let totalSeconds = floorDiv(local, 1000)
-        let millis = local - totalSeconds * 1000
+        let millis = Int(local - totalSeconds * 1000)
         let days = floorDiv(totalSeconds, 86_400)
-        let secOfDay = totalSeconds - days * 86_400
-        let c = civilFromDays(days)
+        let secOfDay = Int(totalSeconds - days * 86_400)
+        let c = civilFromDays(Int(days))
         var text = String(
             format: "%04d-%02d-%02dT%02d:%02d:%02d", c.year, c.month, c.day,
             secOfDay / 3600, (secOfDay % 3600) / 60, secOfDay % 60)
@@ -133,10 +134,11 @@ enum CivilTime {
 }
 
 extension Date {
-    /// The instant in whole milliseconds since the Unix epoch (the wire precision).
-    var epochMilliseconds: Int { Int((timeIntervalSince1970 * 1000).rounded()) }
+    /// The instant in whole milliseconds since the Unix epoch (the wire precision). Int64 end to end: Int is
+    /// 32 bits on the watch (arm64_32), where today's value (about 1.8 trillion) would trap.
+    public var epochMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
 
-    init(epochMilliseconds: Int) { self.init(timeIntervalSince1970: Double(epochMilliseconds) / 1000) }
+    public init(epochMilliseconds: Int64) { self.init(timeIntervalSince1970: Double(epochMilliseconds) / 1000) }
 
     /// The `defs.utc_timestamp` wire form: UTC with `Z`, milliseconds only when not zero.
     public var utcTimestampText: String { CivilTime.format(epochMilliseconds: epochMilliseconds, offsetMinutes: 0) }

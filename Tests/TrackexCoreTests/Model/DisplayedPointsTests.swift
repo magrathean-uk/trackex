@@ -3,7 +3,7 @@ import Testing
 @testable import TrackexCore
 
 private func point(_ seconds: Double, _ source: PointSource, speed: Double = 1) -> Point {
-    Point(timestamp: Date(epochMilliseconds: 1_800_000_000_000 + Int(seconds * 1000)), utcOffsetMinutes: 0,
+    Point(timestamp: Date(epochMilliseconds: 1_800_000_000_000 + Int64(seconds * 1000)), utcOffsetMinutes: 0,
           latitude: 50, longitude: 10, altitude: nil, horizontalAccuracy: 5, speed: speed, course: 0, source: source)
 }
 

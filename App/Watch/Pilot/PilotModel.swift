@@ -25,8 +25,9 @@ struct WatchFix: Sendable, Hashable, Codable {
     /// `source` of the `fix` diagnostics line.
     var source: String { fromAccessory ? "phone" : "gps" }
 
-    /// The `ts` of the diagnostics line; the kept point carries the same millisecond.
-    var epochMilliseconds: Int { Int((timestamp.timeIntervalSince1970 * 1000).rounded()) }
+    /// The `ts` of the diagnostics line; the kept point carries the same millisecond. Int64: Int is 32 bits on
+    /// the watch (arm64_32), where today's epoch milliseconds would trap.
+    var epochMilliseconds: Int64 { timestamp.epochMilliseconds }
 
     /// The fix as a presence answer compares it with the phone's.
     var presenceFix: PresenceAnswer.Fix {
@@ -35,7 +36,7 @@ struct WatchFix: Sendable, Hashable, Codable {
 
     /// The watch point for this fix, its time cut to the millisecond the wire carries.
     func point(timeZone: TimeZone = .current) -> Point {
-        let time = Date(timeIntervalSince1970: Double(epochMilliseconds) / 1000)
+        let time = Date(epochMilliseconds: epochMilliseconds)
         return Point(
             timestamp: time, utcOffsetMinutes: timeZone.secondsFromGMT(for: time) / 60,
             latitude: latitude, longitude: longitude, altitude: altitude,

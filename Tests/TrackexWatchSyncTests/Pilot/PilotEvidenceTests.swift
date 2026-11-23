@@ -65,6 +65,16 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         let takeover = try #require(PresenceOutcome.between(pending, timedOut, reason: "presence_timeout"))
         #expect(takeover == .takeover && !takeover.withdrawsPing)
 
+        // The same inside a zone: held until the watch leaves it, and the ping stays for a late answer.
+        var inZone = dormant
+        _ = inZone.handle(.enteredZone, at: at(100))
+        var pendingInZone = inZone
+        _ = pendingInZone.handle(.moving, at: at(200))
+        var held = pendingInZone
+        _ = held.handle(.presenceTimeout, at: at(230))
+        let heldOutcome = try #require(PresenceOutcome.between(pendingInZone, held, reason: "presence_timeout"))
+        #expect(heldOutcome == .heldInZone && !heldOutcome.withdrawsPing)
+
         var far = pending
         _ = far.handle(presenceAnswer(id, near: false), at: at(205))
         #expect(PresenceOutcome.between(pending, far, reason: PresenceOutcome.farReason) == .phoneFar)

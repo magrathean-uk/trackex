@@ -135,7 +135,14 @@ extension WatchTracker {
     /// changed, or when the phone's ack is behind the floor and the last republish is at least 60 s old.
     func publishWatchContext(after reply: PhoneContextAck? = nil) async {
         guard let queue else { return }
-        let context = await queue.context(state: policy.state)
+        // The state is read again after the await: a heartbeat may have changed it meanwhile, and the old state
+        // must not go out after the new one.
+        var state = policy.state
+        var context = await queue.context(state: state)
+        while state != policy.state {
+            state = policy.state
+            context = await queue.context(state: state)
+        }
         let now = Date()
         if let reply, !syncThrottle.shouldPublish(context, phoneAck: reply.ack, now: now) { return }
         link.publish(context)

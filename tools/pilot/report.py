@@ -36,6 +36,11 @@ FIRST_POINT_BAR_M = 300.0
 ZONE_EXIT_BAR_M = 150.0
 MOVING_SPEED_MPS = 1.0
 MAX_MOVING_GAP_S = 60.0
+NEAR_ANSWER_AFTER_END_S = 60.0
+# The presence answer's far distance (PresenceAnswer.farMetres): a false start needs the two fixes within it.
+NEAR_PROOF_M = 150.0
+# Both fixes behind that distance must be at most this old when the answer arrived, or it describes earlier positions.
+NEAR_PROOF_AGE_S = 60.0
 KINDS = {"session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm", "import"}
 REQUIRED_TOUCHES = {"A": 0, "B": 1}
 DEFAULT_TOKEN_REF = "op://Personal/trackex-hub-tool/token"
@@ -233,6 +238,45 @@ def outing_points(start, end, events):
     tracking = session(window, "tracking_start")
     since = tracking[0].t if tracking else start.t
     return [p for p in kept_points(window) if p.t >= since]
+
+
+def false_start(start, end, events):
+    """The verdict distance (m) when an outing was a false start, else False.
+
+    A false start is not a phone-less outing: the watch went to zone sleep at its start and never to `full` (and
+    kept no point) before it ended, and the phone answered the ping that started it with a `near` verdict before
+    the end or within `NEAR_ANSWER_AFTER_END_S` after it (the phone's heartbeat ends the outing a moment before
+    its answer arrives). The answer must prove proximity: a `distance_m` (both sides had a fix) of at most
+    `NEAR_PROOF_M`, from fixes both at most `NEAR_PROOF_AGE_S` old at the answer (`phone_fix_age_s`,
+    `watch_fix_age_s`). A `near` without fixes is only the fallback verdict and proves nothing. Nothing was recorded,
+    so the outing rules have nothing to judge."""
+    if end is None:
+        return False
+    states = [e for e in session(events, "state") if e.device == "watch" and e.t <= end.t]
+    # The state line that started the outing is written just before its outing_start line.
+    before = [e for e in states if e.t <= start.t]
+    if not before or before[-1].f("to") != "zone-sleep" or any(e.f("to") == "full" for e in states if e.t > start.t):
+        return False
+    if outing_points(start, end, events):
+        return False
+    pings = [e for e in session(events, "presence_ping") if e.device == "watch" and e.t <= start.t]
+    if not pings or not present(pings[-1].f("id")):
+        return False
+    ping = pings[-1]
+    for answer in session(events, "presence_answer"):
+        distance = number(answer.f("distance_m"))
+        if (answer.device == "watch" and answer.f("id") == ping.f("id") and answer.f("verdict") == "near"
+                and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S
+                and distance is not None and distance <= NEAR_PROOF_M and fresh_fixes(answer)):
+            return distance
+    return False
+
+
+def fresh_fixes(answer):
+    """Whether both fixes behind a presence answer's distance were 0 to `NEAR_PROOF_AGE_S` old at the answer (a
+    negative age is a fix from the future and proves nothing)."""
+    ages = [number(answer.f(key)) for key in ("phone_fix_age_s", "watch_fix_age_s")]
+    return all(age is not None and 0 <= age <= NEAR_PROOF_AGE_S for age in ages)
 
 
 def check_outing(name, start, end, events, delivered):
@@ -507,7 +551,18 @@ def cmd_outing(args):
     else:
         delivered = {"hub": False, "counts": delivered_counts(events)}
     failed = 0
+    judged = []
     for name, start, end in found:
+        near = false_start(start, end, events)
+        if near is False:
+            judged.append((name, start, end))
+            continue
+        print(f"FALSE START outing {name}: the phone answered near {fmt_m(near)} away and the watch stayed in zone "
+              "sleep; not a phone-less outing, not judged")
+    if not judged:
+        print(f"FAIL no phone-less outing in the logs ({len(found)} false start(s))")
+        return 1
+    for name, start, end in judged:
         failures, facts = check_outing(name, start, end, events, delivered)
         if failures:
             failed += 1
@@ -516,7 +571,9 @@ def cmd_outing(args):
         else:
             extra = f", first point {fmt_m(facts['first_point_m'])}" if facts.get("first_point_m") is not None else ""
             print(f"PASS outing {name}: {facts['touches']} touches, {facts['kept']} kept points{extra}")
-    print(f"{len(found) - failed} of {len(found)} outings pass")
+    starts = len(found) - len(judged)
+    extra = f"; {starts} false start(s) not judged" if starts else ""
+    print(f"{len(judged) - failed} of {len(judged)} outings pass{extra}")
     return 1 if failed else 0
 
 

@@ -165,12 +165,42 @@ enum SessionTransition: Equatable {
     }
 }
 
+/// Whether a watch fix becomes a track point, and when its zone transition reaches the policy.
+enum FixAdmission {
+    /// An exit that ends a held wait takes over at this very fix, so the policy hears of it before the point
+    /// decision; any other transition reaches it after (a fix that enters a zone is never a point anyway).
+    static func appliesFirst(_ transition: ZoneSleepTracker.Transition?, policy: WatchTrackingPolicy) -> Bool {
+        guard case .exit = transition else { return false }
+        return policy.heldInZoneSince != nil && policy.state == .dormant
+    }
+
+    /// A fix taken at full accuracy while the policy tracks, or the exit fix a held takeover started at: that one
+    /// was taken under the dormant demand, so it needs a usable accuracy. Never a fix that enters a zone.
+    static func admits(
+        takenUnder: WatchTrackingPolicy.LocationDemand, exitTakeover: Bool, policy: WatchTrackingPolicy,
+        transition: ZoneSleepTracker.Transition?, accuracy: Double
+    ) -> Bool {
+        if case .enter = transition { return false }
+        guard policy.state == .full else { return false }
+        if takenUnder == .full { return true }
+        return exitTakeover && accuracy >= 0 && accuracy <= WatchTrackingPolicy.usableAccuracy
+    }
+
+    /// How an admitted point is kept: the exit fix of a held takeover is the outing's anchor, kept even where
+    /// spacing would drop it (its accuracy is already bounded by `admits`); any other point passes `PointSpacing`.
+    static func keep(_ point: Point, exitTakeover: Bool, spacing: inout PointSpacing) -> PointSpacing.Keep? {
+        exitTakeover ? spacing.anchor(point) : spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+    }
+}
+
 /// How a pending takeover ended, for the `presence_end` line (tools/pilot/README.md).
 enum PresenceOutcome: String, Equatable {
     case phoneNearby = "phone_nearby"
     case phoneFar = "phone_far"
     case takeover
     case notMoving = "not_moving"
+    /// The wait ran out inside a zone: the takeover waits for the watch to leave it.
+    case heldInZone = "held_in_zone"
     case cancelled
 
     /// The reason `WatchTracker` dispatches a far answer with.
@@ -182,6 +212,7 @@ enum PresenceOutcome: String, Equatable {
         if reason == farReason, after.isTracking { return .phoneFar }
         if !after.phoneAbsent { return .phoneNearby }
         if after.isTracking { return .takeover }
+        if after.heldInZoneSince != nil { return .heldInZone }
         return after.state == .dormant ? .notMoving : .cancelled
     }
 

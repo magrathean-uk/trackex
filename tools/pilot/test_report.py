@@ -155,6 +155,66 @@ class OutingTests(LogDirTest):
         code, out = self.check(log)
         self.assertEqual(code, 0, out)
 
+    def home_start(self, log, name, start, *, verdict="near", answer_after_end=0.1, to_full=False, distance=4.0,
+                   ages=(5.0, 5.0)):
+        """Build 11 at home: a ping times out, the watch goes to zone sleep, a heartbeat ends the outing and the
+        late answer to the ping arrives just after."""
+        log.add(start - 32, "watch", "session", event="presence_ping", id=f"ping-{name}", queued=True, route="transfer")
+        log.add(start - 0.001, "watch", "session", event="state", **{"from": "dormant", "to": "zone-sleep"},
+                reason="presence_timeout", mechanism="A")
+        log.add(start, "watch", "session", event="outing_start", outing=name, mechanism="A", zone_radius_m=150.0)
+        log.add(start + 0.001, "watch", "session", event="tracking_start", outing=name, mechanism="A", touches=0,
+                trigger="auto")
+        if to_full:
+            log.add(start + 100, "watch", "session", event="state", **{"from": "zone-sleep", "to": "full"},
+                    reason="zone_exit", mechanism="A")
+        end = start + 3000
+        log.add(end, "watch", "session", event="state", **{"from": "zone-sleep", "to": "dormant"},
+                reason="heartbeat", mechanism="A")
+        log.add(end, "watch", "session", event="outing_end", outing=name)
+        proof = {} if distance is None else {"distance_m": distance}
+        for key, age in zip(("phone_fix_age_s", "watch_fix_age_s"), ages):
+            if age is not None:
+                proof[key] = age
+        log.add(end + answer_after_end, "watch", "session", event="presence_answer", id=f"ping-{name}",
+                verdict=verdict, matched=False, **proof)
+
+    def test_false_start_at_home_is_not_judged(self):
+        log = Log()
+        self.home_start(log, "home", T0)
+        log.outing("walk", T0 + 5000, [T0 + 5010 + i * 20 for i in range(6)])
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertIn("FALSE START outing home: the phone answered near 4.0 m away", out)
+        self.assertIn("1 of 1 outings pass; 1 false start(s) not judged", out)
+
+    def test_only_false_starts_leave_nothing_to_judge(self):
+        log = Log()
+        self.home_start(log, "home", T0)
+        code, out = self.check(log)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL no phone-less outing in the logs (1 false start(s))", out)
+
+    def test_outing_at_home_without_a_near_answer_still_fails(self):
+        # "fixless": a near verdict without fixes (the fallback) proves no proximity; "distant": over 150 m apart;
+        # "stale": both fixes 75 s old at the answer (review of round 2), the distance describes earlier positions;
+        # "future": a negative age (review of round 3) is no fresh fix.
+        for name, kwargs in (("far", {"verdict": "far"}), ("late", {"answer_after_end": 61}),
+                             ("tracked", {"to_full": True}), ("fixless", {"distance": None}),
+                             ("distant", {"distance": 151.0}), ("stale", {"distance": 8.0, "ages": (75.0, 75.0)}),
+                             ("stale-phone", {"ages": (61.0, 5.0)}), ("stale-watch", {"ages": (5.0, 61.0)}),
+                             ("ageless", {"ages": (None, None)}), ("future", {"distance": 8.0, "ages": (-75.0, 10.0)}),
+                             ("future-watch", {"ages": (5.0, -1.0)})):
+            with self.subTest(name):
+                shutil.rmtree(self.dir)
+                os.mkdir(self.dir)
+                log = Log()
+                self.home_start(log, name, T0, **kwargs)
+                code, out = self.check(log)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"FAIL outing {name}: kept points: no kept watch point", out)
+                self.assertNotIn("FALSE START", out)
+
     def test_lost_watch_point_fails(self):
         log = Log()
         times = self.walk()

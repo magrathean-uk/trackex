@@ -30,7 +30,7 @@ import TrackexCore
         let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
         let time = Date(timeIntervalSince1970: 1_781_420_400.25)
         log.record(DiagnosticsEvent(time: time, kind: .fix, fields: [
-            "lat": .double(50.5), "speed": .double(.nan), "kept": .bool(true), "ts": .int(1_781_420_400_250),
+            "lat": .double(50.5), "speed": .double(.nan), "kept": .bool(true), "ts": .int64(1_781_420_400_250),
             "source": .string("gps \"quoted\"\n")
         ]))
         log.flush()

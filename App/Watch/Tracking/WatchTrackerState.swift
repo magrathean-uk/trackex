@@ -95,7 +95,7 @@ struct TrackerStateFile {
         do {
             return .loaded(try JSONDecoder().decode(TrackerSnapshot.self, from: data))
         } catch {
-            let stamp = Int(Date().timeIntervalSince1970)
+            let stamp = Int64(Date().timeIntervalSince1970)
             let aside = url.deletingLastPathComponent().appendingPathComponent("tracker-state-unreadable-\(stamp).json")
             do {
                 try manager.moveItem(at: url, to: aside)

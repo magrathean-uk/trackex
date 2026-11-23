@@ -146,7 +146,7 @@ public struct ZoneFilter: ZoneFiltering {
         var p = entry ? to : from
         p.latitude = c.latitude
         p.longitude = c.longitude
-        p.timestamp = Date(epochMilliseconds: t0 + Int((Double(t1 - t0) * u).rounded()))
+        p.timestamp = Date(epochMilliseconds: t0 + Int64((Double(t1 - t0) * u).rounded()))
         p.event = nil
         p.synthetic = true
         p.breakBefore = entry
