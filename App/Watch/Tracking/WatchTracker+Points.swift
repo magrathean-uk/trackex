@@ -7,7 +7,8 @@ import WatchKit
 
 /// Fixes, zone sleep, the zone filter and the background refresh task.
 extension WatchTracker {
-    /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`;
+    /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`
+    /// (or is held after a 50 s stop);
     /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it. Only a
     /// kept point gets its own `fix` line; every fix counts towards the minute's `fix_summary`, which holds no
     /// position. The observed snapshot changes only on a zone transition, or once when the fix marks where the
@@ -27,21 +28,23 @@ extension WatchTracker {
         let wasInside = zoneSleep.current != nil
         let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
         if transition != nil { snapshot.zoneSleep = zoneSleep }
-        var kept = false
+        var keep: PointSpacing.Keep?
         if takenUnder == .full, policy.state == .full, !Self.isEnter(transition) {
             let point = fix.point()
-            kept = spacing.accept(point)
-            if kept {
-                dispatch(.keptPoint, at: now)
-                enqueue { tracker in await tracker.buffer([point]) }
-            }
+            // A held point (a stop) keeps the route without gaps but is not movement for the stillness rule.
+            keep = spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+            if keep == .spaced { dispatch(.keptPoint, at: now) }
+            if keep != nil { enqueue { tracker in await tracker.buffer([point]) } }
         }
+        let kept = keep != nil
         if kept {
-            record(.fix, [
+            var fields: [String: DiagnosticsValue] = [
                 "ts": .int(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
                 "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
                 "kept": .bool(true), "full_accuracy": .bool(true), "demand": .string(takenUnder.name)
-            ])
+            ]
+            if keep == .held { fields["held"] = .bool(true) }
+            record(.fix, fields)
         }
         let sample = FixSummary.Sample(
             accuracy: fix.horizontalAccuracy, fromPhone: fix.fromAccessory, fullAccuracy: takenUnder == .full, kept: kept,
