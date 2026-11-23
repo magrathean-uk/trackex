@@ -22,7 +22,8 @@ struct MapRoot: View {
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        _model = State(initialValue: MapModel(history: environment.history, zones: environment.zones))
+        _model = State(initialValue: MapModel(
+            history: environment.history, zones: environment.zones, tiles: environment.routeTiles))
     }
 
     var body: some View {

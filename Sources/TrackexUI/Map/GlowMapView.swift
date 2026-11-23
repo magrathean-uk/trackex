@@ -67,6 +67,9 @@ public struct GlowMapView: UIViewRepresentable {
         var model: MapModel
         private let overlay = GlowOverlay()
         private let glowRenderer: GlowOverlayRenderer
+        /// Hub route tiles under the glow lines, when the model has a tile source (`MapTiles.swift`).
+        private let tileOverlay = RouteTileOverlay()
+        private let tileRenderer: RouteTileOverlayRenderer?
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
         private var seenFitRequest = 0
@@ -76,12 +79,18 @@ public struct GlowMapView: UIViewRepresentable {
         init(model: MapModel, renderer: any GlowRendering) {
             self.model = model
             glowRenderer = GlowOverlayRenderer(overlay: overlay, renderer: renderer)
+            if let tiles = model.routeTiles {
+                tileRenderer = RouteTileOverlayRenderer(overlay: tileOverlay, tiles: tiles)
+            } else {
+                tileRenderer = nil
+            }
         }
 
         func attach(to mapView: MKMapView) {
             // The renderer delegate must be in place before the overlay is added, or MapKit caches
             // an empty renderer.
             mapView.delegate = self
+            if tileRenderer != nil { mapView.addOverlay(tileOverlay, level: .aboveRoads) }
             mapView.addOverlay(overlay, level: .aboveRoads)
 
             // A single tap waits for a double tap to fail, so double-tap zoom never opens a day.
@@ -100,11 +109,15 @@ public struct GlowMapView: UIViewRepresentable {
         /// Swaps the drawn content when the model's revision changed, then fits the routes once.
         func refresh(_ mapView: MKMapView) {
             if glowRenderer.revision != model.contentRevision || model.contentRevision == 0 {
+                let tiled = model.drawsFromTiles
                 let content = GlowOverlayContent(
-                    days: model.visibleDays, clipCircles: model.clipCircles,
+                    days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: model.clipCircles,
                     colourBySpeed: model.colourBySpeed, revision: model.contentRevision)
                 glowRenderer.show(content)
-                routeBounds = content.bounds
+                tileRenderer?.show(enabled: tiled, clipCircles: model.clipCircles, revision: model.contentRevision)
+                routeBounds = tiled ? GlowOverlayContent(
+                    days: model.visibleDays + model.visiblePending, clipCircles: [], colourBySpeed: false,
+                    revision: 0).bounds : content.bounds
             }
             fitRoutesOnce(on: mapView)
             fitForFilterChange(on: mapView)
@@ -182,7 +195,9 @@ public struct GlowMapView: UIViewRepresentable {
         ) -> Bool { true }
 
         public func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            overlay === self.overlay ? glowRenderer : MKOverlayRenderer(overlay: overlay)
+            if overlay === self.overlay { return glowRenderer }
+            if overlay === tileOverlay, let tileRenderer { return tileRenderer }
+            return MKOverlayRenderer(overlay: overlay)
         }
 
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {

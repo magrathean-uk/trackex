@@ -1,0 +1,36 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+
+private let tilePairReply = """
+{"device_id":"0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30","token":"trkx_fixturetokenNOTREAL_000000000000000",\
+"expires_at":"2026-07-16T10:00:00Z"}
+"""
+
+@Suite("HubClient route tiles (v1.1)")
+struct HubClientTileTests {
+    @Test func aTileIsFetchedWithTheBearerAndRevalidatedWithItsETag() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let payload = Data([1, 0, 0, 0, 0, 0, 0, 0])
+        let stub = try await TLSStub(certificate: certificate) { request in
+            if request.path == "/v1/pair" { return .json(200, tilePairReply) }
+            if request.header("If-None-Match") == "\"t1\"" { return StubResponse(status: 304, body: Data()) }
+            return StubResponse(status: 200, body: payload, headers: ["ETag": "\"t1\""])
+        }
+        let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+        _ = try await client.pair(
+            HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
+                          expiresAt: Date(timeIntervalSinceNow: 600)),
+            deviceName: "G iPhone")
+        let key = try #require(RouteTileKey(z: 13, x: 4_100, y: 2_730))
+
+        #expect(try await client.tile(key, ifNoneMatch: nil) == .fresh(payload, etag: "\"t1\""))
+        let request = try #require(stub.requests.last)
+        #expect(request.method == "GET")
+        #expect(request.target == "/v1/tiles/13/4100/2730")
+        #expect(request.header("Authorization")?.hasPrefix("Bearer ") == true)
+
+        #expect(try await client.tile(key, ifNoneMatch: "\"t1\"") == .notModified)
+    }
+}

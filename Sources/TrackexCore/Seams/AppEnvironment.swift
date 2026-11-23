@@ -33,6 +33,8 @@ public struct AppEnvironment: Sendable {
     public var watchdog: any Watchdog
     public var renderer: any GlowRendering
     public var diagnostics: any DiagnosticsLog
+    /// Hub route tiles for the all-time map (v1.1); nil draws every route from the history.
+    public var routeTiles: (any RouteTileProviding)?
 
     public init(
         build: BuildIdentity,
@@ -48,7 +50,8 @@ public struct AppEnvironment: Sendable {
         watchdog: any Watchdog,
         renderer: any GlowRendering,
         diagnostics: any DiagnosticsLog,
-        plainPointSink: (any PointSink)? = nil
+        plainPointSink: (any PointSink)? = nil,
+        routeTiles: (any RouteTileProviding)? = nil
     ) {
         self.build = build
         self.installID = installID
@@ -64,5 +67,6 @@ public struct AppEnvironment: Sendable {
         self.watchdog = watchdog
         self.renderer = renderer
         self.diagnostics = diagnostics
+        self.routeTiles = routeTiles
     }
 }

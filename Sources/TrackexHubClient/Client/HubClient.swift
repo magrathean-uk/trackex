@@ -14,7 +14,7 @@ public enum HubConnectionState: Sendable, Hashable {
 /// The bearer lives only in the `SecureItemStore` (the Keychain in the app). Every request opens a fresh
 /// pinned connection; a certificate other than the pinned one is `HubError.pinMismatch` before any byte of
 /// the request, the code or the bearer is sent.
-public actor HubClient: HubAPI {
+public actor HubClient: HubAPI, HubTileFetching {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
     /// The last record read or written, shown in the pairing state when the store cannot be read at
@@ -207,6 +207,18 @@ public actor HubClient: HubAPI {
         return try await history(HubRequest(method: "GET", path: "/v1/tracks", query: query), ifNoneMatch, HubWire.tracksPage)
     }
 
+    // MARK: v1.1 route tiles
+
+    /// `GET /v1/tiles/{z}/{x}/{y}` with the device bearer over the pinned connection; a 304 for a matching
+    /// `ifNoneMatch`. The payload is binary (`RouteTilePayload`), returned undecoded.
+    public func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
+        var request = HubRequest(method: "GET", path: "/v1/tiles/\(key.z)/\(key.x)/\(key.y)")
+        request.ifNoneMatch = ifNoneMatch
+        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
+        if response.status == 304 { return .notModified }
+        return .fresh(response.body, etag: response.etag)
+    }
+
     // MARK: Interface 5
 
     public func deleteDay(_ date: LocalDay) async throws -> Int {
@@ -275,6 +287,7 @@ public actor HubClient: HubAPI {
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"
         case "/v1/points/delete-keys": "delete_keys"
+        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
         case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
         default: "other"
         }

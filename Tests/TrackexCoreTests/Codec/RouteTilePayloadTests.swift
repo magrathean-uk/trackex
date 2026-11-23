@@ -1,0 +1,106 @@
+import Foundation
+import Testing
+@testable import TrackexCore
+
+/// Payload v1 of `GET /v1/tiles`, against a payload the hub's builder made (`Tests/Fixtures`, kept in
+/// step by the hub test `route_tile_fixture`; synthetic open-ocean lines).
+@Suite struct RouteTilePayloadTests {
+    static let fixtureKey = RouteTileKey(z: 10, x: 426, y: 483)!
+
+    static func fixture() throws -> Data {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/route-tile-v1.bin")
+        return try Data(contentsOf: url)
+    }
+
+    /// A payload v1 for `key` with `segments`, as the hub lays it out.
+    static func payload(_ key: RouteTileKey, _ segments: [RouteTileSegment]) -> Data {
+        var data = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        u32(1)
+        guard !segments.isEmpty else {
+            u32(0)
+            return data
+        }
+        for v in [1, UInt32(key.z), UInt32(key.x), UInt32(key.y), UInt32(segments.count * 8)] { u32(v) }
+        return data + RouteTileSegment.bytes(segments)
+    }
+
+    @Test func theHubBuildersTileDecodesSegmentBySegment() throws {
+        let data = try Self.fixture()
+        let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
+        #expect(tile.key == Self.fixtureKey)
+        // Three walk segments (the walk was drawn twice and is stored once) and three of the drive.
+        let expected: [[Int16]] = [
+            [341, 202, 341, 198], [341, 206, 341, 202], [341, 210, 341, 206],
+            [341, 210, 361, 210], [361, 210, 381, 199], [381, 199, 401, 199]
+        ]
+        #expect((0..<tile.segmentCount).map { i in
+            let s = tile.segment(i)
+            return [s.x1, s.y1, s.x2, s.y2]
+        } == expected)
+        #expect(data.count == 24 + tile.segmentCount * 8)
+        #expect(!tile.isSaturated)
+        // The walk starts at the base point and goes north (up the tile); the drive goes east. Every
+        // segment has an endpoint inside the tile, and they are sorted and unique like the hub's.
+        var previous: [Int16]?
+        for index in 0..<tile.segmentCount {
+            let s = tile.segment(index)
+            let inside = (0..<512).contains(s.x1) && (0..<512).contains(s.y1)
+                || (0..<512).contains(s.x2) && (0..<512).contains(s.y2)
+            #expect(inside)
+            let current = [s.x1, s.y1, s.x2, s.y2]
+            if let previous { #expect(previous.lexicographicallyPrecedes(current)) }
+            previous = current
+        }
+        // Read back through the raw bytes: segment 0 is the first four i16 after the 24-byte header.
+        let raw = [UInt8](data)
+        let first = tile.segment(0)
+        #expect(first.x1 == Int16(bitPattern: UInt16(raw[24]) | UInt16(raw[25]) << 8))
+        #expect(first.y2 == Int16(bitPattern: UInt16(raw[30]) | UInt16(raw[31]) << 8))
+    }
+
+    @Test func anEmptyTileIsEightBytesWithoutSegments() throws {
+        let tile = try RouteTilePayload.decode(Self.payload(Self.fixtureKey, []), for: Self.fixtureKey)
+        #expect(tile.segmentCount == 0)
+    }
+
+    @Test func aPayloadForAnotherTileALaterFormatOrCutShortIsRefused() throws {
+        let data = try Self.fixture()
+        #expect(throws: RouteTilePayloadError.wrongTile) {
+            try RouteTilePayload.decode(data, for: RouteTileKey(z: 10, x: 427, y: 483)!)
+        }
+        var later = data
+        later[0] = 2
+        #expect(throws: RouteTilePayloadError.unsupportedVersion(2)) {
+            try RouteTilePayload.decode(later, for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(data.dropLast(3), for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(data + Data([0, 0, 0, 0, 0, 0, 0, 0]), for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(Data([1, 0, 0]), for: Self.fixtureKey) }
+    }
+
+    @Test func aTileAtTheHubsSegmentBudgetIsSaturated() throws {
+        let key = RouteTileKey(z: 13, x: 100, y: 200)!
+        let full = [RouteTileSegment](
+            repeating: RouteTileSegment(x1: 1, y1: 2, x2: 3, y2: 4), count: RouteTilePayload.segmentBudget)
+        #expect(try RouteTilePayload.decode(Self.payload(key, full), for: key).isSaturated)
+        #expect(try !RouteTilePayload.decode(Self.payload(key, Array(full.dropLast())), for: key).isSaturated)
+    }
+
+    @Test func keysStayInTheHubsRangeAndFindTheirAncestors() {
+        #expect(RouteTileKey(z: 1, x: 0, y: 0) == nil)
+        #expect(RouteTileKey(z: 17, x: 0, y: 0) == nil)
+        #expect(RouteTileKey(z: 2, x: 4, y: 0) == nil)
+        #expect(RouteTileKey(z: 16, x: 65_535, y: 65_535) != nil)
+        let key = RouteTileKey(z: 13, x: 4_097, y: 2_051)!
+        #expect(key.ancestor(levels: 1) == RouteTileKey(z: 12, x: 2_048, y: 1_025))
+        #expect(key.ancestor(levels: 11) == RouteTileKey(z: 2, x: 2, y: 1))
+        #expect(key.ancestor(levels: 12) == nil)
+    }
+}

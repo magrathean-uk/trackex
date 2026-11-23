@@ -59,6 +59,10 @@ public final class MapModel {
     public private(set) var distances = MapDistances()
     /// True while a level of tracks is being fetched.
     public var isFetching: Bool { !inFlight.isEmpty }
+    /// Hub route tiles (v1.1); nil draws every route from the loaded tracks (`MapTiles.swift`).
+    public let routeTiles: (any RouteTileProviding)?
+    /// What the last reload learnt from `routeTiles`: whether tiles may be drawn, and the points pending upload.
+    public private(set) var tileRefresh = RouteTileRefresh.none
 
     private var loaded: [Int: HistoryValue<TrackSet>] = [:]
     private var inFlight: Set<Int> = []
@@ -79,8 +83,10 @@ public final class MapModel {
 
     public init(
         history: any HistoryReading, zones: (any ZoneStoring)?, now: @escaping @Sendable () -> Date = { Date() },
-        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        tiles: (any RouteTileProviding)? = nil
     ) {
+        routeTiles = tiles
         self.history = history
         self.zones = zones
         self.sleep = sleep
@@ -131,6 +137,7 @@ public final class MapModel {
     public func load() async {
         if historyCircles.isEmpty { await loadHistoryCircles() }
         await fetch(requestedLevel)
+        await refreshTiles()
         if distances.isEmpty { await loadDistances() }
         // An upload landed during this load: the reload that was queued for it runs now.
         if refreshQueued, !isReloading { await reload() }
@@ -153,12 +160,16 @@ public final class MapModel {
             trimForBackground()
             await loadHistoryCircles()
             await fetch(level, force: true)
+            await refreshTiles()
             await loadDistances()
         } while refreshQueued
     }
 
     /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
-    public func trimForBackground() { loaded = loaded.filter { $0.key == displayedLevel } }
+    public func trimForBackground() {
+        loaded = loaded.filter { $0.key == displayedLevel }
+        routeTiles?.trimMemory()
+    }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
@@ -291,7 +302,7 @@ public final class MapModel {
             return nil
         }
         let day = MapHitTest.day(
-            at: coordinate, toleranceMetres: toleranceMetres, in: visibleDays, clipCircles: clipCircles)
+            at: coordinate, toleranceMetres: toleranceMetres, in: visibleDays + visiblePending, clipCircles: clipCircles)
         if let day { openedDay = day }
         return day
     }
@@ -341,60 +352,18 @@ public final class MapModel {
         distances = MapDistances(summaries)
     }
 
+    /// Asks the tile source whether tiles may be drawn and what is pending upload; redraws on a change.
+    private func refreshTiles() async {
+        guard let routeTiles else { return }
+        let next = await routeTiles.refresh()
+        guard next != tileRefresh else { return }
+        tileRefresh = next
+        contentRevision += 1
+    }
+
     private func loadHistoryCircles() async {
         guard let circles = try? await history.clipCircles(), circles != historyCircles else { return }
         historyCircles = circles
         contentRevision += 1
-    }
-}
-
-/// Distance per day from the days list, summed per year and per month for the time strip's bars.
-public struct MapDistances: Sendable, Equatable {
-    public private(set) var byDay: [LocalDay: Double] = [:]
-    public private(set) var byYear: [Int: Double] = [:]
-    /// Keyed by `year * 100 + month`.
-    private var byMonth: [Int: Double] = [:]
-
-    public init() {}
-
-    public init(_ summaries: [DaySummary]) {
-        for summary in summaries {
-            let date = summary.date
-            byDay[date, default: 0] += summary.distanceMetres
-            byYear[date.year, default: 0] += summary.distanceMetres
-            byMonth[date.year * 100 + date.month, default: 0] += summary.distanceMetres
-        }
-    }
-
-    public var isEmpty: Bool { byDay.isEmpty }
-
-    public func year(_ year: Int) -> Double { byYear[year] ?? 0 }
-
-    public func month(_ month: Int, of year: Int) -> Double { byMonth[year * 100 + month] ?? 0 }
-
-    public func day(_ day: LocalDay) -> Double { byDay[day] ?? 0 }
-
-    /// The largest month total of `year`, the scale of its month bars.
-    public func longestMonth(of year: Int) -> Double {
-        (1...12).map { month($0, of: year) }.max() ?? 0
-    }
-
-    /// The largest day of `month` in `year`, the scale of its calendar dots.
-    public func longestDay(in month: Int, of year: Int) -> Double {
-        byDay.filter { $0.key.year == year && $0.key.month == month }.values.max() ?? 0
-    }
-
-    /// Splits `first...last` into windows of at most ten calendar years (at most 3653 days).
-    static func windows(from first: LocalDay, to last: LocalDay) -> [(LocalDay, LocalDay)] {
-        var result: [(LocalDay, LocalDay)] = []
-        var start = first
-        while start <= last {
-            let decadeEnd = LocalDay(year: start.year + 9, month: 12, day: 31) ?? last
-            let end = min(decadeEnd, last)
-            result.append((start, end))
-            guard let next = LocalDay(year: start.year + 10, month: 1, day: 1) else { break }
-            start = next
-        }
-        return result
     }
 }
