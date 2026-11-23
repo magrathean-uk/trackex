@@ -521,6 +521,38 @@ fn store_migration_3_indexes_the_days_already_stored() {
     assert_eq!(index.len(), 2);
 }
 
+/// Migration 5 drops every cached line and makes every stored day summary stale once, so nothing
+/// cached before breaks across tombstones were derived survives the upgrade (DEC-060).
+#[test]
+fn store_migration_5_clears_cached_geometry_and_raises_generations() {
+    let db = TempDb::new("migrate-5");
+    let day = "2026-06-14";
+    let before = {
+        let conn = Connection::open(&db.0).unwrap();
+        for (i, sql) in migrations::MIGRATIONS[..4].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        for t in [1_781_420_400_000_i64, 1_781_420_405_000] {
+            // Raw insert: this database has no `import_run` column yet.
+            conn.execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                     horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('dev', ?1, 60, ?2, 50.0, 10.0, 5.0, 1.0, -1.0, 'phone', 0, 0, 0)",
+                rusqlite::params![t, day_key(t, 60)],
+            )
+            .unwrap();
+        }
+        geometry::put(&conn, day, 0, "{}", 2).unwrap();
+        generation(&conn, day)
+    };
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert_eq!(geometry::get(conn, day, 0).unwrap(), None);
+    assert_eq!(generation(conn, day), before + 1);
+}
+
 fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> String {
     let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
     stmt.query_map(params, |r| r.get::<_, String>(3))

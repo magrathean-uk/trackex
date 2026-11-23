@@ -226,7 +226,9 @@ fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, Sto
 /// Sets `break_before` on each point of a day detail page whose previous point of the same source
 /// on that day (on this page or an earlier one) has a tombstoned key of that source between them
 /// (DEC-060), so a client joining consecutive points never draws across an undone span. One
-/// lookup of the previous point and one of the tombstones per source on the page.
+/// lookup of the previous point and one of the tombstones per source on the page. The previous
+/// point is the one before in reply order (for one source: timestamp, then device), so a point
+/// sharing its timestamp with the last one of the page before is not split from it.
 fn mark_deleted_gaps(
     conn: &Connection,
     date: &str,
@@ -234,16 +236,17 @@ fn mark_deleted_gaps(
 ) -> Result<(), StoreError> {
     let mut ranges: Vec<(crate::store::points::Source, i64, i64)> = Vec::new();
     let mut before = conn.prepare_cached(
-        "SELECT max(ts_ms) FROM points WHERE day = ?1 AND source = ?2 AND ts_ms < ?3",
+        "SELECT max(ts_ms) FROM points WHERE day = ?1 AND source = ?2
+         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))",
     )?;
     for p in points.iter() {
         match ranges.iter_mut().find(|r| r.0 == p.source) {
             Some(r) => r.2 = r.2.max(p.ts_ms),
             None => {
-                let prev: Option<i64> = before
-                    .query_row(rusqlite::params![date, p.source.as_str(), p.ts_ms], |r| {
-                        r.get(0)
-                    })?;
+                let prev: Option<i64> = before.query_row(
+                    rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
+                    |r| r.get(0),
+                )?;
                 ranges.push((p.source, prev.unwrap_or(p.ts_ms), p.ts_ms));
             }
         }

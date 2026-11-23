@@ -67,7 +67,7 @@ public actor HistoryStore: HistoryReading {
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
         let pending = scrub.pending(try await store.pendingPoints(on: date))
         let undone = try await store.historyUndoneKeys(on: date)
-        let points = Self.breakAcrossUndone(Self.merge(entry.items, pending: pending), undone: undone)
+        let points = Self.dayPoints(hub: entry.items, pending: pending, undone: undone)
         return HistoryValue(
             value: DayDetail(date: date, points: points),
             origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
@@ -263,37 +263,79 @@ public actor HistoryStore: HistoryReading {
         default: .unreachable
         }
     }
+}
 
-    /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
-    /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
+// MARK: Day detail merge
+
+extension HistoryStore {
+    /// Day detail from hub, cached and pending points with breaks across undone keys (DEC-060). A hub
+    /// `break_before` that an undone key between that point and its previous hub point of the same source
+    /// may explain is cleared first and derived again on the merged sequence, so a hub break derived from a
+    /// tombstone moves to the first point after the gap when a pending point now sits inside it.
+    static func dayPoints(hub: [Point], pending: [Point], undone: [HistoryUndoneKey]) -> [Point] {
+        let gaps = UndoneGaps(undone)
+        guard !gaps.isEmpty else { return merge(hub, pending: pending) }
+        var previous: [PointSource: Int64] = [:]
+        let cleared = hub.map { point in
+            var point = point
+            let now = point.milliseconds
+            if point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
+                point.breakBefore = false
+            }
+            previous[point.source] = now
+            return point
+        }
+        return breakAcrossUndone(merge(cleared, pending: pending), gaps: gaps)
+    }
+
     /// Sets `break_before` on a point when a key an import undo removed (DEC-060) lies strictly between it
     /// and the previous point of its source, so no line is drawn or counted across the undone span. Derived
     /// after cached, fresh and pending points are merged, so the rule holds whichever of them arrived first.
     static func breakAcrossUndone(_ points: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        guard !undone.isEmpty else { return points }
-        var keys: [PointSource: [Int64]] = [:]
-        for key in undone { keys[key.source, default: []].append(key.milliseconds) }
-        for source in keys.keys { keys[source]!.sort() }
-        func ms(_ p: Point) -> Int64 { Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()) }
+        breakAcrossUndone(points, gaps: UndoneGaps(undone))
+    }
+
+    private static func breakAcrossUndone(_ points: [Point], gaps: UndoneGaps) -> [Point] {
+        guard !gaps.isEmpty else { return points }
         var previous: [PointSource: Int64] = [:]
         return points.map { point in
             var point = point
-            let now = ms(point)
-            if !point.breakBefore, let before = previous[point.source], let times = keys[point.source] {
-                // First key after `before` (binary search); a break when it is also before `now`.
-                var low = 0
-                var high = times.count
-                while low < high {
-                    let mid = (low + high) / 2
-                    if times[mid] <= before { low = mid + 1 } else { high = mid }
-                }
-                if low < times.count, times[low] < now { point.breakBefore = true }
+            let now = point.milliseconds
+            if !point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
+                point.breakBefore = true
             }
             previous[point.source] = now
             return point
         }
     }
 
+    /// Undone keys per source, ascending.
+    struct UndoneGaps {
+        private var keys: [PointSource: [Int64]] = [:]
+
+        init(_ undone: [HistoryUndoneKey]) {
+            for key in undone { keys[key.source, default: []].append(key.milliseconds) }
+            for source in keys.keys { keys[source]!.sort() }
+        }
+
+        var isEmpty: Bool { keys.isEmpty }
+
+        /// Whether an undone key of `source` lies strictly between `after` and `before`.
+        func between(_ source: PointSource, _ after: Int64, _ before: Int64) -> Bool {
+            guard let times = keys[source] else { return false }
+            // First key after `after` (binary search); true when it is also before `before`.
+            var low = 0
+            var high = times.count
+            while low < high {
+                let mid = (low + high) / 2
+                if times[mid] <= after { low = mid + 1 } else { high = mid }
+            }
+            return low < times.count && times[low] < before
+        }
+    }
+
+    /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
+    /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
     static func merge(_ hubPoints: [Point], pending: [Point]) -> [Point] {
         struct Key: Hashable { let ms: Int64; let source: PointSource }
         func key(_ p: Point) -> Key { Key(ms: Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()), source: p.source) }
@@ -304,4 +346,8 @@ public actor HistoryStore: HistoryReading {
             a.timestamp != b.timestamp ? a.timestamp < b.timestamp : a.source.priority < b.source.priority
         }
     }
+}
+
+private extension Point {
+    var milliseconds: Int64 { Int64((timestamp.timeIntervalSince1970 * 1000).rounded()) }
 }

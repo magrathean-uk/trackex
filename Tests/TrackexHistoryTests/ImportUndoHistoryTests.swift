@@ -111,4 +111,23 @@ import TrackexStore
         let samePhone = HistoryStore.breakAcrossUndone(phone, undone: [key])
         #expect(samePhone.allSatisfy { !$0.breakBefore })
     }
+
+    /// After a tombstone-only undo the hub marks its first point after the gap. When an earlier point after the
+    /// gap is still pending on the phone, only that pending point starts the new line: the hub's derived break
+    /// does not survive and the edge between the two survivors stays.
+    @Test func aHubBreakDerivedFromAnUndoneKeyMovesToAPendingPointInsideTheGap() async throws {
+        let gpx = gpxWalk()
+        let key = HistoryUndoneKey(
+            milliseconds: Int64((gpx[5].timestamp.timeIntervalSince1970 * 1000).rounded()), source: .gpx, confirmedAt: nil)
+        var hubAfter = gpx[7]
+        hubAfter.breakBefore = true
+        let hub = Array(gpx[0..<5]) + [hubAfter, gpx[8]]
+        let points = HistoryStore.dayPoints(hub: hub, pending: [gpx[6]], undone: [key])
+        #expect(points.map(\.timestamp) == (Array(gpx[0..<5]) + Array(gpx[6..<9])).map(\.timestamp))
+        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, false, false])
+
+        // With nothing pending inside the gap the hub's break stays where it was.
+        let alone = HistoryStore.dayPoints(hub: hub, pending: [], undone: [key])
+        #expect(alone.map(\.breakBefore) == [false, false, false, false, false, true, false])
+    }
 }

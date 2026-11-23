@@ -496,6 +496,94 @@ async fn tombstones_alone_split_a_stored_pair_and_refresh_the_day() {
     assert_eq!(detail_breaks(&hub).await, [ts_ms(&right[0])]);
 }
 
+/// The gpx lines drawn for `day` at level 0 (built and cached on first read).
+fn gpx_lines_on(conn: &Connection, day: &str) -> usize {
+    let (lines, _) = hub::geo::day::cached_lines(conn, day, 0).unwrap();
+    lines.iter().filter(|l| l.source == "gpx").count()
+}
+
+/// Mixed UTC offsets near midnight: the stored point right after a new tombstone lies on the next
+/// local day, while the pair the tombstone splits lies on the day before. The day of the previous
+/// stored point is refreshed too.
+#[tokio::test]
+async fn tombstone_refreshes_the_day_of_the_previous_point_across_midnight() {
+    let hub = Hub::start("delete-keys-midnight").await;
+    // 2026-06-15T00:00:00Z.
+    const MIDNIGHT: i64 = 1_781_481_600_000;
+    // Each point 0.0005 degrees of longitude east per 10 s, so every edge has a length.
+    let at = |ts: i64, offset: i32| {
+        let mut p = track("gpx", ts, 1).remove(0);
+        p.utc_offset_min = offset;
+        p.lon = 10.0 + (ts - MIDNIGHT + 60_000) as f64 / 10_000.0 * 0.0005;
+        p
+    };
+    // Local 2026-06-14 at UTC+0, local 2026-06-15 at UTC+1, then local 2026-06-14 at UTC-1.
+    let before = [at(MIDNIGHT - 60_000, 0), at(MIDNIGHT - 30_000, 0)];
+    let next = at(MIDNIGHT - 10_000, 60);
+    let after = at(MIDNIGHT + 10_000, -60);
+    let mut all = before.to_vec();
+    all.extend([next, after]);
+    hub.ingest(&run_features(&all, RUN_B)).await;
+    let conn = hub.db();
+    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
+    let days = |from: &str| format!("/v1/days?from={from}&to={from}");
+    let summary: Days = hub.get(&days("2026-06-14")).await.json();
+    let joined = summary.days[0].distance_m;
+
+    let never_stored = [at(MIDNIGHT - 20_000, 0)];
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &never_stored).await, (0, 0));
+    // The 2026-06-14 pair (second point, last point) straddles the tombstone: split and re-summed.
+    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
+    let lines = hub::geo::day::cached_lines(&conn, "2026-06-14", 0)
+        .unwrap()
+        .0;
+    assert!(lines.iter().all(|l| l.coordinates.len() == 2));
+    let summary: Days = hub.get(&days("2026-06-14")).await.json();
+    assert!(summary.days[0].distance_m < joined);
+}
+
+/// Two devices' points of one source share a timestamp across the 5000-point page boundary, after
+/// a tombstone: only the first of them is split from the point before; the second, first on page
+/// two, keeps its edge to the tied point that ends page one.
+#[tokio::test]
+async fn a_tied_point_opening_the_next_page_is_not_split_again() {
+    let hub = Hub::start("delete-keys-page-tie").await;
+    let start = T0 - 3 * 3_600_000;
+    let mut a: Vec<Point> = (0..4999)
+        .map(|i| phone_point(start + i * 1000, 50.0, 10.0 + i as f64 * 1e-6))
+        .collect();
+    let tied = start + 4999 * 1000 + 5000;
+    a.push(phone_point(tied, 50.0, 10.01));
+    let b = [phone_point(tied, 50.0, 10.01)];
+    let mut conn = hub.db();
+    insert_direct(&mut conn, &a, "a");
+    insert_direct(&mut conn, &b, "b");
+    conn.execute(
+        "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('x', ?1, 'phone')",
+        params![tied - 2000],
+    )
+    .unwrap();
+
+    let first: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
+    assert_eq!(first.points.len(), 5000);
+    let last = first.points.last().unwrap();
+    assert_eq!(ts_ms(last), tied);
+    assert!(last.break_before);
+    assert_eq!(
+        first.points.iter().filter(|p| p.break_before).count(),
+        1,
+        "only the point after the tombstone"
+    );
+    let cursor = first.cursor.unwrap();
+    let second: Detail = hub
+        .get(&format!("/v1/days/{DAY}?cursor={cursor}"))
+        .await
+        .json();
+    assert_eq!(second.points.len(), 1);
+    assert_eq!(ts_ms(&second.points[0]), tied);
+    assert!(!second.points[0].break_before);
+}
+
 #[tokio::test]
 async fn points_without_a_tombstone_between_them_stay_joined() {
     let hub = Hub::start("delete-keys-no-gap").await;
