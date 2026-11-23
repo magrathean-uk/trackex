@@ -109,6 +109,8 @@ final class TrackexAppUITests: XCTestCase {
         checkMapBarAtLargestTextSize(app)
         openDayFromRoute(app)
         checkDayBarAtLargestTextSize(app, title: "Sun 15 Jun 2025")
+        app.buttons["day.back"].tap()
+        checkZonesAtLargestTextSize(app)
     }
 
     /// The stop row names the Location cause with one Fix button, and the map's Status cell stays a neutral

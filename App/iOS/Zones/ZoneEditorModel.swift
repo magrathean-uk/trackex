@@ -51,6 +51,9 @@ final class ZoneEditorModel {
     private(set) var isSaving = false
     /// The zone G asked to delete, until he confirms or cancels.
     var pendingDelete: Zone?
+    /// Changes whenever a draft is opened, replaced or closed; a save applies its result to the draft only
+    /// while this still matches the value it started with.
+    @ObservationIgnored private var draftGeneration = 0
 
     private let store: any ZoneStoring
     private let deletions: any DeletionCoordinator
@@ -93,12 +96,14 @@ final class ZoneEditorModel {
         if draft != nil, !isNewDraft { return }
         let circle = ZoneCircle(centre: coordinate, radiusMetres: Self.defaultRadiusMetres)
         draft = Zone(id: UUID(), name: Self.defaultName(existing: zones), circle: circle)
+        draftGeneration += 1
         isNewDraft = true
         selection = nil
     }
 
     func beginEdit(_ zone: Zone) {
         draft = zone
+        draftGeneration += 1
         isNewDraft = false
         selection = zone.id
     }
@@ -108,6 +113,7 @@ final class ZoneEditorModel {
     }
 
     func cancelDraft() {
+        draftGeneration += 1
         draft = nil
         selection = nil
     }
@@ -119,16 +125,22 @@ final class ZoneEditorModel {
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
+        // Bound to this draft before the await: the owner may cancel and open another draft while the
+        // write is in flight; the result must not clear that draft or borrow its isNewDraft. A failure is
+        // still reported, since it belongs to the save, not to the draft on screen.
+        let generation = draftGeneration
+        let wasNew = isNewDraft
         do {
             try await store.save(zone)
         } catch {
             errorMessage = "The zone was not saved."
             return
         }
-        let wasNew = isNewDraft
-        draft = nil
-        selection = nil
-        errorMessage = nil
+        if draftGeneration == generation {
+            draft = nil
+            selection = nil
+            errorMessage = nil
+        }
         if wasNew {
             offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)
         }

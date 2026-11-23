@@ -116,6 +116,48 @@ private final class FakeZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
+/// A zone store whose save waits until the test releases it, and says when a save has started.
+private final class HeldZones: ZoneStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Zone]
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+    let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+
+    init(_ zones: [Zone] = []) {
+        stored = zones
+        (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func zones() async throws -> [Zone] { lock.withLock { stored } }
+    func save(_ zone: Zone) async throws {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if released { return true }
+                held = continuation
+                return false
+            }
+            enteredContinuation.yield()
+            if resumeNow { continuation.resume() }
+        }
+        lock.withLock {
+            stored.removeAll { $0.id == zone.id }
+            stored.append(zone)
+        }
+    }
+    func release() {
+        let continuation = lock.withLock {
+            released = true
+            defer { held = nil }
+            return held
+        }
+        continuation?.resume()
+    }
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
+}
+
 private struct NoDeletions: DeletionCoordinator {
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
     func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
@@ -147,6 +189,38 @@ private struct NoDeletions: DeletionCoordinator {
         model.beginNew(at: here)
         model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
         #expect(model.draft?.circle.centre == Coordinate(latitude: 11, longitude: 21))
+    }
+
+    @Test func aLateSaveLeavesANewerDraftAloneAndOffersNoPurgeForAnExistingZone() async throws {
+        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
+        let store = HeldZones([zone])
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginEdit(zone)
+        let save = Task { await model.saveDraft() }
+        _ = await store.entered.first { _ in true }
+        model.cancelDraft()
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        let newer = model.draft
+        store.release()
+        await save.value
+        #expect(model.draft == newer && newer != nil)
+        #expect(model.offer == nil)
+    }
+
+    @Test func aLateSaveOfANewZoneStillOffersItsPurge() async throws {
+        let store = HeldZones()
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginNew(at: here)
+        let saved = try #require(model.draft)
+        let save = Task { await model.saveDraft() }
+        _ = await store.entered.first { _ in true }
+        model.cancelDraft()
+        let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
+        model.beginEdit(existing)
+        store.release()
+        await save.value
+        #expect(model.draft == existing)
+        #expect(model.offer?.id == saved.id && model.offer?.outcome == .offered)
     }
 
     @Test func aZoneIsRemovedOnlyAfterConfirming() async {

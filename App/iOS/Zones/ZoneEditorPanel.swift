@@ -6,8 +6,8 @@ import TrackexUI
 /// The content-sized panel at the foot of the Zones map (`zones.panel`): the purge result, then the zone
 /// list or, while a zone is open, the editor (`zones.editor`). Opaque `surfaceRaised` with 16 pt top
 /// corners. The list shows up to `TTLayout.zonePeekRows` rows and scrolls in place beyond them; at the
-/// accessibility sizes, and for the editor, the panel grows up to the space under the top bar and then
-/// scrolls.
+/// accessibility sizes it shows every row that fits. The view caps the panel (`panelCap`), so the list and
+/// the editor take what the heading leaves under the cap and scroll inside it.
 extension ZoneEditorView {
     var panel: some View {
         VStack(alignment: .leading, spacing: TTSpace.s) {
@@ -187,6 +187,7 @@ extension ZoneEditorView {
             Text(model.zones.isEmpty ? "No zones" : (model.zones.count == 1 ? "1 zone" : "\(model.zones.count) zones"))
                 .font(TTType.cardTitle)
                 .foregroundStyle(model.zones.isEmpty ? Color.textSecondary : Color.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if !model.zones.isEmpty {
                 List {
@@ -206,8 +207,12 @@ extension ZoneEditorView {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, TTLayout.minimumTapTarget)
-                .frame(height: listHeight)
-                .scrollDisabled(listHeight >= measuredListHeight)
+                // At most the rows it wants and at least one row; within that, what the cap leaves.
+                .frame(minHeight: min(rowsHeight, TTLayout.minimumTapTarget), maxHeight: rowsHeight)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if listShownHeight != height { listShownHeight = height }
+                }
+                .scrollDisabled(listShownHeight + 0.5 >= measuredListHeight)
             }
         }
     }
@@ -217,12 +222,12 @@ extension ZoneEditorView {
         model.zones.map { rowHeights[$0.id] ?? TTLayout.minimumTapTarget }.reduce(0, +)
     }
 
-    /// The list's height: its rows as measured, at most `TTLayout.zonePeekRows` of them, or at the
-    /// accessibility sizes as many as fit under the top bar.
-    private var listHeight: CGFloat {
+    /// The height the list asks for: its rows as measured, at most `TTLayout.zonePeekRows` of them, or at
+    /// the accessibility sizes all of them; the panel cap may give it less.
+    private var rowsHeight: CGFloat {
         let heights = model.zones.map { rowHeights[$0.id] ?? TTLayout.minimumTapTarget }
         let rows = dynamicTypeSize.isAccessibilitySize ? heights : Array(heights.prefix(TTLayout.zonePeekRows))
-        return min(rows.reduce(0, +), panelMaximumHeight - TTLayout.minimumTapTarget * 2)
+        return rows.reduce(0, +)
     }
 
     private func row(_ zone: Zone) -> some View {

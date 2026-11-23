@@ -5,8 +5,10 @@ import TrackexUI
 
 /// Zones (docs/design/mockups/zones.html): a full-height muted, veiled map under the compact inline bar,
 /// with a content-sized panel at the foot that holds the zone list or, while a zone is open, its editor.
-/// A cross marks the centre of the map left visible between the bar and the panel, and "Add zone here"
-/// 8 pt above the panel puts a zone at that point. A long press still adds one where it is pressed.
+/// The panel takes at most `ZonesLayout.panelMaxFraction` of the height at every text size; beyond that
+/// its list or editor scrolls inside. A cross marks the centre of the map left visible between the bar and
+/// the panel, and "Add zone here" above the panel and the map's "Legal" link puts a zone at that point; it
+/// never rises under the bar. A long press still adds one where it is pressed.
 struct ZoneEditorView: View {
     @State var model: ZoneEditorModel
     @State var position: MapCameraPosition
@@ -20,6 +22,10 @@ struct ZoneEditorView: View {
     /// The map's last visible north-south span, in metres; recentring keeps the zoom.
     @State private var visibleMetres: Double = Self.startDistance
     @State var rowHeights: [UUID: CGFloat] = [:]
+    /// The zone list's height as laid out, to turn its scrolling off when every row shows.
+    @State var listShownHeight: CGFloat = 0
+    /// The "Add zone here" cell's measured height, so its position can be kept under the bar.
+    @State private var addHereHeight: CGFloat = TTLayout.minimumTapTarget
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     let start: Coordinate?
@@ -57,10 +63,12 @@ struct ZoneEditorView: View {
                         .overlay(alignment: .bottom) { addHereButton(proxy) }
                 }
                 .ignoresSafeArea()
-                // Sized by its content: the ZStack offers the whole height, less the 8 pt kept clear under
-                // the bar, and the panel takes only what its rows or editor need.
+                // Sized by its content within the cap: the frame offers the panel at most the cap, and the
+                // panel takes only what its rows or editor need. The frame's empty part above the panel is
+                // not hit-tested, so the map keeps its gestures there.
                 panel
                     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { panelHeight = $0 }
+                    .frame(maxHeight: panelCap, alignment: .bottom)
                     .padding(.top, TTSpace.s)
             }
         }
@@ -114,9 +122,9 @@ struct ZoneEditorView: View {
         return CGPoint(x: screen.mapSize.width / 2, y: (screen.top + max(screen.top, panelTop)) / 2)
     }
 
-    /// The space left for the panel under the top bar, at most.
-    var panelMaximumHeight: CGFloat {
-        max(TTLayout.minimumTapTarget * 3, screen.size.height - TTSpace.s)
+    /// The tallest the panel may be, at every text size.
+    var panelCap: CGFloat {
+        ZonesLayout.panelCap(containerHeight: screen.size.height)
     }
 
     /// Moves the camera to `coordinate`, `metres` from the top to the bottom of the map. The map's safe area
@@ -150,7 +158,8 @@ struct ZoneEditorView: View {
         proxy.convert(point, from: .local).map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
     }
 
-    /// The 36 pt "+ Add zone here" capsule in a 44 pt cell, 8 pt above the panel, while no zone is open.
+    /// The 36 pt "+ Add zone here" capsule in a 44 pt cell, 8 pt above the panel and the map's attribution,
+    /// while no zone is open; its position is clamped so it never goes behind the bar.
     @ViewBuilder
     private func addHereButton(_ proxy: MapProxy) -> some View {
         if model.draft == nil {
@@ -174,8 +183,11 @@ struct ZoneEditorView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canAddHere)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { addHereHeight = $0 }
             .padding(.horizontal, TTSpace.l)
-            .padding(.bottom, panelHeight + screen.bottom + TTSpace.s - TTLayout.compactBarInset)
+            .padding(.bottom, ZonesLayout.addHereBottomPadding(
+                panelHeight: panelHeight, mapHeight: screen.mapSize.height, top: screen.top, bottom: screen.bottom,
+                cellHeight: addHereHeight))
             .accessibilityHint(canAddHere ? "Adds a zone at the cross on the map" : "Move the map to the place, then add the zone")
             .accessibilityIdentifier("zones.addHere")
         }

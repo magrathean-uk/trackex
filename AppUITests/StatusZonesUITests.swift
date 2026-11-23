@@ -79,7 +79,8 @@ extension TrackexAppUITests {
         XCTAssertFalse(add.exists, "the add control hides while editing")
         app.buttons["zones.save"].tap()
         let offer = app.alerts["Remove points inside this zone?"]
-        if offer.waitForExistence(timeout: 5) { offer.buttons["Keep"].tap() }
+        XCTAssertTrue(offer.waitForExistence(timeout: 10), "saving a new zone offers to remove the points inside it")
+        offer.buttons["Keep"].tap()
         XCTAssertTrue(app.navigationBars["Zones"].waitForExistence(timeout: 10), "Save returns to the list")
         let zoneRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Zone 1")).firstMatch
         XCTAssertTrue(zoneRow.waitForExistence(timeout: 10), "the list shows the new zone")

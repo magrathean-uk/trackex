@@ -15,6 +15,8 @@ struct MapBar<Status: View>: View {
     @Bindable var model: MapModel
     let status: Status
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// VoiceOver focus on the period, set when escape closes the strip.
+    @AccessibilityFocusState private var periodFocused: Bool
 
     var body: some View {
         Group {
@@ -30,6 +32,7 @@ struct MapBar<Status: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.bar")
+        .onChange(of: model.periodFocusRequest) { periodFocused = true }
     }
 
     // MARK: Layouts
@@ -106,6 +109,7 @@ struct MapBar<Status: View>: View {
                         }
                     }
                     .accessibilityIdentifier("map.period")
+                    .accessibilityFocused($periodFocused)
                 Image(systemName: model.isStripOpen ? "chevron.up" : "chevron.down")
                     .font(TTType.stripLabel)
                     .foregroundStyle(Color.textSecondary)

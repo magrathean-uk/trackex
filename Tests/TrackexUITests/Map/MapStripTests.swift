@@ -154,6 +154,19 @@ struct MapStripTests {
         #expect(model.open(at: onLine, toleranceMetres: 50) == MapFixture.day("2024-12-31"))
     }
 
+    @Test("VoiceOver's escape closes the open strip and asks for focus on the period, once")
+    func escapeClosesStripAndRequestsPeriodFocus() async {
+        let (model, _) = await loadedModel()
+        model.escapeStrip()
+        #expect(model.periodFocusRequest == 0)
+        model.isStripOpen = true
+        model.escapeStrip()
+        #expect(!model.isStripOpen)
+        #expect(model.periodFocusRequest == 1)
+        model.escapeStrip()
+        #expect(model.periodFocusRequest == 1)
+    }
+
     @Test("Bars scale to the row's longest distance")
     func barFraction() {
         #expect(MapTimeStrip.fraction(1000, of: 4000) == 0.25)

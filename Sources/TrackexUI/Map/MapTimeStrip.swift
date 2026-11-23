@@ -5,7 +5,17 @@ import TrackexCore
 /// The time strip that drops from the period pill. Row 1: all time and one chip per year with
 /// history; a chosen year adds its twelve months; a chosen month adds its calendar. Bars and dots
 /// scale with the distance from the days list. Every choice applies at once from the loaded tracks.
-/// Swiping up closes it; a tap on the map closes it through `MapModel.open(at:toleranceMetres:)`.
+/// Swiping up or VoiceOver's escape closes it; a tap on the map closes it through `MapModel.open(at:toleranceMetres:)`.
+public extension MapModel {
+    /// VoiceOver's escape (two-finger scrub) on the open strip: closes it and asks the bar to return
+    /// VoiceOver focus to the period button, so the owner does not have to find it again.
+    func escapeStrip() {
+        guard isStripOpen else { return }
+        isStripOpen = false
+        periodFocusRequest += 1
+    }
+}
+
 struct MapTimeStrip: View {
     @Bindable var model: MapModel
 
@@ -27,6 +37,7 @@ struct MapTimeStrip: View {
             if value.translation.height < 0 { model.isStripOpen = false }
         })
         .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape) { model.escapeStrip() }
         .accessibilityIdentifier("map.strip")
     }
 
