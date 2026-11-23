@@ -28,13 +28,15 @@ struct MapRoot: View {
         ZStack(alignment: .top) {
             GlowMapView(model: model, renderer: GlowRenderCore())
                 .ignoresSafeArea()
-            MapControls(model: model) {
+            MapControls(model: model, leading: {
+                MapStatusDot(state: dotState) { openMenuItem(.sync) }
+            }, below: {
                 if let cause = stopCause {
                     MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
                 }
-            }
+            })
                 .padding(.horizontal, TTSpace.screenPadding)
-                .padding(.top, TTLayout.mapPillTop)
+                .padding(.top, TTLayout.mapChromeTop)
             if model.colourBySpeed {
                 VStack {
                     Spacer()
@@ -45,11 +47,6 @@ struct MapRoot: View {
                 }
             }
             status
-        }
-        .overlay(alignment: .topLeading) {
-            MapStatusDot(state: dotState) { openMenuItem(.sync) }
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapChromeTop)
         }
         .overlay(alignment: .bottomTrailing) {
             menu.padding(TTLayout.mapEdgeInset)

@@ -8,22 +8,33 @@ import TrackexCore
 ///
 /// The map screen insets this view by `TTSpace.screenPadding` at the sides; the chrome sits
 /// `TTLayout.mapEdgeInset` from the safe area, so the sides are widened back by the difference.
-public struct MapControls<Below: View>: View {
+public struct MapControls<Below: View, Leading: View>: View {
     @Bindable var model: MapModel
     private let below: Below
+    private let leading: Leading
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// `below` shows under the pill, the time strip and the offline note, so it keeps its place while the
     /// strip opens (the stop banner).
-    public init(model: MapModel, @ViewBuilder below: () -> Below) {
+    ///
+    /// `leading` (the status dot) shares the pill's row: it sits at the leading edge, an invisible copy
+    /// balances it at the trailing edge, and the pill takes the width between, so a long title wraps
+    /// instead of running under the dot.
+    public init(model: MapModel, @ViewBuilder leading: () -> Leading, @ViewBuilder below: () -> Below) {
         self.model = model
+        self.leading = leading()
         self.below = below()
     }
 
     public var body: some View {
         ZStack(alignment: .top) {
             VStack(spacing: TTSpace.s) {
-                MapPeriodPill(model: model)
+                HStack(spacing: TTSpace.s) {
+                    leading
+                    MapPeriodPill(model: model).frame(maxWidth: .infinity)
+                    leading.hidden()  // balances the leading view so the pill stays centred
+                }
+                .frame(minHeight: TTLayout.floatingButton)
                 if model.isStripOpen {
                     MapTimeStrip(model: model)
                         .transition(stripTransition)
@@ -56,9 +67,15 @@ public struct MapControls<Below: View>: View {
     }
 }
 
-public extension MapControls where Below == EmptyView {
+public extension MapControls where Leading == EmptyView {
+    init(model: MapModel, @ViewBuilder below: () -> Below) {
+        self.init(model: model, leading: { EmptyView() }, below: below)
+    }
+}
+
+public extension MapControls where Below == EmptyView, Leading == EmptyView {
     init(model: MapModel) {
-        self.init(model: model) { EmptyView() }
+        self.init(model: model, leading: { EmptyView() }, below: { EmptyView() })
     }
 }
 
