@@ -2,29 +2,6 @@ import Foundation
 import Security
 import TrackexCore
 
-/// What a finished background upload means for its batch.
-enum BackgroundUploadOutcome: Sendable, Equatable {
-    /// The hub replied exactly `{"result":"ok"}` over a pinned connection.
-    case acknowledged
-    /// A 4xx other than 401, 408, 425 and 429: the hub refused the batch, so it is quarantined.
-    case rejected(code: String)
-    /// A 2xx without proof that this task's own connection was pinned to the current pairing: the
-    /// reply is not trusted, but nothing is wrong with the hub, so the outbox sends the batch once
-    /// itself through the pinned foreground transport instead of backing off.
-    case unverified
-    /// A 4xx other than 401, 408, 425 and 429 without that proof: the refusal is not trusted, so it
-    /// never splits or quarantines by itself. The outbox counts these per batch and takes the
-    /// `StoreOutbox.maxUnverifiedRefusals`th as a refusal, so the same body cannot reach the hub
-    /// without bound.
-    case unverifiedRefusal
-    /// A 5xx, a 401, a 408, 425 or 429, a reply that fails its schema, or any other reply on a
-    /// connection whose pin was not verified.
-    case failed
-    /// No reply at all: the task ended before any response headers arrived. The hub may still be
-    /// working on the request, so this says nothing about whether its points will land.
-    case lost
-}
-
 /// Uploads outbox batches through a background `URLSession` (interface 2), so a batch handed over
 /// before the app is suspended still reaches the hub, and the system relaunches the app to report
 /// it.
@@ -58,6 +35,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     private var verified: [Int: PinnedPairing] = [:]
     private let now: @Sendable () -> Date
     private var finish: (@Sendable (Int64, BackgroundUploadOutcome) async -> Void)?
+    private var afterPrepare: (@Sendable (Int64) async -> Void)?
     private var systemCompletion: (@Sendable () -> Void)?
     private var settling = 0
     /// Batches whose task completed and whose outcome the outbox is still settling.
@@ -150,35 +128,8 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     /// `HubError.unauthorized` without uploading when there is no usable pairing, and
     /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
     func upload(_ operation: Int64, points: [Point], deviceID: String) async throws {
-        guard let stored = try credentials.load() else { throw HubError.notPaired }
-        guard !stored.rePairRequired else { throw HubError.unauthorized }
-        let body: Data
-        do {
-            body = try OverlandCodec.encodeUpload(points, install: deviceID)
-        } catch OverlandCodecError.tooManyFeatures(let count) {
-            throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
-        } catch {
-            throw HubError.rejected(status: 400, code: "invalid_body", message: "\(error)")
-        }
-        guard var request = HubRequest(method: "POST", path: "/v1/ingest/overland").urlRequest(base: stored.hubURL),
-              request.url?.scheme == "https" else { throw HubError.pinMismatch }
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpShouldHandleCookies = false
-        request = stored.authorising(request)
-
-        let name = "batch-\(operation)-\(UUID().uuidString).json"
-        let file = directory.appendingPathComponent(name)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try body.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        let session = await openSession()
-        // Asks for a new connection per upload; the system may still reuse one (see the type's notes).
-        await session.flush()
-        let task = session.uploadTask(with: request, fromFile: file)
-        task.taskDescription = "\(operation)|\(name)|\(now().timeIntervalSince1970)"
-        diagnostics.record("upload_task_created", operation: operation, fields: [
-            "session": .string(configuration.identifier == nil ? "foreground" : "background")
-        ])
-        task.resume()
+        let prepared = try await prepare(operation)
+        try start(prepared, operation: operation, points: points, deviceID: deviceID)
     }
 
     /// Keeps the system's completion handler until the session finished delivering its events. A
@@ -383,5 +334,59 @@ extension BackgroundBatchUploader {
         }.max { ($0.started ?? .distantPast) < ($1.started ?? .distantPast) }
         guard let newest else { return nil }
         return try? Data(contentsOf: directory.appendingPathComponent(newest.file))
+    }
+}
+
+/// Upload preparation (DEC-060): everything that waits happens in `prepare`; `start` runs without suspending.
+extension BackgroundBatchUploader {
+    /// The request and session of one upload, ready for `start`.
+    struct PreparedUpload: @unchecked Sendable {
+        fileprivate let request: URLRequest
+        fileprivate let session: URLSession
+    }
+
+    /// Everything of an upload that waits: the pairing, the request and a flushed session. The points are
+    /// handed to `start` only afterwards, so the caller reads them after the last suspension (DEC-060).
+    func prepare(_ operation: Int64) async throws -> PreparedUpload {
+        guard let stored = try credentials.load() else { throw HubError.notPaired }
+        guard !stored.rePairRequired else { throw HubError.unauthorized }
+        guard var request = HubRequest(method: "POST", path: "/v1/ingest/overland").urlRequest(base: stored.hubURL),
+              request.url?.scheme == "https" else { throw HubError.pinMismatch }
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpShouldHandleCookies = false
+        request = stored.authorising(request)
+        let session = await openSession()
+        // Asks for a new connection per upload; the system may still reuse one (see the type's notes).
+        await session.flush()
+        if let hook = lock.withLock({ afterPrepare }) { await hook(operation) }
+        return PreparedUpload(request: request, session: session)
+    }
+
+    /// Encodes `points`, writes the body file and starts the upload task, without suspending, so the
+    /// caller can run it while it holds the store's write lock over the batch's current points.
+    func start(_ prepared: PreparedUpload, operation: Int64, points: [Point], deviceID: String) throws {
+        let body: Data
+        do {
+            body = try OverlandCodec.encodeUpload(points, install: deviceID)
+        } catch OverlandCodecError.tooManyFeatures(let count) {
+            throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
+        } catch {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "\(error)")
+        }
+        let name = "batch-\(operation)-\(UUID().uuidString).json"
+        let file = directory.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try body.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let task = prepared.session.uploadTask(with: prepared.request, fromFile: file)
+        task.taskDescription = "\(operation)|\(name)|\(now().timeIntervalSince1970)"
+        diagnostics.record("upload_task_created", operation: operation, fields: [
+            "session": .string(configuration.identifier == nil ? "foreground" : "background")
+        ])
+        task.resume()
+    }
+
+    /// Tests only: runs after `prepare` has done all its waiting, before it returns.
+    func setAfterPrepare(_ hook: (@Sendable (Int64) async -> Void)?) {
+        lock.withLock { afterPrepare = hook }
     }
 }

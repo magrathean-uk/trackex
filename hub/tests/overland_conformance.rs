@@ -397,6 +397,7 @@ async fn overland_deleted_keys_are_dropped_and_the_rest_stored() {
             "a deleted point was recreated"
         );
         assert_eq!(hub.count("SELECT sum(keep) FROM points"), 1);
+        // Breaks across a deleted key are derived when geometry is drawn, never stored (DEC-060).
         assert_eq!(hub.count("SELECT sum(break_before) FROM points"), 0);
     }
 }

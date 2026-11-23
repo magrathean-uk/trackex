@@ -27,7 +27,7 @@ Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCo
 | `ZoneStoring.swift` | `Zone` |
 | `AppEnvironment.swift` | `BuildIdentity`, `AppEnvironment` |
 
-`Point` is declared here as the frozen field set. Its behaviour (day key at the point's own offset, `PointSpacing`, the Overland and JSON codecs, `Codable` conformance) is M01-T01's work in `TrackexCore/Model` and `TrackexCore/Codec`, as extensions; those files must not declare a second `Point`.
+`Point` is declared here as the frozen field set. Its behaviour (day key at the point's own offset, `PointSpacing`, the Overland and JSON codecs, `Codable` conformance) is M01-T01's work in `TrackexCore/Model` and `TrackexCore/Codec`, as extensions; those files must not declare a second `Point`. `Point.importRun` (DEC-060) is the token of the phone import run that stored an imported point; it is set only on points read for upload and sent as `trackex_import_run`, never part of interface 1 JSON.
 
 ## Seams and implementers
 
@@ -133,8 +133,11 @@ public protocol HubAPI: Sendable {
     func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<TracksPage>
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
 }
 ```
+
+`deleteKeys` (DEC-058, DEC-060) is the hub side of an import undo: one import source, the run token of the import (`Point.importRun`, sent on its points as `trackex_import_run`) and 1 to 1000 timestamps; anything else is refused before a byte is sent. `DeleteKeysReply` is `{"deleted": n, "kept": m}`, `kept` counting keys the hub left because another import wrote them.
 
 Typed requests for hub-v1 interfaces 2, 4, 5 and 6 over a session pinned to `HubCredential.tlsPin` (SHA-256 of the leaf DER; any other certificate is `HubError.pinMismatch` before a byte is sent). The bearer lives only in the Keychain. `ingest` returns only on exactly `{"result":"ok"}`; `deviceID` is `AppEnvironment.installID`. History calls return `.notModified` on 304 and `.fresh(value, etag:)` otherwise. `rotate` sets `HubCredential.atMaxLifetime` when the reply carries `"reason":"max_lifetime"` (G must re-pair). Errors map to `HubError`: 401 `unauthorized` on bearer routes, 401 `invitation_invalid` from `pair` is `rejected(status: 401, code: "invitation_invalid", message:)`, other 4xx `rejected(status:code:message:)`, 5xx `server`, no connection `unreachable`, a 2xx body that fails its schema `malformedReply`.
 

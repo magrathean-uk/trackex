@@ -5,7 +5,8 @@ import TrackexStore
 
 /// The `Outbox` over the phone store and `HubAPI` (interface 8, docs/api/swift-seams.md).
 ///
-/// One FIFO of `batch` and `delete` operations in the store. A pass sends the oldest operation that
+/// One FIFO of `batch` and `delete` operations in the store (a delete by day, by area or of an undone
+/// import's keys). A pass sends the oldest operation that
 /// is neither acknowledged nor quarantined; when there is none it forms the next batch (at most
 /// `Contract.maxOverlandFeatures` pending points, one transaction) and sends that. A batch's points
 /// leave pending state only after `HubAPI.ingest` returned (exactly `{"result":"ok"}`); a batch a
@@ -215,6 +216,15 @@ public actor StoreOutbox: Outbox {
                 try await step(.replied(operation.id))
                 try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
                 diagnostics.record("acknowledged", operation: operation.id)
+            case .undoImport:
+                // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
+                var reply = DeleteKeysReply(deleted: 0, kept: 0)
+                if let keys = try await store.undoKeys(operation: operation.id) {
+                    reply = try await hub.deleteKeys(source: keys.source, run: keys.run, timestamps: keys.timestamps)
+                }
+                try await step(.replied(operation.id))
+                try await store.acknowledgeDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
+                diagnostics.record("acknowledged", operation: operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).
@@ -245,7 +255,21 @@ public actor StoreOutbox: Outbox {
             try await store.acknowledgeEmptyBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
         } else if let uploader {
-            try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+            // The points are read again after the last suspension, under the store's write lock, and the
+            // upload task is created inside it: a point an undo or deletion removed meanwhile is never
+            // submitted, and a batch it emptied is retired (DEC-060).
+            let prepared = try await uploader.prepare(operation.id)
+            let deviceID = deviceID
+            let started = try store.withCurrentBatch(operation.id) { current -> Bool in
+                guard !current.isEmpty else { return false }
+                try uploader.start(prepared, operation: operation.id, points: current, deviceID: deviceID)
+                return true
+            }
+            guard started else {
+                try await store.acknowledgeEmptyBatch(operation.id)
+                diagnostics.record("acknowledged", operation: operation.id)
+                return
+            }
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()
         } else {

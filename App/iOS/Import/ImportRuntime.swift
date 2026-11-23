@@ -55,6 +55,15 @@ final class ImportRuntime {
     private static var instance: ImportRuntime?
 
     let coordinator: HealthImportCoordinator
+    /// The importer the coordinator runs, for the screen's preview before a manual import.
+    let importer: HealthRouteImporter
+    /// The store's dry run behind the import previews; nil when the environment's sink has none, and then
+    /// the screen imports nothing (every import is previewed first).
+    let previewer: (any ImportPreviewing)?
+    /// The store's import runs and their undo; nil when the environment's sink has none (no undo then).
+    let recorder: (any ImportRecording)?
+    /// Whether the owner has confirmed Health importing; launch and background delivery wait for it.
+    let confirmation: HealthConfirmation
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
@@ -73,26 +82,47 @@ final class ImportRuntime {
             let time = await BackgroundTime(name: "health-import")
             return { await time.end() }
         }
+        let recorder = environment.plainPointSink as? any ImportRecording
+        // Each Health run (button, launch or background delivery) is one import run, so it can be undone whole.
+        var runSink: (@Sendable () -> any PointSink)?
+        if let recorder {
+            runSink = { recorder.importSink(.health, title: "Health workouts") }
+        }
         let importer = HealthRouteImporter(
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
-            requestUpload: requestUpload, backgroundTime: backgroundTime)
+            requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
+            importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
             requestUpload: requestUpload)
+        // Before anything reads the confirmation: an install from before previews keeps its delivery.
+        created.confirmation.settleUpgrade(
+            askedBefore: created.access.asked,
+            importedBefore: defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
+                || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty)
         instance = created
         return created
     }
 
+    /// True once the owner has confirmed Health importing (a confirmed preview's run has started), or the
+    /// install had asked for or imported Health before previews existed.
+    var healthConfirmed: Bool { confirmation.isConfirmed }
+
     private init(
-        coordinator: HealthImportCoordinator, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
+        coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
+        recorder: (any ImportRecording)?, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
         requestUpload: @escaping @Sendable () -> Void
     ) {
         self.coordinator = coordinator
+        self.importer = importer
+        self.previewer = previewer
+        self.recorder = recorder
         self.access = access
         self.sink = sink
         self.defaults = defaults
         self.requestUpload = requestUpload
+        confirmation = HealthConfirmation(defaults: defaults)
     }
 }
 

@@ -83,11 +83,21 @@ public enum OverlandCodec {
         if p.synthetic { props["trackex_synthetic"] = true }
         if p.breakBefore { props["trackex_break"] = true }
         if p.keep { props["trackex_keep"] = true }
+        if let run = p.importRun, p.source.isImport {
+            guard isImportRunToken(run) else { throw OverlandCodecError.invalid("trackex_import_run is not a run token") }
+            props["trackex_import_run"] = run
+        }
         return [
             "type": "Feature",
             "geometry": ["type": "Point", "coordinates": [p.longitude, p.latitude]],
             "properties": props
         ]
+    }
+
+    /// `trackex_import_run` (DEC-060): 1 to 64 ASCII letters, digits or hyphens.
+    public static func isImportRunToken(_ text: String) -> Bool {
+        (1...64).contains(text.utf8.count)
+            && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || $0 == 0x2D }
     }
 
     // MARK: Decoding helpers
@@ -160,6 +170,8 @@ public enum OverlandCodec {
         let course = try props.unknownIfNegative("course")
         guard course < 360 else { throw OverlandCodecError.invalid("course must be below 360") }
         let source: PointSource = try props.choice("trackex_source") ?? .overland
+        let run = try props.string("trackex_import_run")
+        if let run, !isImportRunToken(run) { throw OverlandCodecError.invalid("trackex_import_run is not a run token") }
         let point = Point(
             timestamp: Date(epochMilliseconds: stamp.epochMilliseconds), utcOffsetMinutes: stamp.offsetMinutes,
             latitude: position.latitude, longitude: position.longitude, altitude: try props.number("altitude"),
@@ -167,7 +179,7 @@ public enum OverlandCodec {
             speed: try props.unknownIfNegative("speed"), course: course, source: source,
             event: try props.choice("trackex_event", allowsNull: true),
             synthetic: try props.flag("trackex_synthetic"), breakBefore: try props.flag("trackex_break"),
-            keep: try props.flag("trackex_keep"))
+            keep: try props.flag("trackex_keep"), importRun: source.isImport ? run : nil)
         let deviceID = try props.string("device_id") ?? ""
         guard deviceID.unicodeScalars.count <= maxDeviceIDLength else {
             throw OverlandCodecError.invalid("device_id longer than \(maxDeviceIDLength) characters")

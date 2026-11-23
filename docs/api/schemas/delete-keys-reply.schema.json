@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/points/delete-keys reply (interface 5, import undo)",
+  "description": "deleted: rows removed; kept: named keys whose stored row belongs to another run or to none.",
+  "type": "object",
+  "properties": {
+    "deleted": {
+      "$ref": "defs.schema.json#/$defs/count"
+    },
+    "kept": {
+      "$ref": "defs.schema.json#/$defs/count"
+    }
+  },
+  "required": [
+    "deleted",
+    "kept"
+  ],
+  "additionalProperties": false
+}

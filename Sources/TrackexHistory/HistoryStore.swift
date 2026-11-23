@@ -63,11 +63,13 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.points, next: page.cursor), etag: etag)
             }
         }
-        let (entry, served) = try await read(.day(date), scrubAll: { $0.detail($1) }, fetch: fetch)
+        let (entry, served) = try await read(.day(date), undoneOn: date, scrubAll: { $0.detail($1) }, fetch: fetch)
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
         let pending = scrub.pending(try await store.pendingPoints(on: date))
+        let undone = try await store.historyUndoneKeys(on: date)
+        let points = Self.dayPoints(hub: entry.items, pending: pending, undone: undone)
         return HistoryValue(
-            value: DayDetail(date: date, points: Self.merge(entry.items, pending: pending)),
+            value: DayDetail(date: date, points: points),
             origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
@@ -132,7 +134,7 @@ public actor HistoryStore: HistoryReading {
     }
 
     private func read<Item>(
-        _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+        _ key: CacheKey, undoneOn day: LocalDay? = nil, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         let cached: CacheEntry<Item>? = cache.load(key)
@@ -169,9 +171,15 @@ public actor HistoryStore: HistoryReading {
         }
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
-        let scrubber = TombstoneScrub(tombstones: try await store.historyTombstones())
-        entry.pages = scrubAll(scrubber, entry.pages)
+        let tombstones = try await store.historyTombstones()
+        entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones), entry.pages)
         cache.save(entry)
+        // Undone import keys (DEC-060) are applied to what is served, not to the cache: once the hub has
+        // confirmed the undo, a point it kept for another import must show again, also after a 304.
+        if let day {
+            let undone = try await store.historyUndoneKeys(on: day)
+            if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
+        }
         return (entry, Served(origin: origin, cause: cause))
     }
 
@@ -255,6 +263,76 @@ public actor HistoryStore: HistoryReading {
         default: .unreachable
         }
     }
+}
+
+// MARK: Day detail merge
+
+extension HistoryStore {
+    /// Day detail from hub, cached and pending points with breaks across undone keys (DEC-060). A hub
+    /// `break_before` that an undone key between that point and its previous hub point of the same source
+    /// may explain is cleared first and derived again on the merged sequence, so a hub break derived from a
+    /// tombstone moves to the first point after the gap when a pending point now sits inside it.
+    static func dayPoints(hub: [Point], pending: [Point], undone: [HistoryUndoneKey]) -> [Point] {
+        let gaps = UndoneGaps(undone)
+        guard !gaps.isEmpty else { return merge(hub, pending: pending) }
+        var previous: [PointSource: Int64] = [:]
+        let cleared = hub.map { point in
+            var point = point
+            let now = point.milliseconds
+            if point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
+                point.breakBefore = false
+            }
+            previous[point.source] = now
+            return point
+        }
+        return breakAcrossUndone(merge(cleared, pending: pending), gaps: gaps)
+    }
+
+    /// Sets `break_before` on a point when a key an import undo removed (DEC-060) lies strictly between it
+    /// and the previous point of its source, so no line is drawn or counted across the undone span. Derived
+    /// after cached, fresh and pending points are merged, so the rule holds whichever of them arrived first.
+    static func breakAcrossUndone(_ points: [Point], undone: [HistoryUndoneKey]) -> [Point] {
+        breakAcrossUndone(points, gaps: UndoneGaps(undone))
+    }
+
+    private static func breakAcrossUndone(_ points: [Point], gaps: UndoneGaps) -> [Point] {
+        guard !gaps.isEmpty else { return points }
+        var previous: [PointSource: Int64] = [:]
+        return points.map { point in
+            var point = point
+            let now = point.milliseconds
+            if !point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
+                point.breakBefore = true
+            }
+            previous[point.source] = now
+            return point
+        }
+    }
+
+    /// Undone keys per source, ascending.
+    struct UndoneGaps {
+        private var keys: [PointSource: [Int64]] = [:]
+
+        init(_ undone: [HistoryUndoneKey]) {
+            for key in undone { keys[key.source, default: []].append(key.milliseconds) }
+            for source in keys.keys { keys[source]!.sort() }
+        }
+
+        var isEmpty: Bool { keys.isEmpty }
+
+        /// Whether an undone key of `source` lies strictly between `after` and `before`.
+        func between(_ source: PointSource, _ after: Int64, _ before: Int64) -> Bool {
+            guard let times = keys[source] else { return false }
+            // First key after `after` (binary search); true when it is also before `before`.
+            var low = 0
+            var high = times.count
+            while low < high {
+                let mid = (low + high) / 2
+                if times[mid] <= after { low = mid + 1 } else { high = mid }
+            }
+            return low < times.count && times[low] < before
+        }
+    }
 
     /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
     /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
@@ -268,4 +346,8 @@ public actor HistoryStore: HistoryReading {
             a.timestamp != b.timestamp ? a.timestamp < b.timestamp : a.source.priority < b.source.priority
         }
     }
+}
+
+private extension Point {
+    var milliseconds: Int64 { Int64((timestamp.timeIntervalSince1970 * 1000).rounded()) }
 }

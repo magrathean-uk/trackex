@@ -38,6 +38,15 @@ pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
 }
 
+/// Raises the generation of `day`, so its stored summary is recomputed although none of its rows
+/// changed (a tombstone between two of its points, DEC-060).
+pub fn bump_generation(conn: &Connection, day: &str) -> Result<usize, StoreError> {
+    Ok(conn.execute(
+        "UPDATE day_index SET generation = generation + 1 WHERE day = ?1",
+        params![day],
+    )?)
+}
+
 /// The interface 3 rule 2 order: timestamp, source priority, device, then source name.
 const POINT_ORDER: &str = "ts_ms, CASE source WHEN 'phone' THEN 0 WHEN 'watch' THEN 1
     WHEN 'health' THEN 2 WHEN 'gpx' THEN 3 WHEN 'timeline' THEN 3 ELSE 4 END, device_id, source";
@@ -78,6 +87,7 @@ fn point_from_row(row: &Row<'_>) -> rusqlite::Result<NewPoint> {
         synthetic: row.get(11)?,
         break_before: row.get(12)?,
         keep: row.get(13)?,
+        import_run: None,
     })
 }
 

@@ -219,6 +219,8 @@ struct Properties {
     trackex_break: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     trackex_keep: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_import_run: Option<String>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -275,6 +277,16 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
     } else {
         sent_device_id
     };
+    if let Some(run) = &p.trackex_import_run
+        && !points::is_run_token(run)
+    {
+        return Err("trackex_import_run is not 1 to 64 letters, digits or hyphens".into());
+    }
+    let import_run = if source.is_import() {
+        p.trackex_import_run
+    } else {
+        None
+    };
     let event = match p.trackex_event.as_deref() {
         None => None,
         Some("arrived") => Some(Event::Arrived),
@@ -296,6 +308,7 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         synthetic: p.trackex_synthetic.unwrap_or(false),
         break_before: p.trackex_break.unwrap_or(false),
         keep: p.trackex_keep.unwrap_or(false),
+        import_run,
     })
 }
 
@@ -468,6 +481,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         }
     }
 

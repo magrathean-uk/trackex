@@ -11,6 +11,19 @@ import TrackexStore
 /// that request, in which case the reply already reflects it and anything it shows was recorded later.
 struct TombstoneScrub: Sendable {
     let tombstones: [HistoryTombstone]
+    /// Keys an import undo removed (DEC-060), by timestamp and source; only day detail carries keys.
+    let undone: [UndoneID: HistoryUndoneKey]
+
+    struct UndoneID: Hashable {
+        let milliseconds: Int64
+        let source: PointSource
+    }
+
+    init(tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = []) {
+        self.tombstones = tombstones
+        self.undone = Dictionary(
+            undone.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
+    }
 
     // MARK: Days list
 
@@ -78,7 +91,7 @@ struct TombstoneScrub: Sendable {
         return pages.map { page in
             var page = page
             page.items = page.items.compactMap { point in
-                if tombstones.contains(where: { $0.covers(point) }) {
+                if tombstones.contains(where: { $0.covers(point) }) || isUndone(point, requestedAt: page.requestedAt) {
                     droppedBefore.insert(point.source)
                     return nil
                 }
@@ -91,6 +104,14 @@ struct TombstoneScrub: Sendable {
             }
             return page
         }
+    }
+
+    /// The point's key was removed by an import undo that the hub had not confirmed when the page was
+    /// requested (a later reply that still holds it holds a point the hub kept for another import).
+    private func isUndone(_ point: Point, requestedAt: Date) -> Bool {
+        let milliseconds = Int64((point.timestamp.timeIntervalSince1970 * 1000).rounded())
+        guard !undone.isEmpty, let key = undone[UndoneID(milliseconds: milliseconds, source: point.source)] else { return false }
+        return key.applies(toReplyRequestedAt: requestedAt)
     }
 
     /// Points the phone has not uploaded yet, minus any a tombstone covers.

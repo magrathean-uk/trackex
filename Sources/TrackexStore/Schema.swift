@@ -7,7 +7,7 @@ enum Schema {
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
-        "0014-outbox-held-by-delete"
+        "0014-outbox-held-by-delete", "0015-import-undo"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -177,6 +177,60 @@ enum Schema {
             // The area delete operation that holds this point back from Send again: sent after that
             // delete, it would draw a line through the deleted area that no break of its own can stop.
             try db.execute(sql: "ALTER TABLE pending_upload ADD COLUMN held_by INTEGER")
+        }
+        m.registerMigration("0015-import-undo") { db in
+            // import_run: one GPX file or one Health run that stored points (IMP-12), found by the token its
+            // sink carries; point.import_id names the run that stored a point (nil for tracking and for
+            // imports from before this migration). undone_key: the keys an undo removed, permanent like a
+            // tombstone, with the hub delete operation that carries them (DEC-058). import_run_key: every key a run
+            // ever stored, kept when a day or area deletion removes the point, so an undo names them all (DEC-060);
+            // outbox_operation.hub_kept: keys the hub left because another import wrote them. rules_revision: raised by
+            // every zone, tombstone or undo write, so an import preview sees any edit since it was made.
+            try db.execute(sql: """
+                CREATE TABLE import_run (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    token TEXT NOT NULL UNIQUE,
+                    source TEXT NOT NULL CHECK (source IN ('health', 'gpx', 'timeline')),
+                    title TEXT NOT NULL,
+                    created_ms INTEGER NOT NULL,
+                    first_day TEXT NOT NULL,
+                    last_day TEXT NOT NULL,
+                    point_count INTEGER NOT NULL CHECK (point_count >= 0),
+                    undone_ms INTEGER
+                );
+                ALTER TABLE point ADD COLUMN import_id INTEGER;
+                CREATE INDEX point_import ON point(import_id) WHERE import_id IS NOT NULL;
+                ALTER TABLE outbox_operation ADD COLUMN delete_import INTEGER;
+                CREATE TABLE undone_key (
+                    t_ms INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    import_id INTEGER NOT NULL,
+                    operation_id INTEGER NOT NULL,
+                    PRIMARY KEY (t_ms, source)
+                ) WITHOUT ROWID;
+                CREATE INDEX undone_key_operation ON undone_key(operation_id);
+                CREATE TABLE import_run_key (
+                    import_id INTEGER NOT NULL,
+                    t_ms INTEGER NOT NULL,
+                    PRIMARY KEY (import_id, t_ms)
+                ) WITHOUT ROWID;
+                ALTER TABLE outbox_operation ADD COLUMN hub_kept INTEGER;
+                CREATE TABLE rules_revision (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    value INTEGER NOT NULL
+                );
+                INSERT INTO rules_revision (id, value) VALUES (1, 0);
+                CREATE TRIGGER rules_zone_insert AFTER INSERT ON zone
+                BEGIN UPDATE rules_revision SET value = value + 1; END;
+                CREATE TRIGGER rules_zone_update AFTER UPDATE ON zone
+                BEGIN UPDATE rules_revision SET value = value + 1; END;
+                CREATE TRIGGER rules_zone_delete AFTER DELETE ON zone
+                BEGIN UPDATE rules_revision SET value = value + 1; END;
+                CREATE TRIGGER rules_tombstone_insert AFTER INSERT ON tombstone
+                BEGIN UPDATE rules_revision SET value = value + 1; END;
+                CREATE TRIGGER rules_import_undone AFTER UPDATE OF undone_ms ON import_run
+                BEGIN UPDATE rules_revision SET value = value + 1; END;
+                """)
         }
         return m
     }

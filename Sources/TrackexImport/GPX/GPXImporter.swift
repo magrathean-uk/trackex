@@ -43,16 +43,20 @@ public struct GPXImportSummary: Sendable, Hashable {
     public var receipt: PointSinkReceipt
     /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
     public var skippedPoints: Int
-    /// Tracks committed; fewer than `tracks` only when the import was cancelled (`receipt` counts those).
+    /// Tracks committed; fewer than `tracks` only when the import was cancelled or the zones or deletions
+    /// changed since the preview (`receipt` counts those).
     public var tracksImported: Int
     public var cancelled: Bool
+    /// The zones or deletions changed since the preview, so the import stopped before the next track.
+    public var rulesChanged: Bool
 
     public init(
         tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0,
-        tracksImported: Int? = nil, cancelled: Bool = false
+        tracksImported: Int? = nil, cancelled: Bool = false, rulesChanged: Bool = false
     ) {
         self.tracksImported = tracksImported ?? tracks
         self.cancelled = cancelled
+        self.rulesChanged = rulesChanged
         self.tracks = tracks
         self.segments = segments
         self.parsedPoints = parsedPoints
@@ -67,7 +71,7 @@ public struct GPXImporter: Sendable {
     public static let maximumFileBytes = 200_000_000
 
     private let sink: any PointSink
-    private let utcOffsetMinutes: @Sendable (Date) -> Int
+    let utcOffsetMinutes: @Sendable (Date) -> Int
 
     /// GPX times carry no zone, so `utcOffsetMinutes` gives each point the owner's local offset (the
     /// local day it is filed under), as the Health importer does.
@@ -79,7 +83,7 @@ public struct GPXImporter: Sendable {
         self.utcOffsetMinutes = utcOffsetMinutes
     }
 
-    struct Parsed {
+    struct Parsed: Sendable {
         var tracks: [[Point]]
         var segments: Int
         var skipped: Int
@@ -119,14 +123,22 @@ public struct GPXImporter: Sendable {
     public func importFile(
         at url: URL, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
     ) async throws -> GPXImportSummary {
-        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+        try await importFile(Self.read(url), fileID: fileID, progress: progress)
+    }
+
+    /// The file's bytes, read off the main actor; a file above `maximumFileBytes` is refused.
+    static func read(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { () throws -> Data in
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= Self.maximumFileBytes else {
                 throw GPXImportError.tooLarge(megabytes: (size + 999_999) / 1_000_000)
             }
             return try Data(contentsOf: url, options: .mappedIfSafe)
         }.value
-        return try await importFile(data, fileID: fileID, progress: progress)
+    }
+
+    static func origin(_ fileID: String, _ track: Int) -> PointOrigin {
+        .gpx(routeID: "\(fileID)#\(track)")
     }
 
     /// Commits every track of the file. `fileID` names the file; routes are `<fileID>#<track index>`.
@@ -135,21 +147,32 @@ public struct GPXImporter: Sendable {
     public func importFile(
         _ data: Data, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
     ) async throws -> GPXImportSummary {
-        let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
+        try await commit(Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes), fileID: fileID, progress: progress)
+    }
+
+    func commit(
+        _ parsed: Parsed, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)?,
+        rulesUnchanged: (() async throws -> Bool)? = nil
+    ) async throws -> GPXImportSummary {
         let totalPoints = parsed.tracks.reduce(0) { $0 + $1.count }
         var total = PointSinkReceipt()
         var done = 0
         var imported = 0
         var cancelled = false
+        var rulesChanged = false
         progress?(GPXImportProgress(done: 0, total: totalPoints))
         for (index, points) in parsed.tracks.enumerated() {
             if Task.isCancelled {
                 cancelled = true
                 break
             }
+            if let rulesUnchanged, try await !rulesUnchanged() {
+                rulesChanged = true
+                break
+            }
             // A task of its own, which a cancel does not reach: a track is committed whole or not started.
             let sink = sink
-            let origin = PointOrigin.gpx(routeID: "\(fileID)#\(index)")
+            let origin = Self.origin(fileID, index)
             let r = try await Task { try await sink.commit(points, origin: origin, endOfStream: true) }.value
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone
@@ -161,7 +184,7 @@ public struct GPXImporter: Sendable {
         }
         return GPXImportSummary(
             tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: total,
-            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled)
+            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled, rulesChanged: rulesChanged)
     }
 
     /// One segment as points; fixes with an impossible position or time are dropped first (and counted),
@@ -297,114 +320,5 @@ enum GPXTrackReader {
             if let v = number(named: name, in: e.children) { return v }
         }
         return nil
-    }
-}
-
-/// What the second XML pass keeps of one track point: `speed` and `course` (CoreGPX's 1.0 reader drops
-/// them) and the raw text of its own `<time>`.
-struct RawPoint {
-    var speed: Double?
-    var course: Double?
-    var time: String?
-    /// Whether the point is a GPX `trkpt`; a vendor element of that name keeps CoreGPX's reading.
-    var isGPX = true
-    /// Whether the point also has a `time` child outside the GPX namespace.
-    var hasForeignTime = false
-}
-
-/// The points of a file in the shape CoreGPX gives them: tracks, then segments, then points. CoreGPX matches
-/// plain element names (it does not read namespaces): `trk` under the root, `trkseg` under it, and `trkpt`
-/// under that, whatever else wraps or follows them. This pass uses the same names, so a vendor element in
-/// `extensions`, or a waypoint, route point or metadata time, never lines up with a point.
-struct RawTrack {
-    var segments: [[RawPoint]] = []
-
-    static func read(_ data: Data) -> [RawTrack] {
-        let reader = RawTrackReader()
-        let parser = XMLParser(data: data)
-        parser.shouldProcessNamespaces = true
-        parser.delegate = reader
-        parser.parse()
-        return reader.tracks
-    }
-}
-
-extension [RawTrack] {
-    /// The points of one segment, or nil when the file has no such segment.
-    func points(track: Int, segment: Int) -> [RawPoint]? {
-        guard indices.contains(track), self[track].segments.indices.contains(segment) else { return nil }
-        return self[track].segments[segment]
-    }
-}
-
-private final class RawTrackReader: NSObject, XMLParserDelegate {
-    private static let gpxNamespaces: Set<String> = [
-        "", "http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0"
-    ]
-
-    var tracks: [RawTrack] = []
-    /// Qualified names of the open elements, document element first.
-    private var path: [String] = []
-    /// Own text of each open element.
-    private var texts: [String] = []
-    /// Whether the open `time` child of the current point is a GPX `time` (its text is read at its end).
-    private var timeIsGPX = false
-    /// Whether the open point is a GPX `trkpt`; a vendor element of that name keeps CoreGPX's reading.
-    private var pointIsGPX = false
-
-    private var inSegment: Bool { path.count == 3 && path[1] == "trk" && path[2] == "trkseg" }
-    /// Whether the open element is a direct child of a real track point.
-    private var isPointChild: Bool {
-        path.count == 5 && path[1] == "trk" && path[2] == "trkseg" && path[3] == "trkpt"
-    }
-
-    func parser(
-        _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
-        attributes: [String: String] = [:]
-    ) {
-        let qName = qualifiedName ?? name
-        let isGPX = Self.gpxNamespaces.contains(namespaceURI ?? "")
-        if path.count == 1, qName == "trk" {
-            tracks.append(RawTrack())
-        } else if path.count == 2, path[1] == "trk", qName == "trkseg", !tracks.isEmpty {
-            tracks[tracks.count - 1].segments.append([])
-        } else if inSegment, qName == "trkpt", !tracks.isEmpty, !tracks[tracks.count - 1].segments.isEmpty {
-            tracks[tracks.count - 1].segments[tracks[tracks.count - 1].segments.count - 1]
-                .append(RawPoint(isGPX: isGPX))
-            pointIsGPX = isGPX
-        }
-        if path.count == 4, path[1] == "trk", path[2] == "trkseg", path[3] == "trkpt", qName == "time" {
-            timeIsGPX = pointIsGPX && isGPX
-            if pointIsGPX && !isGPX, let t = tracks.indices.last,
-                let s = tracks[t].segments.indices.last, let p = tracks[t].segments[s].indices.last {
-                tracks[t].segments[s][p].hasForeignTime = true
-            }
-        }
-        path.append(qName)
-        texts.append("")
-    }
-
-    func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard !texts.isEmpty else { return }
-        texts[texts.count - 1] += string
-    }
-
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        guard let qName = path.last, let text = texts.last else { return }
-        defer {
-            path.removeLast()
-            texts.removeLast()
-        }
-        guard isPointChild, pointIsGPX, Self.gpxNamespaces.contains(namespaceURI ?? ""), let t = tracks.indices.last,
-            let s = tracks[t].segments.indices.last, let p = tracks[t].segments[s].indices.last
-        else { return }
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        switch qName {
-        case "speed": tracks[t].segments[s][p].speed = Double(value)
-        case "course": tracks[t].segments[s][p].course = Double(value)
-        // Only the point's own GPX children (the last `time` wins, as in CoreGPX), never a nested or vendor one.
-        case "time" where timeIsGPX: tracks[t].segments[s][p].time = text
-        default: break
-        }
     }
 }

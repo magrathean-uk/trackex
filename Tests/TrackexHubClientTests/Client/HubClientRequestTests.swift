@@ -127,6 +127,58 @@ struct HubClientRequestTests {
         #expect(sent == expected)
     }
 
+    @Test func deleteKeysSendsTheContractBodyWithoutCoordinates() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"deleted":2,"kept":1}"#) }
+        let expected = try #require(JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("hub/valid/delete-keys--gpx-import.json"))) as? [String: Any])
+        let texts = try #require(expected["timestamps"] as? [String])
+        let run = try #require(expected["run"] as? String)
+        let dates = try texts.map { text in
+            try #require(HubWire.utcDate(text))
+        }
+        #expect(try await client.deleteKeys(source: .gpx, run: run, timestamps: dates) == DeleteKeysReply(deleted: 2, kept: 1))
+        let request = try #require(stub.requests.last)
+        #expect(request.method == "POST")
+        #expect(request.path == "/v1/points/delete-keys")
+        let sent = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        #expect(Set(sent.keys) == ["source", "run", "timestamps"])
+        #expect(sent["source"] as? String == "gpx")
+        #expect(sent["run"] as? String == run)
+        #expect(sent["timestamps"] as? [String] == texts)
+        let before = stub.requests.count
+        await #expect(throws: HubError.self) { _ = try await client.deleteKeys(source: .phone, run: run, timestamps: dates) }
+        await #expect(throws: HubError.self) { _ = try await client.deleteKeys(source: .gpx, run: run, timestamps: []) }
+        await #expect(throws: HubError.self) { _ = try await client.deleteKeys(source: .gpx, run: "not a token", timestamps: dates) }
+        #expect(stub.requests.count == before)
+    }
+
+    @Test func aDeleteKeysReplyWithoutKeptIsMalformed() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"deleted":2}"#) }
+        let date = try #require(HubWire.utcDate("2026-06-16T08:00:00Z"))
+        await #expect(throws: HubError.malformedReply) {
+            _ = try await client.deleteKeys(source: .gpx, run: "A1B2-C3", timestamps: [date])
+        }
+        #expect(stub.requests.last?.path == "/v1/points/delete-keys")
+    }
+
+    @Test func uploadsCarryTheRunTokenOfImportPointsOnly() throws {
+        func point(_ source: PointSource, run: String?) -> Point {
+            Point(
+                timestamp: Date(timeIntervalSince1970: 1_781_420_400), utcOffsetMinutes: 0, latitude: 50, longitude: 10,
+                altitude: nil, horizontalAccuracy: 5, speed: 1, course: 0, source: source, importRun: run)
+        }
+        let body = try OverlandCodec.encodeUpload(
+            [point(.gpx, run: "RUN-1"), point(.phone, run: "RUN-2"), point(.health, run: nil)], install: "install")
+        let object = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let features = try #require(object["locations"] as? [[String: Any]])
+        let runs = features.map { ($0["properties"] as? [String: Any])?["trackex_import_run"] as? String }
+        #expect(runs == ["RUN-1", nil, nil])
+        #expect(try OverlandCodec.decodePoints(body).map(\.importRun) == ["RUN-1", nil, nil])
+        #expect(throws: OverlandCodecError.self) {
+            _ = try OverlandCodec.encodeUpload([point(.gpx, run: "bad token")], install: "install")
+        }
+    }
+
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

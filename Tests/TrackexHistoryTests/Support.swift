@@ -238,6 +238,9 @@ actor ScriptedHub: HubAPI {
     func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
 }
 
 /// A history store over a scripted hub, an in-memory phone store and a temporary cache directory.

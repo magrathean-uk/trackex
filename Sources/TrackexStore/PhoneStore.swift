@@ -11,6 +11,8 @@ public enum StoreError: Error, Sendable, Equatable {
     case invalidBatchLimit(Int)
     /// The operation does not exist or is not in a state that allows the change.
     case operationNotAvailable(Int64)
+    /// The import run was undone; nothing more is stored under it.
+    case importUndone
 }
 
 /// Points in each write transaction where a test can abort it (see `CrashSafetyTests`).

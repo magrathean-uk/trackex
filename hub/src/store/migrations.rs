@@ -10,6 +10,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0002_hub_secret.sql"),
     include_str!("../../migrations/0003_day_index.sql"),
     include_str!("../../migrations/0004_import_identity.sql"),
+    include_str!("../../migrations/0005_import_run.sql"),
 ];
 
 /// The schema version this build writes and reads.
