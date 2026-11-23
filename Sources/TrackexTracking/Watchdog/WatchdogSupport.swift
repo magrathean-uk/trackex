@@ -43,11 +43,34 @@ public struct WatchdogNotification: Sendable, Hashable {
     }
 }
 
+/// What the notification centre did with an alert, for the log.
+public enum WatchdogScheduleResult: Sendable, Hashable {
+    /// Handed to the notification centre; `alertSetting` is the banner setting when known.
+    case scheduled(alertSetting: String?)
+    /// Notifications are not allowed for trackex (`status` is the authorisation status).
+    case notAuthorised(String)
+    /// The notification centre refused the request (`code` is the error's domain and code).
+    case failed(String)
+}
+
 /// UserNotifications behind a protocol. Scheduling an identifier that is pending replaces it.
 public protocol WatchdogNotificationCentre: Sendable {
     func schedule(_ notification: WatchdogNotification) async
+    /// Schedules like `schedule` and reports what happened, so the watchdog can log it.
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult
+    /// Whether a notification with this identifier is in Notification Centre; nil when unknown.
+    func isDelivered(_ identifier: String) async -> Bool?
     /// Removes pending and delivered notifications with these identifiers.
     func remove(identifiers: [String]) async
+}
+
+extension WatchdogNotificationCentre {
+    public func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        await schedule(notification)
+        return .scheduled(alertSetting: nil)
+    }
+
+    public func isDelivered(_ identifier: String) async -> Bool? { nil }
 }
 
 /// The leave-circle radius setting.

@@ -133,6 +133,7 @@ final class AppModel {
     /// False only on a fresh install waiting for its zones (DEC-062): tracking, watch zones and imports wait.
     var zonesSettled: Bool
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
     @ObservationIgnored var rotation: Task<Void, Never>?
     @ObservationIgnored var changingPairing = false
@@ -153,7 +154,9 @@ final class AppModel {
         let services = try AppServices.make(
             lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
             authorizationChanged: { authorization in
-                Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
+                Task { @MainActor in
+                    ShellLauncher.shared.model?.checkLocationAccess(authorization, trigger: "authorization_change")
+                }
             },
             relaunchEvent: { event in Task { @MainActor in ShellLauncher.shared.model?.reviveTracking(event) } })
         return AppModel(services: services)
@@ -187,6 +190,12 @@ final class AppModel {
         services.zoneBackup.onSettled { [weak self] in Task { @MainActor in self?.zonesDidSettle() } }
         let watchdog = services.watchdog, location = environment.location, outbox = services.outbox
         Task { await watchdog.appDidLaunch(authorization: location.authorization()) }
+        // Each unlock re-checks Location: an app that lost Always gets no location wake (R1-ALERTS).
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { ShellLauncher.shared.model?.checkLocationAccess(trigger: "unlock") }
+        }
         firstFlushPending = true
         Task { await firstFlush() }
         Task {
@@ -211,6 +220,7 @@ final class AppModel {
 
     /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
     func reviveTracking(_ event: UnheardLocationEvent) {
+        checkLocationAccess(trigger: "location_event")
         guard permissions.locationAnswer() != .notAsked else { return }
         services.engine.recover(unheard: event)
     }
@@ -221,7 +231,7 @@ final class AppModel {
         exitInBackground.appDidBecomeActive()
         let engine = services.engine
         if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
-        checkLocationAccess()
+        checkLocationAccess(trigger: "foreground")
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
         Task {
@@ -233,14 +243,13 @@ final class AppModel {
 
     func sceneEnteredBackground() { exitInBackground.appDidEnterBackground() }
 
-    /// Location access changed while the app runs (`authorization`), or the app came to the front (nil:
-    /// read it now). The watchdog alerts once per episode while tracking cannot run. Skipped until
-    /// onboarding is finished, so granting While Using before Always raises no alert.
-    func checkLocationAccess(_ authorization: LocationAuthorization? = nil) {
+    /// Location access changed (`authorization`), or the app woke for anything else (nil: read it now);
+    /// `trigger` names the wake in the log. One alert per episode; skipped until onboarding is finished.
+    func checkLocationAccess(_ authorization: LocationAuthorization? = nil, trigger: String = "onboarding") {
         guard router.onboardingFinished else { return }
         let watchdog = services.watchdog
         let current = authorization ?? environment.location.authorization()
-        Task { await watchdog.appDidLaunch(authorization: current) }
+        Task { await watchdog.checkLocationAccess(current, trigger: trigger) }
     }
 
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
@@ -257,6 +266,7 @@ final class AppModel {
     /// uploader's. Events that arrive during a launch wait for the launch's first flush, which hands them
     /// over before it opens the upload session, so the system's completion is installed first.
     func handleBackgroundSession(identifier: String, completion: @escaping @Sendable () -> Void) {
+        checkLocationAccess(trigger: "upload_session")
         let events = SessionEvents(identifier: identifier, completion: completion)
         if firstFlushPending {
             pendingSessionEvents.append(events)

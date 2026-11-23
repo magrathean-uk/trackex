@@ -120,25 +120,69 @@ public final class PhoneWatchdog: Watchdog {
     }
 
     public func appDidLaunch(authorization: LocationAuthorization) async {
+        await checkLocationAccess(authorization, trigger: "launch")
+    }
+
+    /// The location check behind `appDidLaunch`, run on every wake the shell gets (`trigger` names it: a
+    /// launch, the app coming to the front, an authorisation change, an unlock, a watch presence ping, an
+    /// upload session event). Core Location neither relaunches nor wakes an app that lost Always, so any
+    /// wake is the first chance to see the change. Every outcome is logged (`location_check`), and so is
+    /// the notification centre's answer (`notification`), so a walk can be judged from the log alone.
+    public func checkLocationAccess(_ authorization: LocationAuthorization, trigger: String) async {
         // Build 3 could leave either a pending location trigger or an already delivered alert.
         await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle])
         await reconcileExplicitStop()
+        var fields: [String: DiagnosticsValue] = [
+            "trigger": .string(trigger), "authorization": .string(TrackingPipeline.name(of: authorization))
+        ]
         guard let reason = Self.reason(for: authorization) else {
             if authorization == .always, episode.isLocationEpisodeOpen() {
                 episode.setLocationEpisodeOpen(false)
+                fields["outcome"] = .string("closed")
+                record("location_check", fields)
                 await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
+            } else {
+                fields["outcome"] = .string("ok")
+                record("location_check", fields)
             }
             return
         }
-        guard !episode.isLocationEpisodeOpen() else { return }
+        guard !episode.isLocationEpisodeOpen() else {
+            fields["outcome"] = .string("suppressed")
+            fields["reason"] = .string("episode_open")
+            if let delivered = await centre.isDelivered(WatchdogIdentifiers.locationAlert) {
+                fields["delivered"] = .bool(delivered)
+            }
+            record("location_check", fields)
+            return
+        }
         episode.setLocationEpisodeOpen(true)
+        fields["outcome"] = .string("scheduled")
+        record("location_check", fields)
         record("alert", ["reason": .string(reason.rawValue)])
-        await centre.schedule(WatchdogNotification(
+        let result = await centre.scheduleReporting(WatchdogNotification(
             identifier: WatchdogIdentifiers.locationAlert, reason: reason,
             title: "Tracking is off", body: reason == .locationOff
                 ? "Location is switched off for trackex. Tap to restore it."
                 : "Location is limited for trackex. Tap to restore Always and precise location.",
             trigger: .immediate))
+        recordNotification(result, reason: reason)
+    }
+
+    func recordNotification(_ result: WatchdogScheduleResult, reason: WatchdogReason) {
+        var fields: [String: DiagnosticsValue] = ["reason": .string(reason.rawValue)]
+        switch result {
+        case .scheduled(let alerts):
+            fields["result"] = .string("scheduled")
+            if let alerts { fields["alert_setting"] = .string(alerts) }
+        case .notAuthorised(let status):
+            fields["result"] = .string("not_authorised")
+            fields["status"] = .string(status)
+        case .failed(let code):
+            fields["result"] = .string("failed")
+            fields["error"] = .string(code)
+        }
+        record("notification", fields)
     }
 
     public func didRecord(_ point: Point) async {
@@ -287,7 +331,8 @@ public final class PhoneWatchdog: Watchdog {
     func record(_ name: String, _ fields: [String: DiagnosticsValue]) {
         var fields = fields
         fields["watchdog"] = .string(name)
-        let kind: DiagnosticsKind = name == "rearm" ? .rearm : (name == "alert" ? .alert : .wake)
+        let kind: DiagnosticsKind = name == "rearm"
+            ? .rearm : (["alert", "location_check", "notification"].contains(name) ? .alert : .wake)
         log?.record(DiagnosticsEvent(time: clock(), kind: kind, fields: fields))
     }
 }

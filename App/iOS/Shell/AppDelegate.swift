@@ -1,4 +1,5 @@
 import Observation
+import TrackexCore
 import TrackexHubClient
 import TrackexTracking
 import UIKit
@@ -49,13 +50,24 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     ) async {
         let reason = response.notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
         guard let model = await ShellLauncher.shared.ready() else { return }
+        await MainActor.run {
+            model.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
+                "watchdog": .string("notification_tapped"), "reason": .string(reason ?? "unknown")
+            ]))
+        }
         await model.handleNotificationTap(reason: reason)
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        let reason = notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
+        await MainActor.run {
+            ShellLauncher.shared.model?.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
+                "watchdog": .string("notification_presented"), "reason": .string(reason ?? "unknown")
+            ]))
+        }
+        return [.banner, .sound]
     }
 }
 
@@ -134,7 +146,12 @@ final class ShellLauncher {
                 let built = try AppModel.make()
                 model = built
                 buildFailed = false
-                WatchFeature.setPhoneFixProvider(built.services.lastPhonePoint)
+                let lastPhonePoint = built.services.lastPhonePoint
+                // A presence ping is often the only wake a phone app that lost Always gets during a walk.
+                WatchFeature.setPhoneFixProvider {
+                    await MainActor.run { ShellLauncher.shared.model?.checkLocationAccess(trigger: "presence_ping") }
+                    return await lastPhonePoint()
+                }
             } catch {
                 buildFailed = true
                 return
