@@ -102,8 +102,8 @@ import TrackexCore
         let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), log: log, clock: { now })
         await dog.appDidLaunch(authorization: .denied)
         _ = await dog.handleTap(.locationOff)
-        #expect(log.events.map(\.kind) == [.alert, .alert, .alert, .rearm])
-        #expect(log.names == ["location_check", "alert", "notification", "rearm"])
+        #expect(log.events.map(\.kind) == [.alert, .alert, .alert, .alert, .rearm])
+        #expect(log.names == ["location_check", "silent_alert", "alert", "notification", "rearm"])
         #expect(log.events.allSatisfy { $0.time == now })
     }
 

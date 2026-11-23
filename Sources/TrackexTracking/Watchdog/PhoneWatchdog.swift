@@ -88,6 +88,8 @@ public final class PhoneWatchdog: Watchdog {
     /// inherited from an earlier process (or is closed).
     var episodeOwner: Int?
     var notifications: Task<Void, Never>?
+    /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
+    var silent = SilentAlertState()
 
     public init(
         centre: any WatchdogNotificationCentre, settings: any WatchdogSettings = DefaultWatchdogSettings(),
@@ -140,10 +142,12 @@ public final class PhoneWatchdog: Watchdog {
                 episode.setLocationEpisodeOpen(false)
                 fields["outcome"] = .string("closed")
                 record("location_check", fields)
+                silentAlertAccessFine()
                 await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
             } else {
                 fields["outcome"] = .string("ok")
                 record("location_check", fields)
+                silentAlertAccessFine()
             }
             return
         }
@@ -159,6 +163,8 @@ public final class PhoneWatchdog: Watchdog {
         episode.setLocationEpisodeOpen(true)
         fields["outcome"] = .string("scheduled")
         record("location_check", fields)
+        // The immediate alert says the same: the pre-armed one would only repeat it later.
+        cancelSilentAlert(reason: "location_alert")
         record("alert", ["reason": .string(reason.rawValue)])
         let result = await centre.scheduleReporting(WatchdogNotification(
             identifier: WatchdogIdentifiers.locationAlert, reason: reason,
@@ -197,6 +203,7 @@ public final class PhoneWatchdog: Watchdog {
         let previous = [recentPoint(), lastPoint?.timestamp].compactMap { $0 }.max()
         guard previous.map({ point.timestamp > $0 }) ?? true else { return }
         lastPoint = point
+        silentAlertFix()
         // Only a fix taken after the recovery began proves recording resumed: a held fix released by a
         // later, excluded input is older and leaves the recovery to its expiry.
         if let recovery, point.timestamp > recovery.startedAt {
@@ -271,8 +278,13 @@ public final class PhoneWatchdog: Watchdog {
             // point ends a failed episode.
             let centre = centre
             enqueueNotification {
-                await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle, WatchdogIdentifiers.stoppedAlert])
+                await centre.remove(identifiers: [
+                    WatchdogIdentifiers.leaveCircle, WatchdogIdentifiers.stoppedAlert, WatchdogIdentifiers.silentAlert
+                ])
             }
+            // Recording that resumes arms it again with its next stored fix.
+            silent.pushedAt = nil
+            silent.maybePending = false
             await notifications?.value
             return .rearmTracking
         }
@@ -287,6 +299,8 @@ public final class PhoneWatchdog: Watchdog {
         endRecovery()
         episode.setStopPending(true)
         if episode.isStoppedEpisodeOpen() { retireEpisode() }
+        silent.moving = false
+        cancelSilentAlert(reason: "stop")
         let centre = centre
         return enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
     }
@@ -332,7 +346,7 @@ public final class PhoneWatchdog: Watchdog {
         var fields = fields
         fields["watchdog"] = .string(name)
         let kind: DiagnosticsKind = name == "rearm"
-            ? .rearm : (["alert", "location_check", "notification"].contains(name) ? .alert : .wake)
+            ? .rearm : (["alert", "location_check", "notification", "silent_alert"].contains(name) ? .alert : .wake)
         log?.record(DiagnosticsEvent(time: clock(), kind: kind, fields: fields))
     }
 }

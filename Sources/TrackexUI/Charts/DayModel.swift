@@ -46,11 +46,16 @@ public final class DayModel {
 
     private let history: any HistoryReading
     private let deletions: any DeletionCoordinator
+    private let diagnostics: (any DiagnosticsLog)?
 
-    public init(day: LocalDay, history: any HistoryReading, deletions: any DeletionCoordinator) {
+    public init(
+        day: LocalDay, history: any HistoryReading, deletions: any DeletionCoordinator,
+        diagnostics: (any DiagnosticsLog)? = nil
+    ) {
         self.day = day
         self.history = history
         self.deletions = deletions
+        self.diagnostics = diagnostics
     }
 
     public func load() async {
@@ -102,26 +107,51 @@ public final class DayModel {
     /// a day before the hub answers, so a file shared after that would outlive the deletion.
     public var canExport: Bool { phase == .ready && !dayIsGone && deletion != .running }
 
+    /// Opens the one question. Logs either way; while a deletion runs or after it there is nothing to ask.
     public func askToDelete() {
-        guard deletion == .idle || isFailed else { return }
+        guard deletion == .idle || isFailed || deletion == .confirming else {
+            record("day_delete_ignored", ["step": "ask", "state": stateName])
+            return
+        }
         deletion = .confirming
+        record("day_delete_asked")
     }
 
     public func cancelDelete() {
+        record("day_delete_cancelled", ["state": stateName])
         if deletion == .confirming { deletion = .idle }
     }
 
-    /// Runs the deletion once. A second call while one runs or has run does nothing.
-    public func confirmDelete() async {
-        guard deletion == .confirming else { return }
+    /// The question's Delete button. The tap is the owner's confirmation, so the day is deleted whatever
+    /// the screen's question state became meanwhile (a lost `.confirming` used to make this a silent
+    /// no-op); only a deletion already running or done is not started again, and that is logged and
+    /// already on screen. The state turns `.running` before this returns, so the question cannot come
+    /// back while the deletion starts. The returned task runs the deletion and follows the hub.
+    @discardableResult
+    public func confirmDelete() -> Task<Void, Never>? {
+        switch deletion {
+        case .running, .pending, .confirmed:
+            record("day_delete_ignored", ["step": "confirm", "state": stateName])
+            return nil
+        case .idle, .confirming, .failed:
+            break
+        }
+        record("day_delete_confirmed", ["state": stateName])
         deletion = .running
+        return Task { await runDelete() }
+    }
+
+    private func runDelete() async {
         let ticket: DeletionTicket
         do {
             ticket = try await deletions.delete(.day(day))
         } catch {
+            let error = error as NSError
+            record("day_delete_failed", ["error_domain": error.domain, "error_code": String(error.code)])
             deletion = .failed("The day could not be deleted: \(error.localizedDescription)")
             return
         }
+        record("day_delete_done", ["local_deleted": String(ticket.localDeleted)])
         dayIsGone = true
         deletion = .pending
         for await state in deletions.updates(for: ticket.id) {
@@ -135,6 +165,24 @@ public final class DayModel {
                 deletion = .failed(
                     "The hub refused to delete this day, so it is still on the hub. The refused request is counted in Settings.")
             }
+        }
+    }
+
+    /// One `transfer` line per step of the delete-this-day flow; never the day or a coordinate.
+    private func record(_ event: String, _ extra: [String: String] = [:]) {
+        var fields: [String: DiagnosticsValue] = ["event": .string(event), "target": .string("day")]
+        for (key, value) in extra { fields[key] = .string(value) }
+        diagnostics?.record(DiagnosticsEvent(kind: .transfer, fields: fields))
+    }
+
+    private var stateName: String {
+        switch deletion {
+        case .idle: "idle"
+        case .confirming: "confirming"
+        case .running: "running"
+        case .pending: "pending"
+        case .confirmed: "confirmed"
+        case .failed: "failed"
         }
     }
 

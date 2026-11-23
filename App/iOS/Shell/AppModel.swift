@@ -366,21 +366,6 @@ final class AppModel {
         exitArmed = false
     }
 
-    /// For the device checks: stops the engine (no relaunch services) and the pause region, waits for the last
-    /// commit and the watchdog's stop (which takes back a stopped alert, even one being scheduled), then exits.
-    func stopRelaunchServicesAndExit() {
-        let engine = services.engine, log = services.log
-        engine.stop()
-        engine.stopPauseRegion()
-        Task { [watchdogStopped = services.watchdog.trackingStopped()] in
-            await engine.finished()
-            await watchdogStopped.value
-            recordSession("stop_relaunch_services_exit", withFix: false)
-            log.flush()
-            exit(0)
-        }
-    }
-
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = AppServices.watchLogDirectory()
@@ -389,8 +374,9 @@ final class AppModel {
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
-    private func recordSession(_ event: String, withFix: Bool) {
+    func recordSession(_ event: String, withFix: Bool, waited: String? = nil) {
         var fields: [String: DiagnosticsValue] = ["event": .string(event)]
+        if let waited { fields["waited"] = .string(waited) }
         if withFix, let fix = lastFix {
             fields["lat"] = .double(fix.latitude)
             fields["lon"] = .double(fix.longitude)

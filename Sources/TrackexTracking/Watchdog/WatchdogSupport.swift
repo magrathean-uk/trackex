@@ -9,7 +9,25 @@ public enum WatchdogIdentifiers {
     /// Legacy build 3 identifier, removed on every launch.
     public static let leaveCircle = "trackex.watchdog.leave"
     public static let stoppedAlert = "trackex.watchdog.stopped"
-    public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert]
+    /// The pre-armed "Tracking is off" alert (DEC 23 Nov 22:40): pending about ten minutes ahead while the
+    /// phone records movement, pushed forward by stored fixes, so it shows only if recording goes silent
+    /// with no wake to notice (a suspended app that lost Always or Location Services).
+    public static let silentAlert = "trackex.watchdog.silent"
+    public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert, silentAlert]
+}
+
+/// What the phone engine is doing, for the silent-tracking alert.
+public enum TrackingActivity: Sendable, Hashable {
+    /// A stream is open and not paused: the phone is recording movement.
+    case moving
+    /// Recording went legitimately quiet.
+    case quiet(QuietReason)
+
+    public enum QuietReason: String, Sendable, Hashable {
+        case stop
+        case zoneSleep = "zone_sleep"
+        case pause
+    }
 }
 
 public enum WatchdogDefaults {
@@ -25,6 +43,8 @@ public enum WatchdogDefaults {
 public enum WatchdogTrigger: Sendable, Hashable {
     /// Delivered immediately.
     case immediate
+    /// Delivered this many seconds after scheduling, unless replaced or removed first.
+    case after(seconds: TimeInterval)
 }
 
 public struct WatchdogNotification: Sendable, Hashable {

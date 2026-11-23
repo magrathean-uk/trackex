@@ -56,6 +56,8 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
         switch trigger {
         case .immediate:
             return nil
+        case .after(let seconds):
+            return UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)
         }
     }
 }

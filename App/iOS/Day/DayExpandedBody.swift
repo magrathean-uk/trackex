@@ -47,6 +47,7 @@ struct DayExpandedBody: View {
                 }
                 .foregroundStyle(Color.statusError)
                 .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                .disabled(model.deletion == .running)
                 .accessibilityIdentifier("day.delete")
                 if model.canExport, !model.points.isEmpty {
                     Button {

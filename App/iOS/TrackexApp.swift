@@ -195,6 +195,9 @@ struct AppServices {
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
             zonesSettled: { zoneBackup.settled })
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
+        // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
+        // when it pauses, sleeps in a zone or is stopped.
+        engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         let environment = AppEnvironment(
