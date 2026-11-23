@@ -258,6 +258,19 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 2)
         self.assertIn("no diagnostics line", out)
 
+    def test_watch_log_received_by_the_phone_counts_once(self):
+        # A phone container pull brings the watch log the phone received (Library/Application Support/Pilot/
+        # watch-logs/<uuid>-trackex-diagnostics-watch-...jsonl); a direct watch pull of the same lines may sit beside it.
+        log = Log()
+        log.outing("o1", T0, [T0 + 10 + i * 20 for i in range(6)], first_m=100)
+        log.write(self.dir)
+        received = Path(self.dir, "phone", "Pilot", "watch-logs")
+        received.mkdir(parents=True)
+        log.write(received, "0b6f-trackex-diagnostics-watch-11-abc1234.jsonl")
+        code, out = run(["outing", "--logs", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing o1", out)
+
     def test_reads_the_line_swift_writes(self):
         line = ('{"t":"2026-06-14T07:00:00.250Z","device":"watch","build":"42","commit":"abc1234",'
                 '"kind":"fix","fields":{"kept":true,"lat":50.5,"speed":null,"ts":1781420400250}}\n')

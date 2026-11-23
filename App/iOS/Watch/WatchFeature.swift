@@ -160,9 +160,7 @@ struct WatchRuntime {
     static func start(
         _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
     ) -> WatchRuntime {
-        let watchLogs = AppServices.supportDirectory().deletingLastPathComponent()
-            .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
-        let link = WatchConnectivityLink(watchLogDirectory: watchLogs)
+        let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let context = ContextPublisher(
             zoneStore: environment.zones, settings: settings, restored: { await ZoneRestore.settled() },
             send: { try link.send($0) })
