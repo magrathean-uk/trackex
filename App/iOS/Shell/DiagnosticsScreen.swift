@@ -52,6 +52,16 @@ struct DiagnosticsScreen: View {
                         Button("Replace zone backup") { confirmReplaceBackup = true }
                     }
                 }
+                if !model.zonesSettled {
+                    Button(ZoneRestoreText.startWithoutZones) {
+                        model.chooseWithoutZones(startWithoutZones: true)
+                        zoneBackupText = ZoneRestore.diagnosticsText
+                    }
+                    Button(ZoneRestoreText.noZonesToRestore) {
+                        model.chooseWithoutZones(startWithoutZones: false)
+                        zoneBackupText = ZoneRestore.diagnosticsText
+                    }
+                }
                 Button("Check zone backup now") {
                     ZoneRestore.backup?.sync()
                     zoneBackupText = ZoneRestore.diagnosticsText

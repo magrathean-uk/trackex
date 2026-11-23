@@ -4,9 +4,10 @@ import Synchronization
 import TrackexCore
 
 /// The `ZoneStoring` implementation over `PhoneStore`: the zone table read by `PointSink` and the
-/// watch context publisher. Every save and remove raises that zone's version in the same transaction and a
-/// removal leaves a tombstone (`zone_tombstone`), so the Keychain snapshot (`ZoneBackup`) merges per zone
-/// (DEC-055, DEC-061). Before the transaction commits, `PhoneStore.zoneEditHook` gets the new local snapshot.
+/// watch context publisher. Every save and remove raises that zone's version and a removal leaves a tombstone
+/// (`zone_tombstone`), so the Keychain snapshot (`ZoneBackup`) merges per zone (DEC-055, DEC-061). With the backup
+/// attached (`PhoneStore.zoneEditHook`) the edit goes through it: Keychain first, then a short local transaction
+/// (DEC-062).
 public struct GRDBZoneStore: ZoneStoring {
     let store: PhoneStore
 
@@ -20,22 +21,20 @@ public struct GRDBZoneStore: ZoneStoring {
 
     public func save(_ zone: Zone) async throws {
         try validateRadius(zone.circle.radiusMetres)
-        let nowMs = store.clock().storeMilliseconds
-        let hook = store.zoneEditHook
-        try await store.writer.write { db in
-            let version = try Self.version(of: zone.id, db) + 1
-            try Self.upsert(ZoneRecord(zone: zone, version: version, modifiedMs: nowMs), db)
-            try hook.run(db)
-        }
+        try await edit(ZoneRecord(zone: zone, version: 0, modifiedMs: store.clock().storeMilliseconds))
     }
 
     public func remove(id: UUID) async throws {
-        let nowMs = store.clock().storeMilliseconds
-        let hook = store.zoneEditHook
+        try await edit(.tombstone(id: id, version: 0, modifiedMs: store.clock().storeMilliseconds))
+    }
+
+    /// One edit; its `version` is set here, one above every copy of that zone this phone can see.
+    func edit(_ change: ZoneRecord) async throws {
+        if try store.zoneEditHook.run(change) { return }
         try await store.writer.write { db in
-            let version = try Self.version(of: id, db) + 1
-            try Self.upsert(.tombstone(id: id, version: version, modifiedMs: nowMs), db)
-            try hook.run(db)
+            var record = change
+            record.version = try Self.version(of: change.id, db) + 1
+            try Self.upsert(record, db)
         }
     }
 
@@ -44,19 +43,17 @@ public struct GRDBZoneStore: ZoneStoring {
         try store.writer.read { db in try Self.snapshot(db) }
     }
 
-    /// Applies a merged snapshot in one transaction (DEC-061): every record that wins over the local one replaces
-    /// it; `updates()` then emits the new list. Refuses the whole snapshot when a live record is out of range.
-    /// Returns the circles of zones that became live or moved.
+    /// Applies a merged snapshot in one short transaction (DEC-061): every record that wins over the local one
+    /// replaces it; `updates()` then emits the new list. Refuses the whole snapshot when a live record is out of
+    /// range. Returns the circles of zones that became live or moved.
     @discardableResult
-    public func apply(_ snapshot: ZoneSnapshot, discardingUnsentPointsInside discard: Bool = false) throws -> [ZoneCircle] {
-        try exclusively { try $0.apply(snapshot, discardingUnsentPointsInside: discard) }
-    }
-
-    /// One write transaction over the zone records, for the backup's read, merge and write (DEC-061): edits wait
-    /// until it ends, so an edit's own Keychain write is never overwritten by an older merge. A thrown error rolls
-    /// everything back.
-    public func exclusively<T>(_ body: (ZoneRecordsTransaction) throws -> T) throws -> T {
-        try store.writer.write { db in try body(ZoneRecordsTransaction(db: db)) }
+    public func apply(_ snapshot: ZoneSnapshot) throws -> [ZoneCircle] {
+        for zone in snapshot.zones { try validateRadius(zone.circle.radiusMetres) }
+        return try store.writer.write { db in
+            let added = try Self.apply(snapshot, db)
+            try store.step(.zoneRecordsApplied)
+            return added
+        }
     }
 
     static func apply(_ snapshot: ZoneSnapshot, _ db: Database) throws -> [ZoneCircle] {
@@ -153,39 +150,20 @@ public struct GRDBZoneStore: ZoneStoring {
     }
 }
 
-/// The zone records inside `GRDBZoneStore.exclusively`.
-public struct ZoneRecordsTransaction {
-    let db: Database
-
-    public func snapshot() throws -> ZoneSnapshot { try GRDBZoneStore.snapshot(db) }
-
-    /// Applies the winning records; with `discard`, points recorded inside zones that became live and never sent
-    /// are removed in the same transaction (a late adoption, before uploads resume).
-    @discardableResult
-    public func apply(_ snapshot: ZoneSnapshot, discardingUnsentPointsInside discard: Bool) throws -> [ZoneCircle] {
-        for zone in snapshot.zones { try validateRadius(zone.circle.radiusMetres) }
-        let added = try GRDBZoneStore.apply(snapshot, db)
-        if discard, !added.isEmpty { try PhoneStore.discardUnsentPoints(inside: added, db) }
-        return added
-    }
-}
-
-/// What runs inside a zone edit's transaction before it commits. `ZoneBackup` installs itself here: it reads
-/// the Keychain snapshot, merges it with the new local records, writes the result and hands back the merged
-/// snapshot, which the same transaction applies locally. The hook never fails the edit.
+/// How a zone edit reaches the backup (DEC-062). `ZoneBackup` installs itself here: it reads the Keychain,
+/// sets the edit's version above every copy it sees, writes the merged snapshot and then applies it locally, all
+/// outside any long SQLite transaction. Held weakly; without it an edit only touches the store.
 public final class ZoneEditHook: Sendable {
-    public typealias Body = @Sendable (ZoneSnapshot) -> ZoneSnapshot?
+    public typealias Body = @Sendable (ZoneRecord) throws -> Bool
     private let body = Mutex<Body?>(nil)
 
     public init() {}
 
     public func install(_ body: Body?) { self.body.withLock { $0 = body } }
 
-    func run(_ db: Database) throws {
-        guard let body = body.withLock({ $0 }) else { return }
-        let local = try GRDBZoneStore.snapshot(db)
-        guard let merged = body(local), merged != local else { return }
-        for zone in merged.zones { try validateRadius(zone.circle.radiusMetres) }
-        _ = try GRDBZoneStore.apply(merged, db)
+    /// True when the backup made the edit.
+    func run(_ change: ZoneRecord) throws -> Bool {
+        guard let body = body.withLock({ $0 }) else { return false }
+        return try body(change)
     }
 }

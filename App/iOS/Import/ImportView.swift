@@ -273,26 +273,26 @@ struct ImportView: View {
 
 /// The zone gate: shown instead of imports until the zones are settled.
 extension ImportView {
-    /// Imports wait for the zones (DEC-055): after a reinstall they come back from the Keychain backup, and on a
-    /// first install the owner adds them or says there are none.
+    /// Imports wait for the zones on a fresh install (DEC-055, DEC-062): they come back from the Keychain backup,
+    /// or the owner adds them, starts without them or says there are none.
     fileprivate var zoneGateSection: some View {
         Section {
             if model.zoneState == .restoring {
-                Text("Restoring your zones...").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text("\(ZoneRestoreText.title)...").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
             } else {
-                Text("Your zones are not restored, so an import now could add points from inside them. Add your "
-                    + "zones first, or import without them.")
+                Text("Your zones are not restored yet, so an import now could add points from inside them. Add your "
+                    + "zones first, or start without them.")
                     .font(TTType.rowTitle)
                     .foregroundStyle(Color.textPrimary)
                 NavigationLink {
                     FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
                 } label: {
-                    Text("Add zones").font(TTType.rowTitle).foregroundStyle(Color.trackexAccent)
+                    Text(ZoneRestoreText.addZones).font(TTType.rowTitle).foregroundStyle(Color.trackexAccent)
                 }
-                accentButton("Import without zones", busy: false) { Task { await model.importWithoutZones() } }
-                    .accessibilityHint("Imports may run without zones until Trackex is closed.")
-                accentButton("No zones to restore", busy: false) { Task { await model.noZonesToRestore() } }
-                    .accessibilityHint("You have no zones to bring back. Imports run without asking again.")
+                accentButton(ZoneRestoreText.startWithoutZones, busy: false) { Task { await model.startWithoutZones() } }
+                    .accessibilityHint("Tracking, watch zones and imports go on without zones. Zones that arrive later still apply.")
+                accentButton(ZoneRestoreText.noZonesToRestore, busy: false) { Task { await model.noZonesToRestore() } }
+                    .accessibilityHint("You have no zones to bring back. Tracking and imports go on without asking again.")
             }
         } header: {
             TTListSectionHeader("Zones not restored")

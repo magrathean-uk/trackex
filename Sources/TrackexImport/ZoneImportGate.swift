@@ -1,24 +1,30 @@
 import Foundation
-import Synchronization
 
-/// Whether an import may run yet (DEC-055, DEC-061): imports wait until the zones are settled, so nothing from a
-/// zone is imported on a fresh install before its zones were restored or added. Settled comes from the zone
-/// backup (a zone record on this phone, an adopted snapshot, or "No zones to restore", kept in `UserDefaults`);
-/// "Import without zones" opens imports alone for this process. Read afresh on every call.
+/// Whether an import may run yet (DEC-055, DEC-062): on a fresh install imports wait until the zones are settled,
+/// so nothing from a zone is imported before its zones were restored or added. Settled comes from the zone backup
+/// (an upgraded store, a zone record on this phone, an adopted snapshot, or the owner's choice). The two choices,
+/// "Start without zones" and "No zones to restore", are kept in `UserDefaults` and settle tracking and the watch
+/// too. Read afresh on every call.
 public final class ZoneImportGate: @unchecked Sendable {
     public static let noZonesKey = "import.zones.none-to-restore"
+    public static let startWithoutZonesKey = "zones.start-without-zones"
 
     public enum State: Sendable, Hashable {
         case settled
         /// The zone backup has not been checked yet.
         case restoring
-        /// Checked, but no zones are here and the owner has not said there are none.
+        /// Checked, but no zones are here and the owner has not chosen.
         case notRestored
     }
 
+    /// Whether the owner chose "Start without zones" or "No zones to restore".
+    public static func ownerChose(_ defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: noZonesKey) || defaults.bool(forKey: startWithoutZonesKey)
+    }
+
     /// The gate predicate.
-    public static func state(checked: Bool, settled: Bool, allowedWithoutZones: Bool) -> State {
-        if settled || allowedWithoutZones { return .settled }
+    public static func state(checked: Bool, settled: Bool) -> State {
+        if settled { return .settled }
         return checked ? .notRestored : .restoring
     }
 
@@ -26,12 +32,11 @@ public final class ZoneImportGate: @unchecked Sendable {
     private let checked: @Sendable () -> Bool
     private let settled: @Sendable () -> Bool
     private let noZonesChosen: @Sendable () -> Void
-    private let allowedOnce = Mutex(false)
 
     /// - Parameters:
     ///   - checked: whether the zone backup has been read at least once in this process.
-    ///   - settled: the zone backup's settled state (which counts `noZonesKey` itself).
-    ///   - noZonesChosen: told after "No zones to restore" is kept, so the backup settles at once.
+    ///   - settled: the zone backup's settled state (which counts the owner's choice itself).
+    ///   - noZonesChosen: told after a choice is kept, so the backup settles at once.
     public init(
         defaults: UserDefaults, checked: @escaping @Sendable () -> Bool, settled: @escaping @Sendable () -> Bool,
         noZonesChosen: @escaping @Sendable () -> Void = {}
@@ -42,18 +47,19 @@ public final class ZoneImportGate: @unchecked Sendable {
         self.noZonesChosen = noZonesChosen
     }
 
-    public func state() async -> State {
-        Self.state(checked: checked(), settled: settled(), allowedWithoutZones: allowedOnce.withLock { $0 })
-    }
+    public func state() async -> State { Self.state(checked: checked(), settled: settled()) }
 
     public func zonesSettled() async -> Bool { await state() == .settled }
 
-    /// "No zones to restore": kept, so the gate stays open after a relaunch; settles uploads and the watch too.
+    /// "No zones to restore": kept, so the gate stays open after a relaunch; settles tracking and the watch too.
     public func confirmNoZones() {
         defaults.set(true, forKey: Self.noZonesKey)
         noZonesChosen()
     }
 
-    /// "Import without zones": opens imports for this process only.
-    public func allowWithoutZones() { allowedOnce.withLock { $0 = true } }
+    /// "Start without zones": kept like "No zones to restore"; zones that arrive later are still adopted.
+    public func startWithoutZones() {
+        defaults.set(true, forKey: Self.startWithoutZonesKey)
+        noZonesChosen()
+    }
 }

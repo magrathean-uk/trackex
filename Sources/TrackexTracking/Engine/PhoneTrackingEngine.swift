@@ -26,6 +26,9 @@ import TrackexCore
 ///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. A
 ///   stay, `stop` and the end of the stream commit with `endOfStream`, so the point `ZoneFiltering`
 ///   holds back is released; a `stop` during a zone sleep does not (nothing is held then).
+/// - Zones not settled (DEC-062): on a fresh install `start` records nothing (it logs `session`
+///   `held_for_zones` and begins no session) until the zone backup has restored the zones or the owner chose
+///   to start without them; the shell calls `start` again then.
 /// - Pause region (n20): a pause sets a leave region at the latest fix (`PauseRegionKeeper`); its exit
 ///   (`pauseRegionDidExit(at:)`) starts a stopped engine or, while paused, opens a new update stream.
 @MainActor
@@ -47,6 +50,7 @@ public final class PhoneTrackingEngine {
     private let state: any EngineStateStoring
     private let bootTime: @Sendable () -> TimeInterval
     private let now: @Sendable () -> Date
+    private let zonesSettled: @Sendable () -> Bool
     private var pipeline: TrackingPipeline
     private var zones = ZoneSet(circles: [])
     private var zonesLoaded = false
@@ -77,10 +81,12 @@ public final class PhoneTrackingEngine {
         source: any LocationSampleSource, sink: any PointSink, zones: any ZoneStoring,
         diagnostics: any DiagnosticsLog, state: any EngineStateStoring,
         pauseRegion: (any PauseRegionMonitoring)? = nil,
+        zonesSettled: @escaping @Sendable () -> Bool = { true },
         bootTime: @escaping @Sendable () -> TimeInterval = { BootClock.currentBootTime() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.source = source
+        self.zonesSettled = zonesSettled
         pause = PauseRegionKeeper(monitor: pauseRegion)
         self.sink = sink
         zoneStore = zones
@@ -109,11 +115,15 @@ public final class PhoneTrackingEngine {
     /// The open still period, if any.
     public var stay: Stay? { pipeline.stay }
 
-    /// Logs `launch` with its reason and cause, then starts recording unless it already runs.
+    /// Logs `launch` with its reason and cause, then starts recording unless it already runs or the zones are not settled.
     public func start(launch reason: LaunchReason) {
         let authorization = source.authorization()
         recordLaunch(reason, authorization: authorization)
         guard runner == nil else { return }
+        guard zonesSettled() else {
+            diagnostics.record(TrackingPipeline.session("held_for_zones", at: now()))
+            return
+        }
         reopenPending = false
         // After a stream that ended on its own the sessions are still held, with their monitors
         // registered: a restart reuses them instead of registering the monitors a second time.

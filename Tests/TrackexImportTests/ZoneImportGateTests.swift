@@ -21,13 +21,12 @@ struct EmptyVault: ZoneSnapshotVault {
 /// The import gate (DEC-055): imports wait until the zones are settled.
 @Suite struct ZoneImportGateTests {
     @Test(arguments: [
-        (checked: false, settled: false, allowed: false, expected: ZoneImportGate.State.restoring),
-        (checked: true, settled: false, allowed: false, expected: .notRestored),
-        (checked: true, settled: true, allowed: false, expected: .settled),
-        (checked: true, settled: false, allowed: true, expected: .settled)
+        (checked: false, settled: false, expected: ZoneImportGate.State.restoring),
+        (checked: true, settled: false, expected: .notRestored),
+        (checked: true, settled: true, expected: .settled)
     ])
-    func gatePredicate(checked: Bool, settled: Bool, allowed: Bool, expected: ZoneImportGate.State) {
-        #expect(ZoneImportGate.state(checked: checked, settled: settled, allowedWithoutZones: allowed) == expected)
+    func gatePredicate(checked: Bool, settled: Bool, expected: ZoneImportGate.State) {
+        #expect(ZoneImportGate.state(checked: checked, settled: settled) == expected)
     }
 
     private static func defaults() -> UserDefaults {
@@ -37,14 +36,15 @@ struct EmptyVault: ZoneSnapshotVault {
         return defaults
     }
 
-    /// Over a real backup: not settled on a fresh store, "No zones to restore" settles it and is kept.
-    @Test func aFreshStoreBlocksUntilConfirmedAndTheConfirmationIsKept() async throws {
+    /// Over a real backup: not settled on a fresh store, either choice settles it and is kept.
+    @Test(arguments: [false, true])
+    func aFreshStoreBlocksUntilTheOwnerChoosesAndTheChoiceIsKept(startWithoutZones: Bool) async throws {
         let store = try PhoneStore.inMemory()
         let defaults = Self.defaults()
         let make = {
             nonisolated(unsafe) let kept = defaults
             let backup = ZoneBackup(
-                store: store, vault: EmptyVault(), noZonesConfirmed: { kept.bool(forKey: ZoneImportGate.noZonesKey) })
+                store: store, vault: EmptyVault(), noZonesConfirmed: { ZoneImportGate.ownerChose(kept) })
             let checked = GateFlag()
             let gate = ZoneImportGate(
                 defaults: defaults, checked: { checked.value }, settled: { backup.settled },
@@ -56,19 +56,11 @@ struct EmptyVault: ZoneSnapshotVault {
         backup.sync()
         checked.set(true)
         #expect(await gate.state() == .notRestored)
-        gate.confirmNoZones()
+        if startWithoutZones { gate.startWithoutZones() } else { gate.confirmNoZones() }
         #expect(await gate.zonesSettled() && backup.settled)
         let (again, _, relaunched) = make()
         again.sync()
         #expect(await relaunched.zonesSettled())
-    }
-
-    @Test func importWithoutZonesOpensThisProcessOnly() async throws {
-        let make = { ZoneImportGate(defaults: Self.defaults(), checked: { true }, settled: { false }) }
-        let gate = make()
-        gate.allowWithoutZones()
-        #expect(await gate.zonesSettled())
-        #expect(await make().state() == .notRestored)
     }
 
     @Test func addingAZoneSettlesTheGate() async throws {

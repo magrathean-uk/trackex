@@ -130,6 +130,8 @@ final class AppModel {
     private(set) var notificationAnswer: PermissionAnswer?
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
+    /// False only on a fresh install waiting for its zones (DEC-062): tracking, watch zones and imports wait.
+    var zonesSettled: Bool
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
     @ObservationIgnored var rotation: Task<Void, Never>?
@@ -162,6 +164,7 @@ final class AppModel {
         identity = services.environment.build
         settingsStore = PilotSettingsStore(defaults: .standard)
         settings = settingsStore.current
+        zonesSettled = services.zoneBackup.settled
         let hub = services.hub
         router = ShellRouter(hub: hub, defaults: .standard, connection: { await hub.connectionState() },
                              log: services.log)
@@ -180,6 +183,8 @@ final class AppModel {
     func launch(reason: LaunchReason) {
         FeatureHost.launchAll(environment)
         if permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
+        // A fresh install starts recording once its zones are settled (DEC-062).
+        services.zoneBackup.onSettled { [weak self] in Task { @MainActor in self?.zonesDidSettle() } }
         let watchdog = services.watchdog, location = environment.location, outbox = services.outbox
         Task { await watchdog.appDidLaunch(authorization: location.authorization()) }
         firstFlushPending = true
@@ -378,14 +383,6 @@ final class AppModel {
         return try await PilotLogExport.collect(
             request: { try await WatchFeature.requestLogs() },
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
-    }
-
-    /// Writes the zones file `tools/e2e/day-check.sh` reads and returns its URL for the share sheet.
-    func exportZones() async throws -> URL {
-        let zones = try await environment.zones.zones()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zones.json")
-        try ZonesExport.data(zones.map(\.circle)).write(to: url, options: .atomic)
-        return url
     }
 
     private func recordSession(_ event: String, withFix: Bool) {

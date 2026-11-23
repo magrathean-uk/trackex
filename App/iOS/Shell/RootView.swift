@@ -34,9 +34,7 @@ private struct MainStack: View {
                     outbox: model.outboxStatus, notificationsAllowed: model.notificationAnswer != .refused))
                 .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
                 .overlay(alignment: .bottomLeading) {
-                    if let loss = model.router.pairingLoss {
-                        PairingCard(loss: loss) { showPairing = true }
-                    }
+                    MapCards(model: model, pair: { showPairing = true }, addZones: { path.append(.zones) })
                 }
                 .navigationDestination(for: MapMenuItem.self) { item in destination(item) }
         }
@@ -69,14 +67,36 @@ private struct MainStack: View {
     }
 }
 
-/// Over the cached map while the pairing is lost: why, and a Pair button. It stops short of the
-/// map's round buttons at the right, so the menu stays reachable, and sits above the speed legend, which
-/// the map draws in the same corner while speed colouring is on (the shell cannot see that switch).
+/// The cards over the map: "Restoring zones" on a fresh install waiting for its zones (DEC-062), and the lost
+/// pairing. They stop short of the map's round buttons at the right, so the menu stays reachable, and sit above
+/// the speed legend, which the map draws in the same corner while speed colouring is on (the shell cannot see
+/// that switch).
+private struct MapCards: View {
+    let model: AppModel
+    let pair: () -> Void
+    let addZones: () -> Void
+    /// The legend's height and its gap, growing with the text size as the legend does.
+    @ScaledMetric(relativeTo: .caption) private var legendClearance = TTSpace.xl * 4
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TTSpace.m) {
+            if !model.zonesSettled {
+                ZoneRestoreCard(addZones: addZones, choose: { model.chooseWithoutZones(startWithoutZones: $0) })
+            }
+            if let loss = model.router.pairingLoss {
+                PairingCard(loss: loss, pair: pair)
+            }
+        }
+        .padding(.leading, TTLayout.mapEdgeInset)
+        .padding(.bottom, TTLayout.mapEdgeInset + legendClearance)
+        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
+    }
+}
+
+/// Over the cached map while the pairing is lost: why, and a Pair button.
 private struct PairingCard: View {
     let loss: PairingLoss
     let pair: () -> Void
-    /// The legend's height and its gap, growing with the text size as the legend does.
-    @ScaledMetric(relativeTo: .caption) private var legendClearance = TTSpace.xl * 4
 
     var body: some View {
         VStack(alignment: .leading, spacing: TTSpace.m) {
@@ -90,9 +110,6 @@ private struct PairingCard: View {
         }
         .padding(TTSpace.cardPadding)
         .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
-        .padding(.leading, TTLayout.mapEdgeInset)
-        .padding(.bottom, TTLayout.mapEdgeInset + legendClearance)
-        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("pairing.card")
     }

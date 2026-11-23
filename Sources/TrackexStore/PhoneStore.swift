@@ -24,6 +24,8 @@ enum StoreStep: String, Sendable, CaseIterable {
     case batchHeld
     // Local deletion, in order.
     case matchingPointsDeleted, unsentBatchesPruned, deleteOperationQueued, tombstoneWritten
+    // Zone records applied from a merged snapshot, just before the transaction commits.
+    case zoneRecordsApplied
 
     static let commitSteps: [StoreStep] = [
         .batchChecked, .zonesApplied, .tombstonesApplied, .pointsWritten, .markersWritten,
@@ -44,8 +46,8 @@ public final class PhoneStore: Sendable {
     let clock: @Sendable () -> Date
     let zoneFilter: any ZoneFiltering
     let fault: (@Sendable (StoreStep) throws -> Void)?
-    /// Called inside every zone edit's transaction, before it commits (DEC-061): the zone backup writes the
-    /// merged snapshot to the Keychain there. Unset, edits only touch the store.
+    /// Runs every zone edit when the zone backup is attached (DEC-062): the backup reads the Keychain, writes the
+    /// merged snapshot there and then applies it in a short transaction. Unset, edits only touch the store.
     public let zoneEditHook = ZoneEditHook()
 
     /// Opens (creating when absent) the database file and applies pending migrations.
@@ -66,7 +68,17 @@ public final class PhoneStore: Sendable {
         self.clock = clock
         self.zoneFilter = zoneFilter
         self.fault = fault
+        let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
         try Schema.migrator.migrate(writer)
+        if !before.isEmpty, !before.contains(Schema.zoneRecordsMigration) {
+            // Upgraded now (DEC-062): an earlier build's store is never a fresh install, even an empty one.
+            try writer.write { db in try db.execute(sql: "UPDATE zone_restore SET created_empty = 0") }
+        }
+    }
+
+    /// True for a store this build created empty (DEC-062): the only kind that waits for its zones.
+    public func isFreshInstall() throws -> Bool {
+        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT created_empty FROM zone_restore WHERE id = 1") ?? false }
     }
 
     /// The `PointSink` over this store.

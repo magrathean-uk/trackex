@@ -253,7 +253,14 @@ struct OnboardingView: View {
 
     private var importPage: some View {
         VStack(spacing: 0) {
-            placesCard
+            if model.zonesSettled {
+                placesCard
+            } else {
+                // A fresh install waiting for its zones (DEC-062): nothing is recorded or imported until then.
+                ZoneRestoreCard(addZones: { showZones = true }, choose: { model.chooseWithoutZones(startWithoutZones: $0) })
+                    .padding(.horizontal, TTSpace.screenPadding)
+                    .padding(.top, TTSpace.m)
+            }
             FeatureHost.entry(ImportFeature.self, model.environment)
             VStack(spacing: TTSpace.l) {
                 Button {

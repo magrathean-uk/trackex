@@ -3,11 +3,13 @@ import GRDB
 /// The phone store's numbered migrations. A migration is never edited once released; a schema
 /// change is a new numbered migration appended at the end.
 enum Schema {
+    static let zoneRecordsMigration = "0016-zone-records"
+
     static let migrationIdentifiers = [
         "0001-points", "0002-markers", "0003-zones", "0004-outbox", "0005-tombstones",
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
-        "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-meta"
+        "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -232,18 +234,34 @@ enum Schema {
                 BEGIN UPDATE rules_revision SET value = value + 1; END;
                 """)
         }
-        m.registerMigration("0016-zone-meta") { db in
+        m.registerMigration(zoneRecordsMigration) { db in
             // Per-zone versions for the Keychain snapshot (DEC-055, DEC-061): every save and remove raises the
-            // zone's own version in the same transaction, and a removed zone leaves a small tombstone so a
-            // deletion is never undone by an older copy. Zones already stored start at version 1.
+            // zone's own version, and a removed zone leaves a small tombstone so a deletion is never undone by an
+            // older copy. Zones already stored start at version 1. Renamed from `0016-zone-meta` (DEC-062), which
+            // test builds recorded with either an older table or these columns, so every step checks first.
+            let columns = Set(try db.columns(in: "zone").map(\.name))
+            if !columns.contains("version") {
+                try db.execute(sql: "ALTER TABLE zone ADD COLUMN version INTEGER NOT NULL DEFAULT 1")
+            }
+            if !columns.contains("modified_ms") {
+                try db.execute(sql: "ALTER TABLE zone ADD COLUMN modified_ms INTEGER NOT NULL DEFAULT 0")
+            }
+            // `created_empty`: this store held no point, zone or outbox row when it got here. `PhoneStore` clears
+            // it for a store that existed before this migration, so only a fresh install waits for its zones.
             try db.execute(sql: """
-                ALTER TABLE zone ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
-                ALTER TABLE zone ADD COLUMN modified_ms INTEGER NOT NULL DEFAULT 0;
-                CREATE TABLE zone_tombstone (
+                CREATE TABLE IF NOT EXISTS zone_tombstone (
                     id TEXT PRIMARY KEY,
                     version INTEGER NOT NULL,
                     modified_ms INTEGER NOT NULL
                 );
+                DROP TABLE IF EXISTS zone_meta;
+                CREATE TABLE zone_restore (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    created_empty INTEGER NOT NULL
+                );
+                INSERT INTO zone_restore (id, created_empty) SELECT 1,
+                    NOT EXISTS (SELECT 1 FROM point) AND NOT EXISTS (SELECT 1 FROM zone)
+                    AND NOT EXISTS (SELECT 1 FROM outbox_operation);
                 """)
         }
         return m

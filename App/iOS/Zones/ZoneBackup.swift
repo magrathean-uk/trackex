@@ -11,8 +11,9 @@ import UIKit
 ///
 /// `AppServices.make` starts it right after the store opens, before the engine, the feature entries (watch
 /// context, imports) or onboarding exist: it reads, merges and writes once, then again on every foreground and
-/// every few minutes while the zones are not settled or the last write failed. Until settled the watch context,
-/// point uploads and imports wait; tracking records.
+/// every few minutes while the zones are not settled or the last write failed. Only a fresh install is unsettled
+/// (DEC-062); until then tracking, the watch context and imports wait, and Home, onboarding and Diagnostics offer
+/// "Add zones", "Start without zones" and "No zones to restore". Uploads never wait.
 enum ZoneRestore {
     private static let installed = Mutex<ZoneBackup?>(nil)
     /// While not settled or not saved, the Keychain is read again this often (and on every foreground).
@@ -25,7 +26,7 @@ enum ZoneRestore {
         nonisolated(unsafe) let kept = defaults
         let backup = ZoneBackup(
             store: store, vault: KeychainZoneVault(),
-            noZonesConfirmed: { kept.bool(forKey: ZoneImportGate.noZonesKey) })
+            noZonesConfirmed: { ZoneImportGate.ownerChose(kept) })
         backup.attach()
         backup.sync()
         backup.startRetrying(every: retrySeconds)
@@ -62,9 +63,16 @@ enum ZoneRestore {
         case let .notSaved(reason): "\(zones), not saved: \(reason); tried again on foreground and every few minutes"
         case .unreadable: "\(zones), backup unreadable; kept until you replace it"
         }
-        let settledLine = status.settled ? "" : "\nZones not settled: uploads, watch zones and imports wait"
+        let settledLine = status.settled ? "" : "\nZones not settled: tracking, watch zones and imports wait"
         return "Zone backup: \(backupLine)\(settledLine)"
     }
 
     static var backupUnreadable: Bool { backup?.status.backup == .unreadable }
+
+    /// The owner's answer while the zones are restoring: "Start without zones" or "No zones to restore". Kept, so
+    /// it holds after a relaunch; tracking, the watch and imports go on at once.
+    static func choose(startWithoutZones: Bool, defaults: UserDefaults = .standard) {
+        let gate = gate(defaults: defaults)
+        if startWithoutZones { gate.startWithoutZones() } else { gate.confirmNoZones() }
+    }
 }

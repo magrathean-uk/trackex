@@ -127,9 +127,7 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
-    /// The outbox over a background upload session. Points wait for settled zones (DEC-061); the adoption that
-    /// settles them has already discarded unsent points inside the adopted zones, so the flush that follows sends none.
-    /// Runs after `openStore`, which installed the zone backup.
+    /// The outbox over a background upload session.
     static func makeOutbox(
         store: PhoneStore, hub: HubClient, keychain: KeychainStore, installID: String, log: JSONLinesDiagnosticsLog
     ) -> StoreOutbox {
@@ -139,14 +137,13 @@ struct AppServices {
             diagnostics: log)
         let outbox = StoreOutbox(
             store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
-            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) },
-            uploadsAllowed: { ZoneRestore.backup?.settled ?? false })
-        ZoneRestore.backup?.onSettled { Task { await outbox.flush() } }
+            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
         return outbox
     }
 
     /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
-    /// imports or the watch context can use the empty list of a fresh store.
+    /// imports or the watch context can use the empty list of a fresh store; a fresh install with no snapshot
+    /// holds them until one arrives or the owner chooses (DEC-062).
     static func openStore(in root: URL, defaults: UserDefaults) throws -> (PhoneStore, ZoneBackup) {
         let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
         return (store, ZoneRestore.start(store: store, defaults: defaults))
@@ -195,7 +192,8 @@ struct AppServices {
             source: location, sink: RecordingPointSink(
                 base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) },
                 seen: { await tracking.noteFix($0) }), zones: zones,
-            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor)
+            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
+            zonesSettled: { zoneBackup.settled })
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         let environment = AppEnvironment(

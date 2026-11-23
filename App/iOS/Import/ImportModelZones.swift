@@ -1,8 +1,8 @@
 import Foundation
 import TrackexImport
 
-/// The zone gate on the import screen (DEC-055): imports wait until the zones are restored or added, or the
-/// owner says to import without them.
+/// The zone gate on the import screen (DEC-055, DEC-062): on a fresh install imports wait until the zones are
+/// restored or added, or the owner says to start without them.
 extension ImportModel {
     var zonesSettled: Bool { zoneState == .settled }
 
@@ -11,9 +11,9 @@ extension ImportModel {
         zoneState = await runtime.zoneGate.state()
     }
 
-    /// The gate's "Import without zones": imports may run in this process.
-    func importWithoutZones() async {
-        runtime.zoneGate.allowWithoutZones()
+    /// The gate's "Start without zones": kept; tracking, the watch and imports go on without zones.
+    func startWithoutZones() async {
+        runtime.zoneGate.startWithoutZones()
         await refreshZoneGate()
     }
 
