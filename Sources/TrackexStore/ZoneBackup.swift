@@ -10,12 +10,17 @@ import TrackexCore
 /// - Every zone edit goes through `edit(_:)` (`PhoneStore.zoneEditHook`): read the item, give the edit a version
 ///   one above both the local and the item's copy of that zone, write the merged snapshot, then commit locally. A
 ///   failed write still commits the edit and is marked "not saved". No Keychain call runs inside a SQLite
-///   transaction; a race between two writers converges on the next sync.
+///   transaction.
+/// - Edits, syncs and the owner's actions run one at a time on one serial queue, in the order they were asked
+///   for, so a later edit is never overwritten by an earlier one that was still writing the item.
 /// - An unreadable item is never overwritten automatically; `replaceBackup()` does it on the owner's word.
-/// - Settled: any store an earlier build created, a zone record on this phone, a readable snapshot, or the owner's
-///   choice ("Start without zones", "No zones to restore"). Only a fresh install is unsettled; until then tracking,
-///   the watch zone list and imports wait. Uploads and stored points are never touched by the restore.
-///   Waiters are released only after the transaction that settled them has committed.
+/// - Settled: any store an earlier build created, an adopted snapshot (one that brought this phone a record it
+///   did not have, or an item kept empty on purpose), or the owner's choice ("Start without zones", "No zones to
+///   restore", "Done adding zones"). Saving a zone is not a choice: a fresh install stays unsettled while the
+///   owner adds zones, and the item holding only this phone's own edits is not an adoption. An adoption is kept in
+///   the store in the same transaction, so a relaunch stays settled. Until then tracking, the watch zone list and
+///   imports wait. Uploads and stored points are never touched by the restore. Waiters are released only after
+///   the transaction that settled them has committed.
 ///
 /// Zone centres are never logged.
 public final class ZoneBackup: @unchecked Sendable {
@@ -42,8 +47,12 @@ public final class ZoneBackup: @unchecked Sendable {
     private let store: PhoneStore
     private let vault: any ZoneSnapshotVault
     private let ownerChose: @Sendable () -> Bool
-    /// Read once: whether this build created the store empty (`PhoneStore.isFreshInstall`).
+    /// Read once: whether this build created the store empty and nothing was adopted since
+    /// (`PhoneStore.isFreshInstall`).
     private let freshInstall: Bool
+    /// Every read-merge-write of the item runs here, one at a time and in order.
+    private let queue = DispatchQueue(label: "eu.bolyki.trackex.zone-backup")
+    private let onQueue = DispatchSpecificKey<Bool>()
     private let lock = NSLock()
     private var backup: Backup = .unknown
     private var isSettled = false
@@ -52,14 +61,15 @@ public final class ZoneBackup: @unchecked Sendable {
     private var settledHandlers: [@Sendable () -> Void] = []
     private var retry: Task<Void, Never>?
 
-    /// - Parameter noZonesConfirmed: whether the owner chose "Start without zones" or "No zones to restore"
-    ///   (persisted by the caller).
+    /// - Parameter noZonesConfirmed: whether the owner chose "Start without zones", "No zones to restore" or
+    ///   "Done adding zones" (persisted by the caller).
     public init(store: PhoneStore, vault: any ZoneSnapshotVault, noZonesConfirmed: @escaping @Sendable () -> Bool = { false }) {
         self.store = store
         self.vault = vault
         ownerChose = noZonesConfirmed
         // A store that cannot say counts as upgraded: tracking never stops on a read failure.
         freshInstall = (try? store.isFreshInstall()) ?? false
+        queue.setSpecific(key: onQueue, value: true)
     }
 
     deinit { retry?.cancel() }
@@ -94,7 +104,7 @@ public final class ZoneBackup: @unchecked Sendable {
     public func attach() {
         store.zoneEditHook.install { [weak self] change in
             guard let self else { return false }
-            try self.edit(change)
+            try await self.edit(change)
             return true
         }
     }
@@ -102,53 +112,34 @@ public final class ZoneBackup: @unchecked Sendable {
     public func detach() { store.zoneEditHook.install(nil) }
 
     /// Read, merge, write the item, then apply locally in a short transaction. Safe to call at any time and from
-    /// any thread; returns the new status.
+    /// any thread; waits for an edit in progress and returns the new status.
     @discardableResult
     public func sync() -> Status {
-        let local: ZoneSnapshot
-        do {
-            local = try store.zoneStore.snapshot()
-        } catch {
-            setBackup(.notSaved(reason: "the zone store could not be read"))
-            return status
-        }
-        guard let read = readItem(local) else { return status }
-        guard let remote = read else {
-            if local.isEmpty { setBackup(.empty) } else { write(local) }
-            refresh(local, snapshotRead: false)
-            return status
-        }
-        let merged = ZoneSnapshotMerge.merge(local, remote)
-        if merged != remote { write(merged) } else { setBackup(.saved) }
-        if merged != local {
-            do {
-                try store.zoneStore.apply(merged)
-            } catch {
-                setBackup(.notSaved(reason: "the backup could not be restored"))
-                refresh(local, snapshotRead: false)
-                return status
-            }
-        }
-        refresh(merged, snapshotRead: true)
+        serially { syncNow() }
         return status
     }
 
     /// "Replace zone backup" (Diagnostics): overwrites an unreadable item with this phone's records.
     @discardableResult
     public func replaceBackup() -> Status {
-        do {
-            let local = try store.zoneStore.snapshot()
-            write(local)
-            refresh(local, snapshotRead: false)
-        } catch {
-            setBackup(.notSaved(reason: "the zone store could not be read"))
+        serially {
+            do {
+                let local = try store.zoneStore.snapshot()
+                write(local)
+                refresh(local, adopted: false)
+            } catch {
+                setBackup(.notSaved(reason: "the zone store could not be read"))
+            }
         }
         return status
     }
 
-    /// Call after the owner chose "Start without zones" or "No zones to restore" (and the caller persisted it).
+    /// Call after the owner chose "Start without zones", "No zones to restore" or "Done adding zones" (and the
+    /// caller persisted it).
     public func noZonesChosen() {
-        if let local = try? store.zoneStore.snapshot() { refresh(local, snapshotRead: false) }
+        serially {
+            if let local = try? store.zoneStore.snapshot() { refresh(local, adopted: false) }
+        }
     }
 
     /// Retries `sync()` every `interval` seconds while the zones are not settled or the item is not saved.
@@ -168,10 +159,62 @@ public final class ZoneBackup: @unchecked Sendable {
         }
     }
 
+    /// One zone edit, queued behind every edit and sync asked for before it.
+    func edit(_ change: ZoneRecord) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            queue.async {
+                do {
+                    try self.editNow(change)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// Runs `body` on the serial queue and waits for it; runs it in place when already there.
+    private func serially(_ body: () -> Void) {
+        if DispatchQueue.getSpecific(key: onQueue) == true { return body() }
+        queue.sync(execute: body)
+    }
+
+    private func syncNow() {
+        let local: ZoneSnapshot
+        do {
+            local = try store.zoneStore.snapshot()
+        } catch {
+            setBackup(.notSaved(reason: "the zone store could not be read"))
+            return
+        }
+        guard let read = readItem(local) else { return }
+        guard let remote = read else {
+            if local.isEmpty { setBackup(.empty) } else { write(local) }
+            refresh(local, adopted: false)
+            return
+        }
+        let merged = ZoneSnapshotMerge.merge(local, remote)
+        let adopted = Self.adopts(remote, into: local)
+        if merged != remote { write(merged) } else { setBackup(.saved) }
+        let settle = adopted && needsSettling
+        do {
+            if merged != local {
+                try store.zoneStore.apply(merged, settle: settle)
+            } else if settle {
+                try store.markZonesAdopted()
+            }
+        } catch {
+            setBackup(.notSaved(reason: "the backup could not be restored"))
+            refresh(local, adopted: false)
+            return
+        }
+        refresh(merged, adopted: adopted)
+    }
+
     /// One zone edit (DEC-062): read the item, set the edit's version one above the local and the item's copy of
     /// that zone, write the merged snapshot, then apply it locally in a short transaction. An item that cannot be
     /// read or written leaves the backup "not saved" (or unreadable) and the edit still commits locally.
-    func edit(_ change: ZoneRecord) throws {
+    private func editNow(_ change: ZoneRecord) throws {
         let local = try store.zoneStore.snapshot()
         // Nil when the item could not be read: then nothing is written over it.
         let read = readItem(local)
@@ -180,17 +223,29 @@ public final class ZoneBackup: @unchecked Sendable {
         record.version = max(local.record(change.id)?.version ?? 0, remote?.record(change.id)?.version ?? 0) + 1
         let edited = ZoneSnapshotMerge.merge(local, ZoneSnapshot(records: [record]))
         let merged = remote.map { ZoneSnapshotMerge.merge(edited, $0) } ?? edited
+        let adopted = remote.map { Self.adopts($0, into: edited) } ?? false
         if read != nil {
             if merged != remote { write(merged) } else { setBackup(.saved) }
         }
+        var settledHere = adopted
         do {
-            try store.zoneStore.apply(merged)
+            try store.zoneStore.apply(merged, settle: adopted && needsSettling)
         } catch {
             // A record from the item this phone cannot hold: the edit alone still commits.
             try store.zoneStore.apply(edited)
+            settledHere = false
         }
-        refresh(try store.zoneStore.snapshot(), snapshotRead: remote != nil)
+        refresh(try store.zoneStore.snapshot(), adopted: settledHere)
     }
+
+    /// Whether the item brings this phone something: a record it lacks or that wins over its own, or an item
+    /// kept empty on purpose. The item holding only this phone's own edits is not an adoption.
+    private static func adopts(_ remote: ZoneSnapshot, into local: ZoneSnapshot) -> Bool {
+        remote.isEmpty || ZoneSnapshotMerge.merge(local, remote) != local
+    }
+
+    /// Whether an adoption still has to be kept in the store.
+    private var needsSettling: Bool { freshInstall && !settled }
 
     /// The item: `.some(nil)` when none was ever written; nil when it could not be read, with the state recorded.
     private func readItem(_ local: ZoneSnapshot) -> ZoneSnapshot?? {
@@ -203,7 +258,7 @@ public final class ZoneBackup: @unchecked Sendable {
         } catch {
             setBackup(.notSaved(reason: "the backup could not be read"))
         }
-        refresh(local, snapshotRead: false)
+        refresh(local, adopted: false)
         return nil
     }
 
@@ -218,9 +273,9 @@ public final class ZoneBackup: @unchecked Sendable {
 
     private func setBackup(_ value: Backup) { lock.withLock { backup = value } }
 
-    /// Called only after the records it sees have committed.
-    private func refresh(_ local: ZoneSnapshot, snapshotRead: Bool) {
-        let nowSettled = !freshInstall || !local.isEmpty || snapshotRead || ownerChose()
+    /// Called only after the records it sees, and an adoption, have committed.
+    private func refresh(_ local: ZoneSnapshot, adopted: Bool) {
+        let nowSettled = !freshInstall || adopted || ownerChose()
         let released: ([CheckedContinuation<Void, Never>], [@Sendable () -> Void]) = lock.withLock {
             zoneCount = local.zones.count
             guard nowSettled, !isSettled else { return ([], []) }

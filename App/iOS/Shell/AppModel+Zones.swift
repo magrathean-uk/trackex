@@ -14,6 +14,11 @@ extension AppModel {
         ZoneRestore.choose(startWithoutZones: startWithoutZones)
     }
 
+    /// "Done adding zones" on the Restoring zones card: saving a zone alone never settles (N22 fix 3).
+    func doneAddingZones() {
+        ZoneRestore.doneAddingZones()
+    }
+
     /// Writes the zones file `tools/e2e/day-check.sh` reads and returns its URL for the share sheet.
     func exportZones() async throws -> URL {
         let zones = try await environment.zones.zones()

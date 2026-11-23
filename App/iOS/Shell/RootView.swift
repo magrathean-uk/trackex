@@ -81,7 +81,9 @@ private struct MapCards: View {
     var body: some View {
         VStack(alignment: .leading, spacing: TTSpace.m) {
             if !model.zonesSettled {
-                ZoneRestoreCard(addZones: addZones, choose: { model.chooseWithoutZones(startWithoutZones: $0) })
+                ZoneRestoreCard(
+                    zones: model.environment.zones, addZones: addZones,
+                    choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
             }
             if let loss = model.router.pairingLoss {
                 PairingCard(loss: loss, pair: pair)

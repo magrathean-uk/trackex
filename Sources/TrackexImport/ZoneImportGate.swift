@@ -2,12 +2,13 @@ import Foundation
 
 /// Whether an import may run yet (DEC-055, DEC-062): on a fresh install imports wait until the zones are settled,
 /// so nothing from a zone is imported before its zones were restored or added. Settled comes from the zone backup
-/// (an upgraded store, a zone record on this phone, an adopted snapshot, or the owner's choice). The two choices,
-/// "Start without zones" and "No zones to restore", are kept in `UserDefaults` and settle tracking and the watch
-/// too. Read afresh on every call.
+/// (an upgraded store, an adopted snapshot, or the owner's choice). The three choices, "Start without zones",
+/// "No zones to restore" and "Done adding zones", are kept in `UserDefaults` and settle tracking and the watch
+/// too; saving a zone alone does not. Read afresh on every call.
 public final class ZoneImportGate: @unchecked Sendable {
     public static let noZonesKey = "import.zones.none-to-restore"
     public static let startWithoutZonesKey = "zones.start-without-zones"
+    public static let doneAddingZonesKey = "zones.done-adding-zones"
 
     public enum State: Sendable, Hashable {
         case settled
@@ -17,9 +18,10 @@ public final class ZoneImportGate: @unchecked Sendable {
         case notRestored
     }
 
-    /// Whether the owner chose "Start without zones" or "No zones to restore".
+    /// Whether the owner chose "Start without zones", "No zones to restore" or "Done adding zones".
     public static func ownerChose(_ defaults: UserDefaults) -> Bool {
         defaults.bool(forKey: noZonesKey) || defaults.bool(forKey: startWithoutZonesKey)
+            || defaults.bool(forKey: doneAddingZonesKey)
     }
 
     /// The gate predicate.
@@ -60,6 +62,12 @@ public final class ZoneImportGate: @unchecked Sendable {
     /// "Start without zones": kept like "No zones to restore"; zones that arrive later are still adopted.
     public func startWithoutZones() {
         defaults.set(true, forKey: Self.startWithoutZonesKey)
+        noZonesChosen()
+    }
+
+    /// "Done adding zones", offered once the owner added at least one zone while restoring: kept like the others.
+    public func doneAddingZones() {
+        defaults.set(true, forKey: Self.doneAddingZonesKey)
         noZonesChosen()
     }
 }

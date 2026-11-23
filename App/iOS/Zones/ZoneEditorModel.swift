@@ -47,6 +47,8 @@ final class ZoneEditorModel {
     private(set) var isNewDraft = false
     var offer: PurgeOffer?
     var errorMessage: String?
+    /// True while a save is in flight: Save is disabled, so saves of one draft never overlap (N22 fix 3).
+    private(set) var isSaving = false
     /// The zone G asked to delete, until he confirms or cancels.
     var pendingDelete: Zone?
 
@@ -111,7 +113,9 @@ final class ZoneEditorModel {
     }
 
     func saveDraft() async {
-        guard var zone = draft else { return }
+        guard !isSaving, var zone = draft else { return }
+        isSaving = true
+        defer { isSaving = false }
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name

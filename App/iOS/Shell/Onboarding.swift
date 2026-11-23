@@ -257,7 +257,9 @@ struct OnboardingView: View {
                 placesCard
             } else {
                 // A fresh install waiting for its zones (DEC-062): nothing is recorded or imported until then.
-                ZoneRestoreCard(addZones: { showZones = true }, choose: { model.chooseWithoutZones(startWithoutZones: $0) })
+                ZoneRestoreCard(
+                    zones: model.environment.zones, addZones: { showZones = true },
+                    choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
                     .padding(.horizontal, TTSpace.screenPadding)
                     .padding(.top, TTSpace.m)
             }

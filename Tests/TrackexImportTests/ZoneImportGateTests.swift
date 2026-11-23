@@ -63,16 +63,24 @@ struct EmptyVault: ZoneSnapshotVault {
         #expect(await relaunched.zonesSettled())
     }
 
-    @Test func addingAZoneSettlesTheGate() async throws {
+    /// N22 fix 3: adding a zone is not a choice; "Done adding zones" settles the gate and is kept.
+    @Test func addingAZoneDoesNotSettleTheGateButDoneAddingZonesDoes() async throws {
         let store = try PhoneStore.inMemory()
-        let backup = ZoneBackup(store: store, vault: EmptyVault())
+        let defaults = Self.defaults()
+        nonisolated(unsafe) let kept = defaults
+        let backup = ZoneBackup(store: store, vault: EmptyVault(), noZonesConfirmed: { ZoneImportGate.ownerChose(kept) })
         backup.attach()
         backup.sync()
-        let gate = ZoneImportGate(defaults: Self.defaults(), checked: { true }, settled: { backup.settled })
+        let gate = ZoneImportGate(
+            defaults: defaults, checked: { true }, settled: { backup.settled }, noZonesChosen: { backup.noZonesChosen() })
         #expect(await gate.state() == .notRestored)
         try await store.zoneStore.save(Zone(id: UUID(), name: "Z", circle: ZoneCircle(
             centre: Coordinate(latitude: 20, longitude: 40), radiusMetres: 100)))
+        #expect(await gate.state() == .notRestored)
+        gate.doneAddingZones()
         #expect(await gate.state() == .settled)
+        #expect(ZoneImportGate.ownerChose(defaults))
+        withExtendedLifetime(backup) {}
     }
 
     /// The coordinator reads the gate before `onStart`: a deferred confirmed run consumes nothing.

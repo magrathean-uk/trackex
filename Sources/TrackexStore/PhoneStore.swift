@@ -76,9 +76,19 @@ public final class PhoneStore: Sendable {
         }
     }
 
-    /// True for a store this build created empty (DEC-062): the only kind that waits for its zones.
+    /// True for a store this build created empty (DEC-062) that has not adopted a zone snapshot since: the only
+    /// kind that waits for its zones.
     public func isFreshInstall() throws -> Bool {
         try writer.read { db in try Bool.fetchOne(db, sql: "SELECT created_empty FROM zone_restore WHERE id = 1") ?? false }
+    }
+
+    /// Keeps an adopted zone snapshot (N22 fix 3): a relaunch no longer waits for the zones.
+    public func markZonesAdopted() throws {
+        try writer.write { db in try Self.markZonesAdopted(db) }
+    }
+
+    static func markZonesAdopted(_ db: Database) throws {
+        try db.execute(sql: "UPDATE zone_restore SET created_empty = 0")
     }
 
     /// The `PointSink` over this store.

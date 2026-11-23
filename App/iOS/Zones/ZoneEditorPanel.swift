@@ -103,6 +103,7 @@ extension ZoneEditorView {
                     .frame(minHeight: TTLayout.minimumTapTarget)
                     .background(Color.trackexAccent, in: Capsule())
                     .contentShape(Capsule())
+                    .disabled(model.isSaving)
             }
         }
     }
