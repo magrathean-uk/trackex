@@ -197,7 +197,7 @@ private struct NoDeletions: DeletionCoordinator {
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginEdit(zone)
         let save = Task { await model.saveDraft() }
-        _ = await store.entered.first { _ in true }
+        for await _ in store.entered { break }
         model.cancelDraft()
         model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
         let newer = model.draft
@@ -213,7 +213,7 @@ private struct NoDeletions: DeletionCoordinator {
         model.beginNew(at: here)
         let saved = try #require(model.draft)
         let save = Task { await model.saveDraft() }
-        _ = await store.entered.first { _ in true }
+        for await _ in store.entered { break }
         model.cancelDraft()
         let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
         model.beginEdit(existing)
