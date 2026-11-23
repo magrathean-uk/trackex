@@ -31,6 +31,13 @@ public struct GRDBPointSink: PointSink {
         try await store.writer.read { db in try Self.ackedSeq(installID, db) }
     }
 
+    public func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        let nowMs = store.clock().storeMilliseconds
+        return try await store.writer.write { db in
+            try self.raiseFloor(installID, ackedThrough: ackedThrough, nowMs: nowMs, db)
+        }
+    }
+
     // MARK: Transaction body
 
     private func commit(
@@ -63,6 +70,42 @@ public struct GRDBPointSink: PointSink {
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
             try write(held, stream: stream, endOfStream: endOfStream, into: &receipt, db)
             acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
+        }
+        receipt.ackedSeq = acked
+        return receipt
+    }
+
+    /// The watch's floor (DEC-056): batches `1...ackedThrough` were acknowledged by a phone and deleted on the
+    /// watch, so a held batch at or below it waits for a gap that will never close. Stores the floor, commits
+    /// those held batches in sequence order, then every held batch that follows on, as a gap-closing commit does.
+    private func raiseFloor(_ installID: UUID, ackedThrough: Int, nowMs: Int64, _ db: Database) throws -> PointSinkReceipt {
+        let current = try Self.ackedSeq(installID, db)
+        guard ackedThrough > current else { return PointSinkReceipt(ackedSeq: current) }
+        let install = installID.uuidString
+        try db.execute(
+            sql: """
+                INSERT INTO watch_ack (install_id, acked_seq) VALUES (?, ?)
+                ON CONFLICT (install_id) DO UPDATE SET acked_seq = excluded.acked_seq
+                """,
+            arguments: [install, ackedThrough])
+        try db.execute(
+            sql: "DELETE FROM watch_batch WHERE install_id = ? AND seq <= ?", arguments: [install, ackedThrough])
+        try store.step(.ackedSeqWritten)
+        var receipt = PointSinkReceipt(floorRaised: true)
+        let stream = Self.streamKey(.watch(WatchBatchKey(installID: installID, seq: 1)))
+        let below = try Int.fetchAll(
+            db, sql: "SELECT seq FROM watch_held WHERE install_id = ? AND seq <= ? ORDER BY seq",
+            arguments: [install, ackedThrough])
+        for seq in below {
+            if let held = try HeldBatchRows.take(WatchBatchKey(installID: installID, seq: seq), db) {
+                try write(held, stream: stream, endOfStream: true, into: &receipt, db)
+            }
+        }
+        // Only a batch that follows on is ever recorded, so nothing above the old ack is recorded yet.
+        var acked = ackedThrough
+        while let held = try HeldBatchRows.take(WatchBatchKey(installID: installID, seq: acked + 1), db) {
+            try write(held, stream: stream, endOfStream: true, into: &receipt, db)
+            acked = try record(WatchBatchKey(installID: installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
         return receipt

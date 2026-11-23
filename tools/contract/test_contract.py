@@ -240,6 +240,34 @@ class WatchFixtureTests(unittest.TestCase):
             self.assertEqual(context["ack"]["acked_seq"], self.acked(committed), batch_name)
         self.assertEqual(load("watch", "valid", order[2][0]), load("watch", "valid", order[3][0]))
 
+    def test_watch_floor_never_above_last_seq(self):
+        for name in sorted(os.listdir(os.path.join(FIX, "watch", "valid"))):
+            if name.startswith("watch-context--"):
+                context = load("watch", "valid", name)
+                if context["schema"] == 2:
+                    self.assertLessEqual(context["acked_seq"], context["last_seq"], name)
+
+    def test_schema_one_has_no_floor_and_schema_two_requires_it(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        legacy = load("watch", "valid", "watch-context--schema1-legacy.json")
+        self.assertFalse(v.errors(dict(legacy, acked_seq=0), "watch-context.schema.json") == [])
+        floor = load("watch", "valid", "watch-context--schema2-floor.json")
+        self.assertEqual(v.errors(floor, "watch-context.schema.json"), [])
+        self.assertTrue(v.errors({k: x for k, x in floor.items() if k != "acked_seq"}, "watch-context.schema.json"))
+
+    def test_reset_flow_closes_the_gap_in_one_round_trip(self):
+        """DEC-056: the phone store was reset (ack null) while the watch had acked through 3 and holds 4."""
+        reset = load("watch", "valid", "watch-phone-context--after-reset.json")
+        self.assertIsNone(reset["ack"])
+        floor = load("watch", "valid", "watch-context--floor-3.json")
+        batch = load("watch", "valid", "watch-batch--seq4-after-floor.json")
+        after = load("watch", "valid", "watch-phone-context--after-floor.json")
+        self.assertEqual(batch["install_id"], floor["install_id"])
+        self.assertEqual(batch["seq"], floor["acked_seq"] + 1)
+        self.assertLessEqual(batch["seq"], floor["last_seq"])
+        committed = set(range(1, floor["acked_seq"] + 1)) | {batch["seq"]}
+        self.assertEqual(after["ack"], {"install_id": floor["install_id"], "acked_seq": self.acked(committed)})
+
     def test_batch_size_boundaries(self):
         self.assertEqual(len(load("overland", "valid", "overland-batch--max-1000-features.json")["locations"]), 1000)
         self.assertEqual(len(load("overland", "invalid", "overland-batch--1001-features.json")["locations"]), 1001)

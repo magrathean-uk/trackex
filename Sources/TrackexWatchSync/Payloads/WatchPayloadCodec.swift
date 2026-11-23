@@ -290,24 +290,34 @@ private struct WireBatch: Codable {
     }
 }
 
+/// Schema 1 has no floor; schema 2 adds `acked_seq` (DEC-056). A context with `ackedSeq` encodes as schema 2,
+/// one without as schema 1, so both round-trip.
 private struct WireWatchContext: Codable {
+    static let members: Set<String> = ["schema", "install_id", "watch_state", "last_seq"]
     var value: WatchContext
 
     init(_ value: WatchContext) { self.value = value }
 
     init(from decoder: any Decoder) throws {
-        let c = try requireMembers(decoder, ["schema", "install_id", "watch_state", "last_seq"])
-        try decodeSchema(c)
+        let schema = try decoder.container(keyedBy: AnyKey.self).decode(Int.self, forKey: AnyKey("schema"))
+        let floor = schema == Contract.watchFloorContextSchema
+        try check(floor || schema == Contract.watchContextSchema, "unsupported schema \(schema)")
+        let c = try requireMembers(decoder, floor ? Self.members.union(["acked_seq"]) : Self.members)
+        let lastSeq = try decodeCount(c, "last_seq")
+        let ackedSeq = floor ? try decodeCount(c, "acked_seq") : nil
+        try check((ackedSeq ?? 0) <= lastSeq, "acked_seq above last_seq")
         value = WatchContext(
             installID: try decodeUUID(c, "install_id"), state: try c.decode(WatchState.self, forKey: AnyKey("watch_state")),
-            lastSeq: try decodeCount(c, "last_seq"))
+            lastSeq: lastSeq, ackedSeq: ackedSeq)
     }
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: AnyKey.self)
-        try c.encode(Contract.watchContextSchema, forKey: AnyKey("schema"))
+        let schema = value.ackedSeq == nil ? Contract.watchContextSchema : Contract.watchFloorContextSchema
+        try c.encode(schema, forKey: AnyKey("schema"))
         try c.encode(value.installID.uuidString.lowercased(), forKey: AnyKey("install_id"))
         try c.encode(value.state, forKey: AnyKey("watch_state"))
         try c.encode(value.lastSeq, forKey: AnyKey("last_seq"))
+        if let ackedSeq = value.ackedSeq { try c.encode(ackedSeq, forKey: AnyKey("acked_seq")) }
     }
 }

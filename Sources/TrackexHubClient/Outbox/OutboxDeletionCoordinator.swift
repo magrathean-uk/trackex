@@ -109,4 +109,14 @@ public struct FlushingPointSink: PointSink {
     public func ackedSeq(installID: UUID) async throws -> Int {
         try await base.ackedSeq(installID: installID)
     }
+
+    public func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        let receipt = try await base.raiseFloor(installID: installID, ackedThrough: ackedThrough)
+        if receipt.stored > 0 {
+            outbox.storeChanged()
+            let outbox = outbox
+            Task { await outbox.flush(trigger: .newPoints) }
+        }
+        return receipt
+    }
 }

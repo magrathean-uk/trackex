@@ -24,8 +24,10 @@ public enum Contract {
     public static let maxWatchBatchPoints = 500
     /// Allowed radius of a zone or delete-area circle, in metres.
     public static let circleRadiusRange: ClosedRange<Double> = 10...5000
-    /// `schema` value of both watch application contexts.
+    /// `schema` value of the phone's application context, and of a watch context without a floor.
     public static let watchContextSchema = 1
+    /// `schema` value of the watch's application context with `acked_seq`, its floor (DEC-056).
+    public static let watchFloorContextSchema = 2
     /// `device_id` of every imported point (`health`, `gpx`, `timeline`), whatever install sent it
     /// (DEC-054), so a re-import after a reinstall repeats its idempotency keys.
     public static let importDeviceID: String = "import"

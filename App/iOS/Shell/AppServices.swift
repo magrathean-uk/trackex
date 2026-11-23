@@ -100,6 +100,10 @@ struct RecordingPointSink: PointSink {
     }
 
     func ackedSeq(installID: UUID) async throws -> Int { try await base.ackedSeq(installID: installID) }
+
+    func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        try await base.raiseFloor(installID: installID, ackedThrough: ackedThrough)
+    }
 }
 
 /// Breaks the engine/sink/watchdog construction cycle and keeps only the last phone point's time

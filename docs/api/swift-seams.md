@@ -12,7 +12,7 @@ Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCo
 
 | File | Types |
 |---|---|
-| `Contract.swift` | `Contract`: the hub-v1 constants (`simplificationTolerancesMetres` `[2, 8, 25, 60]`, `keepMarginMetres` 60 = `KEEP_MARGIN_M`, `segmentGapSeconds` 600, `sourceOverlapSeconds` 120, `visitRadiusMetres` 50, `rimToleranceMetres` 0.1, `earthRadiusMetres`, `maxOverlandFeatures` 1000, `maxWatchBatchPoints` 500, `circleRadiusRange` 10...5000, `watchContextSchema` 1) |
+| `Contract.swift` | `Contract`: the hub-v1 constants (`simplificationTolerancesMetres` `[2, 8, 25, 60]`, `keepMarginMetres` 60 = `KEEP_MARGIN_M`, `segmentGapSeconds` 600, `sourceOverlapSeconds` 120, `visitRadiusMetres` 50, `rimToleranceMetres` 0.1, `earthRadiusMetres`, `maxOverlandFeatures` 1000, `maxWatchBatchPoints` 500, `circleRadiusRange` 10...5000, `watchContextSchema` 1 (the phone context), `watchFloorContextSchema` 2 (the watch context)) |
 | `Point.swift` | `Point` (interface 1 fields), `PointSource` (with `priority`), `PointEvent`, `Coordinate`, `ZoneCircle`, `LocalDay` (`YYYY-MM-DD`, `Comparable`, `Codable` as a string) |
 | `LocationSampleSource.swift` | `LocationSample`, `LocationAuthorization`, `LocationBlock`, `LocationEvent`, `LocationSessionHandle` |
 | `PointSink.swift` | `WatchBatchKey`, `PointOrigin`, `PointSinkReceipt` |
@@ -64,6 +64,7 @@ Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beg
 public protocol PointSink: Sendable {
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt
     func ackedSeq(installID: UUID) async throws -> Int
+    func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt
 }
 public enum PointOrigin { case phone, watch(WatchBatchKey), health(routeID:), gpx(routeID:), timeline(routeID:) }
 ```
@@ -77,6 +78,8 @@ The only input of the phone store. One `commit` is one GRDB write transaction th
 6. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
 
 Nothing is visible before the transaction commits; a throw means nothing was written. The receipt reports `stored`, `droppedInZone`, `droppedByTombstone`, `duplicates` and, for a watch batch, `ackedSeq` and `repeatedBatch`. The watch receiver publishes the interface 7 context only after `commit` returns, and on every launch republishes `ackedSeq(installID:)` (0 when nothing was committed).
+
+`raiseFloor(installID:ackedThrough:)` applies the watch's floor (interface 7, schema 2, DEC-056) in one write transaction. When `ackedThrough` is not above the stored `acked_seq` it writes nothing and returns `floorRaised = false` with the current `ackedSeq`. Otherwise it stores `acked_seq = ackedThrough` and deletes the `(installID, seq)` records at or below it, commits every held batch at or below `ackedThrough` in sequence order through the normal filtered path (its points are idempotent at the hub), then commits the held batches that follow on from `ackedThrough + 1` as a gap-closing commit does. The receipt has `floorRaised = true`, the new `ackedSeq` and the counts of the committed held points. The receiver applies it to a schema 2 watch context with `acked_seq > 0` and, when the floor moved, publishes the context with the new acknowledgement.
 
 ## `ZoneFiltering` and `ZoneFilterState`
 

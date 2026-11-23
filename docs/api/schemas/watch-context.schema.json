@@ -1,33 +1,73 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Watch to phone application context (interface 7)",
-  "type": "object",
-  "properties": {
-    "schema": {
-      "const": 1
+  "description": "Schema 1 carries no floor. Schema 2 adds acked_seq, the watch's floor: every batch 1..acked_seq of install_id was acknowledged and deleted on the watch; acked_seq <= last_seq (checked by the decoders, not expressible here).",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 1
+        },
+        "install_id": {
+          "$ref": "defs.schema.json#/$defs/uuid"
+        },
+        "watch_state": {
+          "enum": [
+            "idle",
+            "dormant",
+            "full",
+            "zone-sleep",
+            "stopped",
+            "needs-re-arm"
+          ]
+        },
+        "last_seq": {
+          "$ref": "defs.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "schema",
+        "install_id",
+        "watch_state",
+        "last_seq"
+      ],
+      "additionalProperties": false
     },
-    "install_id": {
-      "$ref": "defs.schema.json#/$defs/uuid"
-    },
-    "watch_state": {
-      "enum": [
-        "idle",
-        "dormant",
-        "full",
-        "zone-sleep",
-        "stopped",
-        "needs-re-arm"
-      ]
-    },
-    "last_seq": {
-      "$ref": "defs.schema.json#/$defs/count"
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": 2
+        },
+        "install_id": {
+          "$ref": "defs.schema.json#/$defs/uuid"
+        },
+        "watch_state": {
+          "enum": [
+            "idle",
+            "dormant",
+            "full",
+            "zone-sleep",
+            "stopped",
+            "needs-re-arm"
+          ]
+        },
+        "last_seq": {
+          "$ref": "defs.schema.json#/$defs/count"
+        },
+        "acked_seq": {
+          "$ref": "defs.schema.json#/$defs/count"
+        }
+      },
+      "required": [
+        "schema",
+        "install_id",
+        "watch_state",
+        "last_seq",
+        "acked_seq"
+      ],
+      "additionalProperties": false
     }
-  },
-  "required": [
-    "schema",
-    "install_id",
-    "watch_state",
-    "last_seq"
-  ],
-  "additionalProperties": false
+  ]
 }

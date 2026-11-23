@@ -45,8 +45,8 @@ private enum Kind: String, CaseIterable {
 
 @Suite struct WatchPayloadCodecTests {
     @Test func fixturesExist() throws {
-        #expect(try watchFixtures("valid").count == 13)
-        #expect(try watchFixtures("invalid").count == 18)
+        #expect(try watchFixtures("valid").count == 19)
+        #expect(try watchFixtures("invalid").count == 20)
     }
 
     @Test func everyValidFixtureDecodesAndEncodesToTheSameJSON() throws {
@@ -111,6 +111,44 @@ private enum Kind: String, CaseIterable {
         for bad in ["2026-06-16T11:20:00+01:00", "2026-06-16T10:20:00.1234Z", "2026-02-30T10:20:00Z", "2026-06-16 10:20:00Z"] {
             #expect(UTCTimestamp.parse(bad) == nil, "\(bad)")
         }
+    }
+
+    /// DEC-056: schema 1 has no floor, schema 2 carries `acked_seq`; both round-trip as sent.
+    @Test func watchContextSchemaOneAndTwo() throws {
+        let legacy = try WatchPayloadCodec.decodeWatchContext(watchFixture("watch-context--schema1-legacy"))
+        #expect(legacy.ackedSeq == nil)
+        #expect(legacy.lastSeq == 6)
+        let floor = try WatchPayloadCodec.decodeWatchContext(watchFixture("watch-context--schema2-floor"))
+        #expect(floor.ackedSeq == 3)
+        #expect(floor.lastSeq == 6)
+        let id = UUID()
+        let two = try WatchPayloadCodec.encode(WatchContext(installID: id, state: .full, lastSeq: 6, ackedSeq: 6))
+        #expect((String(bytes: two, encoding: .utf8) ?? "").contains("\"schema\":2"))
+        #expect(try WatchPayloadCodec.decodeWatchContext(two).ackedSeq == 6)
+        let one = try WatchPayloadCodec.encode(WatchContext(installID: id, state: .idle, lastSeq: 0))
+        #expect((String(bytes: one, encoding: .utf8) ?? "").contains("\"schema\":1"))
+        #expect(!(String(bytes: one, encoding: .utf8) ?? "").contains("acked_seq"))
+    }
+
+    @Test func aFloorAboveLastSeqOrAnUnknownSchemaIsRefused() throws {
+        let id = UUID()
+        #expect(throws: WatchPayloadError.self) {
+            try WatchPayloadCodec.encode(WatchContext(installID: id, state: .full, lastSeq: 3, ackedSeq: 4))
+        }
+        func body(_ schema: String, ackedSeq: Int) -> Data {
+            let id = "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"
+            return Data(#"{"schema":\#(schema),"install_id":"\#(id)","watch_state":"full","last_seq":3,"acked_seq":\#(ackedSeq)}"#.utf8)
+        }
+        #expect(try WatchPayloadCodec.decodeWatchContext(body("2", ackedSeq: 3)).ackedSeq == 3)
+        for (schema, acked) in [("2", 4), ("1", 2), ("\"2\"", 2)] {
+            #expect(throws: WatchPayloadError.self, "\(schema) \(acked)") {
+                try WatchPayloadCodec.decodeWatchContext(body(schema, ackedSeq: acked))
+            }
+        }
+        // The phone context stays schema 1.
+        let phone = try WatchPayloadCodec.encode(
+            PhoneContext(heartbeatAt: Date(), zones: [], staleAfterSeconds: 300, configVersion: 1, ack: nil))
+        #expect((String(bytes: phone, encoding: .utf8) ?? "").contains("\"schema\":1"))
     }
 
     @Test func envelopeCarriesOneDataMember() throws {
