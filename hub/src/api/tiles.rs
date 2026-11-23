@@ -3,9 +3,10 @@
 //! phone's zone filtering, deletions and tombstone breaks hold exactly as in `GET /v1/tracks`.
 //!
 //! The strong `ETag` is a hash of the tile key, the payload format and every (day, generation)
-//! whose bounds touch the tile, read from `day_bounds` and `day_index` alone: a 304 and a current
-//! stored tile cost two small queries and no build. A tile with no day is the 8-byte empty payload
-//! and is not stored.
+//! whose box touches the tile, read from the `day_bounds` R*Tree and `day_index` alone (the boxes
+//! are kept at write time, never taken on a read): a 304, an empty tile and a current stored tile
+//! cost one indexed query and no build. A tile with no day is the 8-byte empty payload and is not
+//! stored. A build reads the touching days newest first and stops at the segment cap.
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -17,9 +18,9 @@ use rusqlite::Connection;
 use super::history::etag_matches;
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::{cached_lines, rebuild_day};
+use crate::geo::day::cached_lines;
 use crate::geo::tiles::{
-    FORMAT_VERSION, SegmentWeights, add_lines, bounds_of, empty_payload, encode, level_for_zoom,
+    FORMAT_VERSION, SegmentWeights, add_lines, empty_payload, encode, level_for_zoom,
 };
 use crate::store::StoreError;
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
@@ -41,7 +42,6 @@ pub async fn tile(
     let reply = state
         .with_store(move |store| {
             let conn = store.conn();
-            refresh_bounds(conn)?;
             let days = tiles::touching(conn, z, x, y)?;
             let tag = validator(z, x, y, &days);
             if etag_matches(&headers, &tag) {
@@ -98,34 +98,9 @@ fn validator(z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
     format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32])
 }
 
-/// Takes the bounds of every day whose bounds are missing or older than its generation, from its
-/// cached geometry (rebuilt first when its points changed without its cache being cleared), in one
-/// transaction. After an ingest that is one day; after the migration it is every day, once.
-pub fn refresh_bounds(conn: &Connection) -> Result<(), StoreError> {
-    let stale = tiles::stale_days(conn)?;
-    if stale.is_empty() {
-        return Ok(());
-    }
-    let tx = conn.unchecked_transaction()?;
-    for (day, generation, had_row) in &stale {
-        if *had_row {
-            // The points moved on without the cache being cleared: rebuilding clears it (and the
-            // tiles of the old bounds) and draws the day again.
-            rebuild_day(&tx, day)?;
-        }
-        let mut levels = Vec::with_capacity(4);
-        for level in 0..4u8 {
-            levels.push(cached_lines(&tx, day, level)?.0);
-        }
-        let bounds = bounds_of(levels.iter().map(Vec::as_slice));
-        tiles::put_bounds(&tx, day, *generation, bounds)?;
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 /// The payload of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
-/// otherwise built from the days' cached geometry at the zoom's level and stored. A failed store
+/// otherwise built from the days' cached geometry at the zoom's level, newest day first until the
+/// tile is full, and stored. A failed store
 /// is logged; the next read builds the tile again.
 fn payload(
     conn: &Connection,
@@ -145,9 +120,11 @@ fn payload(
     }
     let level = level_for_zoom(z);
     let mut weights = SegmentWeights::new();
-    for (day, _) in days {
+    for (day, _) in days.iter().rev() {
         let (lines, _) = cached_lines(conn, day, level)?;
-        add_lines(&mut weights, &lines, z, x, y);
+        if !add_lines(&mut weights, &lines, z, x, y) {
+            break;
+        }
     }
     let payload = encode(z, x, y, weights);
     if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {

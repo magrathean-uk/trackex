@@ -424,9 +424,12 @@ fn store_geometry_is_per_day_and_level() {
     assert_eq!(geometry::get(conn, "2026-06-14", 0).unwrap(), None);
 }
 
+/// `(day, point_count)` rows.
+type DayCounts = Vec<(String, i64)>;
+
 /// `day_index` as `(day, point_count)`, and the same counted from the points.
-fn day_counts(conn: &Connection) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
-    let rows = |sql: &str| -> Vec<(String, i64)> {
+fn day_counts(conn: &Connection) -> (DayCounts, DayCounts) {
+    let rows = |sql: &str| -> DayCounts {
         let mut stmt = conn.prepare(sql).unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()

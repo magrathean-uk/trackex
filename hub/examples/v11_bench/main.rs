@@ -504,7 +504,7 @@ async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, S
     (status, tag, raw[split + 4..].to_vec())
 }
 
-/// Tile reads (v1.1): the first read (which takes the bounds of every day), the whole history at
+/// Tile reads (v1.1): the first read, the whole history at
 /// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
 /// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
 async fn tile_passes(hub: &Hub, reps: usize) -> String {
@@ -512,27 +512,34 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
     let first = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
     assert_eq!(first.0, 200);
     let first_secs = started.elapsed().as_secs_f64();
-    let (min_x, min_y, max_x, max_y): (f64, f64, f64, f64) = hub
+    let (min_lon, max_lon, min_lat, max_lat): (f64, f64, f64, f64) = hub
         .db()
         .query_row(
-            "SELECT min(min_x), min(min_y), max(max_x), max(max_y) FROM day_bounds",
+            "SELECT min(min_lon), max(max_lon), min(min_lat), max(max_lat) FROM day_bounds",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    let cover = |z: u8| {
-        let n = f64::from(1u32 << z);
-        let cell = |v: f64| ((v * n) as u32).min((1u32 << z) - 1);
-        let mut v = Vec::new();
-        for x in cell(min_x)..=cell(max_x) {
-            for y in cell(min_y)..=cell(max_y) {
-                v.push((z, x, y));
-            }
-        }
-        v
+    let all = hub::store::tiles::Bounds {
+        min_lon,
+        max_lon,
+        min_lat,
+        max_lat,
     };
-    let overview_zoom = (2u8..=16).rev().find(|&z| cover(z).len() <= 4).unwrap_or(2);
-    let overview = cover(overview_zoom);
+    // The tile ranges are counted before any cell is listed: a history spread over the world
+    // would otherwise list billions of z16 cells to find the zoom.
+    let cells = |z: u8| {
+        let (x0, x1, y0, y1) = all.tile_range(z, 0.0);
+        (x1 - x0 + 1) * (y1 - y0 + 1)
+    };
+    let overview_zoom = (2u8..=16).rev().find(|&z| cells(z) <= 4).unwrap_or(2);
+    let overview: Vec<(u8, u32, u32)> = {
+        let (x0, x1, y0, y1) = all.tile_range(overview_zoom, 0.0);
+        (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (overview_zoom, x as u32, y as u32)))
+            .take(16)
+            .collect()
+    };
     let (lat, lon): (f64, f64) = hub
         .db()
         .query_row("SELECT lat, lon FROM points ORDER BY id LIMIT 1", [], |r| {

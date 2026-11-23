@@ -1,9 +1,11 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::StoreError;
-use super::points::{Event, NewPoint, Source};
+use super::points::{Event, NewPoint, Source, day_key};
 
 /// Replaces the geometry of `day` at `level`.
 pub fn put(
@@ -39,6 +41,68 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
 pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     super::tiles::forget_day(conn, day)?;
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
+}
+
+/// Most hours a point's local day can start before its UTC time (offset +14:00) and end after
+/// it (24 h plus offset -14:00): a day holding points on both sides of a key starts within this
+/// window around the key.
+const DAY_REACH_BEFORE_MS: i64 = 38 * 3_600_000;
+const DAY_REACH_AFTER_MS: i64 = 14 * 3_600_000;
+
+/// The local days whose drawn line new tombstones can split: a day holding a stored point of the
+/// key's source before the key and one after it, whatever their UTC offsets (the break is derived
+/// when the geometry is drawn, `geo::gaps`, so a key splits a pair of any day it falls inside).
+/// `keys` maps a source name to its new tombstoned timestamps.
+pub fn days_split_by(
+    conn: &Connection,
+    keys: &BTreeMap<String, BTreeSet<i64>>,
+) -> Result<BTreeSet<String>, StoreError> {
+    let mut span = conn.prepare_cached(
+        "SELECT min(ts_ms), max(ts_ms) FROM points WHERE day = ?1 AND source = ?2",
+    )?;
+    let mut out = BTreeSet::new();
+    for (source, times) in keys {
+        let mut candidates = BTreeSet::new();
+        for &t in times {
+            let last = day_key(t + DAY_REACH_AFTER_MS, 0);
+            let mut at = t - DAY_REACH_BEFORE_MS;
+            loop {
+                let day = day_key(at, 0);
+                let done = day >= last;
+                candidates.insert(day);
+                if done {
+                    break;
+                }
+                at += 86_400_000;
+            }
+            candidates.insert(last);
+        }
+        for day in candidates {
+            let (first, last): (Option<i64>, Option<i64>) =
+                span.query_row(params![day, source], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if let (Some(first), Some(last)) = (first, last)
+                && last - first >= 2
+                && times.range(first + 1..last).next().is_some()
+            {
+                out.insert(day);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Clears the geometry and raises the generation (so the summary and every tile validator move
+/// on) of each day `keys` split that is not in `changed`, whose rows changed already.
+pub fn clear_split_days(
+    conn: &Connection,
+    keys: &BTreeMap<String, BTreeSet<i64>>,
+    changed: &BTreeSet<String>,
+) -> Result<(), StoreError> {
+    for day in days_split_by(conn, keys)?.difference(changed) {
+        clear_day(conn, day)?;
+        bump_generation(conn, day)?;
+    }
+    Ok(())
 }
 
 /// Raises the generation of `day`, so its stored summary is recomputed although none of its rows
