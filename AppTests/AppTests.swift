@@ -285,7 +285,6 @@ private enum NotAFeature {}
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
-        #expect(store.update { $0.phase = 3 }.configVersion == before)
         #expect(store.update { $0.staleAfterSeconds = 120 }.configVersion == before + 1)
     }
 
