@@ -28,11 +28,20 @@ extension WatchTracker {
         let wasInside = zoneSleep.current != nil
         let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
         if transition != nil { snapshot.zoneSleep = zoneSleep }
+        // Leaving the zone a takeover waited in takes over at this fix, which then starts the outing.
+        let exitFirst = FixAdmission.appliesFirst(transition, policy: policy)
+        if exitFirst, let transition { apply(transition) }
+        let exitTakeover = exitFirst && policy.state == .full
         var keep: PointSpacing.Keep?
-        if takenUnder == .full, policy.state == .full, !Self.isEnter(transition) {
+        if FixAdmission.admits(
+            takenUnder: takenUnder, exitTakeover: exitTakeover, policy: policy, transition: transition,
+            accuracy: fix.horizontalAccuracy) {
             let point = fix.point()
-            // A held point (a stop) keeps the route without gaps but is not movement for the stillness rule.
-            keep = spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+            // A held point (a stop) keeps the route without gaps but is not movement for the stillness rule. A fix
+            // replayed after a relaunch is not kept, so every fix logged as kept reaches the queue.
+            if !snapshot.filterState.state.isReplay(point) {
+                keep = spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+            }
             if keep == .spaced { dispatch(.keptPoint, at: now) }
             if keep != nil { enqueue { tracker in await tracker.buffer([point]) } }
         }
@@ -50,7 +59,7 @@ extension WatchTracker {
             accuracy: fix.horizontalAccuracy, fromPhone: fix.fromAccessory, fullAccuracy: takenUnder == .full, kept: kept,
             insideZone: wasInside)
         noteFix(sample, demand: takenUnder.name, at: now)
-        if let transition { apply(transition) }
+        if let transition, !exitFirst { apply(transition) }
     }
 
     /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.
@@ -98,11 +107,6 @@ extension WatchTracker {
         guard !fixSummary.isEmpty else { return }
         record(.session, fixSummary.fields(at: now))
         fixSummary = FixSummary()
-    }
-
-    private static func isEnter(_ transition: ZoneSleepTracker.Transition?) -> Bool {
-        if case .enter = transition { return true }
-        return false
     }
 
     /// Offers raw points to `ZoneFilter` and persists what it releases.

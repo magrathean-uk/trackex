@@ -56,11 +56,37 @@ private func relaunched(_ state: ZoneFilterState) throws -> ZoneFilterState {
         #expect(times == [start, start + 50_000, start + 60_000])
     }
 
-    @Test func filterLaterDropsOlderAndRepeatedPointsWithinOneCall() {
+    @Test func filterLaterDropsOnlyARepeatedFixWithinOneCall() {
         var state = ZoneFilterState()
         let filter = ZoneFilter()
         let points = [watchPoint(10, north: 0), watchPoint(10, north: 0), watchPoint(5, north: 40), watchPoint(20, north: 80)]
         let out = filter.filterLater(points, zones: [], state: &state) + filter.finish(zones: [], state: &state)
-        #expect(out.map(\.timestamp.epochMilliseconds) == [start + 10_000, start + 20_000])
+        #expect(out.map(\.timestamp.epochMilliseconds) == [start + 10_000, start + 5_000, start + 20_000])
+    }
+
+    /// Review of round 2: a relaunch on the same boot after the clock went back 60 s. The saved raw fix is stamped
+    /// 100 s; the new, distinct fixes are stamped from 41 s. They are kept by spacing and logged as kept, so the
+    /// filter must release them; only the saved fix itself, replayed, is refused.
+    @Test func aClockRollbackKeepsDistinctEarlierFixes() throws {
+        let filter = ZoneFilter()
+        var state = ZoneFilterState()
+        _ = filter.filterLater([watchPoint(90, north: 0), watchPoint(100, north: 30)], zones: [], state: &state)
+        state = try relaunched(state)
+        let saved = watchPoint(100, north: 30)
+        #expect(state.isReplay(saved))
+        #expect(!state.isReplay(watchPoint(41, north: 60)) && !state.isReplay(watchPoint(100, north: 31)))
+        var spacing = PointSpacing()
+        var logged: [Int64] = []
+        var released: [Point] = []
+        for fix in [saved, watchPoint(41, north: 60), watchPoint(51, north: 90), watchPoint(61, north: 120)] {
+            // As the watch does: a replay is not kept; anything kept is logged and offered to the filter.
+            guard !state.isReplay(fix), spacing.keep(fix, holdAfter: PointSpacing.watchHoldSeconds) != nil else { continue }
+            logged.append(fix.timestamp.epochMilliseconds)
+            released += filter.filterLater([fix], zones: [], state: &state)
+        }
+        released += filter.finish(zones: [], state: &state)
+        #expect(logged == [start + 41_000, start + 51_000, start + 61_000])
+        let times = released.map(\.timestamp.epochMilliseconds)
+        #expect(times == [start + 100_000] + logged)
     }
 }

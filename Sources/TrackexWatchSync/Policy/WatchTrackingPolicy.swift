@@ -20,8 +20,12 @@ import Foundation
 ///   late (the queued ping reaches its app only when iOS next runs it; build 11 had four false outings at home).
 ///   No further ping goes out while the watch stays in the zone. Leaving the zone takes over at once: the phone
 ///   already had a whole wait to answer, and a second wait outside would put the first point too far beyond the
-///   exit (330 m at 11 m/s). A re-entry after that is zone sleep within the stretch, which only a heartbeat or
-///   stillness ends. A far answer still takes over inside a zone.
+///   exit (330 m at 11 m/s). A re-entry after that is zone sleep within the stretch. The stretch waits for the
+///   answer to its ping (`exitTakeoverPing`): no heartbeat ends it while that ping can still be answered, since
+///   a heartbeat carries no ping id and may be the phone waking for the ping far away; a near answer ends it, and
+///   once the ping is answered or its `answerWindow` is over a heartbeat or stillness ends it as usual. A far
+///   answer still takes over inside a zone.
+/// - A near answer to the still active ping ends any tracking stretch (matched by ping id).
 ///
 /// The phone counts as absent when the latest heartbeat is more than `staleAfter` seconds old and no near
 /// answer arrived in the last `nearAnswerValidity` seconds, or while the watch tracks after a takeover, until
@@ -102,6 +106,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     /// When a presence wait ran out without an answer while the watch was inside a zone: the takeover waits
     /// for the watch to leave the zone and happens at the exit. A heartbeat or a near answer clears it.
     public private(set) var heldInZoneSince: Date?
+    /// The ping a takeover at a held zone exit waits on; while it can be answered, no heartbeat ends the stretch.
+    public private(set) var exitTakeoverPing: UUID?
 
     public init(staleAfter: TimeInterval) {
         self.staleAfter = staleAfter
@@ -183,13 +189,14 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     }
 
     /// Nothing from a tracking stretch outlives it: the takeover mark goes, and the ping that led to it, so its
-    /// late answer is no longer matched.
+    /// late answer is no longer matched. A near answer that ended the stretch keeps counting for its validity
+    /// (a takeover clears `answeredNearAt`, so no other near answer is left at this point).
     private mutating func forgetStretch(wasTracking: Bool) {
         guard !isTracking else { return }
         elsewhereSince = nil
         guard wasTracking else { return }
         activePing = nil
-        answeredNearAt = nil
+        exitTakeoverPing = nil
     }
 
     /// A moving signal, a kept point while tracking, or leaving a zone (a long zone sleep must not end
@@ -273,6 +280,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         elsewhereSince = nil
         answeredNearAt = nil
         heldInZoneSince = nil
+        exitTakeoverPing = nil
     }
 
     private mutating func afterRestart() -> [Action] {
@@ -324,6 +332,7 @@ extension WatchTrackingPolicy {
         heldInZoneSince = nil
         guard state == .dormant else { return }
         takeOver(at: now)
+        exitTakeoverPing = activePing?.id
     }
 
     /// One ping at a time, and at most one per `pingInterval`.
@@ -341,12 +350,14 @@ extension WatchTrackingPolicy {
         elsewhereSince = now
         answeredNearAt = nil
         heldInZoneSince = nil
+        exitTakeoverPing = nil
         phoneAbsent = true
         state = trackingState
     }
 
     /// A heartbeat: a ping that waits no longer needs an answer, and a takeover from before the heartbeat's stamp
-    /// no longer holds. A stamp from before the takeover leaves the stretch running.
+    /// no longer holds. A stamp from before the takeover leaves the stretch running, and so does any heartbeat
+    /// while a held exit's ping can still be answered (only its answer, matched by id, ends that stretch).
     private mutating func heard(at now: Date) {
         // Decided against the ping that was current when this heartbeat arrived; a later ping must not
         // turn an old reply into an ordinary heartbeat.
@@ -355,17 +366,23 @@ extension WatchTrackingPolicy {
         heartbeatWasPingReply = reply
         pendingTakeoverSince = nil
         heldInZoneSince = nil
-        if let elsewhereSince, now > elsewhereSince, !reply { self.elsewhereSince = nil }
+        if let elsewhereSince, now > elsewhereSince, !reply, !awaitsExitAnswer(at: now) { self.elsewhereSince = nil }
     }
 
     /// The phone answered the latest ping. Near: the phone counts as present for `nearAnswerValidity` (by the
-    /// watch's clock), which is not a heartbeat. Far: a dormant watch that is moving takes over at once. While
-    /// the watch tracks, an answer changes nothing (the stretch ends on a heartbeat or by stillness). An answer
-    /// to an older ping, or one later than `answerWindow`, changes nothing.
+    /// watch's clock), which is not a heartbeat; while the watch tracks, this ends the stretch. Far: a dormant
+    /// watch that is moving takes over at once; while the watch tracks, it changes nothing. An answer to an older
+    /// ping, or one later than `answerWindow`, changes nothing.
     private mutating func answered(_ pingID: UUID, verdict: PresenceAnswer.Verdict, at now: Date) {
         guard acceptsAnswer(to: pingID, at: now) else { return }
         activePing = nil
-        guard !isTracking else { return }
+        exitTakeoverPing = nil
+        if isTracking {
+            guard verdict == .near else { return }
+            elsewhereSince = nil
+            answeredNearAt = now
+            return
+        }
         pendingTakeoverSince = nil
         guard verdict == .far else {
             answeredNearAt = now

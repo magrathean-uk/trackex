@@ -1,0 +1,56 @@
+import Foundation
+import Testing
+@testable import TrackexWatchSync
+
+private let t0 = Date(timeIntervalSince1970: 1_781_604_000)
+
+private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+/// A policy under mechanism A, armed with a heartbeat at t0 and inside a zone from 10 s.
+private func armedA() -> WatchTrackingPolicy {
+    var policy = WatchTrackingPolicy(staleAfter: 180)
+    _ = policy.handle(.launched(bootID: "boot-1"), at: t0)
+    _ = policy.handle(.heartbeat, at: t0)
+    _ = policy.handle(.arm, at: t0)
+    return policy
+}
+
+/// The outing a takeover at a held zone exit starts ends on the answer to its ping, matched by id.
+@Suite struct HeldExitPolicyTests {
+    /// Review of round 2: ping at 0 s, hold at 30 s, exit at 31 s, an ordinary heartbeat stamped 32 s, a near answer
+    /// at 33 s. The near answer to the held exit's ping ends the outing.
+    @Test func aNearAnswerEndsAHeldExitOutingAfterAHeartbeat() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.tick, at: at(181))
+        _ = policy.handle(.moving, at: at(190))
+        let ping = try #require(policy.activePing)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        _ = policy.handle(.leftZone, at: at(221))
+        #expect(policy.state == .full && policy.exitTakeoverPing == ping.id)
+        _ = policy.handle(.heartbeat, at: at(222))
+        #expect(policy.state == .full)
+        #expect(policy.handle(presenceAnswer(ping.id, near: true), at: at(223)) == [.flush])
+        #expect(policy.state == .dormant && !policy.phoneAbsent && policy.exitTakeoverPing == nil)
+    }
+
+    /// A heartbeat carries no ping id: while the held exit's ping can be answered, a heartbeat outside the reply
+    /// window (it may be the phone waking for the ping far away) leaves the outing running. A far answer settles
+    /// the ping, and the next heartbeat ends the outing as usual.
+    @Test func aHeartbeatDoesNotEndAHeldExitOutingWhileItsPingCanBeAnswered() throws {
+        var policy = armedA()
+        _ = policy.handle(.enteredZone, at: at(10))
+        _ = policy.handle(.tick, at: at(181))
+        _ = policy.handle(.moving, at: at(190))
+        let ping = try #require(policy.activePing)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        _ = policy.handle(.leftZone, at: at(250))
+        #expect(policy.handle(.heartbeat, at: at(400)) == [])
+        #expect(policy.state == .full && policy.phoneAbsent)
+        _ = policy.handle(presenceAnswer(ping.id, near: false), at: at(410))
+        #expect(policy.state == .full && policy.exitTakeoverPing == nil)
+        #expect(policy.handle(.heartbeat, at: at(420)) == [.flush])
+        #expect(policy.state == .dormant)
+    }
+
+}

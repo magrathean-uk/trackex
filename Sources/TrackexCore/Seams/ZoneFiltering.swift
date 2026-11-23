@@ -31,19 +31,35 @@ public protocol ZoneFiltering: Sendable {
     func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
 }
 
+extension ZoneFilterState {
+    /// Whether `point` is the raw fix this state saw last again (same millisecond and position): after a relaunch
+    /// on the same boot Core Location can hand over that fix once more. Compared by identity, not by "not later",
+    /// so distinct fixes stamped earlier after a clock rollback still count.
+    public func isReplay(_ point: Point) -> Bool {
+        guard let previousRaw else { return false }
+        return previousRaw.isSameFix(as: point)
+    }
+}
+
+extension Point {
+    /// The same fix: equal epoch milliseconds and position.
+    func isSameFix(as other: Point) -> Bool {
+        timestamp.epochMilliseconds == other.timestamp.epochMilliseconds
+            && latitude == other.latitude && longitude == other.longitude
+    }
+}
+
 extension ZoneFiltering {
-    /// `filter` for a live stream that may repeat itself: a point not later, to the millisecond, than the last
-    /// raw point the state saw (or than the point before it in `points`) is dropped first. After a relaunch on the
-    /// same boot Core Location can replay the fix the saved state already holds; filtered again it would be
+    /// `filter` for a live stream that may repeat itself: a point that is the raw fix the state saw last (or the
+    /// point before it in `points`) again is dropped first (`ZoneFilterState.isReplay`); filtered again it would be
     /// released twice under the same timestamp.
     public func filterLater(_ points: [Point], zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
-        var last = state.previousRaw?.timestamp.epochMilliseconds
-        let later = points.filter { point in
-            let time = point.timestamp.epochMilliseconds
-            if let last, time <= last { return false }
-            last = time
+        var last = state.previousRaw
+        let fresh = points.filter { point in
+            if let last, last.isSameFix(as: point) { return false }
+            last = point
             return true
         }
-        return filter(later, zones: zones, state: &state)
+        return filter(fresh, zones: zones, state: &state)
     }
 }

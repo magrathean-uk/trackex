@@ -155,7 +155,8 @@ class OutingTests(LogDirTest):
         code, out = self.check(log)
         self.assertEqual(code, 0, out)
 
-    def home_start(self, log, name, start, *, verdict="near", answer_after_end=0.1, to_full=False, distance=4.0):
+    def home_start(self, log, name, start, *, verdict="near", answer_after_end=0.1, to_full=False, distance=4.0,
+                   ages=(5.0, 5.0)):
         """Build 11 at home: a ping times out, the watch goes to zone sleep, a heartbeat ends the outing and the
         late answer to the ping arrives just after."""
         log.add(start - 32, "watch", "session", event="presence_ping", id=f"ping-{name}", queued=True, route="transfer")
@@ -172,6 +173,9 @@ class OutingTests(LogDirTest):
                 reason="heartbeat", mechanism="A")
         log.add(end, "watch", "session", event="outing_end", outing=name)
         proof = {} if distance is None else {"distance_m": distance}
+        for key, age in zip(("phone_fix_age_s", "watch_fix_age_s"), ages):
+            if age is not None:
+                proof[key] = age
         log.add(end + answer_after_end, "watch", "session", event="presence_answer", id=f"ping-{name}",
                 verdict=verdict, matched=False, **proof)
 
@@ -192,10 +196,13 @@ class OutingTests(LogDirTest):
         self.assertIn("FAIL no phone-less outing in the logs (1 false start(s))", out)
 
     def test_outing_at_home_without_a_near_answer_still_fails(self):
-        # "fixless": a near verdict without fixes (the fallback) proves no proximity; "distant": over 150 m apart.
+        # "fixless": a near verdict without fixes (the fallback) proves no proximity; "distant": over 150 m apart;
+        # "stale": both fixes 75 s old at the answer (review of round 2), the distance describes earlier positions.
         for name, kwargs in (("far", {"verdict": "far"}), ("late", {"answer_after_end": 61}),
                              ("tracked", {"to_full": True}), ("fixless", {"distance": None}),
-                             ("distant", {"distance": 151.0})):
+                             ("distant", {"distance": 151.0}), ("stale", {"distance": 8.0, "ages": (75.0, 75.0)}),
+                             ("stale-phone", {"ages": (61.0, 5.0)}), ("stale-watch", {"ages": (5.0, 61.0)}),
+                             ("ageless", {"ages": (None, None)})):
             with self.subTest(name):
                 shutil.rmtree(self.dir)
                 os.mkdir(self.dir)

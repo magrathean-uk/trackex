@@ -40,4 +40,10 @@ extension WatchTrackingPolicy {
         guard let activePing, activePing.id == id else { return false }
         return now.timeIntervalSince(activePing.sentAt) <= Self.answerWindow
     }
+
+    /// Whether a takeover at a held zone exit still waits on its ping's answer, so no heartbeat ends it.
+    func awaitsExitAnswer(at now: Date) -> Bool {
+        guard let exitTakeoverPing else { return false }
+        return acceptsAnswer(to: exitTakeoverPing, at: now)
+    }
 }

@@ -39,6 +39,8 @@ MAX_MOVING_GAP_S = 60.0
 NEAR_ANSWER_AFTER_END_S = 60.0
 # The presence answer's far distance (PresenceAnswer.farMetres): a false start needs the two fixes within it.
 NEAR_PROOF_M = 150.0
+# Both fixes behind that distance must be at most this old when the answer arrived, or it describes earlier positions.
+NEAR_PROOF_AGE_S = 60.0
 KINDS = {"session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm", "import"}
 REQUIRED_TOUCHES = {"A": 0, "B": 1}
 DEFAULT_TOKEN_REF = "op://Personal/trackex-hub-tool/token"
@@ -245,7 +247,8 @@ def false_start(start, end, events):
     kept no point) before it ended, and the phone answered the ping that started it with a `near` verdict before
     the end or within `NEAR_ANSWER_AFTER_END_S` after it (the phone's heartbeat ends the outing a moment before
     its answer arrives). The answer must prove proximity: a `distance_m` (both sides had a fix) of at most
-    `NEAR_PROOF_M`. A `near` without fixes is only the fallback verdict and proves nothing. Nothing was recorded,
+    `NEAR_PROOF_M`, from fixes both at most `NEAR_PROOF_AGE_S` old at the answer (`phone_fix_age_s`,
+    `watch_fix_age_s`). A `near` without fixes is only the fallback verdict and proves nothing. Nothing was recorded,
     so the outing rules have nothing to judge."""
     if end is None:
         return False
@@ -264,9 +267,15 @@ def false_start(start, end, events):
         distance = number(answer.f("distance_m"))
         if (answer.device == "watch" and answer.f("id") == ping.f("id") and answer.f("verdict") == "near"
                 and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S
-                and distance is not None and distance <= NEAR_PROOF_M):
+                and distance is not None and distance <= NEAR_PROOF_M and fresh_fixes(answer)):
             return distance
     return False
+
+
+def fresh_fixes(answer):
+    """Whether both fixes behind a presence answer's distance were at most `NEAR_PROOF_AGE_S` old at the answer."""
+    ages = [number(answer.f(key)) for key in ("phone_fix_age_s", "watch_fix_age_s")]
+    return all(age is not None and age <= NEAR_PROOF_AGE_S for age in ages)
 
 
 def check_outing(name, start, end, events, delivered):

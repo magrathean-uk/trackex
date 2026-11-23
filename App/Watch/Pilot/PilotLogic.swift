@@ -165,6 +165,28 @@ enum SessionTransition: Equatable {
     }
 }
 
+/// Whether a watch fix becomes a track point, and when its zone transition reaches the policy.
+enum FixAdmission {
+    /// An exit that ends a held wait takes over at this very fix, so the policy hears of it before the point
+    /// decision; any other transition reaches it after (a fix that enters a zone is never a point anyway).
+    static func appliesFirst(_ transition: ZoneSleepTracker.Transition?, policy: WatchTrackingPolicy) -> Bool {
+        guard case .exit = transition else { return false }
+        return policy.heldInZoneSince != nil && policy.state == .dormant
+    }
+
+    /// A fix taken at full accuracy while the policy tracks, or the exit fix a held takeover started at: that one
+    /// was taken under the dormant demand, so it needs a usable accuracy. Never a fix that enters a zone.
+    static func admits(
+        takenUnder: WatchTrackingPolicy.LocationDemand, exitTakeover: Bool, policy: WatchTrackingPolicy,
+        transition: ZoneSleepTracker.Transition?, accuracy: Double
+    ) -> Bool {
+        if case .enter = transition { return false }
+        guard policy.state == .full else { return false }
+        if takenUnder == .full { return true }
+        return exitTakeover && accuracy >= 0 && accuracy <= WatchTrackingPolicy.usableAccuracy
+    }
+}
+
 /// How a pending takeover ended, for the `presence_end` line (tools/pilot/README.md).
 enum PresenceOutcome: String, Equatable {
     case phoneNearby = "phone_nearby"

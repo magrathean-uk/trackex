@@ -1,0 +1,98 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexWatchSync
+
+private let t0 = Date(timeIntervalSince1970: 1_781_604_000)
+private let metresPerDegree = Contract.earthRadiusMetres * Double.pi / 180
+private let zone = ZoneCircle(centre: Coordinate(latitude: 50, longitude: 10), radiusMetres: 100)
+
+private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds) }
+
+/// A fix `north` metres north of the zone centre.
+private func fix(_ seconds: TimeInterval, north: Double, accuracy: Double = 10) -> Point {
+    Point(timestamp: at(seconds), utcOffsetMinutes: 0, latitude: 50 + north / metresPerDegree, longitude: 10,
+          altitude: nil, horizontalAccuracy: accuracy, speed: 10, course: 0, source: .watch)
+}
+
+/// One fix through the order `WatchTracker.received` uses: the transition a held exit makes reaches the policy
+/// first, then the point decision and spacing, then any other transition.
+private struct Run {
+    var policy = WatchTrackingPolicy(staleAfter: 180)
+    var spacing = PointSpacing()
+    var kept: [Date] = []
+
+    mutating func receive(_ point: Point, takenUnder: WatchTrackingPolicy.LocationDemand,
+                          _ transition: ZoneSleepTracker.Transition?) {
+        let now = point.timestamp
+        let exitFirst = FixAdmission.appliesFirst(transition, policy: policy)
+        if exitFirst, let transition { apply(transition, at: now) }
+        let exitTakeover = exitFirst && policy.state == .full
+        if FixAdmission.admits(takenUnder: takenUnder, exitTakeover: exitTakeover, policy: policy,
+                               transition: transition, accuracy: point.horizontalAccuracy),
+           spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds) != nil {
+            kept.append(now)
+        }
+        if let transition, !exitFirst { apply(transition, at: now) }
+    }
+
+    mutating func apply(_ transition: ZoneSleepTracker.Transition, at now: Date) {
+        switch transition {
+        case .enter: _ = policy.handle(.enteredZone, at: now)
+        case .exit: _ = policy.handle(.leftZone, at: now)
+        }
+    }
+}
+
+@Suite struct FixAdmissionTests {
+    /// Review of round 2: ping at 0 s, the wait runs out inside the zone at 30 s, a 10 m-accuracy exit fix (taken
+    /// under the dormant demand) at 60 s, the next callback back inside at 82 s, then a heartbeat. The outing keeps
+    /// the exit fix, and after the wearer leaves again, the fixes outside.
+    @Test func theExitFixOfAHeldTakeoverStartsTheOuting() throws {
+        var run = Run()
+        _ = run.policy.handle(.launched(bootID: "boot-1"), at: at(-300))
+        _ = run.policy.handle(.heartbeat, at: at(-300))
+        _ = run.policy.handle(.arm, at: at(-300))
+        _ = run.policy.handle(.enteredZone, at: at(-290))
+        _ = run.policy.handle(.tick, at: at(-1))
+        _ = run.policy.handle(.moving, at: at(0))
+        #expect(run.policy.isTakeoverPending)
+        _ = run.policy.handle(.presenceTimeout, at: at(30))
+        #expect(run.policy.heldInZoneSince == at(30))
+
+        run.receive(fix(60, north: 150), takenUnder: .dormant, .exit(zone))
+        #expect(run.policy.state == .full)
+        run.receive(fix(82, north: 20), takenUnder: .full, .enter(zone))
+        #expect(run.policy.state == .zoneSleep)
+        _ = run.policy.handle(.heartbeat, at: at(90))
+        #expect(run.policy.state == .zoneSleep)
+        run.receive(fix(100, north: 150), takenUnder: .sleeping, .exit(zone))
+        run.receive(fix(105, north: 200), takenUnder: .full, nil)
+        run.receive(fix(110, north: 250), takenUnder: .full, nil)
+        #expect(run.kept == [at(60), at(105), at(110)])
+    }
+
+    /// The exit fix was taken under the dormant demand: only a usable accuracy makes it a point. An ordinary exit
+    /// from zone sleep is not a takeover and goes to the policy after the point decision.
+    @Test func onlyAUsableExitFixOfAHeldTakeoverIsAdmitted() {
+        var policy = WatchTrackingPolicy(staleAfter: 180)
+        _ = policy.handle(.launched(bootID: "boot-1"), at: at(-300))
+        _ = policy.handle(.heartbeat, at: at(-300))
+        _ = policy.handle(.arm, at: at(-300))
+        #expect(!FixAdmission.appliesFirst(.exit(zone), policy: policy))
+        _ = policy.handle(.enteredZone, at: at(-290))
+        _ = policy.handle(.tick, at: at(-1))
+        _ = policy.handle(.moving, at: at(0))
+        _ = policy.handle(.presenceTimeout, at: at(30))
+        #expect(FixAdmission.appliesFirst(.exit(zone), policy: policy))
+        #expect(!FixAdmission.appliesFirst(.enter(zone), policy: policy) && !FixAdmission.appliesFirst(nil, policy: policy))
+        _ = policy.handle(.leftZone, at: at(60))
+        for (accuracy, admitted) in [(10.0, true), (WatchTrackingPolicy.usableAccuracy, true), (80, false), (-1, false)] {
+            #expect(FixAdmission.admits(takenUnder: .dormant, exitTakeover: true, policy: policy, transition: .exit(zone),
+                                        accuracy: accuracy) == admitted)
+        }
+        #expect(!FixAdmission.admits(takenUnder: .dormant, exitTakeover: false, policy: policy, transition: nil, accuracy: 10))
+        #expect(FixAdmission.admits(takenUnder: .full, exitTakeover: false, policy: policy, transition: nil, accuracy: 80))
+        #expect(!FixAdmission.admits(takenUnder: .full, exitTakeover: false, policy: policy, transition: .enter(zone), accuracy: 5))
+    }
+}
