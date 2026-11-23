@@ -349,9 +349,14 @@ final class Flag: Sendable {
 /// Yields until `condition` holds; records an issue after many rounds.
 @MainActor
 func settle(_ what: String = "condition", _ condition: () async -> Bool) async {
-    for _ in 0..<20_000 {
+    // Bounded by time, not by a yield count: under a loaded host (the full gate runs suites in parallel)
+    // other executors can need wall time before the condition holds.
+    let deadline = ContinuousClock.now + .seconds(10)
+    var rounds = 0
+    while ContinuousClock.now < deadline {
         if await condition() { return }
-        await Task.yield()
+        rounds += 1
+        if rounds < 20_000 { await Task.yield() } else { try? await Task.sleep(for: .milliseconds(1)) }
     }
     Issue.record("never settled: \(what)")
 }
