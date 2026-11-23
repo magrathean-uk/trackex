@@ -13,7 +13,7 @@ Tests: `python3 -m unittest discover -s tools/pilot` (synthetic logs, a fixture 
 
 ## Day check
 
-`tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>` reads the same database read-only by default (`tools/e2e/day_check_db.py`): the day has points, none inside a zone, and no cached `day_geometry` line at levels 0 to 3 enters one (a level not cached yet is noted, not failed). `TRACKEX_DAYCHECK_ROUTE=api` uses the hub API and the `TRACKEX_DAYCHECK_ITEM` credentials instead. Tests: `python3 -m unittest discover -s tools/e2e/tests -p 'test_*.py'`.
+`tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>` reads the same database read-only by default (`tools/e2e/day_check_db.py`): the day has points, none inside a zone, and no cached `day_geometry` line at levels 0 to 3 enters one (a level not cached yet cannot be judged without writing: exit 3, rerun with `TRACKEX_DAYCHECK_ROUTE=api`; only `db` and `api` are accepted). `TRACKEX_DAYCHECK_ROUTE=api` uses the hub API and the `TRACKEX_DAYCHECK_ITEM` credentials instead. Tests: `python3 -m unittest discover -s tools/e2e/tests -p 'test_*.py'`.
 
 ## Known limit
 

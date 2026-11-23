@@ -4,6 +4,8 @@
 # sqlite3 -readonly, or TRACKEX_HUB_DB=<copy>); no credential needed. TRACKEX_DAYCHECK_ROUTE=api uses the hub API
 # instead (below).
 #   tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>
+# Exit 3 (database route): a level is not cached, so it cannot be judged without writing; rerun with
+# TRACKEX_DAYCHECK_ROUTE=api, which makes the hub build it.
 # Fails when the day has no points, a point lies inside a zone, or a line at any level (0 to 3) of
 # GET /v1/tracks (database route: a cached day_geometry line) enters a zone. The zones file is a JSON array of {"lat","lon","radius_m"}; keep it
 # outside the repository. API route only: the hub URL, certificate pin and tool bearer come from op-cached (1Password
@@ -19,9 +21,12 @@ zones="$3"
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
 [ -r "$zones" ] || { echo "day-check: cannot read zones file $zones" >&2; exit 2; }
 
-if [ "${TRACKEX_DAYCHECK_ROUTE:-db}" = "db" ]; then
-  exec python3 -I "$ROOT/tools/e2e/day_check_db.py" "$day" --zones "$zones"
-fi
+route="${TRACKEX_DAYCHECK_ROUTE:-db}"
+case "$route" in
+  db) exec python3 -I "$ROOT/tools/e2e/day_check_db.py" "$day" --zones "$zones" ;;
+  api) ;;
+  *) echo "day-check: TRACKEX_DAYCHECK_ROUTE must be db or api" >&2; usage ;;
+esac
 
 e2e_bin="${TRACKEX_E2E_BIN:-}"
 if [ -z "$e2e_bin" ]; then
