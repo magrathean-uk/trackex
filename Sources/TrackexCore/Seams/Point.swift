@@ -14,6 +14,14 @@ public enum PointSource: String, Sendable, Hashable, CaseIterable, Codable {
         case .overland: 4
         }
     }
+
+    /// Imported sources (health, gpx, timeline), keyed under `Contract.importDeviceID` (DEC-054).
+    public var isImport: Bool {
+        switch self {
+        case .health, .gpx, .timeline: true
+        case .phone, .watch, .overland: false
+        }
+    }
 }
 
 /// Stop markers (interface 1). A route segment ends at `arrived`.
@@ -46,6 +54,10 @@ public struct Point: Sendable, Hashable {
     public var breakBefore: Bool
     /// Simplification must keep this point as a vertex.
     public var keep: Bool
+    /// The token of the import run that stored the point on the phone (`trackex_import_run`, DEC-060), so an
+    /// undo on the hub removes only rows its own run wrote; nil for tracking points and for imports read
+    /// back from anywhere but an upload batch.
+    public var importRun: String?
 
     public init(
         timestamp: Date,
@@ -60,7 +72,8 @@ public struct Point: Sendable, Hashable {
         event: PointEvent? = nil,
         synthetic: Bool = false,
         breakBefore: Bool = false,
-        keep: Bool = false
+        keep: Bool = false,
+        importRun: String? = nil
     ) {
         self.timestamp = timestamp
         self.utcOffsetMinutes = utcOffsetMinutes
@@ -75,6 +88,7 @@ public struct Point: Sendable, Hashable {
         self.synthetic = synthetic
         self.breakBefore = breakBefore
         self.keep = keep
+        self.importRun = importRun
     }
 
     public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }

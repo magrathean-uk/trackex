@@ -153,15 +153,27 @@ actor ScriptedHub: HubAPI {
         return try await delete(.deleteArea(circle)) { set.contains($0) }
     }
 
-    func deleteKeys(source: PointSource, timestamps: [Date]) async throws -> Int {
+    /// The hub's rule (DEC-060): a named key stored by this run is removed and tombstoned, one not stored is
+    /// tombstoned, one stored by another run or without a run is kept.
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
         let reply = await receive(.deleteKeys(source, timestamps.count))
         if case .fail(let error) = reply { throw error }
-        let named = Set(timestamps.map { UndoneKey($0, source) })
-        undoneKeys.formUnion(named)
-        let keys = stored.keys.filter { named.contains(UndoneKey($0.timestamp, $0.source)) }
-        for key in keys { stored[key] = nil }
+        var deleted = 0
+        var kept = 0
+        for t in timestamps {
+            let named = UndoneKey(t, source)
+            if let key = stored.keys.first(where: { UndoneKey($0.timestamp, $0.source) == named }) {
+                guard stored[key]?.importRun == run else {
+                    kept += 1
+                    continue
+                }
+                stored[key] = nil
+                deleted += 1
+            }
+            undoneKeys.insert(named)
+        }
         if case .applyThenLose = reply { throw SimulatedCrash() }
-        return keys.count
+        return DeleteKeysReply(deleted: deleted, kept: kept)
     }
 
     private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {

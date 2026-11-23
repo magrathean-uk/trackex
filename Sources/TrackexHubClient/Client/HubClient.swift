@@ -223,16 +223,16 @@ public actor HubClient: HubAPI {
         return try decode { try HubWire.deleted(response.body) }
     }
 
-    public func deleteKeys(source: PointSource, timestamps: [Date]) async throws -> Int {
-        guard [.health, .gpx, .timeline].contains(source),
+    public func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        guard source.isImport, OverlandCodec.isImportRunToken(run),
               (1...Contract.maxOverlandFeatures).contains(timestamps.count) else {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "not an import undo")
         }
         let body = try JSONSerialization.data(
-            withJSONObject: ["source": source.rawValue, "timestamps": timestamps.map(\.utcTimestampText)],
+            withJSONObject: ["source": source.rawValue, "run": run, "timestamps": timestamps.map(\.utcTimestampText)],
             options: [.sortedKeys])
         let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-keys", body: body))
-        return try decode { try HubWire.deleted(response.body) }
+        return try decode { try HubWire.deleteKeysReply(response.body) }
     }
 
     // MARK: Plumbing

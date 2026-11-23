@@ -218,12 +218,12 @@ public actor StoreOutbox: Outbox {
                 diagnostics.record("acknowledged", operation: operation.id)
             case .undoImport:
                 // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
-                var deleted = 0
+                var reply = DeleteKeysReply(deleted: 0, kept: 0)
                 if let keys = try await store.undoKeys(operation: operation.id) {
-                    deleted = try await hub.deleteKeys(source: keys.source, timestamps: keys.timestamps)
+                    reply = try await hub.deleteKeys(source: keys.source, run: keys.run, timestamps: keys.timestamps)
                 }
                 try await step(.replied(operation.id))
-                try await store.acknowledgeDelete(operation.id, hubDeleted: deleted)
+                try await store.acknowledgeDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
                 diagnostics.record("acknowledged", operation: operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
@@ -255,7 +255,21 @@ public actor StoreOutbox: Outbox {
             try await store.acknowledgeEmptyBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
         } else if let uploader {
-            try await uploader.upload(operation.id, points: points, deviceID: deviceID)
+            // The points are read again after the last suspension, under the store's write lock, and the
+            // upload task is created inside it: a point an undo or deletion removed meanwhile is never
+            // submitted, and a batch it emptied is retired (DEC-060).
+            let prepared = try await uploader.prepare(operation.id)
+            let deviceID = deviceID
+            let started = try store.withCurrentBatch(operation.id) { current -> Bool in
+                guard !current.isEmpty else { return false }
+                try uploader.start(prepared, operation: operation.id, points: current, deviceID: deviceID)
+                return true
+            }
+            guard started else {
+                try await store.acknowledgeEmptyBatch(operation.id)
+                diagnostics.record("acknowledged", operation: operation.id)
+                return
+            }
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()
         } else {

@@ -316,14 +316,16 @@ class DeleteKeysTests(unittest.TestCase):
                 "lat": f["geometry"]["coordinates"][1], "lon": f["geometry"]["coordinates"][0],
                 "source": p["trackex_source"], "device_id": ref.upload_device_id(p["trackex_source"], "x"),
                 "break_before": bool(p.get("trackex_break", False)),
+                "import_run": p.get("trackex_import_run"),
             })
         return points
 
     def test_gpx_undo_removes_only_named_gpx_keys(self):
         batch = load("overland", "valid", "overland-batch--import-sources.json")
         undo = load("hub", "valid", "delete-keys--gpx-import.json")
-        remaining, deleted, keys = ref.delete_keys(self.stored(batch), undo["source"], undo["timestamps"])
-        self.assertEqual(deleted, 2)
+        remaining, deleted, kept, keys = ref.delete_keys(
+            self.stored(batch), undo["source"], undo["run"], undo["timestamps"])
+        self.assertEqual((deleted, kept), (2, 0))
         self.assertEqual(len(keys), 3)  # the third key is not stored but is still tombstoned
         self.assertEqual([p["source"] for p in remaining].count("gpx"), 1)
         self.assertEqual([p["source"] for p in remaining].count("health"), 3)
@@ -331,15 +333,42 @@ class DeleteKeysTests(unittest.TestCase):
         breaks = [(p["source"], p["timestamp"]) for p in remaining if p["break_before"]]
         self.assertEqual(breaks, [("gpx", "2026-06-16T08:00:40Z")])
 
+    def test_rows_of_another_run_or_no_run_are_kept(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        undo = load("hub", "valid", "delete-keys--gpx-import.json")
+        for other in ("another-run", None):
+            points = self.stored(batch)
+            for p in points:
+                if p["source"] == "gpx":
+                    p["import_run"] = other
+            remaining, deleted, kept, keys = ref.delete_keys(
+                points, undo["source"], undo["run"], undo["timestamps"])
+            self.assertEqual((deleted, kept), (0, 2))
+            self.assertEqual([p["source"] for p in remaining].count("gpx"), 3)
+            self.assertEqual(len(keys), 1)  # only the key with no stored row is tombstoned
+            self.assertFalse([p for p in remaining if p["break_before"]])
+
     def test_request_names_no_coordinates(self):
         schema = strict_load(os.path.join(ROOT, "docs", "api", "schemas", "delete-keys.schema.json"))
-        self.assertEqual(set(schema["properties"]), {"source", "timestamps"})
+        self.assertEqual(set(schema["properties"]), {"source", "run", "timestamps"})
+        self.assertEqual(set(schema["required"]), {"source", "run", "timestamps"})
         self.assertEqual(set(schema["properties"]["source"]["enum"]), set(ref.IMPORT_SOURCES))
+        self.assertFalse(schema["additionalProperties"])
+
+    def test_reply_has_exactly_deleted_and_kept(self):
+        schema = strict_load(os.path.join(ROOT, "docs", "api", "schemas", "delete-keys-reply.schema.json"))
+        self.assertEqual(set(schema["properties"]), {"deleted", "kept"})
+        self.assertEqual(set(schema["required"]), {"deleted", "kept"})
         self.assertFalse(schema["additionalProperties"])
 
     def test_tracking_sources_are_refused(self):
         with self.assertRaises(ValueError):
-            ref.delete_keys([], "phone", ["2026-06-16T08:00:00Z"])
+            ref.delete_keys([], "phone", "R1", ["2026-06-16T08:00:00Z"])
+
+    def test_bad_run_is_refused(self):
+        with self.assertRaises(ValueError):
+            ref.delete_keys([], "gpx", "not a token", ["2026-06-16T08:00:00Z"])
+
 
 if __name__ == "__main__":
     unittest.main()

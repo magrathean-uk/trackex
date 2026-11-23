@@ -218,6 +218,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         };
         for i in 0..3 {
             insert_point(store.conn(), &p(i)).unwrap();

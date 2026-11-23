@@ -167,6 +167,12 @@ enum HubWire {
         try WireObject.parse(data, "deleted reply", required: ["deleted"]).integer("deleted")
     }
 
+    /// `delete-keys-reply.schema.json`: `{"deleted": n, "kept": m}`.
+    static func deleteKeysReply(_ data: Data) throws -> DeleteKeysReply {
+        let reply = try WireObject.parse(data, "delete-keys reply", required: ["deleted", "kept"])
+        return DeleteKeysReply(deleted: try reply.integer("deleted"), kept: try reply.integer("kept"))
+    }
+
     /// `error.schema.json`: the code and message of `{"error":{"code","message"}}`.
     static func errorEnvelope(_ data: Data) throws -> (code: String, message: String) {
         let outer = try WireObject.parse(data, "error reply", required: ["error"])

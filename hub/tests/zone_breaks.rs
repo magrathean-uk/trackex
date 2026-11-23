@@ -255,6 +255,7 @@ fn detour_chord_would_cross_the_deleted_circle_without_keep() {
             synthetic: p.synthetic,
             break_before: false,
             keep: p.keep,
+            import_run: None,
         })
         .collect();
     assert_eq!(seg.iter().filter(|p| p.keep).count(), 5);
@@ -555,6 +556,7 @@ async fn deleted_circles_are_never_entered_also_after_a_rebuild() {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         })
         .collect();
     let idx: Vec<usize> = (0..stored.len()).collect();

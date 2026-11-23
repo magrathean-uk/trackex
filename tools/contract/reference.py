@@ -5,6 +5,7 @@ Points are dicts in the interface 1 JSON form (docs/api/schemas/point.schema.jso
 `device_id`. Every constant here is quoted in hub-v1.md and swift-seams.md.
 """
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 EARTH_RADIUS_M = 6371008.8
@@ -141,27 +142,37 @@ def delete_area(points, circle):
     return sorted(remaining, key=sort_key), deleted
 
 
-def delete_keys(points, source, timestamps):
-    """Apply interface 5 delete-keys (an import undo, DEC-058): remove the points whose key is
-    (IMPORT_DEVICE_ID, timestamp, source) and set break_before on every remaining point that
-    followed a removed one in its source sequence. Return (remaining points, deleted count,
-    deleted keys); every named key is a deleted key, stored or not."""
+def delete_keys(points, source, run, timestamps):
+    """Apply interface 5 delete-keys (an import undo, DEC-058, DEC-060). For each named key
+    (IMPORT_DEVICE_ID, timestamp, source): a stored point whose `import_run` equals `run` is
+    removed and the key tombstoned; no stored point tombstones the key; a stored point with
+    another run, or none, stays and counts as kept (no tombstone). Every remaining point that
+    followed a removed one in its source sequence gets break_before. Return (remaining points,
+    deleted count, kept count, tombstoned keys)."""
     if source not in IMPORT_SOURCES:
         raise ValueError(f"{source!r} is not an import source")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", run):
+        raise ValueError(f"{run!r} is not a run token")
     keys = {(IMPORT_DEVICE_ID, int(round(parse_utc(t).timestamp() * 1000)), source) for t in timestamps}
-    remaining, deleted = [], 0
+    stored = {(p.get("device_id", ""), epoch_ms(p), p["source"]) for p in points}
+    tombstones = {k for k in keys if k not in stored}
+    remaining, deleted, kept = [], 0, 0
     for seq in source_sequences(points).values():
         removed_before = False
         for p in seq:
-            if (p.get("device_id", ""), epoch_ms(p), p["source"]) in keys:
-                deleted += 1
-                removed_before = True
-                continue
+            key = (p.get("device_id", ""), epoch_ms(p), p["source"])
+            if key in keys:
+                if p.get("import_run") == run:
+                    deleted += 1
+                    removed_before = True
+                    tombstones.add(key)
+                    continue
+                kept += 1
             if removed_before:
                 p["break_before"] = True
             removed_before = False
             remaining.append(p)
-    return sorted(remaining, key=sort_key), deleted, keys
+    return sorted(remaining, key=sort_key), deleted, kept, tombstones
 
 
 # ---------------------------------------------------------------- interface 3 segments

@@ -42,6 +42,7 @@ fn point(ts_ms: i64) -> NewPoint {
         synthetic: false,
         break_before: false,
         keep: false,
+        import_run: None,
     }
 }
 

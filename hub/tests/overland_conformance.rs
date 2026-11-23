@@ -397,7 +397,13 @@ async fn overland_deleted_keys_are_dropped_and_the_rest_stored() {
             "a deleted point was recreated"
         );
         assert_eq!(hub.count("SELECT sum(keep) FROM points"), 1);
-        assert_eq!(hub.count("SELECT sum(break_before) FROM points"), 0);
+        // The ingest gap rule (DEC-060): the 08:00:20Z point follows the deleted key, so it is
+        // stored with a break; the 09:00:00+01:00 point has no stored predecessor.
+        assert_eq!(hub.count("SELECT sum(break_before) FROM points"), 1);
+        assert_eq!(
+            hub.count("SELECT break_before FROM points WHERE ts_ms = 1781510420000"),
+            1
+        );
     }
 }
 

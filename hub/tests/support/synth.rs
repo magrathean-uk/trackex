@@ -656,6 +656,7 @@ pub fn insert_direct(conn: &mut Connection, points: &[Point], device_id: &str) {
             synthetic: p.synthetic,
             break_before: p.break_before,
             keep: p.keep,
+            import_run: None,
         };
         assert!(insert_point(&tx, &np).unwrap());
     }

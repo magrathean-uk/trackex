@@ -192,3 +192,68 @@ import TrackexCore
         #expect(revision != StoreRulesRevision(value: 0))
     }
 }
+
+/// DEC-060: the hub undo names every key a run stored and carries the run's token; upload batches carry the
+/// token of each import point; a batch read for upload after an undo leaves the undone points out.
+@Suite struct ImportUndoRunKeyTests {
+    private func token(_ store: PhoneStore, title: String) async throws -> String {
+        try #require(try await store.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT token FROM import_run WHERE title = ?", arguments: [title])
+        })
+    }
+
+    @Test func undoNamesEveryKeyTheRunStoredEvenAfterADayDeletionRemovedSome() async throws {
+        let store = try PhoneStore.inMemory()
+        let points = track(from: 0, count: 3, source: .gpx) + track(from: 86_400, count: 3, startMetres: 200, source: .gpx)
+        #expect(points[0].day != points[3].day)
+        let receipt = try await store.pointSink.importing(.gpx, title: "two-days.gpx")
+            .commit(points, origin: .gpx(routeID: "t#0"), endOfStream: true)
+        #expect(receipt.stored == 6)
+        let run = try #require(try await store.importRuns().first)
+        _ = try await store.deleteLocally(.day(points[0].day))
+
+        #expect(try await store.undoImport(run.id) == 3, "the day deletion already removed the other three")
+        let undo = try #require(try await store.operations().first { operation in
+            if case .undoImport = operation.kind { return true }
+            return false
+        })
+        let keys = try #require(try await store.undoKeys(operation: undo.id))
+        #expect(keys.source == .gpx)
+        #expect(keys.run == (try await token(store, title: "two-days.gpx")))
+        #expect(keys.timestamps.map(\.storeMilliseconds) == points.map(\.timestamp.storeMilliseconds))
+    }
+
+    @Test func uploadBatchesCarryTheRunTokenOfImportPointsOnly() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 4), origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.importing(.gpx, title: "a.gpx")
+            .commit(track(from: 1_000, count: 5, source: .gpx), origin: .gpx(routeID: "a#0"), endOfStream: true)
+        _ = try await store.pointSink.importing(.health, title: "Health")
+            .commit(track(from: 2_000, count: 3, source: .health), origin: .health(routeID: "r1"), endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        let points = try await store.batchPoints(batch.id)
+        #expect(points.count == 12)
+        #expect(points.filter { $0.source == .phone }.allSatisfy { $0.importRun == nil })
+        let gpxToken = try await token(store, title: "a.gpx")
+        let healthToken = try await token(store, title: "Health")
+        #expect(points.filter { $0.source == .gpx }.allSatisfy { $0.importRun == gpxToken })
+        #expect(points.filter { $0.source == .health }.allSatisfy { $0.importRun == healthToken })
+        #expect(gpxToken != healthToken)
+    }
+
+    @Test func theCurrentBatchLeavesOutPointsUndoneAfterItWasRead() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 4), origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.importing(.gpx, title: "a.gpx")
+            .commit(track(from: 1_000, count: 5, source: .gpx), origin: .gpx(routeID: "a#0"), endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        #expect(try await store.batchPoints(batch.id).count == 9)
+
+        let run = try #require(try await store.importRuns().first)
+        try await store.undoImport(run.id)
+        let current = try store.withCurrentBatch(batch.id) { $0 }
+        #expect(current.count == 4)
+        #expect(current.allSatisfy { $0.source == .phone })
+    }
+}

@@ -26,6 +26,17 @@ public struct ImportRun: Sendable, Hashable, Identifiable {
     public var undone: Date?
     /// Nil while it stands.
     public var hubUndo: HubUndo?
+    /// Keys the hub left in place on undo because an earlier import (on this or an earlier install) wrote
+    /// them there first (DEC-060); 0 until the hub replied.
+    public var hubKept: Int = 0
+}
+
+/// What one undo operation asks the hub to delete (`POST /v1/points/delete-keys`): one import source, the
+/// token of the run that stored the keys, and their timestamps.
+public struct UndoKeys: Sendable, Hashable {
+    public var source: PointSource
+    public var run: String
+    public var timestamps: [Date]
 }
 
 /// The import an undo-capable sink stores its points under: a fresh token per GPX file or Health run,
@@ -52,7 +63,9 @@ extension PhoneStore {
                        (SELECT COUNT(*) FROM outbox_operation o
                         WHERE o.delete_import = r.id AND o.state IN ('queued', 'in_flight')) AS waiting,
                        (SELECT o.error_code FROM outbox_operation o
-                        WHERE o.delete_import = r.id AND o.state = 'quarantined' ORDER BY o.id LIMIT 1) AS refused
+                        WHERE o.delete_import = r.id AND o.state = 'quarantined' ORDER BY o.id LIMIT 1) AS refused,
+                       (SELECT COALESCE(SUM(o.hub_kept), 0) FROM outbox_operation o
+                        WHERE o.delete_import = r.id AND o.state = 'acknowledged') AS kept
                 FROM import_run r WHERE r.point_count > 0 ORDER BY r.id DESC LIMIT ?
                 """, arguments: [limit]).compactMap { row in
                 guard let source = PointSource(rawValue: row["source"]),
@@ -71,16 +84,18 @@ extension PhoneStore {
                 return ImportRun(
                     id: row["id"], source: source, title: row["title"], created: Date(storeMilliseconds: row["created_ms"]),
                     firstDay: first, lastDay: last, pointCount: row["point_count"],
-                    undone: undoneMs.map(Date.init(storeMilliseconds:)), hubUndo: hub)
+                    undone: undoneMs.map(Date.init(storeMilliseconds:)), hubUndo: hub, hubKept: row["kept"])
             }
         }
     }
 
     /// Undoes one import in one transaction: removes the points it stored (with their markers and
     /// pending-upload rows; tracking points and other imports' points carry another or no import id),
-    /// drops batches not yet sent that are left empty, records the removed keys as permanent tombstones
-    /// and appends the hub deletes for them to the FIFO, behind every earlier operation, so a batch in
-    /// flight finishes first. Returns the number of points removed; 0 for a run already undone.
+    /// drops batches not yet sent that are left empty, records every key the run ever stored as a permanent
+    /// tombstone (also keys a day or area deletion removed since, DEC-060) and appends the hub deletes for
+    /// them to the FIFO, behind every earlier operation, so a batch in flight finishes first. Each delete
+    /// carries the run's token, so the hub removes only rows this run wrote. Returns the number of points
+    /// removed; 0 for a run already undone.
     @discardableResult
     public func undoImport(_ id: Int64) async throws -> Int {
         let nowMs = clock().storeMilliseconds
@@ -94,7 +109,7 @@ extension PhoneStore {
         guard undoneMs == nil else { return 0 }
         let source: String = run["source"]
         let keys = try Int64.fetchAll(
-            db, sql: "SELECT t_ms FROM point WHERE import_id = ? ORDER BY t_ms", arguments: [id])
+            db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ? ORDER BY t_ms", arguments: [id])
         var start = 0
         while start < keys.count {
             let chunk = keys[start..<min(start + undoKeysPerOperation, keys.count)]
@@ -126,13 +141,16 @@ extension PhoneStore {
         return removed
     }
 
-    /// The keys an undo's hub delete names; nil when the operation names none.
-    public func undoKeys(operation: Int64) async throws -> (source: PointSource, timestamps: [Date])? {
+    /// The keys an undo's hub delete names, with the token of the run that stored them; nil when the
+    /// operation names none.
+    public func undoKeys(operation: Int64) async throws -> UndoKeys? {
         try await writer.read { db in
-            let rows = try Row.fetchAll(
-                db, sql: "SELECT t_ms, source FROM undone_key WHERE operation_id = ? ORDER BY t_ms", arguments: [operation])
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT k.t_ms, k.source, r.token FROM undone_key k JOIN import_run r ON r.id = k.import_id
+                WHERE k.operation_id = ? ORDER BY k.t_ms
+                """, arguments: [operation])
             guard let first = rows.first, let source = PointSource(rawValue: first["source"]) else { return nil }
-            return (source, rows.map { Date(storeMilliseconds: $0["t_ms"]) })
+            return UndoKeys(source: source, run: first["token"], timestamps: rows.map { Date(storeMilliseconds: $0["t_ms"]) })
         }
     }
 
@@ -160,6 +178,9 @@ extension PhoneStore {
         else { return }
         for p in points {
             try db.execute(sql: "UPDATE point SET import_id = ? WHERE id = ?", arguments: [run, p.id])
+            try db.execute(
+                sql: "INSERT OR IGNORE INTO import_run_key (import_id, t_ms) SELECT ?, t_ms FROM point WHERE id = ?",
+                arguments: [run, p.id])
         }
     }
 }

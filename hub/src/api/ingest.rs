@@ -117,6 +117,31 @@ pub fn store_batch(conn: &mut Connection, batch: &[NewPoint]) -> Result<usize, S
     store_batch_counts(conn, batch).map(|c| c.added)
 }
 
+/// Whether a deleted key of `source` lies strictly between the previous stored point of that
+/// source (greatest `ts_ms` below `ts_ms`, any device) and `ts_ms`; false when there is no
+/// previous point (DEC-060).
+fn follows_deleted_gap(conn: &Connection, source: Source, ts_ms: i64) -> Result<bool, StoreError> {
+    let prev: Option<i64> = conn
+        .query_row(
+            "SELECT ts_ms FROM points WHERE source = ?1 AND ts_ms < ?2
+             ORDER BY ts_ms DESC LIMIT 1",
+            params![source.as_str(), ts_ms],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(prev) = prev else {
+        return Ok(false);
+    };
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM deleted_keys WHERE source = ?1 AND ts_ms > ?2 AND ts_ms < ?3 LIMIT 1",
+            params![source.as_str(), prev, ts_ms],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 /// What [`store_batch_counts`] did with a batch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BatchCounts {
@@ -153,6 +178,10 @@ pub fn store_batch_counts(
         if points::insert_point(&tx, p)? {
             added += 1;
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+            if !p.break_before && follows_deleted_gap(&tx, p.source, p.ts_ms)? {
+                // The day is already in `days`, so its geometry is rebuilt with the break.
+                points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?;
+            }
         } else if p.break_before
             && let Some(day) = points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?
         {
@@ -219,6 +248,8 @@ struct Properties {
     trackex_break: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     trackex_keep: Option<bool>,
+    #[serde(default, deserialize_with = "present")]
+    trackex_import_run: Option<String>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
@@ -275,6 +306,16 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
     } else {
         sent_device_id
     };
+    if let Some(run) = &p.trackex_import_run
+        && !points::is_run_token(run)
+    {
+        return Err("trackex_import_run is not 1 to 64 letters, digits or hyphens".into());
+    }
+    let import_run = if source.is_import() {
+        p.trackex_import_run
+    } else {
+        None
+    };
     let event = match p.trackex_event.as_deref() {
         None => None,
         Some("arrived") => Some(Event::Arrived),
@@ -296,6 +337,7 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         synthetic: p.trackex_synthetic.unwrap_or(false),
         break_before: p.trackex_break.unwrap_or(false),
         keep: p.trackex_keep.unwrap_or(false),
+        import_run,
     })
 }
 
@@ -468,6 +510,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         }
     }
 

@@ -108,6 +108,84 @@ import TrackexStore
         #expect(try await rig.store.importRuns().first { $0.id == runA }?.hubUndo == .done)
         #expect(await rig.hub.stored.isEmpty)
     }
+
+    /// DEC-060: an import on a fresh install whose key the hub already holds from an earlier import is kept
+    /// by the hub when the later import is undone, and the run shows the kept count.
+    @Test func undoAfterAReinstallKeepsTheEarlierImportsPointsOnTheHub() async throws {
+        let hub = ScriptedHub()
+        let a = gpx(from: 0, count: 3)
+        let first = try OutboxRig(hub: hub)
+        _ = try await importRun(first.store, a, title: "a.gpx")
+        await first.outbox.flush()
+        #expect(await hub.stored.count == 3)
+
+        // A reinstall: a fresh store imports B, whose first point has the key of A's last.
+        let second = try OutboxRig(hub: hub)
+        let b = [a[2]] + gpx(from: 1_000, count: 3)
+        let runB = try await importRun(second.store, b, title: "b.gpx")
+        await second.outbox.flush()
+        #expect(await hub.stored.count == 6)
+        try await second.store.undoImport(runB)
+        await second.outbox.flush()
+
+        #expect(Set(await hub.stored.values.map(\.timestamp)) == Set(a.map(\.timestamp)), "A is untouched")
+        let run = try #require(try await second.store.importRuns().first { $0.id == runB })
+        #expect(run.hubUndo == .done)
+        #expect(run.hubKept == 1)
+    }
+}
+
+/// DEC-060: the background uploader reads the batch again after its last suspension, so a point an undo
+/// removed while the upload was being prepared is never submitted.
+@Suite("Import undo while a background upload is prepared", .serialized)
+struct OutboxUndoDuringUploadTests {
+    private func gpx(from start: TimeInterval, count: Int) -> [Point] {
+        outboxTrack(from: start, count: count).map { p in
+            var p = p
+            p.source = .gpx
+            return p
+        }
+    }
+
+    private func importRun(_ rig: UploadRig, _ points: [Point]) async throws -> Int64 {
+        _ = try await rig.store.pointSink.importing(.gpx, title: "a.gpx")
+            .commit(points, origin: .gpx(routeID: "a#0"), endOfStream: true)
+        return try #require(try await rig.store.importRuns().first).id
+    }
+
+    @Test func pointsUndoneWhileTheUploadIsPreparedAreLeftOutOfItsBody() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let tracking = outboxTrack(from: 3_600, count: 2)
+        try await rig.commit(tracking)
+        let run = try await importRun(rig, gpx(from: 0, count: 4))
+        let store = rig.store
+        rig.uploader.setAfterPrepare { _ in _ = try? await store.undoImport(run) }
+        defer { rig.uploader.setAfterPrepare(nil) }
+
+        await rig.outbox.flush()
+        try await eventually("the batch acknowledged") { try await rig.store.pendingPoints().isEmpty }
+        let bodies = try stub.requests.map { try OverlandCodec.decodePoints($0.body) }
+        #expect(bodies.count == 1)
+        #expect(bodies.first?.map(\.timestamp) == tracking.map(\.timestamp))
+        try await eventually("the undo reached the hub") { await rig.hub.calls == [.deleteKeys(.gpx, 4)] }
+    }
+
+    @Test func aBatchTheUndoEmptiedWhileItsUploadWasPreparedIsRetiredUnsent() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let run = try await importRun(rig, gpx(from: 0, count: 4))
+        let store = rig.store
+        rig.uploader.setAfterPrepare { _ in _ = try? await store.undoImport(run) }
+        defer { rig.uploader.setAfterPrepare(nil) }
+
+        await rig.outbox.flush()
+        try await eventually("the undo reached the hub") { await rig.hub.calls == [.deleteKeys(.gpx, 4)] }
+        #expect(stub.requests.isEmpty, "no upload task was created for the emptied batch")
+        #expect(try await rig.store.operations().isEmpty)
+    }
 }
 
 /// Fires once: the first `inFlight` step throws, as if the process died there.

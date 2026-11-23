@@ -182,7 +182,9 @@ enum Schema {
             // import_run: one GPX file or one Health run that stored points (IMP-12), found by the token its
             // sink carries; point.import_id names the run that stored a point (nil for tracking and for
             // imports from before this migration). undone_key: the keys an undo removed, permanent like a
-            // tombstone, with the hub delete operation that carries them (DEC-058). rules_revision: raised by
+            // tombstone, with the hub delete operation that carries them (DEC-058). import_run_key: every key a run
+            // ever stored, kept when a day or area deletion removes the point, so an undo names them all (DEC-060);
+            // outbox_operation.hub_kept: keys the hub left because another import wrote them. rules_revision: raised by
             // every zone, tombstone or undo write, so an import preview sees any edit since it was made.
             try db.execute(sql: """
                 CREATE TABLE import_run (
@@ -207,6 +209,12 @@ enum Schema {
                     PRIMARY KEY (t_ms, source)
                 ) WITHOUT ROWID;
                 CREATE INDEX undone_key_operation ON undone_key(operation_id);
+                CREATE TABLE import_run_key (
+                    import_id INTEGER NOT NULL,
+                    t_ms INTEGER NOT NULL,
+                    PRIMARY KEY (import_id, t_ms)
+                ) WITHOUT ROWID;
+                ALTER TABLE outbox_operation ADD COLUMN hub_kept INTEGER;
                 CREATE TABLE rules_revision (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     value INTEGER NOT NULL

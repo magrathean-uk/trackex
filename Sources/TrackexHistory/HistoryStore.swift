@@ -63,7 +63,7 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.points, next: page.cursor), etag: etag)
             }
         }
-        let (entry, served) = try await read(.day(date), scrubAll: { $0.detail($1) }, fetch: fetch)
+        let (entry, served) = try await read(.day(date), undoneOn: date, scrubAll: { $0.detail($1) }, fetch: fetch)
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
         let pending = scrub.pending(try await store.pendingPoints(on: date))
         return HistoryValue(
@@ -132,7 +132,7 @@ public actor HistoryStore: HistoryReading {
     }
 
     private func read<Item>(
-        _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+        _ key: CacheKey, undoneOn day: LocalDay? = nil, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         let cached: CacheEntry<Item>? = cache.load(key)
@@ -169,9 +169,15 @@ public actor HistoryStore: HistoryReading {
         }
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
-        let scrubber = TombstoneScrub(tombstones: try await store.historyTombstones())
-        entry.pages = scrubAll(scrubber, entry.pages)
+        let tombstones = try await store.historyTombstones()
+        entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones), entry.pages)
         cache.save(entry)
+        // Undone import keys (DEC-060) are applied to what is served, not to the cache: once the hub has
+        // confirmed the undo, a point it kept for another import must show again, also after a 304.
+        if let day {
+            let undone = try await store.historyUndoneKeys(on: day)
+            if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
+        }
         return (entry, Served(origin: origin, cause: cause))
     }
 

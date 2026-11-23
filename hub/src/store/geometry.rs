@@ -78,6 +78,7 @@ fn point_from_row(row: &Row<'_>) -> rusqlite::Result<NewPoint> {
         synthetic: row.get(11)?,
         break_before: row.get(12)?,
         keep: row.get(13)?,
+        import_run: None,
     })
 }
 

@@ -71,10 +71,18 @@ struct ImportRunsSection: View {
         return "\(run.pointCount.formatted()) points, \(days). Imported \(created)."
     }
 
+    static func keptText(_ count: Int) -> String {
+        count == 1
+            ? "1 point also belongs to an earlier import and was kept on the hub."
+            : "\(count.formatted()) points also belong to an earlier import and were kept on the hub."
+    }
+
     private func undoState(_ run: ImportRun) -> (text: String, colour: Color)? {
         switch run.hubUndo {
         case nil: nil
         case .pending?: ("Undone on this iPhone. Waiting to remove it from the hub.", Color.statusPending)
+        case .done? where run.hubKept > 0:
+            ("Undone. \(Self.keptText(run.hubKept))", Color.statusOK)
         case .done?: ("Undone.", Color.statusOK)
         case .refused(let code)?: ("Undone on this iPhone. The hub refused the removal (\(code)).", Color.statusError)
         }

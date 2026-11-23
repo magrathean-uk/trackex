@@ -1,10 +1,11 @@
 //! Interface 5: `POST /v1/points/delete-keys`, the undo of one import (DEC-058).
 //!
-//! The body names one import source and up to [`MAX_KEYS`] timestamps; the keys are
-//! (`import`, timestamp, source), so the request carries no coordinates and can only ever reach
-//! imported points. In one transaction it records every named key in `deleted_keys` (also keys
-//! not stored yet, so a batch still on its way is dropped when it lands), removes the stored
-//! points with those keys, sets `break_before` on every remaining point that followed a removed
+//! The body names one import source, the import run token and up to [`MAX_KEYS`] timestamps; the
+//! keys are (`import`, timestamp, source), so the request carries no coordinates and can only
+//! ever reach imported points. In one transaction, per key: a stored row whose `import_run` equals
+//! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
+//! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
+//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). It then sets `break_before` on every remaining point that followed a removed
 //! point in its source sequence (the neighbour relation of `delete.rs`) and clears the cached
 //! geometry of every day that changed, taken from the stored rows. `day_index` follows through
 //! its triggers.
@@ -16,22 +17,23 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::StatusCode;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::delete::Deleted;
 use super::ingest::{BODY_LIMIT, parse_timestamp};
 use super::{ApiError, ApiState, log_stderr};
 use crate::store::StoreError;
 use crate::store::geometry;
-use crate::store::points::{IMPORT_DEVICE_ID, Source};
+use crate::store::points::{IMPORT_DEVICE_ID, Source, is_run_token};
 
 /// Most timestamps in one request (the ingest batch limit).
 pub const MAX_KEYS: usize = 1000;
 
-/// A validated `delete-keys.schema.json` body: one import source and its keys in UTC ms.
+/// A validated `delete-keys.schema.json` body: one import source, the run token and its keys in
+/// UTC ms.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeySet {
     pub source: Source,
+    pub run: String,
     pub ts_ms: Vec<i64>,
 }
 
@@ -39,11 +41,19 @@ pub struct KeySet {
 #[serde(deny_unknown_fields)]
 struct KeysBody {
     source: String,
+    run: String,
     timestamps: Vec<String>,
 }
 
-/// `POST /v1/points/delete-keys` with `{"source","timestamps"}`.
-pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Deleted>, ApiError> {
+/// The reply: rows removed, and named keys whose stored row belongs to another run (or none).
+#[derive(Serialize)]
+pub struct KeysReply {
+    pub deleted: usize,
+    pub kept: usize,
+}
+
+/// `POST /v1/points/delete-keys` with `{"source","run","timestamps"}`.
+pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<KeysReply>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -52,15 +62,21 @@ pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Dele
         )
     })?;
     let set = parse_keys(&bytes)?;
-    let deleted = state
+    let (deleted, kept) = state
         .with_store(move |store| delete_keys(store.conn_mut(), &set))
         .await?;
-    log_stderr(&format!("trackex-hub: delete keys deleted={deleted}"));
-    Ok(Json(Deleted { deleted }))
+    log_stderr(&format!(
+        "trackex-hub: delete keys deleted={deleted} kept={kept}"
+    ));
+    Ok(Json(KeysReply { deleted, kept }))
 }
 
 /// Parses and validates a delete-keys body; anything that fails the schema is 400 `invalid_body`.
 pub fn parse_keys(bytes: &[u8]) -> Result<KeySet, ApiError> {
+    // A positional array would decode into the struct; the schema says object.
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(ApiError::invalid_body("body must be a JSON object"));
+    }
     let Json(b) =
         Json::<KeysBody>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
     let source = match b.source.as_str() {
@@ -73,6 +89,11 @@ pub fn parse_keys(bytes: &[u8]) -> Result<KeySet, ApiError> {
             )));
         }
     };
+    if !is_run_token(&b.run) {
+        return Err(ApiError::invalid_body(
+            "run must be 1 to 64 letters, digits or hyphens",
+        ));
+    }
     if b.timestamps.is_empty() || b.timestamps.len() > MAX_KEYS {
         return Err(ApiError::invalid_body(format!(
             "timestamps must hold 1 to {MAX_KEYS} entries"
@@ -93,14 +114,18 @@ pub fn parse_keys(bytes: &[u8]) -> Result<KeySet, ApiError> {
                 .map_err(|m| ApiError::invalid_body(format!("timestamps[{i}]: {m}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(KeySet { source, ts_ms })
+    Ok(KeySet {
+        source,
+        run: b.run,
+        ts_ms,
+    })
 }
 
 /// The `utc_timestamp` shape: `YYYY-MM-DDThh:mm:ss`, an optional fraction of one to three
 /// digits, then `Z` (the date and time themselves are checked by `parse_timestamp`).
 fn is_utc_ms(t: &str) -> bool {
     let b = t.as_bytes();
-    if b.len() < 20 || b.len() > 24 || b[b.len() - 1] != b'Z' {
+    if b.len() < 20 || b.len() > 24 || b[10] != b'T' || b[b.len() - 1] != b'Z' {
         return false;
     }
     match b.len() {
@@ -110,32 +135,39 @@ fn is_utc_ms(t: &str) -> bool {
     }
 }
 
-/// Deletes the stored points with the given keys under device `import`, tombstones every key and
-/// sets the breaks; returns the number of points removed.
-pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<usize, StoreError> {
+/// Applies the run-scoped undo (see the module docs); returns (points removed, keys kept).
+pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize), StoreError> {
     let source = set.source.as_str();
     let wanted: BTreeSet<i64> = set.ts_ms.iter().copied().collect();
     let tx = conn.transaction()?;
     let mut removed: HashSet<i64> = HashSet::new();
     let mut days: BTreeSet<String> = BTreeSet::new();
+    let mut kept = 0;
     {
         let mut find = tx.prepare(
-            "SELECT id, day FROM points WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
+            "SELECT id, day, import_run FROM points
+             WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
         )?;
         let mut key = tx.prepare(
             "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, ?3)
              ON CONFLICT DO NOTHING",
         )?;
         for ts in &wanted {
-            key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
-            let row: Option<(i64, String)> = find
+            let row: Option<(i64, String, Option<String>)> = find
                 .query_row(params![IMPORT_DEVICE_ID, ts, source], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
                 })
                 .optional()?;
-            if let Some((id, day)) = row {
-                removed.insert(id);
-                days.insert(day);
+            match row {
+                Some((id, day, run)) if run.as_deref() == Some(set.run.as_str()) => {
+                    key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
+                    removed.insert(id);
+                    days.insert(day);
+                }
+                Some(_) => kept += 1,
+                None => {
+                    key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
+                }
             }
         }
     }
@@ -155,7 +187,7 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<usize, StoreEr
         geometry::clear_day(&tx, day)?;
     }
     tx.commit()?;
-    Ok(removed.len())
+    Ok((removed.len(), kept))
 }
 
 /// The remaining points of `source` that directly follow a removed point in the source sequence
@@ -203,24 +235,38 @@ mod tests {
     #[test]
     fn delete_keys_body_rules() {
         let ok =
-            parse_keys(br#"{"source":"gpx","timestamps":["2026-06-14T07:00:00.250Z"]}"#).unwrap();
+            parse_keys(br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00.250Z"]}"#)
+                .unwrap();
         assert_eq!(ok.source, Source::Gpx);
+        assert_eq!(ok.run, "R1");
+        let ws = parse_keys(
+            b"\n {\"source\":\"gpx\",\"run\":\"R1\",\"timestamps\":[\"2026-06-14T07:00:00Z\"]}",
+        );
+        assert!(ws.is_ok());
         assert_eq!(ok.ts_ms, [1_781_420_400_250]);
         let code = |b: &[u8]| parse_keys(b).unwrap_err().code;
         for body in [
-            br#"{"source":"phone","timestamps":["2026-06-14T07:00:00Z"]}"#.as_slice(),
-            br#"{"source":"overland","timestamps":["2026-06-14T07:00:00Z"]}"#,
-            br#"{"source":"gpx","timestamps":[]}"#,
+            br#"{"source":"phone","run":"R1","timestamps":["2026-06-14T07:00:00Z"]}"#.as_slice(),
+            br#"{"source":"overland","run":"R1","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":[]}"#,
             br#"{"source":"gpx"}"#,
             br#"{"timestamps":["2026-06-14T07:00:00Z"]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-14 07:00:00"]}"#,
-            br#"{"source":"gpx","timestamps":[1781420400000]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-14T08:00:00+01:00"]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-14T07:00:00.2500Z"]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-14T07:00:00.Z"]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-31T07:00:00Z"]}"#,
-            br#"{"source":"gpx","timestamps":["2026-06-14T07:00:00Z"],"lat":50}"#,
-            br#"{"source":"gpx","source":"gpx","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14 07:00:00"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":[1781420400000]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T08:00:00+01:00"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00.2500Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00.Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-31T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00Z"],"lat":50}"#,
+            br#"["gpx",["2026-06-14T07:00:00Z"]]"#,
+            br#"["gpx","R1",["2026-06-14T07:00:00Z"]]"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14t07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00z"]}"#,
+            br#"{"source":"gpx","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":"a b","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","run":7,"timestamps":["2026-06-14T07:00:00Z"]}"#,
+            br#"{"source":"gpx","source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00Z"]}"#,
         ] {
             assert_eq!(
                 code(body),
@@ -232,7 +278,10 @@ mod tests {
         let many: Vec<String> = (0..=MAX_KEYS)
             .map(|i| format!("\"2026-06-14T07:00:{:02}.{:03}Z\"", i / 1000, i % 1000))
             .collect();
-        let body = format!(r#"{{"source":"gpx","timestamps":[{}]}}"#, many.join(","));
+        let body = format!(
+            r#"{{"source":"gpx","run":"R1","timestamps":[{}]}}"#,
+            many.join(",")
+        );
         assert_eq!(code(body.as_bytes()), "invalid_body");
     }
 }

@@ -36,15 +36,15 @@ extension PhoneStore {
     }
 
     /// The hub replied `{"deleted": hubDeleted}` to a delete in flight.
-    public func acknowledgeDelete(_ id: Int64, hubDeleted: Int) async throws {
+    public func acknowledgeDelete(_ id: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
         let nowMs = clock().storeMilliseconds
         try await writer.write { db in
             try db.execute(
                 sql: """
-                    UPDATE outbox_operation SET state = 'acknowledged', hub_deleted = ?, acked_ms = ?
+                    UPDATE outbox_operation SET state = 'acknowledged', hub_deleted = ?, hub_kept = ?, acked_ms = ?
                     WHERE id = ? AND kind = 'delete' AND state = 'in_flight'
                     """,
-                arguments: [hubDeleted, nowMs, id])
+                arguments: [hubDeleted, hubKept, nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
         }
     }
