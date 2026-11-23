@@ -252,6 +252,12 @@ final class AppModel {
         Task { await watchdog.checkLocationAccess(current, trigger: trigger) }
     }
 
+    /// `checkLocationAccess`, returning once the check has finished (a wake that must not end first).
+    func checkLocationAccessNow(trigger: String) async {
+        guard router.onboardingFinished else { return }
+        await services.watchdog.checkLocationAccess(environment.location.authorization(), trigger: trigger)
+    }
+
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }

@@ -122,6 +122,33 @@ struct DayDeleteOnceTests {
         #expect(await deletions.targets == [.day(day)])
         #expect(model.dayIsGone && model.phase == .ready && model.deletion == .pending)
     }
+
+    @Test("Points recorded on a day after its deletion stay visible and deletable while the deletion is pending")
+    func newPointsOnAPendingDayAreShown() async {
+        // The read hides the deleted points (tombstone) and keeps the ones recorded since.
+        let history = ChartsHistory(points: ChartsFixture.steady)
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        await deletions.setPending([DeletionTicket(id: DeletionID(rawValue: 7), target: .day(day), localDeleted: 11)])
+        let model = DayModel(day: day, history: history, deletions: deletions)
+        await model.load()
+        #expect(model.points.count == ChartsFixture.steady.count)
+        #expect(!model.dayIsGone && model.deletion == .idle)
+        #expect(model.canDelete)
+        model.askToDelete()
+        await model.confirmDelete()?.value
+        #expect(await deletions.targets == [.day(day)])
+    }
+
+    @Test("A pending day that cannot be read offline shows as pending, not as deletable")
+    func unreadablePendingDayShowsPending() async {
+        let history = ChartsHistory(points: [])
+        await history.setFailing(true)
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        await deletions.setPending([DeletionTicket(id: DeletionID(rawValue: 7), target: .day(day), localDeleted: 11)])
+        let model = DayModel(day: day, history: history, deletions: deletions)
+        await model.load()
+        #expect(model.deletion == .pending && model.dayIsGone && !model.canDelete)
+    }
 }
 
 /// Records the day-delete lines as "event key=value ..." with sorted keys, without the fixed target field.

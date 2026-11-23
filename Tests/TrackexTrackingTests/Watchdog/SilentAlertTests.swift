@@ -212,3 +212,106 @@ import TrackexCore
         #expect(outcomes == ["scheduled", "not_delivered", "scheduled"].map(DiagnosticsValue.string))
     }
 }
+
+/// R1-ALERTS round 4: a stale Location alert is never added or is taken back, an older add never closes a
+/// newer episode, and Stop and exit removes an add accepted after its first removal.
+@MainActor
+@Suite struct SilentAlertRaceTests {
+
+    /// The current authorisation as a test sets it.
+    final class Access {
+        var value: LocationAuthorization?
+    }
+
+    private func locationAdds(_ centre: GatedWatchdogCentre) -> Int {
+        centre.base.scheduledIdentifiers.filter { $0 == WatchdogIdentifiers.locationAlert }.count
+    }
+
+    /// A While Using check held in the notification settings read while Always comes back (no newer check
+    /// has run yet): re-read right before the add, the alert is not added at all.
+    @Test func aDowngradeAlertIsNotAddedOnceAlwaysIsBack() async {
+        let centre = GatedWatchdogCentre()
+        let access = Access()
+        access.value = .whenInUse
+        let log = RecordingLog()
+        let dog = PhoneWatchdog(centre: centre, currentAuthorization: { access.value }, log: log)
+        centre.holdSchedules()
+        let downgrade = Task { await dog.checkLocationAccess(.whenInUse, trigger: "unlock") }
+        await settle("downgrade held") { centre.isHeld }
+        access.value = .always
+        centre.release()
+        await downgrade.value
+        #expect(locationAdds(centre) == 0)
+        #expect(!dog.episode.isLocationEpisodeOpen())
+        #expect(log.events.contains { $0.fields["result"] == .string("withdrawn") })
+    }
+
+    /// The add landed but its completion came back after Always was restored: it is taken back then.
+    @Test func aDowngradeAlertThatLandedIsTakenBackWhenItsAddReturns() async {
+        let centre = GatedWatchdogCentre()
+        let access = Access()
+        access.value = .whenInUse
+        let dog = PhoneWatchdog(centre: centre, currentAuthorization: { access.value })
+        centre.holdAfterAdd()
+        let downgrade = Task { await dog.checkLocationAccess(.whenInUse, trigger: "unlock") }
+        await settle("add landed, completion held") { centre.isHeld }
+        #expect(centre.delivered.contains { $0.identifier == WatchdogIdentifiers.locationAlert })
+        access.value = .always
+        centre.release()
+        await downgrade.value
+        #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.locationAlert })
+        #expect(!dog.episode.isLocationEpisodeOpen())
+    }
+
+    /// An older add that comes back undelivered after a newer check reopened the episode (Always restored,
+    /// then Location switched off and its alert posted) leaves the newer episode open: the next denied wake
+    /// does not post again.
+    @Test func anOlderUndeliveredAddLeavesANewerEpisodeOpen() async {
+        let centre = GatedWatchdogCentre()
+        let dog = PhoneWatchdog(centre: centre)
+        centre.holdSchedules()
+        let old = Task { await dog.checkLocationAccess(.whenInUse, trigger: "unlock") }
+        await settle("old add held") { centre.isHeld }
+        centre.stopHolding()
+        await dog.checkLocationAccess(.always, trigger: "authorization_change")
+        await dog.checkLocationAccess(.denied, trigger: "authorization_change")
+        #expect(locationAdds(centre) == 1)
+        centre.base.failNextAdds(1)
+        centre.release()
+        await old.value
+        #expect(dog.episode.isLocationEpisodeOpen())
+        await dog.checkLocationAccess(.denied, trigger: "unlock")
+        #expect(locationAdds(centre) == 1)
+    }
+
+    /// Stop and exit: the centre accepts a held push's add after the stop's first removal and holds its
+    /// completion. The stop waits (bounded) and removes it again, and finishes while the completion is
+    /// still held.
+    @Test func aStopRemovesAnAddAcceptedAfterItsFirstRemoval() async {
+        let centre = GatedWatchdogCentre()
+        let clock = SilentAlertTests.Clock()
+        let dog = PhoneWatchdog(centre: centre, clock: { clock.now })
+        dog.stopSettle = .milliseconds(200)
+        dog.trackingActivityChanged(.moving)
+        await dog.notificationsSettled()
+        centre.holdSchedules()
+        clock.now += 60
+        dog.usableFixReceived()
+        await settle("push held") { centre.isHeld }
+        let removedBefore = centre.base.removedIdentifiers.count
+        let stopped = dog.trackingStopped()
+        await settle("first removal") { centre.base.removedIdentifiers.count > removedBefore }
+        // The daemon accepts the held add now; its completion stays held past the stop.
+        await centre.base.schedule(PhoneWatchdog.silentNotification)
+        let done = Flag()
+        Task { @MainActor in
+            await stopped.value
+            done.set()
+        }
+        await settle("stop finished while the completion is held") { done.isSet }
+        #expect(centre.isHeld)
+        #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })
+        centre.release()
+        await dog.notificationsSettled()
+    }
+}

@@ -187,7 +187,8 @@ struct AppServices {
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
             regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
             engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: tracking.restoreProbedSleep(probe:),
-            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled, log: log,
+            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled,
+            currentAuthorization: { location.authorization() }, log: log,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(

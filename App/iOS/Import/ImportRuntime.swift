@@ -101,8 +101,10 @@ final class ImportRuntime {
             coordinator: HealthImportCoordinator(
                 source: source, importer: importer, diagnostics: environment.diagnostics,
                 zonesSettled: { await zoneGate.zonesSettled() },
-                // A Health delivery in a running process is a wake like any other: check Location on it.
-                wake: { Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(trigger: "health_delivery") } }),
+                // A Health delivery in a running process is a wake like any other: check Location on it. The
+                // delivery reports completion only after the check (at most 5 s), so iOS cannot suspend
+                // the app before it finishes.
+                wake: { @MainActor in await ShellLauncher.shared.model?.checkLocationAccessNow(trigger: "health_delivery") }),
             importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
             zoneGate: zoneGate, environment: environment,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,

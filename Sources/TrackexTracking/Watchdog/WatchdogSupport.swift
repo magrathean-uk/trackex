@@ -71,6 +71,8 @@ public enum WatchdogScheduleResult: Sendable, Hashable {
     case notAuthorised(String)
     /// The notification centre refused the request (`code` is the error's domain and code).
     case failed(String)
+    /// Not added: the caller withdrew it right before the add (its cause was gone).
+    case withdrawn
 }
 
 /// UserNotifications behind a protocol. Scheduling an identifier that is pending replaces it.
@@ -78,6 +80,11 @@ public protocol WatchdogNotificationCentre: Sendable {
     func schedule(_ notification: WatchdogNotification) async
     /// Schedules like `schedule` and reports what happened, so the watchdog can log it.
     func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult
+    /// Schedules like `scheduleReporting`, but first asks `stillWanted` as late as it can, right before the
+    /// add, and adds nothing (`.withdrawn`) when it answers false.
+    func scheduleReporting(
+        _ notification: WatchdogNotification, stillWanted: @escaping @Sendable () async -> Bool
+    ) async -> WatchdogScheduleResult
     /// Whether a notification with this identifier is in Notification Centre; nil when unknown.
     func isDelivered(_ identifier: String) async -> Bool?
     /// Removes pending and delivered notifications with these identifiers.
@@ -88,6 +95,13 @@ extension WatchdogNotificationCentre {
     public func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
         await schedule(notification)
         return .scheduled(alertSetting: nil)
+    }
+
+    public func scheduleReporting(
+        _ notification: WatchdogNotification, stillWanted: @escaping @Sendable () async -> Bool
+    ) async -> WatchdogScheduleResult {
+        guard await stillWanted() else { return .withdrawn }
+        return await scheduleReporting(notification)
     }
 
     public func isDelivered(_ identifier: String) async -> Bool? { nil }

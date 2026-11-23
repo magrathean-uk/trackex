@@ -9,13 +9,16 @@ extension PhoneWatchdog {
     /// wake is the first chance to see the change. Every outcome is logged (`location_check`), and so is
     /// the notification centre's answer (`notification`), so a walk can be judged from the log alone.
     ///
-    /// Checks can overlap (each awaits the notification centre). Each takes a sequence number: a check whose
-    /// add returns after a newer check found access fine and closed the episode takes its alert back, and
-    /// one whose alert was not delivered (notifications refused or the add failed) leaves the episode
-    /// closed, so a later wake with access still bad tries again.
+    /// Checks can overlap (each awaits the notification centre). Every open and close of the Location
+    /// episode in this process moves `locationEpisode` on. Right before the add, and again when the add
+    /// returns, the alert is checked against the current authorisation (`currentAuthorization`) and that
+    /// generation: it is not added when access is fine again or a newer check closed or reopened the
+    /// episode, and one added meanwhile is taken back (R1-ALERTS round 4). The residual window is the hop
+    /// from that check to the add (a few milliseconds); an add that lands in it is taken back when it
+    /// returns, or by the next check. An alert not delivered (notifications refused or the add failed)
+    /// leaves its own episode closed, so a later wake with access still bad tries again; it never closes a
+    /// newer episode.
     public func checkLocationAccess(_ authorization: LocationAuthorization, trigger: String) async {
-        locationCheck += 1
-        let check = locationCheck
         // Build 3 could leave either a pending location trigger or an already delivered alert.
         await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle])
         await reconcileExplicitStop()
@@ -25,6 +28,7 @@ extension PhoneWatchdog {
         guard let reason = Self.reason(for: authorization) else {
             if authorization == .always, episode.isLocationEpisodeOpen() {
                 episode.setLocationEpisodeOpen(false)
+                locationEpisode += 1
                 fields["outcome"] = .string("closed")
                 record("location_check", fields)
                 silentAlertAccessFine()
@@ -46,6 +50,8 @@ extension PhoneWatchdog {
             return
         }
         episode.setLocationEpisodeOpen(true)
+        locationEpisode += 1
+        let generation = locationEpisode
         fields["outcome"] = .string("scheduled")
         record("location_check", fields)
         // The immediate alert says the same: the pre-armed one would only repeat it later.
@@ -56,17 +62,41 @@ extension PhoneWatchdog {
             title: "Tracking is off", body: reason == .locationOff
                 ? "Location is switched off for trackex. Tap to restore it."
                 : "Location is limited for trackex. Tap to restore Always and precise location.",
-            trigger: .immediate))
+            trigger: .immediate),
+            stillWanted: { @MainActor [weak self] in self?.locationAlertWanted(generation) ?? false })
         recordNotification(result, reason: reason)
-        await settleLocationAlert(result, check: check, trigger: trigger)
+        await settleLocationAlert(result, generation: generation, trigger: trigger)
     }
 
-    /// After a Location alert's add: takes it back when a newer check closed the episode meanwhile, and
-    /// leaves the episode closed when it was not delivered.
-    func settleLocationAlert(_ result: WatchdogScheduleResult, check: Int, trigger: String) async {
-        if check != locationCheck, !episode.isLocationEpisodeOpen() {
-            // A newer check found access restored while this one waited: its alert is stale.
+    /// Whether the Location alert of episode `generation` is still wanted: its episode is the current one
+    /// and access is not fine now.
+    func locationAlertWanted(_ generation: Int) -> Bool {
+        generation == locationEpisode && !accessFineNow()
+    }
+
+    /// The current authorisation, read again now, allows tracking; false when it cannot be read.
+    func accessFineNow() -> Bool {
+        currentAuthorization().map { Self.reason(for: $0) == nil } ?? false
+    }
+
+    /// After a Location alert's add returns: takes it back when access is fine again or a newer check
+    /// closed the episode meanwhile; leaves an alert a newer, reopened episode owns alone; closes its own
+    /// episode when it was not delivered.
+    func settleLocationAlert(_ result: WatchdogScheduleResult, generation: Int, trigger: String) async {
+        if generation != locationEpisode {
+            // A newer check reopened the episode: its alert (same identifier) stands, and so does its episode.
+            guard !episode.isLocationEpisodeOpen() else { return }
+            // A newer check closed it while this one waited: anything this add left is stale.
             record("location_check", ["trigger": .string(trigger), "outcome": .string("retracted")])
+            await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
+            return
+        }
+        if accessFineNow() {
+            // Access is fine again though no check has seen it yet (its callback is still to come).
+            episode.setLocationEpisodeOpen(false)
+            locationEpisode += 1
+            record("location_check", ["trigger": .string(trigger), "outcome": .string("retracted")])
+            silentAlertAccessFine()
             await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
             return
         }
@@ -74,6 +104,7 @@ extension PhoneWatchdog {
         // Not delivered: the episode stays closed, so the next wake while access is bad alerts again.
         guard episode.isLocationEpisodeOpen() else { return }
         episode.setLocationEpisodeOpen(false)
+        locationEpisode += 1
         record("location_check", ["trigger": .string(trigger), "outcome": .string("not_delivered")])
     }
 
@@ -95,6 +126,8 @@ extension PhoneWatchdog {
         case .failed(let code):
             fields["result"] = .string("failed")
             fields["error"] = .string(code)
+        case .withdrawn:
+            fields["result"] = .string("withdrawn")
         }
         record("notification", fields)
     }

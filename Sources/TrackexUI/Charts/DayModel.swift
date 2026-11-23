@@ -61,17 +61,17 @@ public final class DayModel {
     public func load() async {
         phase = .loading
         // A day already deleted on this phone and waiting for the hub (opened again from the map, the
-        // period pill or a day arrow) shows as pending and offers no second delete.
-        if deletion == .idle, let ticket = try? await deletions.pending().first(where: { $0.target == .day(day) }) {
-            record("day_delete_already_pending")
-            dayIsGone = true
-            deletion = .pending
-            phase = .ready
-            Task { await follow(ticket) }
-            return
-        }
+        // period pill or a day arrow) shows as pending and offers no second delete, unless points were
+        // recorded on it since: the read still runs (tombstones hide the deleted points, local points
+        // recorded later stay), and those show and can be deleted (R1-ALERTS round 4).
+        let pendingTicket = deletion == .idle
+            ? try? await deletions.pending().first(where: { $0.target == .day(day) }) : nil
         do {
             let value = try await history.day(day)
+            if let pendingTicket, value.value.points.isEmpty {
+                showPending(pendingTicket)
+                return
+            }
             let circles = try await history.clipCircles()
             clipCircles = circles
             points = value.value.points
@@ -86,8 +86,20 @@ public final class DayModel {
             chart = SpeedChartModel.make(points: shown)
             phase = .ready
         } catch {
+            if let pendingTicket {
+                showPending(pendingTicket)
+                return
+            }
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         }
+    }
+
+    private func showPending(_ ticket: DeletionTicket) {
+        record("day_delete_already_pending")
+        dayIsGone = true
+        deletion = .pending
+        phase = .ready
+        Task { await follow(ticket) }
     }
 
     /// Finds the neighbouring days with history for the day pill. The hub answers a days list for at

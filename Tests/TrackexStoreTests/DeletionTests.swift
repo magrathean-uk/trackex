@@ -140,4 +140,20 @@ import TrackexCore
         #expect(receipt.droppedByTombstone == 1)
         #expect(try await store.tombstones().count == 1)
     }
+
+    /// R1-ALERTS round 4: deleting a day again by date after the hub acknowledged its delete, with no local
+    /// points left, queues no second delete or tombstone and returns the acknowledged ticket.
+    @Test func deletingAnAcknowledgedDeletedDayAgainQueuesNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        let first = try await store.deleteLocally(.day(day1))
+        try await store.markInFlight(first.id.rawValue)
+        try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 2)
+        let second = try await store.deleteLocally(.day(day1))
+        #expect(second.id == first.id)
+        #expect(second.localDeleted == 0)
+        #expect(try store.rowCount("tombstone") == 1)
+        #expect(try await store.operations().isEmpty)
+        #expect(try store.rowCount("outbox_operation") == 1)
+    }
 }

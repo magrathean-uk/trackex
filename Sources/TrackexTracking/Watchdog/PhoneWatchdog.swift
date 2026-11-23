@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 /// Phone-only watchdog (N22): a region exit is classified and decided in one main-actor turn, together
@@ -88,8 +89,15 @@ public final class PhoneWatchdog: Watchdog {
     /// inherited from an earlier process (or is closed).
     var episodeOwner: Int?
     var notifications: Task<Void, Never>?
-    /// Numbers each location check, so an overlapping older check can tell a newer one ran.
-    var locationCheck = 0
+    /// Moves on with every open and close of the Location episode in this process, so an overlapping older
+    /// check can tell a newer one closed or reopened it.
+    var locationEpisode = 0
+    /// The current Location authorisation, read again right before and after a Location alert's add; nil
+    /// when the shell cannot tell (then only `locationEpisode` decides).
+    let currentAuthorization: @MainActor () -> LocationAuthorization?
+    /// Stop and exit waits at most this long for a push still waiting on the notification centre before
+    /// its final removal (inside the shell's `stopExitSeconds`).
+    var stopSettle: Duration = .seconds(2)
     /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
     var silent = SilentAlertState()
 
@@ -103,6 +111,7 @@ public final class PhoneWatchdog: Watchdog {
         restoreSleep: @escaping @MainActor (Int) -> Void = { _ in },
         noteOutside: @escaping @MainActor (Date) -> Void = { _ in },
         settled: @escaping @MainActor () async -> Void = {},
+        currentAuthorization: @escaping @MainActor () -> LocationAuthorization? = { nil },
         log: (any DiagnosticsLog)? = nil, clock: @escaping @MainActor () -> Date = { Date() },
         wait: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
@@ -117,6 +126,7 @@ public final class PhoneWatchdog: Watchdog {
         self.restoreSleep = restoreSleep
         self.noteOutside = noteOutside
         self.settled = settled
+        self.currentAuthorization = currentAuthorization
         self.log = log
         self.clock = clock
         self.wait = wait
@@ -207,6 +217,7 @@ public final class PhoneWatchdog: Watchdog {
         switch reason {
         case .locationOff, .locationDowngraded:
             episode.setLocationEpisodeOpen(false)
+            locationEpisode += 1
             await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
             return .openLocationSettings
         case .notRunningWhileMoving:
@@ -229,8 +240,11 @@ public final class PhoneWatchdog: Watchdog {
 
     /// An explicit stop (the shell's "Stop and exit"): ends any recovery, closes the stopped episode (so an
     /// alert being scheduled retires itself) and queues the removal of a delivered stopped alert. The shell
-    /// awaits the returned task before it exits. The stop is persisted until a later episode opens, so if
-    /// the process dies first, the next launch takes the alert and the episode back (`appDidLaunch`).
+    /// awaits the returned task before it exits. The task removes the silent alert at once, then waits (at
+    /// most `stopSettle`) for a push still waiting on the notification centre, then removes both alerts
+    /// once more, so an add the centre accepted after the first removal cannot outlive the exit. The stop is
+    /// persisted until a later episode opens, so if the process dies first, the next launch takes the alert
+    /// and the episode back (`appDidLaunch`).
     @discardableResult
     public func trackingStopped() -> Task<Void, Never> {
         endRecovery()
@@ -241,10 +255,28 @@ public final class PhoneWatchdog: Watchdog {
         // that removal first, so Stop and exit cannot leave it pending behind a held push.
         let silentRemoved = cancelSilentAlert(reason: "stop")
         let centre = centre
-        let stopped = enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
-        return Task {
+        enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+        let limit = stopSettle
+        return Task { [weak self] in
             await silentRemoved.value
-            await stopped.value
+            await self?.notificationsSettled(within: limit)
+            await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert, WatchdogIdentifiers.stoppedAlert])
+        }
+    }
+
+    /// `notificationsSettled`, but returns after `limit` whatever is still waiting.
+    func notificationsSettled(within limit: Duration) async {
+        let once = ResumeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.set(continuation)
+            Task { @MainActor [weak self] in
+                await self?.notificationsSettled()
+                once.resume()
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
         }
     }
 
@@ -292,4 +324,13 @@ public final class PhoneWatchdog: Watchdog {
             ? .rearm : (["alert", "location_check", "notification", "silent_alert"].contains(name) ? .alert : .wake)
         log?.record(DiagnosticsEvent(time: clock(), kind: kind, fields: fields))
     }
+}
+
+/// Resumes a continuation once, from whichever of several tasks gets there first.
+final class ResumeOnce: Sendable {
+    private let state = Mutex<CheckedContinuation<Void, Never>?>(nil)
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) { state.withLock { $0 = continuation } }
+
+    func resume() { state.withLock { $0.take() }?.resume() }
 }

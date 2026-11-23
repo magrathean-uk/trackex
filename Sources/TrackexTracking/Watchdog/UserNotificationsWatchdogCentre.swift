@@ -19,12 +19,20 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
     }
 
     public func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        await scheduleReporting(notification, stillWanted: { true })
+    }
+
+    /// `stillWanted` is asked after the (possibly slow) settings read, right before the add.
+    public func scheduleReporting(
+        _ notification: WatchdogNotification, stillWanted: @escaping @Sendable () async -> Bool
+    ) async -> WatchdogScheduleResult {
         let settings = await center.notificationSettings()
         switch settings.authorizationStatus {
         case .denied: return .notAuthorised("denied")
         case .notDetermined: return .notAuthorised("not_determined")
         default: break
         }
+        guard await stillWanted() else { return .withdrawn }
         do {
             try await center.add(Self.request(for: notification))
         } catch {
