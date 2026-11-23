@@ -75,7 +75,7 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
         manager.startUpdatingLocation()
     }
 
-    /// One fix for a background refresh task or the test zone, or nil after `timeout`.
+    /// One fix for a background refresh task, or nil after `timeout`.
     static func oneFix(timeout: Duration) async -> WatchFix? {
         await withTaskGroup(of: WatchFix?.self) { group in
             group.addTask {

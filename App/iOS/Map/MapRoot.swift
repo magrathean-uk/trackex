@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import TrackexCore
 import TrackexUI
 
@@ -28,13 +29,15 @@ struct MapRoot: View {
         ZStack(alignment: .top) {
             GlowMapView(model: model, renderer: GlowRenderCore())
                 .ignoresSafeArea()
-            MapControls(model: model) {
+            MapControls(model: model, leading: {
+                MapStatusDot(state: dotState) { openMenuItem(.sync) }
+            }, below: {
                 if let cause = stopCause {
                     MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
                 }
-            }
+            })
                 .padding(.horizontal, TTSpace.screenPadding)
-                .padding(.top, TTLayout.mapPillTop)
+                .padding(.top, TTLayout.mapChromeTop)
             if model.colourBySpeed {
                 VStack {
                     Spacer()
@@ -45,11 +48,6 @@ struct MapRoot: View {
                 }
             }
             status
-        }
-        .overlay(alignment: .topLeading) {
-            MapStatusDot(state: dotState) { openMenuItem(.sync) }
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapChromeTop)
         }
         .overlay(alignment: .bottomTrailing) {
             menu.padding(TTLayout.mapEdgeInset)
@@ -71,9 +69,13 @@ struct MapRoot: View {
             Task { await model.reloadIfStale() }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model.trimForBackground() }
             guard phase == .active else { return }
             readTracking()
             Task { await model.reloadIfStale() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            model.trimForBackground()
         }
         .onChange(of: shellStatus.outbox?.lastUploadAt) {
             // New points reached the hub: show them, without waiting for the next foreground.

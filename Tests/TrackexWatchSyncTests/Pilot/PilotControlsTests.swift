@@ -123,21 +123,6 @@ private actor PilotSendStub {
         #expect(first.zones == [zone.circle])
     }
 
-    @Test func keepsPhaseOutOfTheContext() throws {
-        let settings = settings()
-        let live = LivePilotContext(store: settings)
-        let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
-        let context = PhoneContext(
-            heartbeatAt: Date(), zones: [zone], staleAfterSeconds: 30, configVersion: 1, ack: nil)
-        let before = live.rebuild(context)
-        settings.update { $0.phase = 3 }
-        let after = live.rebuild(context)
-        #expect(after.zones == [zone] && after.configVersion == before.configVersion)
-        let json = try #require(JSONSerialization.jsonObject(with: WatchPayloadCodec.encode(after)) as? [String: Any])
-        #expect(json["phase"] == nil)
-        #expect(Set(json.keys) == ["schema", "heartbeat_at", "zones", "mode", "stale_after_s", "config_version", "ack"])
-    }
-
     /// A zone edit raises the version in the publisher; a relaunch must not send a lower or repeated one.
     @Test func configVersionNeverGoesBackwardsAcrossLaunches() throws {
         let defaults = try #require(UserDefaults(suiteName: "pilot-tests-\(UUID().uuidString)"))

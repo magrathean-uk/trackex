@@ -363,6 +363,17 @@ fn migration_4_rekeys_stored_imports() {
             .collect::<Vec<_>>();
     }
 
+    // Migration 4 alone clears the cached geometry of the affected days only.
+    {
+        let conn = Connection::open(&db.0).unwrap();
+        conn.execute_batch(migrations::MIGRATIONS[3]).unwrap();
+        conn.pragma_update(None, "user_version", 4).unwrap();
+        assert_eq!(
+            dump(&conn, "(SELECT DISTINCT day FROM day_geometry)", "day"),
+            ["Text(\"2026-06-16\")"]
+        );
+    }
+
     let store = Store::open(&db.0).unwrap();
     let conn = store.conn();
     assert_eq!(migrations::version(conn).unwrap(), migrations::LATEST);
@@ -437,11 +448,8 @@ fn migration_4_rekeys_stored_imports() {
             "day"
         )
     );
-    // Only the affected days lost their cached geometry.
-    assert_eq!(
-        dump(conn, "(SELECT DISTINCT day FROM day_geometry)", "day"),
-        ["Text(\"2026-06-16\")"]
-    );
+    // Migration 5 then clears every cached geometry once (DEC-060).
+    assert!(dump(conn, "(SELECT DISTINCT day FROM day_geometry)", "day").is_empty());
 
     // Re-running the migration changes nothing.
     let tables = [

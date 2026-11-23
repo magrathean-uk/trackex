@@ -24,9 +24,18 @@ IMPORT_DEVICE_ID = "import"
 IMPORT_SOURCES = ("health", "gpx", "timeline")
 
 
-def upload_device_id(source, install_id):
-    """The device_id the phone sends, and the hub stores, for a point of `source`."""
-    return IMPORT_DEVICE_ID if source in IMPORT_SOURCES else install_id
+# Interface 7: largest watch seq, last_seq or acked_seq (2^53 - 1).
+MAX_WATCH_SEQ = 2**53 - 1
+
+
+def upload_device_id(source, install_id, watch_install=None):
+    """The device_id the phone sends, and the hub stores, for a point of `source`: `import` for imports, the watch
+    install of its batch for a watch point (DEC-059; the phone install when none was recorded), else the phone install."""
+    if source in IMPORT_SOURCES:
+        return IMPORT_DEVICE_ID
+    if source == "watch" and watch_install is not None:
+        return watch_install
+    return install_id
 
 
 # ---------------------------------------------------------------- time and day keys
@@ -191,8 +200,13 @@ def displayed(points):
     return out
 
 
-def segments(day_points):
-    """Split one local day's displayed points into route segments."""
+def segments(day_points, deleted_keys=()):
+    """Split one local day's displayed points into route segments. `deleted_keys` holds
+    (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
+    a tombstone of that source lies strictly between them (DEC-060, derived, never stored)."""
+    deleted = {}
+    for _, t, source in deleted_keys:
+        deleted.setdefault(source, []).append(t)
     segs, current, prev = [], [], None
     for p in displayed(day_points):
         new = (
@@ -201,6 +215,7 @@ def segments(day_points):
             or prev["event"] == "arrived"
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
+            or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))
         )
         if new and current:
             segs.append(current)

@@ -73,10 +73,14 @@ public struct WatchContext: Sendable, Hashable {
     public var state: WatchState
     /// The highest sequence the watch has assigned; 0 before its first batch.
     public var lastSeq: Int
+    /// Schema 2: the watch's floor. Every batch `1...ackedSeq` was acknowledged by a phone and deleted on the
+    /// watch, so it is never sent again; at most `lastSeq`. Nil for a schema 1 context, which has no floor.
+    public var ackedSeq: Int?
 
-    public init(installID: UUID, state: WatchState, lastSeq: Int) {
+    public init(installID: UUID, state: WatchState, lastSeq: Int, ackedSeq: Int? = nil) {
         self.installID = installID
         self.state = state
         self.lastSeq = lastSeq
+        self.ackedSeq = ackedSeq
     }
 }

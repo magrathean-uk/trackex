@@ -16,11 +16,14 @@ import TrackexCore
 ///   `CLMonitor` events flowing while the app is not in use.
 ///   It also recreates the zone `CLMonitor` by name, which receives the event of a relaunch by a zone
 ///   exit and clears the conditions a process that ended asleep left behind.
-/// - `updates` runs liveUpdates and forwards the significant-change and visit callbacks. Cancelling the
-///   consumer stops liveUpdates (the engine does so only for a zone sleep or `stop`).
+/// - `updates` runs liveUpdates and forwards the significant-change and visit callbacks, as a closeable
+///   subscription: `finishProducing` stops liveUpdates and the relay feed while the engine still drains
+///   what the stream already buffered (N22). The buffer keeps its 512-event capacity; overflow is counted.
 /// - `waitUntilOutside` watches each zone as a `CLMonitor.CircularGeographicCondition` and returns once
 ///   every one reports unsatisfied, or earlier when a significant-change or visit fix lies outside
-///   every zone by more than its accuracy.
+///   every zone by more than its accuracy. Each wait owns its conditions (`ZoneExitMonitor`) and its own
+///   relay subscription for that fallback; the two race (`ZoneExitRace`), and a condition beyond the
+///   monitoring budget leaves the fallback alone.
 /// - liveUpdates runs with `.default`: CLLocationUpdate has no accuracy or distance-filter setting, so
 ///   no accuracy tier is applied to the moving stream (TRK-7); the pipeline spaces and filters fixes.
 ///   The 10 m `desiredAccuracy` on the location manager only concerns its significant-change and visit callbacks.
@@ -30,7 +33,7 @@ import TrackexCore
 public struct CoreLocationSampleSource: LocationSampleSource {
     private let relay: LocationRelay
     private let monitor: SystemMonitor
-    private let zoneExits = ZoneExitMonitor()
+    private let zoneExits = ZoneExitMonitor(backend: CLMonitorBackend())
 
     @MainActor
     public init() {
@@ -49,10 +52,11 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         relay.setAuthorizationHandler(handler)
     }
 
-    /// Sets the callback for a significant-change or visit event that arrives while no stream is open
-    /// (the live stream gave up after an outage and the engine is not running). The shell restarts
-    /// recording from it. Pass nil to remove it.
-    public func setUnheardEventHandler(_ handler: (@Sendable () -> Void)?) {
+    /// Sets the callback for a significant-change or visit event that arrives while nothing is subscribed:
+    /// no stream is open (the live stream gave up after an outage, or a stream was sealed for a zone sleep
+    /// whose fallback has not subscribed yet). It carries the event's fix and the relay's subscription
+    /// epoch; the shell hands it to `PhoneTrackingEngine.recover(unheard:)`. Pass nil to remove it.
+    public func setUnheardEventHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
         relay.setUnheardHandler(handler)
     }
 
@@ -76,10 +80,11 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         return HeldLocationSessions([service.invalidate, monitor.stop])
     }
 
-    public func updates() -> AsyncStream<LocationEvent> {
-        let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(512))
+    public func updates() -> LocationSubscription {
+        let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(512))
+        let continuation = CountingContinuation(raw)
         let relay = relay
-        let subscription = relay.subscribe(continuation)
+        let (subscription, epoch) = relay.subscribe(continuation)
         let live = Task {
             // Unknown at first, so every new stream reports its first value: a restarted stream must
             // tell a pipeline that was left in a still period when the phone is already moving.
@@ -117,11 +122,17 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             }
             continuation.finish()
         }
-        continuation.onTermination = { _ in
+        let finish: @Sendable () -> Void = {
+            relay.unsubscribe(subscription)
+            continuation.finish()
+            live.cancel()
+        }
+        raw.onTermination = { _ in
             live.cancel()
             relay.unsubscribe(subscription)
         }
-        return stream
+        return LocationSubscription(
+            stream: stream, finishProducing: finish, overflow: { continuation.dropped }, epoch: epoch)
     }
 
     /// Core Location's own cached last fix, which zones never filter, or nil when it has none. For the
@@ -135,20 +146,17 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         guard !zones.isEmpty else { return }
         let zoneExits = zoneExits
         let relay = relay
-        try await withThrowingTaskGroup(of: Void.self) { group in
-            group.addTask { try await zoneExits.waitUntilOutside(zones) }
-            group.addTask { try await Self.waitForFixOutside(zones, relay: relay) }
-            _ = try await group.next()
-            group.cancelAll()
-        }
+        try await ZoneExitRace.firstExit(
+            monitor: { try await zoneExits.waitUntilOutside(zones) },
+            fallback: { try await Self.waitForFixOutside(zones, relay: relay) })
     }
 
     /// The backstop: returns once a significant-change or visit fix lies outside every zone by more
     /// than its accuracy.
     private static func waitForFixOutside(_ zones: [ZoneCircle], relay: LocationRelay) async throws {
         let set = ZoneSet(circles: zones)
-        let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
-        let subscription = relay.subscribe(continuation)
+        let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
+        let subscription = relay.subscribe(CountingContinuation(raw)).id
         defer { relay.unsubscribe(subscription) }
         for await event in stream {
             let sample: LocationSample
@@ -219,35 +227,51 @@ final class SystemMonitor {
     }
 }
 
-/// Forwards the location manager's callbacks to every open stream.
+/// Forwards the location manager's callbacks to every open subscription. Each subscription gets the next
+/// epoch; an event nobody hears goes to the unheard handler with the epoch it was observed at.
 final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
-    private let subscribers = Mutex<[UUID: AsyncStream<LocationEvent>.Continuation]>([:])
+    private struct Subscribers {
+        var open: [UUID: CountingContinuation] = [:]
+        var epoch = 0
+    }
+
+    private let subscribers = Mutex(Subscribers())
     private let authorizationHandler = Mutex<(@Sendable (LocationAuthorization) -> Void)?>(nil)
 
-    private let unheardHandler = Mutex<(@Sendable () -> Void)?>(nil)
+    private let unheardHandler = Mutex<(@Sendable (UnheardLocationEvent) -> Void)?>(nil)
 
     func setAuthorizationHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
         authorizationHandler.withLock { $0 = handler }
     }
 
-    func setUnheardHandler(_ handler: (@Sendable () -> Void)?) {
+    func setUnheardHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
         unheardHandler.withLock { $0 = handler }
     }
 
-    func subscribe(_ continuation: AsyncStream<LocationEvent>.Continuation) -> UUID {
+    func subscribe(_ continuation: CountingContinuation) -> (id: UUID, epoch: Int) {
         let id = UUID()
-        subscribers.withLock { $0[id] = continuation }
-        return id
+        let epoch = subscribers.withLock { state in
+            state.epoch += 1
+            state.open[id] = continuation
+            return state.epoch
+        }
+        return (id, epoch)
     }
 
     func unsubscribe(_ id: UUID) {
-        _ = subscribers.withLock { $0.removeValue(forKey: id) }
+        _ = subscribers.withLock { $0.open.removeValue(forKey: id) }
     }
 
     private func broadcast(_ event: LocationEvent) {
-        let open = subscribers.withLock { Array($0.values) }
+        let (open, epoch) = subscribers.withLock { (Array($0.open.values), $0.epoch) }
         for continuation in open { continuation.yield(event) }
-        if open.isEmpty, let handler = unheardHandler.withLock({ $0 }) { handler() }
+        guard open.isEmpty, let handler = unheardHandler.withLock({ $0 }) else { return }
+        let sample: LocationSample?
+        switch event {
+        case .sample(let fix), .visit(_, let fix): sample = fix
+        case .stationary, .blocked: sample = nil
+        }
+        handler(UnheardLocationEvent(sample: sample, epoch: epoch))
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -271,96 +295,68 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
         if (error as? CLError)?.code == .denied { broadcast(.blocked(.denied)) }
     }
 }
+/// Wraps a stream continuation: once `finish` is called nothing more is admitted, and every event the
+/// full buffer dropped is counted.
+final class CountingContinuation: Sendable {
+    private let continuation: AsyncStream<LocationEvent>.Continuation
+    private let state = Mutex<(sealed: Bool, dropped: Int)>((false, 0))
+
+    init(_ continuation: AsyncStream<LocationEvent>.Continuation) { self.continuation = continuation }
+
+    var dropped: Int { state.withLock { $0.dropped } }
+
+    func yield(_ event: LocationEvent) {
+        state.withLock { state in
+            guard !state.sealed else { return }
+            if case .dropped = continuation.yield(event) { state.dropped += 1 }
+        }
+    }
+
+    func finish() {
+        state.withLock { $0.sealed = true }
+        continuation.finish()
+    }
+}
+
 /// The zone `CLMonitor`. One instance per name may exist, so the source keeps a single one, created on
 /// first use; creating it removes the conditions left by a process that ended during a zone sleep.
-/// A single task reads its events for the life of the process and hands them to the current waiter.
-actor ZoneExitMonitor {
-    static let name = MonitorNames.zoneExit
+actor CLMonitorBackend: ZoneMonitorBackend {
+    private var monitor: CLMonitor?
 
-    private var creation: Task<CLMonitor, Never>?
-    /// The conditions of the current wait and their last reported state.
-    private var watching: [String: CLMonitor.Event.State] = [:]
-    private var waiter: CheckedContinuation<Void, any Error>?
-    /// Numbers the waits, so a late event of an earlier wait never counts for the current one.
-    private var waits = 0
-
-    /// Creates the monitor (and its event reader) unless it exists.
-    func prepare() async {
-        _ = await monitor()
-    }
-
-    /// Adds one circular condition per zone, assumed satisfied, and returns once every one reports
-    /// unsatisfied. The conditions are removed when it returns or throws.
-    func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
-        let monitor = await monitor()
-        waits += 1
-        let wait = waits
-        let ids = zones.indices.map { "sleep\(wait)-zone\($0)" }
-        watching = Dictionary(uniqueKeysWithValues: ids.map { ($0, CLMonitor.Event.State.satisfied) })
-        for (id, zone) in zip(ids, zones) {
-            let centre = CLLocationCoordinate2D(latitude: zone.centre.latitude, longitude: zone.centre.longitude)
-            let condition = CLMonitor.CircularGeographicCondition(center: centre, radius: zone.radiusMetres)
-            await monitor.add(condition, identifier: id, assuming: .satisfied)
-        }
-        let outcome: Result<Void, any Error>
-        do {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    self.park(continuation)
-                }
-            } onCancel: {
-                Task { await self.resumeWaiter(throwing: CancellationError()) }
+    func open() async -> AsyncStream<ZoneConditionEvent> {
+        let monitor = await CLMonitor(MonitorNames.zoneExit)
+        for id in await monitor.identifiers { await monitor.remove(id) }
+        self.monitor = monitor
+        return AsyncStream { continuation in
+            let reader = Task {
+                do {
+                    for try await event in await monitor.events {
+                        let state = event.conditionLimitExceeded ? .limitExceeded : Self.state(event.state)
+                        continuation.yield(ZoneConditionEvent(identifier: event.identifier, state: state))
+                    }
+                } catch {}
+                continuation.finish()
             }
-            outcome = .success(())
-        } catch {
-            outcome = .failure(error)
-        }
-        watching = [:]
-        for id in ids { await monitor.remove(id) }
-        try outcome.get()
-    }
-
-    private func park(_ continuation: CheckedContinuation<Void, any Error>) {
-        if Task.isCancelled {
-            continuation.resume(throwing: CancellationError())
-        } else if watching.values.allSatisfy({ $0 == .unsatisfied }) {
-            continuation.resume()
-        } else {
-            waiter = continuation
+            continuation.onTermination = { _ in reader.cancel() }
         }
     }
 
-    private func resumeWaiter(throwing error: (any Error)? = nil) {
-        guard let continuation = waiter else { return }
-        waiter = nil
-        if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+    func add(_ circle: ZoneCircle, identifier: String) async {
+        let centre = CLLocationCoordinate2D(latitude: circle.centre.latitude, longitude: circle.centre.longitude)
+        let condition = CLMonitor.CircularGeographicCondition(center: centre, radius: circle.radiusMetres)
+        await monitor?.add(condition, identifier: identifier, assuming: .satisfied)
     }
 
-    private func monitor() async -> CLMonitor {
-        if let creation { return await creation.value }
-        let task = Task { () -> CLMonitor in
-            let monitor = await CLMonitor(Self.name)
-            for id in await monitor.identifiers { await monitor.remove(id) }
-            return monitor
+    func remove(_ identifier: String) async {
+        await monitor?.remove(identifier)
+    }
+
+    private static func state(_ state: CLMonitor.Event.State) -> ZoneConditionState {
+        switch state {
+        case .satisfied: .satisfied
+        case .unsatisfied: .unsatisfied
+        default: .unknown
         }
-        creation = task
-        let monitor = await task.value
-        Task { await self.read(monitor) }
-        return monitor
-    }
-
-    private func read(_ monitor: CLMonitor) async {
-        do {
-            for try await event in await monitor.events { handle(event.identifier, event.state) }
-        } catch {
-            // The sequence ends only with the process; a failure leaves the significant-change backstop.
-        }
-    }
-
-    private func handle(_ identifier: String, _ state: CLMonitor.Event.State) {
-        guard watching[identifier] != nil, state == .satisfied || state == .unsatisfied else { return }
-        watching[identifier] = state
-        if watching.values.allSatisfy({ $0 == .unsatisfied }) { resumeWaiter() }
     }
 }
 #endif

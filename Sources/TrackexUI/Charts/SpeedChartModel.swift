@@ -170,6 +170,12 @@ public enum DayFormat {
         return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnit(locale: locale))"
     }
 
+    /// A speed as VoiceOver reads it: the unit in words, and "not available" instead of the dash.
+    public static func speedSpoken(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
+        guard let metresPerSecond else { return "not available" }
+        return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnitSpoken(locale: locale))"
+    }
+
     /// A speed in the locale's road unit, as a number.
     public static func speedValue(_ metresPerSecond: Double, locale: Locale = .autoupdatingCurrent) -> Double {
         let unit: UnitSpeed = usesMiles(locale) ? .milesPerHour : .kilometersPerHour

@@ -70,15 +70,15 @@ Five stops, interpolated in sRGB. Position on the ramp is `t = sqrt(min(1, max(0
 
 | token | colour set | hex | t | about |
 |---|---|---|---|---|
-| `speedRamp0` | `SpeedRamp0` | `#5B2A9E` | 0.00 | standing |
-| `speedRamp1` | `SpeedRamp1` | `#A23593` | 0.25 | walking |
+| `speedRamp0` | `SpeedRamp0` | `#7A45C8` | 0.00 | standing |
+| `speedRamp1` | `SpeedRamp1` | `#C04BAF` | 0.25 | walking |
 | `speedRamp2` | `SpeedRamp2` | `#E2486A` | 0.50 | cycling, running |
 | `speedRamp3` | `SpeedRamp3` | `#FA8E3F` | 0.75 | town and A-road driving |
 | `speedRamp4` | `SpeedRamp4` | `#FCE68E` | 1.00 | motorway |
 
-The legend labels 5, 20, 50 and 100 km/h (or 5, 10, 30, 60 mph in a miles locale) at their ramp positions. Slow is dim and fast is bright, so the additive glow keeps its meaning in speed mode.
+The legend labels 5, 20, 50 and 100 km/h (or 5, 10, 30, 60 mph in a miles locale) at their ramp positions. Slow is dim and fast is bright, but the two slow stops keep at least 3:1 against the map and surfaces, so the additive glow keeps its meaning in speed mode.
 
-The renderer needs `CGColor`s on the macOS test host, so the ramp, the glow colour and the glow geometry live in a new `TTRoute` enum in the design system: `TTRoute.glow`, `TTRoute.speedStops`, `TTRoute.speedPosition(_:)`, `TTRoute.speedColour(_:)`, `TTRoute.speedScaleTop` (36 m/s), `TTRoute.legendTicksKmh`, and the existing glow numbers moved unchanged: `TTRoute.allTimeLineWidth` (2.5 pt), `TTRoute.allTimeBaseAlpha` (0.35), `TTRoute.dayLineWidth` (2.5 pt), `TTRoute.dayBaseAlpha` (0.9), `TTRoute.haloWidthFactor` (3) and `TTRoute.haloAlpha` (0.25). `GlowRenderCore`, `GlowOverlay`, `MapSpeedLegend` and the day route read only these.
+The renderer needs `CGColor`s on the macOS test host, so the ramp, the glow colour and the glow geometry live in a new `TTRoute` enum in the design system: `TTRoute.glow`, `TTRoute.speedStops`, `TTRoute.speedPosition(_:)`, `TTRoute.speedColour(_:)`, `TTRoute.speedScaleTop` (36 m/s), `TTRoute.legendTicksKmh`, and the glow numbers: `TTRoute.allTimeLineWidth` (2.5 pt), `TTRoute.allTimeBaseAlpha` (0.35), `TTRoute.dayLineWidth` (2.5 pt), `TTRoute.dayBaseAlpha` (0.9), `TTRoute.haloWidthFactor` (3), `TTRoute.haloAlpha` (0.4, was 0.25) and `TTRoute.minimumCoreAlpha` (0.6): a core is never drawn fainter than that, so a single visit in the slowest colour, with its halo, reaches 3:1 on the dark map (A11-14); `TTRoute.coreAlpha(base:visits:)` is the one place the rule lives. `GlowRenderCore`, `GlowOverlay`, `MapSpeedLegend` and the day route read only these.
 
 ### Retired tokens
 

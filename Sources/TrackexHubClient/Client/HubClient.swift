@@ -172,12 +172,11 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 2
 
-    /// Uploads `points`; `deviceID` is the install's identifier, and each point goes out under
-    /// `Contract.uploadDeviceID(for:install:)`.
-    public func ingest(_ points: [Point], deviceID: String) async throws {
+    /// Uploads `points`, each under `identity.deviceID(for:)` (`Contract.uploadDeviceID`).
+    public func ingest(_ points: [Point], identity: UploadIdentity) async throws {
         let body: Data
         do {
-            body = try OverlandCodec.encodeUpload(points, install: deviceID)
+            body = try OverlandCodec.encodeUpload(points, identity: identity)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {
@@ -349,11 +348,14 @@ struct HubRequest: Sendable {
 }
 
 extension OverlandCodec {
-    /// The interface 2 body of an upload from install `install`: each point under
-    /// `Contract.uploadDeviceID(for:install:)`, so imports go out as `import` (DEC-054).
+    /// The interface 2 body of an upload: each point under `identity.deviceID(for:)`, so imports go out as `import`
+    /// (DEC-054) and watch points under their watch install (DEC-059).
+    static func encodeUpload(_ points: [Point], identity: UploadIdentity) throws -> Data {
+        try encode(points.map { OverlandRecord(deviceID: identity.deviceID(for: $0), point: $0) })
+    }
+
+    /// `encodeUpload` from the phone install `install`, with no recorded watch installs.
     static func encodeUpload(_ points: [Point], install: String) throws -> Data {
-        try encode(points.map {
-            OverlandRecord(deviceID: Contract.uploadDeviceID(for: $0.source, install: install), point: $0)
-        })
+        try encodeUpload(points, identity: UploadIdentity(install: install))
     }
 }

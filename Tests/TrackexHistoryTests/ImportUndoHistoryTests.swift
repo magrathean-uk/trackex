@@ -67,4 +67,67 @@ import TrackexStore
         #expect(fresh.value.points.count == gpx.count)
         #expect(try await rig.store.importRuns().first?.hubKept == gpx.count)
     }
+    /// The reviewer's offline case: the cached reply holds a prefix and the span an undo removed, and the
+    /// next surviving point of the same source is still pending on the phone. Day detail must not draw or
+    /// count an edge from the prefix across the undone span to that pending point.
+    @Test func aPendingPointBeyondAnUndoneSpanStartsANewLineOffline() async throws {
+        let rig = try Rig()
+        let gpx = gpxWalk()
+        let prefix = Array(gpx[0..<8])
+        let span = Array(gpx[8..<13])
+        let next = gpx[13]
+        #expect(!next.breakBefore)
+        await rig.hub.setDay(day2, [.init(nil, prefix + span, nil, "p-1")])
+        _ = try await rig.history.day(day2)
+        await rig.hub.setFailure(.unreachable)
+
+        rig.clock.set(noon(day2) + 3_600)
+        _ = try await rig.store.pointSink.importing(.gpx, title: "span.gpx")
+            .commit(span, origin: .gpx(routeID: "span#0"), endOfStream: true)
+        _ = try await rig.store.pointSink.importing(.gpx, title: "later.gpx")
+            .commit([next], origin: .gpx(routeID: "later#0"), endOfStream: true)
+        let run = try #require(try await rig.store.importRuns().first { $0.title == "span.gpx" })
+        try await rig.store.undoImport(run.id)
+
+        let detail = try await rig.history.day(day2)
+        #expect(detail.origin == .cache)
+        let points = detail.value.points
+        #expect(points.count == prefix.count + 1)
+        let last = try #require(points.last)
+        #expect(last.timestamp == next.timestamp)
+        #expect(last.breakBefore)
+        #expect(points.dropLast().allSatisfy { $0.timestamp < span[0].timestamp })
+    }
+
+    /// Points on both sides of an undone key that are not adjacent to it keep their edge: only the pair
+    /// that straddles the key is broken.
+    @Test func onlyThePairStraddlingAnUndoneKeyIsBroken() async throws {
+        let gpx = gpxWalk()
+        let key = HistoryUndoneKey(
+            milliseconds: Int64((gpx[5].timestamp.timeIntervalSince1970 * 1000).rounded()), source: .gpx, confirmedAt: nil)
+        let merged = HistoryStore.breakAcrossUndone(Array(gpx[0..<5]) + Array(gpx[6..<9]), undone: [key])
+        #expect(merged.map(\.breakBefore) == [false, false, false, false, false, true, false, false])
+        let phone = walk(on: day2)
+        let samePhone = HistoryStore.breakAcrossUndone(phone, undone: [key])
+        #expect(samePhone.allSatisfy { !$0.breakBefore })
+    }
+
+    /// After a tombstone-only undo the hub marks its first point after the gap. When an earlier point after the
+    /// gap is still pending on the phone, only that pending point starts the new line: the hub's derived break
+    /// does not survive and the edge between the two survivors stays.
+    @Test func aHubBreakDerivedFromAnUndoneKeyMovesToAPendingPointInsideTheGap() async throws {
+        let gpx = gpxWalk()
+        let key = HistoryUndoneKey(
+            milliseconds: Int64((gpx[5].timestamp.timeIntervalSince1970 * 1000).rounded()), source: .gpx, confirmedAt: nil)
+        var hubAfter = gpx[7]
+        hubAfter.breakBefore = true
+        let hub = Array(gpx[0..<5]) + [hubAfter, gpx[8]]
+        let points = HistoryStore.dayPoints(hub: hub, pending: [gpx[6]], undone: [key])
+        #expect(points.map(\.timestamp) == (Array(gpx[0..<5]) + Array(gpx[6..<9])).map(\.timestamp))
+        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, false, false])
+
+        // With nothing pending inside the gap the hub's break stays where it was.
+        let alone = HistoryStore.dayPoints(hub: hub, pending: [], undone: [key])
+        #expect(alone.map(\.breakBefore) == [false, false, false, false, false, true, false])
+    }
 }

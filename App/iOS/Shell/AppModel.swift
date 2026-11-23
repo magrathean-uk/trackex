@@ -155,7 +155,7 @@ final class AppModel {
             authorizationChanged: { authorization in
                 Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
             },
-            relaunchEvent: { Task { @MainActor in ShellLauncher.shared.model?.reviveTracking() } })
+            relaunchEvent: { event in Task { @MainActor in ShellLauncher.shared.model?.reviveTracking(event) } })
         return AppModel(services: services)
     }
 
@@ -209,18 +209,18 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
-    /// A significant-change or visit event arrived while recording had ended (after a location outage).
-    func reviveTracking() {
-        guard !services.engine.isRunning, permissions.locationAnswer() != .notAsked else { return }
-        services.engine.start(launch: .location)
+    /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
+    func reviveTracking(_ event: UnheardLocationEvent) {
+        guard permissions.locationAnswer() != .notAsked else { return }
+        services.engine.recover(unheard: event)
     }
 
-    /// The app came to the front: restarts a recording that ended, checks location access, retries the
-    /// upload queue, then refreshes the pairing and, when due, the hub bearer.
+    /// The app came to the front: recovers a recording that ended or stayed silent (never after a stop),
+    /// checks location access, retries the upload queue, then refreshes the pairing and the hub bearer.
     func sceneBecameActive() {
         exitInBackground.appDidBecomeActive()
-        services.engine.recordWake(.foreground)
-        if !services.engine.isRunning { startTrackingIfAllowed() }
+        let engine = services.engine
+        if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
         checkLocationAccess()
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
@@ -247,7 +247,8 @@ final class AppModel {
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
         switch await services.watchdog.handleTap(reason) {
-        case .rearmTracking: startTrackingIfAllowed()
+        // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
+        case .rearmTracking: if permissions.locationAnswer() != .notAsked { services.engine.restart(.tap) }
         case .openLocationSettings: PermissionRequester.openSystemSettings()
         }
     }
@@ -345,13 +346,6 @@ final class AppModel {
         if settings.contextSettings != before { WatchFeature.settingsChanged() }
     }
 
-    func announcePhase(_ phase: Int) {
-        update { $0.phase = phase }
-        services.log.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("phase"), "phase": .int(phase), "mechanism": .string("A")
-        ]))
-    }
-
     func armExitInBackground() {
         exitInBackground.arm()
         exitArmed = true
@@ -362,15 +356,15 @@ final class AppModel {
         exitArmed = false
     }
 
-    /// For the device checks: stops the engine, which ends the service session and the
-    /// significant-change and visit monitoring that would relaunch the app, and the pause region, waits
-    /// for its last commit, logs and exits. The watchdog's monitored circle stays registered with iOS.
+    /// For the device checks: stops the engine (no relaunch services) and the pause region, waits for the last
+    /// commit and the watchdog's stop (which takes back a stopped alert, even one being scheduled), then exits.
     func stopRelaunchServicesAndExit() {
         let engine = services.engine, log = services.log
         engine.stop()
         engine.stopPauseRegion()
-        Task {
+        Task { [watchdogStopped = services.watchdog.trackingStopped()] in
             await engine.finished()
+            await watchdogStopped.value
             recordSession("stop_relaunch_services_exit", withFix: false)
             log.flush()
             exit(0)

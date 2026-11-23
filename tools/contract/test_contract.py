@@ -241,6 +241,39 @@ class WatchFixtureTests(unittest.TestCase):
             self.assertEqual(context["ack"]["acked_seq"], self.acked(committed), batch_name)
         self.assertEqual(load("watch", "valid", order[2][0]), load("watch", "valid", order[3][0]))
 
+    def test_watch_floor_never_above_last_seq(self):
+        for name in sorted(os.listdir(os.path.join(FIX, "watch", "valid"))):
+            if name.startswith("watch-context--"):
+                context = load("watch", "valid", name)
+                if context["schema"] == 2:
+                    self.assertLessEqual(context["acked_seq"], context["last_seq"], name)
+
+    def test_schema_one_has_no_floor_and_schema_two_requires_it(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        legacy = load("watch", "valid", "watch-context--schema1-legacy.json")
+        self.assertFalse(v.errors(dict(legacy, acked_seq=0), "watch-context.schema.json") == [])
+        floor = load("watch", "valid", "watch-context--schema2-floor.json")
+        self.assertEqual(v.errors(floor, "watch-context.schema.json"), [])
+        self.assertTrue(v.errors({k: x for k, x in floor.items() if k != "acked_seq"}, "watch-context.schema.json"))
+
+    def test_reset_flow_closes_the_gap_in_one_round_trip(self):
+        """DEC-056: the phone store was reset (ack null) while the watch had acked through 3 and holds 4."""
+        reset = load("watch", "valid", "watch-phone-context--after-reset.json")
+        self.assertIsNone(reset["ack"])
+        floor = load("watch", "valid", "watch-context--floor-3.json")
+        batch = load("watch", "valid", "watch-batch--seq4-after-floor.json")
+        after = load("watch", "valid", "watch-phone-context--after-floor.json")
+        self.assertEqual(batch["install_id"], floor["install_id"])
+        self.assertEqual(batch["seq"], floor["acked_seq"] + 1)
+        self.assertLessEqual(batch["seq"], floor["last_seq"])
+        committed = set(range(1, floor["acked_seq"] + 1)) | {batch["seq"]}
+        self.assertEqual(after["ack"], {"install_id": floor["install_id"], "acked_seq": self.acked(committed)})
+
+    def test_sequence_bound(self):
+        self.assertEqual(load("watch", "invalid", "watch-batch--seq-overflow.json")["seq"], ref.MAX_WATCH_SEQ + 1)
+        ctx = load("watch", "invalid", "watch-context--seq-overflow.json")
+        self.assertEqual(ctx["acked_seq"], ref.MAX_WATCH_SEQ + 1)
+
     def test_batch_size_boundaries(self):
         self.assertEqual(len(load("overland", "valid", "overland-batch--max-1000-features.json")["locations"]), 1000)
         self.assertEqual(len(load("overland", "invalid", "overland-batch--1001-features.json")["locations"]), 1001)
@@ -276,6 +309,7 @@ class SwiftConstantsTests(unittest.TestCase):
         import re
 
         self.assertEqual(self.values["importDeviceID"], json.dumps(ref.IMPORT_DEVICE_ID))
+        self.assertEqual(self.number("maxWatchSeq"), ref.MAX_WATCH_SEQ)
         with open(os.path.join(ROOT, "hub", "src", "store", "points.rs"), encoding="utf-8") as f:
             rust = re.search(r'pub const IMPORT_DEVICE_ID: &str = "([^"]*)";', f.read())
         self.assertIsNotNone(rust)
@@ -289,6 +323,19 @@ class ImportIdentityTests(unittest.TestCase):
         for source in ref.SOURCE_PRIORITY:
             expected = "import" if source in ("health", "gpx", "timeline") else "install-1"
             self.assertEqual(ref.upload_device_id(source, "install-1"), expected, source)
+
+    def test_watch_points_go_out_under_their_watch_install(self):
+        # DEC-059: the phone install for phone points, the batch's watch install for watch points.
+        self.assertEqual(ref.upload_device_id("watch", "install-1", "watch-1"), "watch-1")
+        self.assertEqual(ref.upload_device_id("watch", "install-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("phone", "install-1", "watch-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("health", "install-1", "watch-1"), "import")
+        batch = load("overland", "valid", "overland-batch--watch-health-and-file-sources.json")
+        # The import points keep a phone id here on purpose: the hub keys them under `import` whatever they carry.
+        watch = [f["properties"] for f in batch["locations"] if f["properties"]["trackex_source"] == "watch"]
+        self.assertTrue(watch)
+        for p in watch:
+            self.assertEqual(p["device_id"], ref.upload_device_id("watch", "fixture-phone", "fixture-watch"))
 
     def test_import_sources_fixture_is_all_import(self):
         batch = load("overland", "valid", "overland-batch--import-sources.json")
@@ -332,6 +379,19 @@ class DeleteKeysTests(unittest.TestCase):
         self.assertEqual([p["source"] for p in remaining].count("timeline"), 2)
         breaks = [(p["source"], p["timestamp"]) for p in remaining if p["break_before"]]
         self.assertEqual(breaks, [("gpx", "2026-06-16T08:00:40Z")])
+
+    def test_segments_break_across_a_deleted_key_only(self):
+        """DEC-060: a tombstone splits the pair of same-source points around it, in any arrival order."""
+        def pt(second):
+            return {"timestamp": f"2026-06-14T07:00:{second:02d}Z", "utc_offset_min": 0, "lat": 0.0, "lon": 0.0,
+                    "source": "gpx", "device_id": ref.IMPORT_DEVICE_ID, "event": None, "break_before": False}
+        points = [pt(s) for s in (0, 10, 20, 30, 40)]
+        tombstone = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(25)), "gpx")
+        other = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(5)), "health")
+        for order in (points, points[::-1]):
+            segs = ref.segments(order, [tombstone, other])
+            self.assertEqual([[p["timestamp"][-3:-1] for p in seg] for seg in segs], [["00", "10", "20"], ["30", "40"]])
+        self.assertEqual(len(ref.segments(points)), 1)
 
     def test_rows_of_another_run_or_no_run_are_kept(self):
         batch = load("overland", "valid", "overland-batch--import-sources.json")

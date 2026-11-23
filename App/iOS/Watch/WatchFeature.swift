@@ -170,6 +170,8 @@ struct WatchRuntime {
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.presence", body) })
+        // The last watch context (its floor) is applied after the launch context and before newer deliveries.
+        receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)
         let zones = environment.zones
         // A context sent before activation fails; once activated, the launch context goes out again.

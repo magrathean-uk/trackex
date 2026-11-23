@@ -40,6 +40,11 @@ struct DayMapScreen: View {
     @State private var expanded = false
     @State private var scrubX: Double?
     @State private var gpx = GPXExportJob()
+    /// The strip's measured height once it has settled; the map's bottom clearance follows it.
+    @State private var settledStripHeight = DayLayout.collapsedStripHeight
+    @State private var settleTask: Task<Void, Never>?
+    @State private var handleHeight: CGFloat = 0
+    @State private var screenHeight: CGFloat = 0
     @Environment(\.dismiss) private var dismiss
     let step: (LocalDay) -> Void
 
@@ -72,6 +77,9 @@ struct DayMapScreen: View {
                 if model.dayIsGone { deletedPanel }
             }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: {
+            screenHeight = $0
+        }
         .overlay(alignment: .top) { topChrome }
         .overlay(alignment: .bottom) {
             if model.phase == .ready, !model.dayIsGone { strip }
@@ -96,11 +104,22 @@ struct DayMapScreen: View {
         }
     }
 
-    /// The map's fitting insets: below the top chrome and above the strip at its current size.
+    /// The map's fitting insets: below the top chrome and above the strip at its measured size.
     private var chromeInsets: UIEdgeInsets {
         UIEdgeInsets(
             top: DayLayout.topClearance, left: DayLayout.sideClearance,
-            bottom: expanded ? DayLayout.expandedClearance : DayLayout.collapsedClearance, right: DayLayout.sideClearance)
+            bottom: DayStripLayout.clearance(stripHeight: settledStripHeight), right: DayLayout.sideClearance)
+    }
+
+    /// Records the strip's height after it stops changing, so the map is not refitted on every frame
+    /// of the expand animation.
+    private func settleStrip(_ height: CGFloat) {
+        settleTask?.cancel()
+        settleTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            settledStripHeight = height
+        }
     }
 
     private var topChrome: some View {
@@ -160,12 +179,14 @@ struct DayMapScreen: View {
     private var strip: some View {
         VStack(spacing: TTSpace.m) {
             handle
-            if expanded { expandedBody }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { handleHeight = $0 }
+            if expanded { scrollingBody }
         }
         .padding(.horizontal, TTSpace.screenPadding)
         .padding(.top, TTSpace.s)
         .padding(.bottom, TTSpace.l)
         .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { settleStrip($0) }
         .ttFloatingSurface(in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .padding(.horizontal, TTLayout.dayStripSideInset)
         .padding(.bottom, TTLayout.dayStripBottomInset)
@@ -190,12 +211,7 @@ struct DayMapScreen: View {
             if let banner = model.deletionBanner {
                 Text(banner).font(TTType.caption).foregroundStyle(Color.statusError)
             }
-            HStack {
-                figure("Distance", DayFormat.distance(model.stats.distanceMetres))
-                figure("Duration", DayFormat.duration(model.stats.durationSeconds))
-                figure("Max speed", DayFormat.speed(model.stats.maxSpeed))
-                if expanded { figure("Mean speed", DayFormat.speed(model.stats.meanSpeed)) }
-            }
+            DayFigureGrid(stats: model.stats, expanded: expanded)
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -212,72 +228,16 @@ struct DayMapScreen: View {
         withAnimation(TTMotion.swapCurve) { expanded.toggle() }
     }
 
-    private var expandedBody: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
-            VStack(alignment: .leading, spacing: TTSpace.s) {
-                Text("Speed over time").font(TTType.cardTitle)
-                if let chart = model.chart {
-                    HStack {
-                        Text(verbatim: "Speed, " + DayFormat.speedUnit())
-                        Spacer()
-                        Text(scrubX.flatMap { chart.readout?($0) } ?? "Drag across the chart to read it")
-                            .lineLimit(1)
-                            .accessibilityHidden(true)
-                    }
-                    .font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
-                    TTSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
-                    HStack(spacing: TTSpace.s) {
-                        Text("Slow")
-                        LinearGradient(
-                            colors: [.speedRamp0, .speedRamp1, .speedRamp2, .speedRamp3, .speedRamp4],
-                            startPoint: .leading, endPoint: .trailing)
-                            .frame(height: 4).clipShape(Capsule())
-                        Text("Fast")
-                    }
-                    .font(TTType.stripLabel).foregroundStyle(Color.textTertiary)
-                } else {
-                    Text("No speed was recorded for this day.")
-                        .font(TTType.bodyText).foregroundStyle(.secondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassCard(stableFill: true)
-            HStack(spacing: TTSpace.s) {
-                Button(role: .destructive) { model.askToDelete() } label: {
-                    Label("Delete this day", systemImage: "trash")
-                        .font(TTType.bodyEmphasized)
-                        .frame(maxWidth: .infinity, minHeight: TTLayout.buttonHeight)
-                }
-                .foregroundStyle(Color.statusError)
-                .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-                .accessibilityIdentifier("day.delete")
-                if model.canExport, !model.points.isEmpty {
-                    Button {
-                        gpx.start(
-                            day: model.day, points: model.points, clipCircles: model.clipCircles,
-                            allowed: { [model] in model.canExport })
-                    } label: {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(TTType.bodyEmphasized)
-                            .foregroundStyle(Color.textPrimary)
-                            .frame(width: TTLayout.buttonHeight, height: TTLayout.buttonHeight)
-                    }
-                    .background(TTUI.secondaryFill, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-                    .accessibilityLabel("Export this day as GPX")
-                    .accessibilityIdentifier("day.exportGPX")
-                }
-            }
+    /// The expanded body at its natural height, or scrolling inside what the screen leaves for it.
+    private var scrollingBody: some View {
+        ViewThatFits(in: .vertical) {
+            DayExpandedBody(model: model, scrubX: $scrubX, gpx: gpx)
+            ScrollView { DayExpandedBody(model: model, scrubX: $scrubX, gpx: gpx) }
+                .scrollBounceBehavior(.basedOnSize)
+                .accessibilityIdentifier("day.stripScroll")
         }
-    }
-
-    private func figure(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(title).font(TTType.caption).foregroundStyle(Color.textSecondary)
-            Text(value).font(expanded ? TTType.metricValue : TTType.metricSecondaryValue)
-                .minimumScaleFactor(0.7).lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
+        .frame(maxHeight: DayStripLayout.maxBodyHeight(
+            screenHeight: screenHeight, handleHeight: handleHeight, topClearance: DayLayout.topClearance))
     }
 
     private var deletedPanel: some View {
@@ -300,8 +260,8 @@ struct DayMapScreen: View {
 private enum DayLayout {
     static let topClearance: CGFloat = 120
     static let sideClearance: CGFloat = 32
-    static let collapsedClearance: CGFloat = 170
-    static let expandedClearance: CGFloat = 440
+    /// The collapsed strip's height before it is measured.
+    static let collapsedStripHeight: CGFloat = 120
 }
 
 private extension View {

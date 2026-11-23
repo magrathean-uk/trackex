@@ -4,12 +4,10 @@ import TrackexCore
 
 /// State of the all-time map.
 ///
-/// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in
-/// memory, so the period filter and the speed switch only choose what is drawn from that cache and
-/// never wait on the hub. The level follows the zoom; a level not loaded yet is fetched once while
-/// the current one stays on screen. Clip circles are the phone's zones together with the history
-/// clip circles (zones and deleted areas). The time strip's distance bars come from the days list
-/// (`GET /v1/days`), read once after the tracks and again on reload.
+/// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory, so
+/// the period filter and the speed switch only choose what is drawn and never wait on the hub. The level
+/// follows the zoom; a level not loaded yet is fetched once while the current one stays on screen. Clip
+/// circles are the zones plus the history clip circles; distance bars come from `GET /v1/days`.
 @MainActor
 @Observable
 public final class MapModel {
@@ -152,12 +150,15 @@ public final class MapModel {
         repeat {
             refreshQueued = false
             let level = requestedLevel
-            loaded = loaded.filter { $0.key == displayedLevel }
+            trimForBackground()
             await loadHistoryCircles()
             await fetch(level, force: true)
             await loadDistances()
         } while refreshQueued
     }
+
+    /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
+    public func trimForBackground() { loaded = loaded.filter { $0.key == displayedLevel } }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing

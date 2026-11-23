@@ -7,6 +7,13 @@ import SwiftUI
 public struct MapSpeedLegend: View {
     public init() {}
 
+    /// The tick row, the legend's width and the labels' estimated width grow with the text size, so the
+    /// numbers neither clip nor collide. The width is a maximum: the legend takes what the screen inset
+    /// leaves, and drops tick labels that would still touch.
+    @ScaledMetric(relativeTo: .caption2) private var tickRowHeight = TTSpace.m
+    @ScaledMetric(relativeTo: .caption2) private var width = TTLayout.legendWidth
+    @ScaledMetric(relativeTo: .caption2) private var characterWidth: CGFloat = 7
+
     /// Height of the ramp capsule.
     private static let rampHeight: CGFloat = 6
 
@@ -19,30 +26,50 @@ public struct MapSpeedLegend: View {
                 startPoint: .leading, endPoint: .trailing)
                 .frame(height: Self.rampHeight)
                 .clipShape(Capsule())
-            Color.clear
-                .frame(height: TTSpace.m)
-                .overlay { tickLabels }
+            tickLabels
+                .frame(height: tickRowHeight)  // fixed: the row never absorbs spare height
                 .foregroundStyle(Color.textSecondary)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .font(TTType.stripLabel)
         .padding(.horizontal, TTSpace.m)
         .padding(.vertical, TTSpace.s)
-        .frame(width: TTLayout.legendWidth)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: width)  // at most the scaled width, less where the screen inset is narrower
         .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.accessibilityText)
+        .accessibilityLabel(Self.accessibilityText())
         .accessibilityIdentifier("map.speedLegend")
     }
 
-    /// Labels at their ramp positions; the end ones are pulled inside the legend.
+    /// Labels at their ramp positions; the end ones are pulled inside the legend and a label that would
+    /// touch its neighbour is left out.
     private var tickLabels: some View {
         GeometryReader { proxy in
-            ForEach(Self.tickSpeeds(), id: \.self) { speed in
-                Text(Self.tickText(speed))
+            let ticks = Self.tickSpeeds().map { (location: Self.tickLocation($0), text: Self.tickText($0)) }
+            ForEach(Self.tickPlacements(ticks, width: proxy.size.width, characterWidth: characterWidth), id: \.index) { place in
+                Text(ticks[place.index].text)
                     .fixedSize()
-                    .position(x: Self.labelCentre(for: speed, width: proxy.size.width), y: proxy.size.height / 2)
+                    .position(x: place.centre, y: proxy.size.height / 2)
             }
         }
+    }
+
+    /// The labels to draw, left to right: each centred on its ramp position, pulled inside `0...width`, and
+    /// kept only when it clears the last kept label by `gap`. `characterWidth` estimates a label's width.
+    nonisolated static func tickPlacements(
+        _ ticks: [(location: Double, text: String)], width: CGFloat, characterWidth: CGFloat, gap: CGFloat = 4
+    ) -> [(index: Int, centre: CGFloat)] {
+        var placed: [(index: Int, centre: CGFloat)] = []
+        var lastRight = -CGFloat.infinity
+        for (index, tick) in ticks.enumerated() {
+            let half = CGFloat(tick.text.count) * characterWidth / 2
+            let centre = min(max(CGFloat(tick.location) * width, half), max(half, width - half))
+            guard centre - half >= lastRight + gap else { continue }
+            placed.append((index, centre))
+            lastRight = centre + half
+        }
+        return placed
     }
 
     /// Gradient stops sampled from `TTRoute.colour(atPosition:)`, so the legend shows exactly the
@@ -72,10 +99,6 @@ public struct MapSpeedLegend: View {
         TTRoute.speedPosition(metresPerSecond)
     }
 
-    private nonisolated static func labelCentre(for speed: Double, width: CGFloat) -> CGFloat {
-        CGFloat(tickLocation(speed)) * width
-    }
-
     private nonisolated static func usesMiles(_ locale: Locale) -> Bool {
         locale.measurementSystem == .us || locale.measurementSystem == .uk
     }
@@ -100,8 +123,8 @@ public struct MapSpeedLegend: View {
                 .locale(locale))
     }
 
-    private static var accessibilityText: String {
-        let speeds = tickSpeeds()
-        return "Speed colours from violet at \(label(speeds[0])) to pale yellow at \(label(speeds[speeds.count - 1]))"
+    /// The ramp's real ends: 0 and the top of the scale, in the locale's unit.
+    nonisolated static func accessibilityText(locale: Locale = .autoupdatingCurrent) -> String {
+        "Speed colours from violet at \(label(0, locale: locale)) to pale yellow at \(label(TTRoute.speedScaleTop, locale: locale))"
     }
 }

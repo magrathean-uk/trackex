@@ -1,0 +1,67 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexWatchSync
+
+@Suite struct WatchSyncThrottleTests {
+    private let id = UUID()
+    private let start = Date(timeIntervalSince1970: 1_781_605_200)
+
+    private func batch(_ seq: Int) -> WatchBatch { WatchBatch(installID: id, seq: seq, points: [watchPoint(seq)]) }
+
+    @Test func thePhoneIsBehindOnlyBelowAFloorAboveZero() {
+        #expect(!WatchSyncThrottle.phoneIsBehind(nil, installID: id, floor: 0))
+        #expect(WatchSyncThrottle.phoneIsBehind(nil, installID: id, floor: 3))
+        #expect(WatchSyncThrottle.phoneIsBehind(WatchAck(installID: UUID(), ackedSeq: 9), installID: id, floor: 3))
+        #expect(WatchSyncThrottle.phoneIsBehind(WatchAck(installID: id, ackedSeq: 2), installID: id, floor: 3))
+        #expect(!WatchSyncThrottle.phoneIsBehind(WatchAck(installID: id, ackedSeq: 3), installID: id, floor: 3))
+    }
+
+    @Test func anUnchangedContextIsRepublishedAtMostOnceAMinuteWhileThePhoneIsBehind() {
+        var throttle = WatchSyncThrottle()
+        let context = WatchContext(installID: id, state: .full, lastSeq: 6, ackedSeq: 3)
+        #expect(throttle.shouldPublish(context, phoneAck: nil, now: start))
+        throttle.notePublished(context, now: start)
+        #expect(!throttle.shouldPublish(context, phoneAck: nil, now: start.addingTimeInterval(1)))
+        #expect(!throttle.shouldPublish(context, phoneAck: WatchAck(installID: id, ackedSeq: 2), now: start.addingTimeInterval(59)))
+        #expect(throttle.shouldPublish(context, phoneAck: nil, now: start.addingTimeInterval(60)))
+        throttle.notePublished(context, now: start.addingTimeInterval(60))
+        #expect(!throttle.shouldPublish(context, phoneAck: nil, now: start.addingTimeInterval(61)))
+        // Caught up: an unchanged context is not sent again.
+        #expect(!throttle.shouldPublish(context, phoneAck: WatchAck(installID: id, ackedSeq: 3), now: start.addingTimeInterval(500)))
+        // A changed context always goes out.
+        let next = WatchContext(installID: id, state: .full, lastSeq: 7, ackedSeq: 3)
+        #expect(throttle.shouldPublish(next, phoneAck: WatchAck(installID: id, ackedSeq: 3), now: start.addingTimeInterval(501)))
+    }
+
+    @Test func aContextResendsEachBatchAtMostOnceAMinuteUnlessItsAckDeletedOne() {
+        var throttle = WatchSyncThrottle()
+        let batches = [batch(4), batch(5)]
+        #expect(throttle.resendable(batches, ackDeleted: false, now: start).map(\.seq) == [4, 5])
+        throttle.noteSent([4, 5], unacknowledged: [4, 5], now: start)
+        #expect(throttle.resendable(batches, ackDeleted: false, now: start.addingTimeInterval(59)).isEmpty)
+        #expect(throttle.resendable(batches, ackDeleted: true, now: start.addingTimeInterval(59)).map(\.seq) == [4, 5])
+        #expect(throttle.resendable(batches, ackDeleted: false, now: start.addingTimeInterval(60)).map(\.seq) == [4, 5])
+        // A newly sealed batch was never sent, so it goes at once.
+        #expect(throttle.resendable(batches + [batch(6)], ackDeleted: false, now: start.addingTimeInterval(1)).map(\.seq) == [6])
+        // Acknowledged batches are forgotten; a later sequence starts unthrottled.
+        throttle.noteSent([], unacknowledged: [5], now: start.addingTimeInterval(2))
+        #expect(throttle.resendable([batch(4)], ackDeleted: false, now: start.addingTimeInterval(3)).map(\.seq) == [4])
+    }
+
+    /// Review major 4: a failed transfer schedules its own retry at the end of that batch's throttle window, so it
+    /// never waits for a later context, activation or flush; one retry is pending at a time.
+    @Test func aFailedTransferSchedulesOneRetryAfterItsThrottleWindow() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4, 5], unacknowledged: [4, 5], now: start)
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10)) == 50)
+        #expect(throttle.retryAfterFailure(seq: 5, now: start.addingTimeInterval(11)) == nil, "already pending")
+        throttle.retryRan()
+        // A batch whose window has passed, or one never sent here, retries at once or after one window.
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(90)) == 0)
+        throttle.retryRan()
+        #expect(throttle.retryAfterFailure(seq: 9, now: start) == WatchSyncThrottle.interval)
+        throttle.retryRan()
+        #expect(throttle.retryAfterFailure(seq: nil, now: start) == nil, "not a batch")
+    }
+}

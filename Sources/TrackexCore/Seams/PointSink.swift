@@ -47,11 +47,18 @@ public struct PointSinkReceipt: Sendable, Hashable {
     public var ackedSeq: Int?
     /// For a watch commit: the `(install_id, seq)` was already recorded, so nothing was written.
     public var repeatedBatch: Bool
+    /// For a phone commit: the newest real phone fix (not synthetic, not a marker) the transaction actually
+    /// inserted; nil when it inserted none, and for every other origin.
+    public var insertedPhoneFix: Point?
+    /// For `raiseFloor`: the stored `acked_seq` moved up to the watch's floor.
+    public var floorRaised: Bool
 
     public init(
         stored: Int = 0, droppedInZone: Int = 0, droppedByTombstone: Int = 0, duplicates: Int = 0,
-        ackedSeq: Int? = nil, repeatedBatch: Bool = false
+        ackedSeq: Int? = nil, repeatedBatch: Bool = false, insertedPhoneFix: Point? = nil, floorRaised: Bool = false
     ) {
+        self.floorRaised = floorRaised
+        self.insertedPhoneFix = insertedPhoneFix
         self.stored = stored
         self.droppedInZone = droppedInZone
         self.droppedByTombstone = droppedByTombstone
@@ -77,4 +84,16 @@ public protocol PointSink: Sendable {
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt
     /// The stored `acked_seq` for an install, republished on every launch; 0 when none.
     func ackedSeq(installID: UUID) async throws -> Int
+    /// The watch's floor (interface 7, schema 2): every batch `1...ackedThrough` of `installID` was acknowledged
+    /// and deleted on the watch. In one transaction, when `ackedThrough` is above the stored `acked_seq`, stores it,
+    /// commits the held batches at or below it and then those that follow on, and returns `floorRaised` with the
+    /// new `ackedSeq`. Otherwise writes nothing and returns the current `ackedSeq`.
+    func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt
+}
+
+extension PointSink {
+    /// A sink that keeps no watch state (engine and import test sinks) has no floor to raise.
+    public func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        PointSinkReceipt(ackedSeq: try await ackedSeq(installID: installID))
+    }
 }

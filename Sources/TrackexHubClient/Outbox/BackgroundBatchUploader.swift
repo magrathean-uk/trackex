@@ -127,9 +127,9 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     /// Writes the batch's body to a file and starts its upload task. Throws `HubError.notPaired` or
     /// `HubError.unauthorized` without uploading when there is no usable pairing, and
     /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
-    func upload(_ operation: Int64, points: [Point], deviceID: String) async throws {
+    func upload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         let prepared = try await prepare(operation)
-        try start(prepared, operation: operation, points: points, deviceID: deviceID)
+        try start(prepared, operation: operation, points: points, identity: identity)
     }
 
     /// Keeps the system's completion handler until the session finished delivering its events. A
@@ -364,10 +364,10 @@ extension BackgroundBatchUploader {
 
     /// Encodes `points`, writes the body file and starts the upload task, without suspending, so the
     /// caller can run it while it holds the store's write lock over the batch's current points.
-    func start(_ prepared: PreparedUpload, operation: Int64, points: [Point], deviceID: String) throws {
+    func start(_ prepared: PreparedUpload, operation: Int64, points: [Point], identity: UploadIdentity) throws {
         let body: Data
         do {
-            body = try OverlandCodec.encodeUpload(points, install: deviceID)
+            body = try OverlandCodec.encodeUpload(points, identity: identity)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {

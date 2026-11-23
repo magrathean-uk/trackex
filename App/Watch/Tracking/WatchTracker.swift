@@ -43,6 +43,8 @@ final class WatchTracker {
     @ObservationIgnored var chain: Task<Void, Never>?
     @ObservationIgnored var postingReArm = false
     @ObservationIgnored var pendingLogExports: Set<String> = []
+    /// Throttles the context republish and the resends a phone context triggers (DEC-056).
+    @ObservationIgnored var syncThrottle = WatchSyncThrottle()
     /// Wakes the policy when the presence ping's wait is over.
     @ObservationIgnored var presenceTimer: Task<Void, Never>?
     /// The presence ping asked for before WatchConnectivity activated; it goes out at activation.

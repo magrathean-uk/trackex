@@ -10,8 +10,6 @@ struct PilotSettings: Sendable, Equatable {
 
     var staleAfterSeconds = defaultStaleAfterSeconds
     var configVersion = 1
-    /// The protocol phase (1 to 8) last announced on the Diagnostics screen.
-    var phase: Int?
 
     var contextSettings: PhoneContextSettings {
         PhoneContextSettings(
@@ -62,7 +60,7 @@ final class LivePilotContext: Sendable {
 /// `PilotSettings` in `UserDefaults`, shared with the context closure; every change bumps `configVersion`.
 final class PilotSettingsStore: Sendable {
     private enum Key {
-        static let stale = "pilot.staleAfter", version = "pilot.configVersion", phase = "pilot.phase"
+        static let stale = "pilot.staleAfter", version = "pilot.configVersion"
     }
 
     nonisolated(unsafe) private let defaults: UserDefaults
@@ -74,8 +72,6 @@ final class PilotSettingsStore: Sendable {
         let stale = defaults.integer(forKey: Key.stale)
         s.staleAfterSeconds = PilotSettings.staleRange.contains(stale) ? stale : PilotSettings.defaultStaleAfterSeconds
         s.configVersion = max(1, defaults.integer(forKey: Key.version))
-        let phase = defaults.integer(forKey: Key.phase)
-        s.phase = (1...8).contains(phase) ? phase : nil
         state = Mutex(s)
     }
 
@@ -100,9 +96,10 @@ final class PilotSettingsStore: Sendable {
             if s.contextSettings != before.contextSettings { s.configVersion = before.configVersion + 1 }
             defaults.set(s.staleAfterSeconds, forKey: Key.stale)
             defaults.set(s.configVersion, forKey: Key.version)
-            // The retired mechanism switch and test zone leave nothing behind in the defaults.
-            for key in ["pilot.mode", "pilot.zone.lat", "pilot.zone.lon", "pilot.zone.radius"] { defaults.removeObject(forKey: key) }
-            if let phase = s.phase { defaults.set(phase, forKey: Key.phase) } else { defaults.removeObject(forKey: Key.phase) }
+            // The retired mechanism switch, test zone and phase marker leave nothing behind in the defaults.
+            for key in ["pilot.mode", "pilot.zone.lat", "pilot.zone.lon", "pilot.zone.radius", "pilot.phase"] {
+                defaults.removeObject(forKey: key)
+            }
             return s
         }
     }

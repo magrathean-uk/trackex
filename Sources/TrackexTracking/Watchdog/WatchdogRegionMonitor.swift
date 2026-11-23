@@ -1,21 +1,42 @@
 import Foundation
 import TrackexCore
 
-/// An exit from the circle iOS kept monitoring while the process was absent.
-public struct WatchdogRegionExit: Sendable {
-    public let circle: ZoneCircle
-    public let coordinate: Coordinate?
+/// Core Location's fix at a region exit, with its time and accuracy, so the watchdog can judge it.
+public struct WatchdogFix: Sendable, Hashable {
+    public let coordinate: Coordinate
+    public let horizontalAccuracy: Double
+    public let timestamp: Date
 
-    public init(circle: ZoneCircle, coordinate: Coordinate?) {
-        self.circle = circle
+    public init(coordinate: Coordinate, horizontalAccuracy: Double, timestamp: Date) {
         self.coordinate = coordinate
+        self.horizontalAccuracy = horizontalAccuracy
+        self.timestamp = timestamp
     }
 }
 
-/// Region exits wake the app; they never deliver a notification themselves.
+/// An exit from the circle iOS kept monitoring while the process was absent.
+public struct WatchdogRegionExit: Sendable {
+    public let circle: ZoneCircle
+    /// The location manager's last fix, if it had one with a valid accuracy; possibly stale.
+    public let fix: WatchdogFix?
+
+    public init(circle: ZoneCircle, fix: WatchdogFix?) {
+        self.circle = circle
+        self.fix = fix
+    }
+
+    /// The fix's coordinate when it is at most `PhoneWatchdog.freshSeconds` old.
+    func freshCoordinate(now: Date) -> Coordinate? {
+        guard let fix, abs(now.timeIntervalSince(fix.timestamp)) <= PhoneWatchdog.freshSeconds else { return nil }
+        return fix.coordinate
+    }
+}
+
+/// Region exits wake the app; they never deliver a notification themselves. Exits arrive synchronously on
+/// the main actor, so the watchdog decides with the engine in one turn.
 @MainActor
 public protocol WatchdogRegionMonitoring: Sendable {
-    func start(onExit: @escaping @Sendable (WatchdogRegionExit) async -> Void)
+    func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void)
     func monitor(_ circle: ZoneCircle)
 }
 
@@ -32,7 +53,7 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
     private static let identifier = "trackex.watchdog.region"
     private static let pauseIdentifier = "trackex.pause.region"
     private let manager = CLLocationManager()
-    private var onExit: (@Sendable (WatchdogRegionExit) async -> Void)?
+    private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
     private var onPauseExit: (@MainActor (Coordinate?) -> Void)?
 
     public override init() {
@@ -40,7 +61,7 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
         manager.delegate = self
     }
 
-    public func start(onExit: @escaping @Sendable (WatchdogRegionExit) async -> Void) {
+    public func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void) {
         self.onExit = onExit
     }
 
@@ -81,19 +102,22 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
 
     public func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
         guard let region = region as? CLCircularRegion else { return }
-        let coordinate = manager.location.flatMap { location -> Coordinate? in
-            guard location.horizontalAccuracy >= 0, abs(location.timestamp.timeIntervalSinceNow) <= 120 else { return nil }
-            return Coordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude)
+        let fix = manager.location.flatMap { location -> WatchdogFix? in
+            guard location.horizontalAccuracy >= 0 else { return nil }
+            return WatchdogFix(
+                coordinate: Coordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+                horizontalAccuracy: location.horizontalAccuracy, timestamp: location.timestamp)
         }
         switch region.identifier {
         case Self.pauseIdentifier:
-            onPauseExit?(coordinate)
+            let fresh = fix.flatMap { abs($0.timestamp.timeIntervalSinceNow) <= 120 ? $0.coordinate : nil }
+            onPauseExit?(fresh)
         case Self.identifier:
             guard let onExit else { return }
             let circle = ZoneCircle(
                 centre: Coordinate(latitude: region.center.latitude, longitude: region.center.longitude),
                 radiusMetres: region.radius)
-            Task { await onExit(WatchdogRegionExit(circle: circle, coordinate: coordinate)) }
+            onExit(WatchdogRegionExit(circle: circle, fix: fix))
         default:
             return
         }

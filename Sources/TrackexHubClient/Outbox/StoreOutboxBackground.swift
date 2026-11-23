@@ -99,14 +99,15 @@ extension StoreOutbox {
     /// `HubAPI.ingest`, a freshly pinned connection, and acknowledged on its success. A failure backs
     /// off; a refusal quarantines, since the background task has already finished.
     func sendUnverified(_ operation: Int64) async throws {
-        let points = try await store.batchPoints(operation)
+        let (points, watchInstalls) = try await store.batchUpload(operation)
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         diagnostics.record("unverified_reply", operation: operation)
         do {
             if points.isEmpty {
                 // A deletion emptied it while the task ran; that task has now finished.
                 try await store.acknowledgeEmptyBatch(operation)
             } else {
-                try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
+                try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points, identity: identity) }
                 try await step(.replied(operation))
                 try await store.acknowledgeBatch(operation)
             }
@@ -166,13 +167,18 @@ extension StoreOutbox {
             scheduleStaleCheck(in: Self.staleUploadAge - now().timeIntervalSince(last))
             throw OutboxWaiting()
         }
-        guard let body = await uploader.submittedBody(operation), let points = try? OverlandCodec.decodePoints(body) else {
+        guard let body = await uploader.submittedBody(operation), let records = try? OverlandCodec.decode(body) else {
             throw OutboxWaiting()
         }
+        // The exact body again, each point under the device_id it carried (a watch point's is its watch install).
+        let points = records.map(\.point)
+        var watchInstalls: [Date: String] = [:]
+        for record in records where record.point.source == .watch { watchInstalls[record.point.timestamp] = record.deviceID }
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {
-            try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
+            try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points, identity: identity) }
         } catch is CancellationError {
             throw CancellationError()
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
@@ -191,11 +197,11 @@ extension StoreOutbox {
         await uploader.cancelUploads(operation)
     }
 
-    func foregroundUpload(_ operation: Int64, points: [Point]) async throws {
+    func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
         do {
-            try await hub.ingest(points, deviceID: deviceID)
+            try await hub.ingest(points, identity: identity)
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
             ])

@@ -12,7 +12,7 @@ Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCo
 
 | File | Types |
 |---|---|
-| `Contract.swift` | `Contract`: the hub-v1 constants (`simplificationTolerancesMetres` `[2, 8, 25, 60]`, `keepMarginMetres` 60 = `KEEP_MARGIN_M`, `segmentGapSeconds` 600, `sourceOverlapSeconds` 120, `visitRadiusMetres` 50, `rimToleranceMetres` 0.1, `earthRadiusMetres`, `maxOverlandFeatures` 1000, `maxWatchBatchPoints` 500, `circleRadiusRange` 10...5000, `watchContextSchema` 1) |
+| `Contract.swift` | `Contract`: the hub-v1 constants (`simplificationTolerancesMetres` `[2, 8, 25, 60]`, `keepMarginMetres` 60 = `KEEP_MARGIN_M`, `segmentGapSeconds` 600, `sourceOverlapSeconds` 120, `visitRadiusMetres` 50, `rimToleranceMetres` 0.1, `earthRadiusMetres`, `maxOverlandFeatures` 1000, `maxWatchBatchPoints` 500, `circleRadiusRange` 10...5000, `watchContextSchema` 1 (the phone context), `watchFloorContextSchema` 2 (the watch context)) |
 | `Point.swift` | `Point` (interface 1 fields), `PointSource` (with `priority`), `PointEvent`, `Coordinate`, `ZoneCircle`, `LocalDay` (`YYYY-MM-DD`, `Comparable`, `Codable` as a string) |
 | `LocationSampleSource.swift` | `LocationSample`, `LocationAuthorization`, `LocationBlock`, `LocationEvent`, `LocationSessionHandle` |
 | `PointSink.swift` | `WatchBatchKey`, `PointOrigin`, `PointSinkReceipt` |
@@ -64,6 +64,7 @@ Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beg
 public protocol PointSink: Sendable {
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt
     func ackedSeq(installID: UUID) async throws -> Int
+    func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt
 }
 public enum PointOrigin { case phone, watch(WatchBatchKey), health(routeID:), gpx(routeID:), timeline(routeID:) }
 ```
@@ -77,6 +78,8 @@ The only input of the phone store. One `commit` is one GRDB write transaction th
 6. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
 
 Nothing is visible before the transaction commits; a throw means nothing was written. The receipt reports `stored`, `droppedInZone`, `droppedByTombstone`, `duplicates` and, for a watch batch, `ackedSeq` and `repeatedBatch`. The watch receiver publishes the interface 7 context only after `commit` returns, and on every launch republishes `ackedSeq(installID:)` (0 when nothing was committed).
+
+`raiseFloor(installID:ackedThrough:)` applies the watch's floor (interface 7, schema 2, DEC-056) in one write transaction. When `ackedThrough` is not above the stored `acked_seq` it writes nothing and returns `floorRaised = false` with the current `ackedSeq`. Otherwise it stores `acked_seq = ackedThrough` (`committed_seq`, the highest `n` such that this phone itself committed `1..n`, does not move, and the `(installID, seq)` records above it are kept), commits and records every held batch at or below `ackedThrough` in sequence order through the normal filtered path (its points are idempotent at the hub), then commits the held batches that follow on from `ackedThrough + 1` as a gap-closing commit does. A later `commit` of a batch at or below `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded); otherwise it is committed and recorded, and the ack does not move. An `ackedThrough` outside `0...Contract.maxWatchSeq` throws `StoreError.invalidSequence`. The receipt has `floorRaised = true`, the new `ackedSeq` and the counts of the committed held points. The receiver applies it to a schema 2 watch context with `acked_seq > 0` and, when the floor moved, publishes the context with the new acknowledgement. A replayed context (`WatchInbound.storedWatchContext`: the saved copy at launch, `receivedApplicationContext` at activation) of an install other than the current one only raises that install's floor.
 
 ## `ZoneFiltering` and `ZoneFilterState`
 
@@ -127,7 +130,7 @@ public protocol HubAPI: Sendable {
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
     func rotate() async throws -> HubCredential
     func revoke() async throws
-    func ingest(_ points: [Point], deviceID: String) async throws
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws
     func days(from: LocalDay, to: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DaysPage>
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
     func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<TracksPage>
@@ -139,7 +142,7 @@ public protocol HubAPI: Sendable {
 
 `deleteKeys` (DEC-058, DEC-060) is the hub side of an import undo: one import source, the run token of the import (`Point.importRun`, sent on its points as `trackex_import_run`) and 1 to 1000 timestamps; anything else is refused before a byte is sent. `DeleteKeysReply` is `{"deleted": n, "kept": m}`, `kept` counting keys the hub left because another import wrote them.
 
-Typed requests for hub-v1 interfaces 2, 4, 5 and 6 over a session pinned to `HubCredential.tlsPin` (SHA-256 of the leaf DER; any other certificate is `HubError.pinMismatch` before a byte is sent). The bearer lives only in the Keychain. `ingest` returns only on exactly `{"result":"ok"}`; `deviceID` is `AppEnvironment.installID`. History calls return `.notModified` on 304 and `.fresh(value, etag:)` otherwise. `rotate` sets `HubCredential.atMaxLifetime` when the reply carries `"reason":"max_lifetime"` (G must re-pair). Errors map to `HubError`: 401 `unauthorized` on bearer routes, 401 `invitation_invalid` from `pair` is `rejected(status: 401, code: "invitation_invalid", message:)`, other 4xx `rejected(status:code:message:)`, 5xx `server`, no connection `unreachable`, a 2xx body that fails its schema `malformedReply`.
+Typed requests for hub-v1 interfaces 2, 4, 5 and 6 over a session pinned to `HubCredential.tlsPin` (SHA-256 of the leaf DER; any other certificate is `HubError.pinMismatch` before a byte is sent). The bearer lives only in the Keychain. `ingest` returns only on exactly `{"result":"ok"}`; each point goes out under `identity.deviceID(for:)` (`Contract.uploadDeviceID`): `identity.install` is `AppEnvironment.installID`, and a watch point takes the watch install its batch came from, which the store keeps per point (`PhoneStore.batchUpload`, DEC-059). `ingest(_:deviceID:)` is the same with no watch installs. History calls return `.notModified` on 304 and `.fresh(value, etag:)` otherwise. `rotate` sets `HubCredential.atMaxLifetime` when the reply carries `"reason":"max_lifetime"` (G must re-pair). Errors map to `HubError`: 401 `unauthorized` on bearer routes, 401 `invitation_invalid` from `pair` is `rejected(status: 401, code: "invitation_invalid", message:)`, other 4xx `rejected(status:code:message:)`, 5xx `server`, no connection `unreachable`, a 2xx body that fails its schema `malformedReply`.
 
 ## `HistoryReading`
 

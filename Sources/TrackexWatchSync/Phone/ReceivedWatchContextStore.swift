@@ -7,18 +7,28 @@ public struct ReceivedWatchContext: Sendable, Hashable, Codable {
     public var state: WatchState
     /// The highest sequence the watch had assigned.
     public var lastSeq: Int
+    /// The watch's floor (schema 2); nil for a schema 1 context and for a value saved by an older build.
+    public var ackedSeq: Int?
     /// The phone's clock when the context arrived.
     public var receivedAt: Date
 
-    public init(installID: UUID, state: WatchState, lastSeq: Int, receivedAt: Date) {
+    public init(installID: UUID, state: WatchState, lastSeq: Int, ackedSeq: Int? = nil, receivedAt: Date) {
         self.installID = installID
         self.state = state
         self.lastSeq = lastSeq
+        self.ackedSeq = ackedSeq
         self.receivedAt = receivedAt
     }
 
     public init(_ context: WatchContext, receivedAt: Date) {
-        self.init(installID: context.installID, state: context.state, lastSeq: context.lastSeq, receivedAt: receivedAt)
+        self.init(
+            installID: context.installID, state: context.state, lastSeq: context.lastSeq, ackedSeq: context.ackedSeq,
+            receivedAt: receivedAt)
+    }
+
+    /// The context as the watch sent it.
+    public var context: WatchContext {
+        WatchContext(installID: installID, state: state, lastSeq: lastSeq, ackedSeq: ackedSeq)
     }
 }
 

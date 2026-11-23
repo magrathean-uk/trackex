@@ -34,6 +34,8 @@ struct DayMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
+        // MapKit keeps its logo and "Legal" link above the bottom layout margin, so the strip never covers them.
+        mapView.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: chromeInsets.bottom, right: 0)
         context.coordinator.show(
             DayOverlayContent(day: day, lines: lines.filter { $0.coordinates.count >= 2 }, clipCircles: clipCircles),
             insets: chromeInsets, on: mapView)

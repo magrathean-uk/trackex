@@ -313,6 +313,8 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.duration(120) == "2 min")
         #expect(DayFormat.speed(10, locale: metric) == "36 km/h")
         #expect(DayFormat.speed(nil, locale: metric) == "-")
+        #expect(DayFormat.speedSpoken(nil, locale: metric) == "not available")
+        #expect(DayFormat.speedSpoken(10, locale: metric) == "36 kilometres per hour")
     }
 
     @Test("Miles locales get miles and mph, with the map legend's rule")

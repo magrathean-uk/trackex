@@ -235,7 +235,7 @@ actor ScriptedHub: HubAPI {
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
-    func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
     func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {

@@ -250,19 +250,22 @@ public actor StoreOutbox: Outbox {
             try await sendStaleUpload(operation.id, uploader: uploader)
             return
         }
-        let points = try await store.batchPoints(operation.id)
+        let (points, watchInstalls) = try await store.batchUpload(operation.id)
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         if points.isEmpty {
             try await store.acknowledgeEmptyBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
         } else if let uploader {
             // The points are read again after the last suspension, under the store's write lock, and the
             // upload task is created inside it: a point an undo or deletion removed meanwhile is never
-            // submitted, and a batch it emptied is retired (DEC-060).
+            // submitted, and a batch it emptied is retired (DEC-060). Each point goes out under its own
+            // device_id (DEC-054, DEC-059).
             let prepared = try await uploader.prepare(operation.id)
             let deviceID = deviceID
             let started = try store.withCurrentBatch(operation.id) { current -> Bool in
-                guard !current.isEmpty else { return false }
-                try uploader.start(prepared, operation: operation.id, points: current, deviceID: deviceID)
+                guard !current.points.isEmpty else { return false }
+                let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
+                try uploader.start(prepared, operation: operation.id, points: current.points, identity: identity)
                 return true
             }
             guard started else {
@@ -273,7 +276,7 @@ public actor StoreOutbox: Outbox {
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()
         } else {
-            try await foregroundUpload(operation.id, points: points)
+            try await foregroundUpload(operation.id, points: points, identity: identity)
             try await step(.replied(operation.id))
             try await store.acknowledgeBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)

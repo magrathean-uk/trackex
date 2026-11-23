@@ -146,8 +146,8 @@ import Testing
         Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
         Swatch(.statusError, "StatusError", 0xFF6159, 1),
         Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
-        Swatch(.speedRamp0, "SpeedRamp0", 0x5B2A9E, 1),
-        Swatch(.speedRamp1, "SpeedRamp1", 0xA23593, 1),
+        Swatch(.speedRamp0, "SpeedRamp0", 0x7A45C8, 1),
+        Swatch(.speedRamp1, "SpeedRamp1", 0xC04BAF, 1),
         Swatch(.speedRamp2, "SpeedRamp2", 0xE2486A, 1),
         Swatch(.speedRamp3, "SpeedRamp3", 0xFA8E3F, 1),
         Swatch(.speedRamp4, "SpeedRamp4", 0xFCE68E, 1)
@@ -219,6 +219,59 @@ import Testing
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised, Color.surfaceControl])
     func tertiaryTextMeetsAA(surface: Color) {
         #expect(Self.contrast(.textTertiary, surface) >= 4.5)
+    }
+
+    /// The slow ramp stops are graphics on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and the
+    /// ramp still brightens from stop to stop (A11-14).
+    @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
+    func slowSpeedColoursStayVisible(surface: Color) {
+        #expect(Self.contrast(.speedRamp0, surface) >= 3)
+        #expect(Self.contrast(.speedRamp1, surface) >= 3)
+        let ramp: [Color] = [.speedRamp0, .speedRamp1, .speedRamp2, .speedRamp3, .speedRamp4]
+        let luminances = ramp.map(Self.luminance)
+        #expect(luminances == luminances.sorted())
+    }
+
+    /// sRGB components (0 to 1) of a hex value.
+    static func srgb(_ hex: UInt32) -> [Double] {
+        [Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255]
+    }
+
+    static func contrast(_ a: [Double], _ b: [Double]) -> Double {
+        func luminance(_ rgb: [Double]) -> Double {
+            let l = rgb.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// The colour at the centre of a line as drawn: the halo, then the core, each added to what is
+    /// beneath (`GlowRenderCore` draws with `plusLighter`), so the core opacity and halo count.
+    static func drawn(_ stop: CGColor, over backdrop: [Double], base: CGFloat, visits: Int) -> [Double] {
+        let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
+        let core = Double(TTRoute.coreAlpha(base: base, visits: visits))
+        let halo = core * Double(TTRoute.haloAlpha)
+        return (0..<3).map { min(1, min(1, backdrop[$0] + colour[$0] * halo) + colour[$0] * core) }
+    }
+
+    /// A single visit in the slowest colours, composited as drawn, stays 3:1 against the map. The
+    /// backdrops are the colour set and the lightest muted-dark land the map shows.
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    func slowestStopsAsDrawnReachThreeToOne(backdrop: UInt32) {
+        let surface = Self.srgb(backdrop)
+        for base in [TTRoute.allTimeBaseAlpha, TTRoute.dayBaseAlpha] {
+            for stop in TTRoute.speedStops.prefix(2) {
+                let drawn = Self.drawn(stop, over: surface, base: base, visits: 1)
+                #expect(Self.contrast(drawn, surface) >= 3, "base \(base) over \(String(backdrop, radix: 16))")
+            }
+        }
+    }
+
+    @Test func theAllTimeBaseStillStartsBelowTheMinimum() {
+        // The floor, not the base, decides a single visit; repeated visits still brighten up to opaque.
+        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 1) == TTRoute.minimumCoreAlpha)
+        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 3) == 1)
     }
 
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])

@@ -125,9 +125,14 @@ public actor WatchBatchQueue {
         return removed
     }
 
-    /// The watch's application context for a tracking state.
+    /// The watch's floor (DEC-056): every batch at or below it was acknowledged and deleted, so it is never sent
+    /// again. Derived, not persisted: batches are sealed in sequence order and an ack deletes only at or below
+    /// itself, so the unacknowledged batches are always the ones above the floor.
+    public var floor: Int { (snapshot.unacknowledged.first?.seq ?? snapshot.lastSeq + 1) - 1 }
+
+    /// The watch's application context for a tracking state, schema 2 with its floor.
     public func context(state: WatchState) -> WatchContext {
-        WatchContext(installID: snapshot.installID, state: state, lastSeq: snapshot.lastSeq)
+        WatchContext(installID: snapshot.installID, state: state, lastSeq: snapshot.lastSeq, ackedSeq: floor)
     }
 
     private func batch(_ stored: Batch) -> WatchBatch {

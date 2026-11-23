@@ -113,9 +113,12 @@ private func decodeUUID(_ c: KeyedDecodingContainer<AnyKey>, _ name: String) thr
     return uuid
 }
 
-private func decodeCount(_ c: KeyedDecodingContainer<AnyKey>, _ name: String, minimum: Int = 0) throws -> Int {
+private func decodeCount(
+    _ c: KeyedDecodingContainer<AnyKey>, _ name: String, minimum: Int = 0, maximum: Int = .max
+) throws -> Int {
     let value = try c.decode(Int.self, forKey: AnyKey(name))
     try check(value >= minimum, "\(name) below \(minimum)")
+    try check(value <= maximum, "\(name) above \(maximum)")
     return value
 }
 
@@ -279,7 +282,8 @@ private struct WireBatch: Codable {
         try check(!points.isEmpty, "points is empty")
         try check(points.count <= Contract.maxWatchBatchPoints, "more than \(Contract.maxWatchBatchPoints) points")
         try check(points.allSatisfy { $0.source == .watch }, "a point's source is not watch")
-        value = WatchBatch(installID: try decodeUUID(c, "install_id"), seq: try decodeCount(c, "seq", minimum: 1), points: points)
+        let seq = try decodeCount(c, "seq", minimum: 1, maximum: Contract.maxWatchSeq)
+        value = WatchBatch(installID: try decodeUUID(c, "install_id"), seq: seq, points: points)
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -290,24 +294,35 @@ private struct WireBatch: Codable {
     }
 }
 
+/// Schema 1 has no floor; schema 2 adds `acked_seq` (DEC-056). A context with `ackedSeq` encodes as schema 2,
+/// one without as schema 1, so both round-trip.
 private struct WireWatchContext: Codable {
+    static let members: Set<String> = ["schema", "install_id", "watch_state", "last_seq"]
     var value: WatchContext
 
     init(_ value: WatchContext) { self.value = value }
 
     init(from decoder: any Decoder) throws {
-        let c = try requireMembers(decoder, ["schema", "install_id", "watch_state", "last_seq"])
-        try decodeSchema(c)
+        let schema = try decoder.container(keyedBy: AnyKey.self).decode(Int.self, forKey: AnyKey("schema"))
+        let floor = schema == Contract.watchFloorContextSchema
+        try check(floor || schema == Contract.watchContextSchema, "unsupported schema \(schema)")
+        let c = try requireMembers(decoder, floor ? Self.members.union(["acked_seq"]) : Self.members)
+        // Bounded, so a floor can never make the phone count past `Int.max` (a context is saved before it is applied).
+        let lastSeq = try decodeCount(c, "last_seq", maximum: Contract.maxWatchSeq)
+        let ackedSeq = floor ? try decodeCount(c, "acked_seq", maximum: Contract.maxWatchSeq) : nil
+        try check((ackedSeq ?? 0) <= lastSeq, "acked_seq above last_seq")
         value = WatchContext(
             installID: try decodeUUID(c, "install_id"), state: try c.decode(WatchState.self, forKey: AnyKey("watch_state")),
-            lastSeq: try decodeCount(c, "last_seq"))
+            lastSeq: lastSeq, ackedSeq: ackedSeq)
     }
 
     func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: AnyKey.self)
-        try c.encode(Contract.watchContextSchema, forKey: AnyKey("schema"))
+        let schema = value.ackedSeq == nil ? Contract.watchContextSchema : Contract.watchFloorContextSchema
+        try c.encode(schema, forKey: AnyKey("schema"))
         try c.encode(value.installID.uuidString.lowercased(), forKey: AnyKey("install_id"))
         try c.encode(value.state, forKey: AnyKey("watch_state"))
         try c.encode(value.lastSeq, forKey: AnyKey("last_seq"))
+        if let ackedSeq = value.ackedSeq { try c.encode(ackedSeq, forKey: AnyKey("acked_seq")) }
     }
 }
