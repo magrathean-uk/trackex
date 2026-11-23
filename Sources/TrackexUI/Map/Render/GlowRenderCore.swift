@@ -58,7 +58,7 @@ public struct GlowRenderCore: GlowRendering {
                     of: line.coordinates.map(projection.point(for:)), within: visible, minimumStep: minimumStep)
                 guard !path.isEmpty else { continue }
                 let colour = Self.colour(for: line, style: style)
-                let alpha = min(1, max(0, style.baseAlpha * CGFloat(max(1, line.visits))))
+                let alpha = TTRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
                 // A wide faint halo under a narrow core gives the glow.
                 stroke(
                     path, width: style.lineWidth * TTRoute.haloWidthFactor, colour: colour,

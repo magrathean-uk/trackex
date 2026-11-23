@@ -124,6 +124,7 @@ final class TrackexAppUITests: XCTestCase {
             XCTAssertGreaterThanOrEqual(app.buttons[label].frame.height, 40, "\(label) is at least 40 pt tall")
         }
         XCTAssertFalse(title.label.contains("…"), "the date is not truncated")
+        checkExpandedStripAtLargestTextSize(app)
     }
 
     /// The stop banner names the Location cause with one Fix button, and the status dot reads Tracking
@@ -162,7 +163,7 @@ final class TrackexAppUITests: XCTestCase {
 
     /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second
     /// to finish its transition; with TRACKEX_UI_SHOTS set, ui-test.sh exports it as `<name>.png`.
-    private func designShot(_ app: XCUIApplication, _ name: String) {
+    func designShot(_ app: XCUIApplication, _ name: String) {
         sleep(1)
         let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
         shot.name = name

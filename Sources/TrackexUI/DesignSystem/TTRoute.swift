@@ -18,7 +18,15 @@ public enum TTRoute {
     /// The halo is this many times as wide as the core.
     public static let haloWidthFactor: CGFloat = 3
     /// The halo's alpha relative to the core's.
-    public static let haloAlpha: CGFloat = 0.25
+    public static let haloAlpha: CGFloat = 0.4
+    /// The faintest a line's core is drawn, so a single visit in the slowest colour still reaches 3:1
+    /// against the dark map with its halo (A11-14).
+    public static let minimumCoreAlpha: CGFloat = 0.6
+
+    /// A line's core alpha: `base` per visit, summed over its visits, never below `minimumCoreAlpha`, at most 1.
+    public static func coreAlpha(base: CGFloat, visits: Int) -> CGFloat {
+        min(1, max(minimumCoreAlpha, base * CGFloat(max(1, visits))))
+    }
 
     // MARK: Colour
 

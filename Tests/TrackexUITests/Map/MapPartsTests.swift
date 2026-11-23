@@ -161,4 +161,44 @@ struct MapSpeedLegendTests {
         let us = Locale(identifier: "en_US")
         #expect(MapSpeedLegend.tickSpeeds(locale: us).map { MapSpeedLegend.tickText($0, locale: us) } == ["5", "10", "30", "60"])
     }
+
+    @Test("VoiceOver hears the ramp's real ends: zero and the top of the scale, in the locale's unit")
+    func spokenEnds() {
+        #expect(MapSpeedLegend.accessibilityText(locale: Locale(identifier: "de_DE"))
+            == "Speed colours from violet at 0 km/h to pale yellow at 130 km/h")
+        #expect(MapSpeedLegend.accessibilityText(locale: Locale(identifier: "en_US"))
+            == "Speed colours from violet at 0 mph to pale yellow at 81 mph")
+    }
+
+    @Test("Tick labels never overlap: close ones are dropped, the end ones pulled inside")
+    func ticksDoNotOverlap() {
+        let metric = Locale(identifier: "de_DE")
+        let us = Locale(identifier: "en_US")
+        for locale in [metric, us] {
+            let ticks = MapSpeedLegend.tickSpeeds(locale: locale).map {
+                (location: MapSpeedLegend.tickLocation($0), text: MapSpeedLegend.tickText($0, locale: locale))
+            }
+            // From a narrow card at the largest text size to a wide one at the default size.
+            for (width, character) in [(CGFloat(140), CGFloat(20)), (260, 20), (200, 7), (320, 22), (90, 22)] {
+                let placed = MapSpeedLegend.tickPlacements(ticks, width: width, characterWidth: character)
+                #expect(!placed.isEmpty)
+                var lastRight = -CGFloat.infinity
+                for place in placed {
+                    let half = CGFloat(ticks[place.index].text.count) * character / 2
+                    #expect(place.centre - half >= lastRight)
+                    lastRight = place.centre + half
+                }
+            }
+        }
+        // At the default size on the 200 pt card every tick stays.
+        let kmh = MapSpeedLegend.tickSpeeds(locale: metric).map {
+            (location: MapSpeedLegend.tickLocation($0), text: MapSpeedLegend.tickText($0, locale: metric))
+        }
+        #expect(MapSpeedLegend.tickPlacements(kmh, width: 176, characterWidth: 7).count == 4)
+        // Where 5 and 10 mph would touch, one of them goes.
+        let mph = MapSpeedLegend.tickSpeeds(locale: us).map {
+            (location: MapSpeedLegend.tickLocation($0), text: MapSpeedLegend.tickText($0, locale: us))
+        }
+        #expect(MapSpeedLegend.tickPlacements(mph, width: 160, characterWidth: 20).count < 4)
+    }
 }
