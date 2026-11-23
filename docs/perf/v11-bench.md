@@ -118,13 +118,13 @@ Up to about 1M points the existing all-time reads are fine on the hub and the ph
 
 | read | tiles | reply | cold s | warm s (stored) | 304 s |
 |---|---|---|---|---|---|
-| first tile read (takes the bounds of all 1000 days) | 1 | 8 B | 0.12 | - | - |
+| first tile read (before the fix round it took the bounds of all 1000 days: 0.12 s) | 1 | 8 B | under 0.001 | - | - |
 | whole history at z7 (fits in 4 tiles) | 4 | 20 KB (largest 18 KB) | 0.039 | 0.002 | 0.002 |
-| city view, 3 x 3 tiles at z13 around home | 9 | 2.6 MiB (largest 1.6 MB) | 0.60 | 0.009 | 0.006 |
+| city view, 3 x 3 tiles at z13 around home | 9 | 2.6 MiB (largest 1.6 MB) | 0.57 | 0.011 | 0.006 |
 | for comparison: tracks level 3, all pages (this run / earlier) | 2 pages | 2.9 MiB / 2.9 MiB | 2.43 / 2.65 | 0.56 / 0.58 | 0.42 (rebuilds the page) |
 | for comparison: tracks level 0, all pages (this run / earlier) | 12 pages | 21.8 MiB / 21.8 MiB | - | 0.76 / 0.78 | - |
 
-Reading: the whole-history view drops from 2.9 MiB to 20 KB, and a revalidation drops from 0.42 s (the full page rebuilt and hashed) to about 1 ms per tile, because the tile tag comes from the day bounds and generations alone. The home tile at z13 hits the 200 000-segment budget (1.6 MB): a thousand days of the same commute at level 0 draw many distinct pixel segments, since GPS noise moves each day by a pixel or two. If that size matters for the phone renderer, the cheapest levers are level 1 at z13 or a lower segment budget; both are one-line changes in `hub/src/geo/tiles.rs`.
+Reading: the whole-history view drops from 2.9 MiB to 20 KB, and a revalidation drops from 0.42 s (the full page rebuilt and hashed) to about 1 ms per tile, because the tile tag comes from the day bounds and generations alone. After the review fix round (day boxes in an R*Tree kept at write time, builds stop at the segment cap) the first read no longer takes any bounds, and the other tile numbers are unchanged. The same run's ingest took 55 s (17,461 points/s) against 31 s earlier, on a host at load 15 to 20; the new insert trigger's share of that was not isolated. The home tile at z13 hits the 200 000-segment budget (1.6 MB): a thousand days of the same commute at level 0 draw many distinct pixel segments, since GPS noise moves each day by a pixel or two. If that size matters for the phone renderer, the cheapest levers are level 1 at z13 or a lower segment budget; both are one-line changes in `hub/src/geo/tiles.rs`.
 
 ## Reproduce
 
