@@ -84,27 +84,18 @@ struct NoGlowRenderer: GlowRendering {
     ) {}
 }
 
-/// The engine's sink: commits through the store, then moves the watchdog's leave circle to the last
-/// phone point and reports it as the last fix.
+/// The engine's sink: commits through the store and reports every phone fix the engine hands over. What
+/// was actually inserted reaches the watchdog, the last-point record and the map through the engine's
+/// `onRecorded` (`AppServices.make`), only for the recording that made it where the watchdog is concerned.
 struct RecordingPointSink: PointSink {
     let base: any PointSink
-    let watchdog: any Watchdog
-    let lastFix: @Sendable (Coordinate) async -> Void
-    var recorded: @Sendable (Point) async -> Void = { _ in }
     /// Every phone fix the engine hands over, stored or not (inside an excluded zone nothing is stored).
     var seen: @Sendable (Point) async -> Void = { _ in }
 
     func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
-        let last = points.last(where: { $0.source == .phone })
         // A zone-rim or visit marker is not where the phone is, so only a real fix counts as seen.
         if let fix = points.last(where: { $0.source == .phone && !$0.synthetic && $0.event == nil }) { await seen(fix) }
-        if receipt.stored > 0, let last {
-            // Order matters: the watchdog ends its episode and re-arms before the last fix moves.
-            await watchdog.didRecord(last)
-            await recorded(last)
-            await lastFix(last.coordinate)
-        }
         return receipt
     }
 
@@ -130,7 +121,7 @@ final class WatchdogTrackingState {
     }
 
     var lastRecordedAt: Date? { defaults.object(forKey: Self.key) as? Date }
-    var isRunning: Bool { engine?.isRunning == true }
+    var engineState: WatchdogEngineState { engine?.watchdogState ?? WatchdogEngineState(phase: .idle) }
 
     func didRecord(_ point: Point) {
         if lastPoint.map({ point.timestamp > $0.timestamp }) ?? true { lastPoint = point }
@@ -138,7 +129,18 @@ final class WatchdogTrackingState {
         defaults.set(point.timestamp, forKey: Self.key)
     }
 
-    func restart() { engine?.start(launch: .location) }
+    func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome { engine?.restart(cause) ?? .blocked }
+    func restoreProbedSleep(probe: Int) { engine?.restoreProbedSleep(probe: probe) }
+    func settled() async { await engine?.settled() }
+    func noteOutside(at time: Date) { engine?.noteOutsideEvidence(at: time) }
+
+    /// The engine's receipt handler: the watchdog and the recency record take only the current recording's
+    /// fixes (`PhoneWatchdog.receipts`); the map's last fix takes every one.
+    func receipts(
+        watchdog: PhoneWatchdog, lastFix: @escaping @Sendable (Coordinate) async -> Void
+    ) -> PhoneTrackingEngine.Recorded {
+        watchdog.receipts(recency: { [weak self] in self?.didRecord($0) }, anyFix: { fix in Task { await lastFix(fix.coordinate) } })
+    }
 }
 
 /// Which root the app shows.

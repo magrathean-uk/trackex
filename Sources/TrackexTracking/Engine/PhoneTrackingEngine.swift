@@ -1,77 +1,223 @@
 import Foundation
 import TrackexCore
 
+/// Why something outside the engine asked it to restart recording.
+public enum EngineRestartCause: String, Sendable, Hashable {
+    /// A watchdog region exit with evidence of movement (or an outage the watchdog confirmed).
+    case watchdog
+    /// A watchdog region exit without a usable fix while asleep in a zone: a tentative probe.
+    case watchdogProbe = "watchdog_probe"
+    /// G tapped "Tap to resume" (permission-gated in the shell); also lifts an explicit stop's block.
+    case tap
+}
+
+/// What a restart request did.
+public enum EngineRestartOutcome: Sendable, Hashable {
+    /// The engine was idle and started a recording.
+    case started
+    /// The current stream was sealed; a replacement opens once it has drained.
+    case reopening
+    /// A zone sleep was retired and a stream opened.
+    case woke
+    /// A reopen of the draining stream was already pending.
+    case coalesced
+    /// An explicit stop blocks automatic recovery.
+    case blocked
+
+    /// The request opened, or will open, a new stream.
+    public var initiatedReopen: Bool { self == .started || self == .reopening || self == .woke }
+}
+
 /// The phone tracking engine v2 (M03-T04): runs a `LocationSampleSource` through `TrackingPipeline`
 /// and commits everything it keeps, markers included, through `PointSink` as the `.phone` stream.
 ///
-/// - Launch: the shell calls `start(launch:)` from `didFinishLaunching` on every launch, background
-///   relaunches (significant change, visit, zone exit) included. `start` logs `launch` with the
-///   `reason` and the `cause` (`LaunchCause`: user, reboot or OS termination) and creates the source's
-///   sessions and its update stream synchronously, so on iOS the service session and
-///   liveUpdates restart inside `didFinishLaunching`, as Apple requires for a relaunch.
-/// - Outage: a stream that ends on its own (the live stream gave up after its bounded restarts) makes
-///   the engine report not running, so the shell's foreground check and the watchdog's region-exit
-///   restart call `start` again. The sessions, and so the significant-change and visit monitors, stay
-///   registered meanwhile; `start` reuses them and only `stop` invalidates them.
-/// - Markers: a still period gives one `arrived` and one `left` marker and no points (see
-///   `TrackingPipeline`); the open stay is persisted through `EngineStateStoring`.
-/// - Zone sleep: a usable fix inside an excluded zone is committed without `endOfStream` (the sink drops
-///   it, releases the held point and places the rim point), then the engine stops location updates (it
-///   cancels the task that consumes the stream), logs `zone` `enter` and waits in `waitUntilOutside`
-///   for the zone exit event. On the exit it logs `zone` `exit` and `wake` `zone_exit` and opens a new
-///   update stream. The sleep never ends the stream, so `ZoneFiltering` keeps its inside state and the
-///   first fix after the exit gets the re-entry rim point with `breakBefore`. The sessions stay up
-///   during the sleep, so significant-change monitoring still relaunches the app.
+/// Ownership (N22). The engine runs on the main actor and is the one owner of tracking transitions. Its
+/// `Phase` is `idle`, `streaming` (one open stream), `draining` (a sealed stream whose buffered events are
+/// still being consumed, with the disposition that follows) or `sleeping` (inside zones, with the exact
+/// zone records and the time of the fix that put it there). Each recording has a generation; each stream
+/// and each sleep is an object whose identity is its token. Every task re-checks its token after each
+/// suspension, so a retired stream, sleep, zone observation or commit never changes the current one. The
+/// same holds for steps that arrive later from outside (N22 fix round 2): an unheard event acts only for
+/// the relay epoch it observed, a watchdog probe only by its number, and the watchdog waits for a drain to
+/// settle (`settled()`, cancellable) before it decides on its outcome. Where a step cannot re-validate,
+/// it takes the path that keeps a stream open (DEC-057): a fix nobody heard during a drain is re-checked
+/// against the candidate the drain ends with before it sleeps.
+///
+/// - Launch: `start(launch:)` logs `launch` with its `reason` and `cause`, and from idle creates the
+///   sessions and the first stream synchronously (as Apple requires inside a relaunch). It is idempotent
+///   while recording. After an explicit `stop`, only a `.user` start (or `restart(.tap)`) records again
+///   in this process: automatic starts are blocked.
+/// - Evidence: sleep evidence only moves forward. A usable fix no newer than the newest one the recording
+///   has seen (or the watchdog's newest outside fix) neither makes nor clears a candidate.
+/// - Restart: `restart(_:)` seals the current stream and opens a replacement once its buffer is drained,
+///   wakes a zone sleep, or starts from idle. The consumer processes every event already buffered, in
+///   order, before the replacement opens; only `stop` discards them.
+/// - Outage: a stream that ends on its own makes the engine idle (`ended`), so the shell's foreground
+///   check and the watchdog start it again. The sessions stay registered meanwhile; only `stop` ends them.
+/// - Markers: a still period gives one `arrived` and one `left` marker (see `TrackingPipeline`); the open
+///   stay is persisted through `EngineStateStoring`.
+/// - Zones: `ZoneStoring.updates()` is the only zone source, observed per recording; events wait for the
+///   recording's first snapshot. A usable fix inside a zone makes a sleep candidate and seals the stream;
+///   a newer usable outside fix in the buffered tail clears it, and an edit of a member record during the
+///   drain invalidates it. After the drain the engine sleeps only if the candidate still matches the
+///   latest snapshot (`zone` `enter`), else it opens a new stream. While asleep, the source's zone exit,
+///   an edit of a member record (`zone_changed`), the end of zone observation or an accepted restart wake
+///   it, whichever comes first; later ones are inert. A sleep never ends the stream for the filter, so the
+///   first fix after it gets the re-entry rim point with `breakBefore`.
 /// - Commits run one after another in order and are never cancelled by `stop`. A commit that throws is
 ///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. A
-///   stay, `stop` and the end of the stream commit with `endOfStream`, so the point `ZoneFiltering`
-///   holds back is released; a `stop` during a zone sleep does not (nothing is held then).
+///   stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
+///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
+///   for the recording that made it.
 /// - Pause region (n20): a pause sets a leave region at the latest fix (`PauseRegionKeeper`); its exit
-///   (`pauseRegionDidExit(at:)`) starts a stopped engine or, while paused, opens a new update stream.
+///   (`pauseRegionDidExit(at:)`) starts an idle engine or, while paused, reopens the stream.
 @MainActor
 public final class PhoneTrackingEngine {
     public typealias Output = @Sendable ([Point]) async -> Void
+    /// Receives the newest real phone fix each commit inserted, and whether the recording that made it is
+    /// still the current one.
+    public typealias Recorded = @MainActor (_ fix: Point, _ current: Bool) -> Void
 
-    private enum StreamOutcome { case ended, cancelled, sleep([ZoneCircle]) }
+    /// One update stream and the task consuming it.
+    final class StreamRun {
+        let number: Int
+        let subscription: LocationSubscription
+        let openedAt: Date
+        var consumer: Task<Void, Never>?
+        /// The stream delivered at least one usable fix.
+        var deliveredUsable = false
 
-    /// One `PointSink.commit` call.
-    private struct Commit {
-        var points: [Point]
-        var endOfStream: Bool
+        init(number: Int, subscription: LocationSubscription, openedAt: Date) {
+            self.number = number
+            self.subscription = subscription
+            self.openedAt = openedAt
+        }
     }
 
-    private let source: any LocationSampleSource
-    private let sink: any PointSink
-    private let zoneStore: any ZoneStoring
-    private let diagnostics: any DiagnosticsLog
-    private let state: any EngineStateStoring
-    private let bootTime: @Sendable () -> TimeInterval
-    private let now: @Sendable () -> Date
-    private var pipeline: TrackingPipeline
-    private var zones = ZoneSet(circles: [])
-    private var zonesLoaded = false
-    private var sessions: (any LocationSessionHandle)?
-    /// Runs one recording: the stream pumps and the zone sleeps between them.
-    private var runner: Task<Void, Never>?
-    /// The last recording's runner, kept after `stop` for `finished()`.
-    private var lastRunner: Task<Void, Never>?
-    /// Consumes the current update stream; cancelling it stops the stream.
-    private var pump: Task<StreamOutcome, Never>?
-    private var zoneWatcher: Task<Void, Never>?
+    /// A usable fix inside zones, waiting for the drain to finish.
+    struct SleepCandidate {
+        var circles: [ZoneCircle]
+        var zones: [Zone]
+        var fixTime: Date
+    }
+
+    /// What follows the drain of a sealed stream.
+    struct Disposition {
+        /// The cause of an explicit reopen, which takes precedence over a sleep candidate.
+        var reopen: String?
+        var candidate: SleepCandidate?
+        /// A member record of the candidate changed during the drain: no sleep follows this drain, even if
+        /// the record is restored or a newer inside fix makes another candidate.
+        var invalidated = false
+        /// The reopen is a watchdog probe's alone (`probing` is pending in this drain): its restore withdraws
+        /// it, and otherwise the replacement may return to the candidate the drain ends with.
+        var probe = false
+        /// Every fix nobody heard that arrived during the drain and said nothing against the candidate it
+        /// then had: each is re-checked against the candidate the drain actually ends with (N22 fix round 3).
+        /// All are kept, so a newer imprecise fix never hides an older precise one (N22 fix round 4).
+        var unheard: [LocationSample] = []
+
+        /// A candidate this drain may still sleep on.
+        var validCandidate: SleepCandidate? { invalidated ? nil : candidate }
+    }
+
+    /// A watchdog probe of a sleep, or of a drain towards one; its identity is its number. While its reopen
+    /// is pending in the drain (`run` nil) its zones are the drain's candidate; afterwards the candidate the
+    /// drain ended with, and the replacement stream that drain opened. A member edit ends it for good.
+    struct WatchdogProbe {
+        let number: Int
+        var candidate: SleepCandidate?
+        var run: StreamRun?
+    }
+
+    /// One zone sleep; its identity is the sleep token.
+    final class Sleep {
+        let number: Int
+        let zones: [Zone]
+        let circles: [ZoneCircle]
+        let evidence: Date
+        var wait: Task<Void, Never>?
+
+        init(number: Int, zones: [Zone], circles: [ZoneCircle], evidence: Date) {
+            self.number = number
+            self.zones = zones
+            self.circles = circles
+            self.evidence = evidence
+        }
+    }
+
+    enum Phase {
+        case idle
+        case streaming(StreamRun)
+        case draining(StreamRun, Disposition)
+        case sleeping(Sleep)
+    }
+
+    /// Acknowledgements for the ordering tests.
+    enum Probe: Equatable {
+        case opened(Int)
+        case sealed(Int)
+        case drained(Int)
+        case snapshotApplied(generation: Int)
+        case sleepRegistered(Int)
+    }
+
+    /// One `PointSink.commit` call.
+    struct Commit {
+        var points: [Point]
+        var endOfStream: Bool
+        var generation: Int
+    }
+
+    let source: any LocationSampleSource
+    let sink: any PointSink
+    let zoneStore: any ZoneStoring
+    let diagnostics: any DiagnosticsLog
+    let state: any EngineStateStoring
+    let bootTime: @Sendable () -> TimeInterval
+    let now: @Sendable () -> Date
+    var pipeline: TrackingPipeline
+    var sessions: (any LocationSessionHandle)?
+    var pause: PauseRegionKeeper
+
+    var phase: Phase = .idle {
+        didSet { if !isDraining(phase) { resumeSettleWaiters() } }
+    }
+    /// The recording generation: changes on every start from idle and on `stop`.
+    var generation = 0
+    var streams = 0
+    var sleeps = 0
+    /// An explicit stop blocks automatic starts until a `.user` start or `restart(.tap)`.
+    var stopBlocked = false
+    /// The newest usable fix (or watchdog outside fix) this recording has seen. Sleep evidence only moves
+    /// forward: a fix no newer than this neither makes nor clears a sleep candidate.
+    var newestEvidence: Date?
+    /// The current watchdog probe, until it ends.
+    var probing: WatchdogProbe?
+    var probes = 0
+    /// A foreground activation reopens a stream that has delivered no usable fix for this long.
+    static let silentStreamSeconds: TimeInterval = 60
+
+    var zoneObserver: Task<Void, Never>?
+    /// The current recording's latest zone list; nil until its first snapshot, and after observation ended.
+    var snapshot: [Zone]?
+    var observationEnded = false
+    var zones = ZoneSet(circles: [])
+    var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
+    var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    var settleWaiters: [Int: CheckedContinuation<Void, Never>] = [:]
+    var settleWaiterCount = 0
+
     /// The tail of the ordered commit chain.
-    private var commits: Task<Void, Never>?
+    var commits: Task<Void, Never>?
     /// Commits that threw, oldest first; the next commit sends them before its own.
-    private var unsent: [Commit] = []
-    /// Identifies the current recording, so a stream that ends after a restart is not mistaken for it.
-    private var generation = 0
-    private var pause: PauseRegionKeeper
-    /// The pump was cancelled to open a new update stream, not to end the recording.
-    private var reopenPending = false
+    var unsent: [Commit] = []
 
     /// Points handed to the sink since this engine was made.
-    public private(set) var emittedCount = 0
-    /// True while location updates are stopped inside a zone.
-    public private(set) var isZoneSleeping = false
+    public internal(set) var emittedCount = 0
+    /// Receives each commit's inserted phone fix (the shell forwards it to the watchdog).
+    public var onRecorded: Recorded?
+    var probe: ((Probe) -> Void)?
 
     public init(
         source: any LocationSampleSource, sink: any PointSink, zones: any ZoneStoring,
@@ -103,66 +249,102 @@ public final class PhoneTrackingEngine {
             state: UserDefaultsEngineStateStore(), now: now)
     }
 
-    /// False once the stream ended on its own, even though the monitors stay registered.
-    public var isRunning: Bool { runner != nil }
+    /// False when idle: never started, stopped, or the stream ended on its own.
+    public var isRunning: Bool {
+        if case .idle = phase { return false }
+        return true
+    }
+
+    /// True while location updates are stopped inside a zone.
+    public var isZoneSleeping: Bool {
+        if case .sleeping = phase { return true }
+        return false
+    }
 
     /// The open still period, if any.
     public var stay: Stay? { pipeline.stay }
 
-    /// Logs `launch` with its reason and cause, then starts recording unless it already runs.
+    /// Logs `launch` with its reason and cause, then starts recording unless it already runs. A `.user`
+    /// start lifts an explicit stop's block; any other start is refused while it holds.
     public func start(launch reason: LaunchReason) {
         let authorization = source.authorization()
         recordLaunch(reason, authorization: authorization)
-        guard runner == nil else { return }
-        reopenPending = false
-        // After a stream that ended on its own the sessions are still held, with their monitors
-        // registered: a restart reuses them instead of registering the monitors a second time.
-        if sessions == nil { sessions = source.beginSessions() }
-        let stream = source.updates()
-        var started = TrackingPipeline.session("started", at: now())
-        started.fields["launch"] = .string(reason.rawValue)
-        diagnostics.record(started)
-        generation += 1
-        let current = generation
-        let zoneStore = zoneStore
-        zoneWatcher = Task { [weak self] in
-            for await list in zoneStore.updates() {
-                guard let self, !Task.isCancelled else { return }
-                self.zones = ZoneSet(circles: list.map(\.circle))
-                self.zonesLoaded = true
-            }
+        if reason == .user { stopBlocked = false }
+        guard !stopBlocked else {
+            diagnostics.record(TrackingPipeline.session("start_blocked", at: now()))
+            return
         }
-        let first = Task { await self.drain(stream) }
-        pump = first
-        let task = Task { await self.run(first: first, generation: current) }
-        runner = task
-        lastRunner = task
+        guard case .idle = phase else { return }
+        openRecording(launch: reason)
     }
 
-    /// Stops recording: ends the update stream or the zone sleep, invalidates the sessions and
-    /// releases the held point.
+    /// Restarts recording for the watchdog or a notification tap: from idle it starts, a streaming or
+    /// draining engine reopens its stream after the drain, a sleeping one wakes. Logs `wake` with the
+    /// cause and the outcome.
+    @discardableResult
+    public func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome {
+        if cause == .tap { stopBlocked = false }
+        let outcome: EngineRestartOutcome
+        if stopBlocked {
+            outcome = .blocked
+        } else {
+            switch phase {
+            case .idle:
+                start(launch: cause == .tap ? .user : .location)
+                outcome = .started
+            case .sleeping(let sleep):
+                let woke = wake(sleep, trigger: cause == .tap ? .tap : .watchdog)
+                if woke, cause == .watchdogProbe, case .streaming(let run) = phase {
+                    probes += 1
+                    probing = WatchdogProbe(
+                        number: probes,
+                        candidate: SleepCandidate(circles: sleep.circles, zones: sleep.zones, fixTime: sleep.evidence),
+                        run: run)
+                }
+                outcome = woke ? .woke : .coalesced
+            case .streaming, .draining:
+                outcome = requestReopen(cause: cause.rawValue, probe: cause == .watchdogProbe) ? .reopening : .coalesced
+            }
+        }
+        var line = TrackingPipeline.wake(cause == .tap ? .tap : .watchdog, at: now())
+        line.fields["cause"] = .string(cause.rawValue)
+        line.fields["action"] = .string("\(outcome)")
+        diagnostics.record(line)
+        return outcome
+    }
+
+    /// Stops recording: revokes the current stream or sleep, discards what is buffered, invalidates the
+    /// sessions and releases the held point. Blocks automatic starts until a `.user` start.
     public func stop() {
-        guard let task = runner else {
+        stopBlocked = true
+        let old = phase
+        guard !isIdle(old) else {
             // Not recording: only the sessions a stream that ended on its own left behind.
             sessions?.invalidate()
             sessions = nil
             return
         }
-        runner = nil
-        reopenPending = false
-        task.cancel()
-        pump?.cancel()
-        pump = nil
-        zoneWatcher?.cancel()
-        zoneWatcher = nil
+        // Inside a zone nothing is held, and ending the stream would reset the filter's inside state.
+        if !Self.isInsideZone(old) { enqueueCommit([], endOfStream: true) }
+        phase = .idle
+        generation += 1
+        probing = nil
+        switch old {
+        case .streaming(let run), .draining(let run, _):
+            run.subscription.finishProducing()
+            run.consumer?.cancel()
+        case .sleeping(let sleep):
+            sleep.wait?.cancel()
+        case .idle:
+            break
+        }
+        endObservation()
         sessions?.invalidate()
         sessions = nil
-        // Inside a zone nothing is held, and ending the stream would reset the filter's inside state.
-        if !isZoneSleeping { enqueueCommit([], endOfStream: true) }
-        isZoneSleeping = false
         var stopped = TrackingPipeline.session("stopped", at: now())
         stopped.fields["points"] = .int(emittedCount)
         diagnostics.record(stopped)
+        resumeIdleWaiters()
     }
 
     /// Logs a `wake` the engine cannot see itself, such as the app coming to the foreground.
@@ -170,15 +352,18 @@ public final class PhoneTrackingEngine {
         diagnostics.record(TrackingPipeline.wake(trigger, at: now()))
     }
 
-    /// Returns once the recording has ended or was stopped and every commit has finished.
+    /// Returns once the engine is idle (stopped or ended) and every commit has finished.
     public func finished() async {
-        await lastRunner?.value
-        await commits?.value
+        if !isIdle(phase) { await withCheckedContinuation { idleWaiters.append($0) } }
+        while let tail = commits {
+            await tail.value
+            if commits == tail { break }
+        }
     }
 
     // MARK: Launch
 
-    private func recordLaunch(_ reason: LaunchReason, authorization: LocationAuthorization) {
+    func recordLaunch(_ reason: LaunchReason, authorization: LocationAuthorization) {
         let boot = bootTime()
         var snapshot = state.load() ?? EngineSnapshot()
         let launch = LaunchCause.classify(reason: reason, storedBootTime: snapshot.bootTime, bootTime: boot)
@@ -195,196 +380,5 @@ public final class PhoneTrackingEngine {
         fields.merge(pause.regionFields()) { $1 }
         pause.noteLaunch(reason)
         diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: fields))
-    }
-
-    // MARK: Recording
-
-    private func run(first: Task<StreamOutcome, Never>, generation current: Int) async {
-        var pumpTask = first
-        while true {
-            let outcome = await pumpTask.value
-            guard !Task.isCancelled, current == generation else { return }
-            if case .sleep(let circles) = outcome {
-                guard await sleep(until: circles), !Task.isCancelled, current == generation else { return }
-            } else if case .cancelled = outcome, reopenPending {
-                reopenPending = false
-            } else {
-                break
-            }
-            let stream = source.updates()
-            pumpTask = Task { await self.drain(stream) }
-            pump = pumpTask
-        }
-        await streamEnded(generation: current)
-    }
-
-    /// Consumes one update stream until it ends, the engine stops, or a fix lies inside a zone. In the
-    /// last case it cancels itself, which stops the stream, and drops the events still buffered.
-    private func drain(_ stream: AsyncStream<LocationEvent>) async -> StreamOutcome {
-        if !zonesLoaded, let list = try? await zoneStore.zones() {
-            zones = ZoneSet(circles: list.map(\.circle))
-            zonesLoaded = true
-        }
-        var sleepZones: [ZoneCircle]?
-        for await event in stream {
-            guard sleepZones == nil, !Task.isCancelled else { continue }
-            pause.note(event)
-            let stayBefore = pipeline.stay
-            let wasStationary = pipeline.isStationary
-            let step = pipeline.handle(event, now: now(), zones: zones)
-            for line in step.diagnostics { diagnostics.record(line) }
-            if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
-                diagnostics.record(line)
-            }
-            if pipeline.stay != stayBefore { saveStay() }
-            if !step.points.isEmpty || step.endsStream {
-                await enqueueCommit(step.points, endOfStream: step.endsStream).value
-            }
-            if !step.sleepZones.isEmpty {
-                sleepZones = step.sleepZones
-                isZoneSleeping = true
-                pump?.cancel()
-            }
-        }
-        if let sleepZones { return .sleep(sleepZones) }
-        return Task.isCancelled ? .cancelled : .ended
-    }
-
-    /// Waits in the zones until the source reports the exit. False when the engine stopped meanwhile.
-    private func sleep(until circles: [ZoneCircle]) async -> Bool {
-        isZoneSleeping = true
-        diagnostics.record(DiagnosticsEvent(time: now(), kind: .zone, fields: [
-            "transition": .string("enter"), "zones": .int(circles.count)
-        ]))
-        do {
-            try await source.waitUntilOutside(circles)
-        } catch {
-            guard !Task.isCancelled else { return false }
-            // Any other failure resumes tracking: recording too much beats sleeping for ever.
-            diagnostics.record(DiagnosticsEvent(time: now(), kind: .zone, fields: [
-                "transition": .string("wait_failed"), "error": .string("\(error)")
-            ]))
-        }
-        guard !Task.isCancelled else { return false }
-        isZoneSleeping = false
-        pipeline.resume()
-        diagnostics.record(DiagnosticsEvent(time: now(), kind: .zone, fields: ["transition": .string("exit")]))
-        diagnostics.record(TrackingPipeline.wake(.zoneExit, at: now()))
-        return true
-    }
-
-    /// The source finished its stream on its own (the live stream gave up after its bounded restarts):
-    /// release the held point and report not running, so a foreground activation or the watchdog's
-    /// region-exit restart starts it again. The sessions stay, and with them the significant-change and
-    /// visit monitors, which relaunch the app; `start` reuses them and `stop` ends them.
-    private func streamEnded(generation ended: Int) async {
-        guard runner != nil, generation == ended else { return }
-        runner = nil
-        pump = nil
-        zoneWatcher?.cancel()
-        zoneWatcher = nil
-        let finish = enqueueCommit([], endOfStream: true)
-        var line = TrackingPipeline.session("ended", at: now())
-        line.fields["points"] = .int(emittedCount)
-        diagnostics.record(line)
-        await finish.value
-    }
-
-    // MARK: Output
-
-    /// Appends one commit to the ordered chain. The chain's tasks are unstructured, so cancelling the
-    /// pump or the runner never interrupts a commit.
-    @discardableResult
-    private func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
-        emittedCount += points.count
-        let previous = commits
-        let task = Task {
-            await previous?.value
-            await self.deliver(Commit(points: points, endOfStream: endOfStream))
-        }
-        commits = task
-        return task
-    }
-
-    /// Sends the commits that threw earlier, then `commit`, in order. A commit that throws is logged and
-    /// kept with the ones after it, so a store that is briefly unavailable (for example before first
-    /// unlock) loses nothing and the filter still sees the stream in order.
-    private func deliver(_ commit: Commit) async {
-        var queue = unsent + [commit]
-        unsent = []
-        while let next = queue.first {
-            do {
-                _ = try await sink.commit(next.points, origin: .phone, endOfStream: next.endOfStream)
-                queue.removeFirst()
-            } catch {
-                unsent = queue
-                diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
-                    "state": .string("commit_failed"), "points": .int(queue.reduce(0) { $0 + $1.points.count }),
-                    "error": .string("\(error)")
-                ]))
-                return
-            }
-        }
-    }
-
-    private func saveStay() {
-        var snapshot = state.load() ?? EngineSnapshot()
-        snapshot.stay = pipeline.stay
-        state.save(snapshot)
-    }
-}
-
-extension PhoneTrackingEngine {
-    /// The pause region reported an exit (`coordinate`: Core Location's recent fix, if any). Not running
-    /// (an iOS relaunch, or a stream that ended): starts recording. Paused: ends the pause and opens a new
-    /// update stream, so live updates resume. Logs `wake` `pause_exit` with the `action` taken.
-    public func pauseRegionDidExit(at coordinate: Coordinate? = nil) {
-        pause.noteExit(at: coordinate)
-        let action: PauseExitAction = runner == nil ? .started
-            : isZoneSleeping ? .zoneSleep : pipeline.isStationary ? .resumed : .running
-        diagnostics.record(pause.exitLine(action, at: now()))
-        switch action {
-        case .started:
-            start(launch: .location)
-        case .resumed:
-            pipeline.resume(at: now())
-            pause.reset()
-            diagnostics.record(TrackingPipeline.session("resumed", at: now()))
-            reopenPending = true
-            pump?.cancel()
-        case .zoneSleep, .running:
-            break
-        }
-    }
-
-    /// Stops monitoring the pause region, so it no longer relaunches the app (the Diagnostics screen's
-    /// "Stop relaunch services and exit").
-    public func stopPauseRegion() {
-        pause.monitor?.stopPause()
-    }
-}
-
-/// Adapts the pilot shell's output closure to `PointSink`.
-private struct OutputPointSink: PointSink {
-    let output: PhoneTrackingEngine.Output
-
-    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
-        if !points.isEmpty { await output(points) }
-        return PointSinkReceipt(stored: points.count)
-    }
-
-    func ackedSeq(installID: UUID) async throws -> Int { 0 }
-}
-
-/// No zones, for the pilot shell.
-private struct NoZones: ZoneStoring {
-    func zones() async throws -> [Zone] { [] }
-    func save(_ zone: Zone) async throws {}
-    func remove(id: UUID) async throws {}
-    func updates() -> AsyncStream<[Zone]> {
-        AsyncStream { continuation in
-            continuation.yield([])
-            continuation.finish()
-        }
     }
 }

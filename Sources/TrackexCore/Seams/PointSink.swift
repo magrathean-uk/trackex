@@ -47,11 +47,15 @@ public struct PointSinkReceipt: Sendable, Hashable {
     public var ackedSeq: Int?
     /// For a watch commit: the `(install_id, seq)` was already recorded, so nothing was written.
     public var repeatedBatch: Bool
+    /// For a phone commit: the newest real phone fix (not synthetic, not a marker) the transaction actually
+    /// inserted; nil when it inserted none, and for every other origin.
+    public var insertedPhoneFix: Point?
 
     public init(
         stored: Int = 0, droppedInZone: Int = 0, droppedByTombstone: Int = 0, duplicates: Int = 0,
-        ackedSeq: Int? = nil, repeatedBatch: Bool = false
+        ackedSeq: Int? = nil, repeatedBatch: Bool = false, insertedPhoneFix: Point? = nil
     ) {
+        self.insertedPhoneFix = insertedPhoneFix
         self.stored = stored
         self.droppedInZone = droppedInZone
         self.droppedByTombstone = droppedByTombstone

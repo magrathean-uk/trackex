@@ -68,17 +68,24 @@ public protocol WatchdogEpisodeStore: Sendable {
     func setLocationEpisodeOpen(_ open: Bool)
     func isStoppedEpisodeOpen() -> Bool
     func setStoppedEpisodeOpen(_ open: Bool)
+    /// An explicit stop happened and no stopped episode opened since it: the next launch removes any
+    /// stopped alert and episode left from before the stop.
+    func isStopPending() -> Bool
+    func setStopPending(_ pending: Bool)
 }
 
 /// Process-lifetime store, the default for tests; the app passes `UserDefaultsWatchdogEpisodeStore`.
 public final class InMemoryWatchdogEpisodeStore: WatchdogEpisodeStore {
     private let value = Mutex(false)
     private let stopped = Mutex(false)
+    private let stopPending = Mutex(false)
     public init() {}
     public func isLocationEpisodeOpen() -> Bool { value.withLock { $0 } }
     public func setLocationEpisodeOpen(_ open: Bool) { value.withLock { $0 = open } }
     public func isStoppedEpisodeOpen() -> Bool { stopped.withLock { $0 } }
     public func setStoppedEpisodeOpen(_ open: Bool) { stopped.withLock { $0 = open } }
+    public func isStopPending() -> Bool { stopPending.withLock { $0 } }
+    public func setStopPending(_ pending: Bool) { stopPending.withLock { $0 = pending } }
 }
 
 /// Persists the episode in `UserDefaults` (a Bool, no coordinates).
@@ -86,11 +93,14 @@ public struct UserDefaultsWatchdogEpisodeStore: WatchdogEpisodeStore {
     nonisolated(unsafe) private let defaults: UserDefaults
     private static let key = "trackex.watchdog.locationEpisodeOpen"
     private static let stoppedKey = "trackex.watchdog.stoppedEpisodeOpen"
+    private static let stopPendingKey = "trackex.watchdog.stopPending"
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func isLocationEpisodeOpen() -> Bool { defaults.bool(forKey: Self.key) }
     public func setLocationEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.key) }
     public func isStoppedEpisodeOpen() -> Bool { defaults.bool(forKey: Self.stoppedKey) }
     public func setStoppedEpisodeOpen(_ open: Bool) { defaults.set(open, forKey: Self.stoppedKey) }
+    public func isStopPending() -> Bool { defaults.bool(forKey: Self.stopPendingKey) }
+    public func setStopPending(_ pending: Bool) { defaults.set(pending, forKey: Self.stopPendingKey) }
 }
 
 enum WatchdogGeometry {
@@ -103,4 +113,57 @@ enum WatchdogGeometry {
         let h = sin(dLat / 2) * sin(dLat / 2) + cos(lat1) * cos(lat2) * sin(dLon / 2) * sin(dLon / 2)
         return 2 * Contract.earthRadiusMetres * asin(min(1, sqrt(h)))
     }
+}
+
+/// What the watchdog reads from the engine, in the same main-actor turn as its decision.
+public struct WatchdogEngineState: Sendable, Hashable {
+    public enum Phase: Sendable, Hashable {
+        case idle
+        /// Streaming, or draining without a sleep candidate.
+        case awake
+        /// Draining towards a sleep on an inside candidate: possibly asleep. `sleepingCircles` and
+        /// `sleepEvidence` describe the candidate.
+        case settling
+        case sleeping
+    }
+
+    public var phase: Phase
+    /// The circles of the current zone sleep (or of the candidate while settling); empty otherwise.
+    public var sleepingCircles: [ZoneCircle]
+    /// The time of the usable inside fix the current sleep (or candidate) rests on.
+    public var sleepEvidence: Date?
+    /// The engine's recording generation.
+    public var generation: Int
+    /// An explicit stop blocks automatic recovery.
+    public var stopped: Bool
+    /// The engine's current watchdog probe, if one is outstanding.
+    public var probe: Int?
+    /// The zones the current probe rests on now (the candidate its drain ended with); empty without one.
+    public var probeCircles: [ZoneCircle]
+
+    /// Asleep, or about to sleep: a region exit is classified against the zones.
+    public var isPossiblyAsleep: Bool { phase == .sleeping || phase == .settling }
+
+    public init(
+        phase: Phase, sleepingCircles: [ZoneCircle] = [], sleepEvidence: Date? = nil, generation: Int = 0,
+        stopped: Bool = false, probe: Int? = nil, probeCircles: [ZoneCircle] = []
+    ) {
+        self.phase = phase
+        self.sleepingCircles = sleepingCircles
+        self.sleepEvidence = sleepEvidence
+        self.generation = generation
+        self.stopped = stopped
+        self.probe = probe
+        self.probeCircles = probeCircles
+    }
+}
+
+/// Where the phone was when a region exit arrived, relative to the sleeping zones.
+enum WatchdogExitEvidence: String, Sendable {
+    /// Outside every sleeping circle by more than the fix's accuracy.
+    case outside
+    /// Inside a sleeping circle by at least the fix's accuracy.
+    case inside
+    /// No fix, a stale fix, or one within its accuracy of a rim.
+    case unknown
 }

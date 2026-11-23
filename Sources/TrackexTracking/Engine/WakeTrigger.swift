@@ -14,4 +14,10 @@ public enum WakeTrigger: String, Sendable, Hashable, CaseIterable {
     case zoneExit = "zone_exit"
     /// The device left the region set where the engine paused (`PhoneTrackingEngine.pauseRegionDidExit`).
     case pauseExit = "pause_exit"
+    /// A member record of the sleeping zones was edited or deleted, or zone observation ended.
+    case zoneChanged = "zone_changed"
+    /// The watchdog asked for a restart (`PhoneTrackingEngine.restart(_:)`).
+    case watchdog
+    /// G tapped the stopped alert's "Tap to resume".
+    case tap
 }

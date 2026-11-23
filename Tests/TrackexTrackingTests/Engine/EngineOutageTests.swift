@@ -41,19 +41,18 @@ import TrackexCore
     @Test func theWatchdogsRegionExitRestartRevivesTheEngine() async {
         let rig = await outage()
         let engine = rig.engine
-        let centre = FakeWatchdogCentre(), delay = WatchdogDelay()
-        let date = WatchdogFixtures.point(metresNorth: 0, at: 300).timestamp
+        let centre = FakeWatchdogCentre(), clock = VirtualClock(WatchdogFixtures.point(metresNorth: 0, at: 300).timestamp)
         let dog = PhoneWatchdog(
-            centre: centre, recentPoint: { nil }, engineRunning: { await engine.isRunning },
-            restart: { await engine.start(launch: .location) }, clock: { date }, wait: { try await delay.wait($0) })
+            centre: centre, recentPoint: { nil }, engineState: { engine.watchdogState },
+            restart: { engine.restart($0) }, clock: { clock.now }, wait: { try await clock.wait($0) })
         let exit = WatchdogRegionExit(
             circle: ZoneCircle(centre: WatchdogFixtures.origin, radiusMetres: 200),
-            coordinate: WatchdogFixtures.point(metresNorth: 500).coordinate)
-        let task = Task { await dog.regionDidExit(exit) }
-        for _ in 0..<10_000 where await delay.durations.isEmpty { await Task.yield() }
-        #expect(await delay.durations == [.seconds(60)], "the exit was not suppressed as a running engine")
+            fix: WatchdogFix(coordinate: WatchdogFixtures.point(metresNorth: 500).coordinate, horizontalAccuracy: 10,
+                             timestamp: clock.now))
+        dog.regionDidExit(exit)
+        #expect(engine.isRunning, "the exit started the idle engine in the same turn")
+        await settle("timer") { clock.installed == 1 }
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 550, at: 301))
-        await task.value
         await engine.finished()
         #expect(rig.source.calls.filter { $0 == .beginSessions }.count == 1, "the monitors were not registered again")
         #expect(rig.source.calls.filter { $0 == .updates }.count == 2)
