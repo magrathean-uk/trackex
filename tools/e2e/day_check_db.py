@@ -3,27 +3,36 @@
 
     day_check_db.py <YYYY-MM-DD> --zones <file>
 
-Fails (exit 1) when the day has no points, a point lies inside a zone, or a cached line of day_geometry at a level
-(0 to 3) enters a zone. A level the hub has not cached yet is noted, not failed. Exit 2 is bad input or an
-unreadable database. The database is read through tools/pilot/hubdb.py (ssh and sqlite3 -readonly, or
-TRACKEX_HUB_DB=<copy>). Output names counts and levels, never coordinates.
+Exit 1: the day has no points, a point lies inside a zone, or a cached line of day_geometry at a level (0 to 3)
+enters a zone. Exit 3: a level could not be judged (not cached, or its cache is unreadable or stale; the hub builds
+it only on the API route, and this route never writes), so run with TRACKEX_DAYCHECK_ROUTE=api. Exit 2: bad input
+or an unreadable database. A cached empty string is a cached empty level. Rows with vertex_count 0 are skipped, as
+the hub's tracks endpoint skips them. The database is read through tools/pilot/hubdb.py (ssh and sqlite3 -readonly,
+or TRACKEX_HUB_DB=<copy>). Output names counts and levels, never coordinates.
 """
 
+import datetime as dt
 import json
 import math
 import re
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True  # before the import below: -I ignores PYTHONDONTWRITEBYTECODE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pilot"))
 import hubdb  # noqa: E402
 
 EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
 RIM_TOLERANCE_M = 0.1  # Contract.rimToleranceMetres
-RADIUS_RANGE_M = (1.0, 100000.0)
+RADIUS_RANGE_M = (10.0, 5000.0)  # Contract.circleRadiusRange
+LEVELS = range(4)
 
 
 class Usage(Exception):
+    pass
+
+
+class Unjudged(Exception):
     pass
 
 
@@ -75,8 +84,27 @@ def enters(line, zone):
     return any(segment_distance(zone, a, b) < limit for a, b in zip(line, line[1:]))
 
 
+def cached_lines(level, vertex_count, text):
+    """The lines of one cached level, as the hub's parse_feature reads them; Unjudged when the hub would rebuild."""
+    if int(vertex_count) == 0:
+        return []  # the tracks endpoint skips the level
+    if text == "":
+        return []  # a cached empty level
+    try:
+        feature = json.loads(text)
+        lines = feature["geometry"]["coordinates"]
+        described = feature["properties"]["lines"]
+        if not isinstance(lines, list) or not isinstance(described, list) or len(lines) != len(described):
+            raise ValueError("lines")
+        for line in lines:
+            [(float(p[0]), float(p[1])) for p in line]
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        raise Unjudged(f"level {level} cache is unreadable or stale; run with TRACKEX_DAYCHECK_ROUTE=api to rebuild it") from error
+    return lines
+
+
 def check(day, zones):
-    failures, notes = [], []
+    failures = []
     points = hubdb.rows(f"SELECT lat, lon FROM points WHERE day = '{day}';")
     if not points:
         failures.append(f"day {day} has no points")
@@ -84,41 +112,49 @@ def check(day, zones):
         count = sum(1 for lat, lon in points if inside(float(lat), float(lon), zone))
         if count:
             failures.append(f"{count} point(s) lie inside zone {index}")
-    line_count = 0
-    for level in range(4):
-        found = hubdb.rows(f"SELECT geojson FROM day_geometry WHERE day = '{day}' AND level = {level};")
-        if not found:
-            notes.append(f"level {level} not cached")
+    cached = {}
+    for level, vertex_count, text in hubdb.rows(
+            f"SELECT level, vertex_count, geojson FROM day_geometry WHERE day = '{day}';"):
+        cached[int(level)] = (vertex_count, text)
+    line_count, unjudged = 0, []
+    for level in LEVELS:
+        if level not in cached:
+            if points:
+                unjudged.append(f"level {level} not cached; run with TRACKEX_DAYCHECK_ROUTE=api to build it")
             continue
         try:
-            lines = json.loads(found[0][0])["geometry"]["coordinates"]
-        except (ValueError, TypeError, KeyError) as error:
-            raise hubdb.HubDBError(f"day_geometry level {level} is unreadable ({type(error).__name__})") from error
+            lines = cached_lines(level, *cached[level])
+        except Unjudged as error:
+            unjudged.append(str(error))
+            continue
         line_count += len(lines)
         for index, zone in enumerate(zones, 1):
             count = sum(1 for line in lines if line and enters(line, zone))
             if count:
                 failures.append(f"{count} line(s) at level {level} enter zone {index}")
-    return points, line_count, failures, notes
+    return points, line_count, failures, unjudged
 
 
 def main(argv):
     try:
         if len(argv) != 3 or argv[1] != "--zones" or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", argv[0]):
             raise Usage("usage: day_check_db.py <YYYY-MM-DD> --zones <file>")
+        try:
+            dt.date.fromisoformat(argv[0])
+        except ValueError as error:
+            raise Usage("usage: day_check_db.py <YYYY-MM-DD> --zones <file> (not a calendar date)") from error
         day, zones = argv[0], load_zones(argv[2])
-        points, line_count, failures, notes = check(day, zones)
-    except Usage as error:
-        print(f"day-check: {error}", file=sys.stderr)
-        return 2
-    except hubdb.HubDBError as error:
+        points, line_count, failures, unjudged = check(day, zones)
+    except (Usage, hubdb.HubDBError) as error:
         print(f"day-check: {error}", file=sys.stderr)
         return 2
     if failures:
-        print(f"day-check {day}: " + "; ".join(failures + notes), file=sys.stderr)
+        print(f"day-check {day}: " + "; ".join(failures + unjudged), file=sys.stderr)
         return 1
-    extra = f" ({'; '.join(notes)})" if notes else ""
-    print(f"day-check {day}: {len(points)} points and {line_count} lines at levels 0-3 stay outside {len(zones)} zone(s){extra}")
+    if unjudged:
+        print(f"day-check {day}: cannot judge: " + "; ".join(unjudged), file=sys.stderr)
+        return 3
+    print(f"day-check {day}: {len(points)} points and {line_count} lines at levels 0-3 stay outside {len(zones)} zone(s)")
     return 0
 
 

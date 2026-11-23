@@ -28,7 +28,8 @@ import urllib.parse
 from collections import Counter
 from pathlib import Path
 
-import hubdb
+sys.dont_write_bytecode = True  # a tool run must not leave __pycache__ in the checkout
+import hubdb  # noqa: E402
 
 EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
 FIRST_POINT_BAR_M = 300.0
@@ -447,7 +448,7 @@ def days_around(points):
     return dates
 
 
-def hub_watch_counts_db(dates):
+def hub_watch_counts_db(dates, db=None):
     """Counts the hub's watch points per timestamp (ms) over the given days from the read-only database."""
     days = sorted(dates)
     if not all(re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in days):
@@ -455,7 +456,7 @@ def hub_watch_counts_db(dates):
     listed = ",".join(f"'{d}'" for d in days)
     try:
         found = hubdb.rows(f"SELECT ts_ms, count(*) FROM points WHERE source = 'watch' AND day IN ({listed}) "
-                           f"GROUP BY ts_ms;")
+                           f"GROUP BY ts_ms;", db)
         return Counter({int(ts): int(n) for ts, n in found})
     except (hubdb.HubDBError, ValueError, TypeError) as error:
         raise InputError(f"hub: {error}") from error
@@ -484,7 +485,9 @@ def cmd_outing(args):
     if not found:
         print("FAIL no phone-less outing in the logs")
         return 1
-    if args.hub or args.hub_api:
+    if args.hub_db and args.hub_api:
+        raise InputError("hub: --hub-db and --hub-api exclude each other")
+    if args.hub or args.hub_api or args.hub_db:
         all_points = [p for _, s, e in found for p in outing_points(s, e, events)]
         if args.hub_api:
             url = args.hub_url or os.environ.get("TRACKEX_HUB_URL")
@@ -492,9 +495,7 @@ def cmd_outing(args):
                 raise InputError("hub: --hub-api needs --hub-url or TRACKEX_HUB_URL")
             counts = hub_watch_counts(url, hub_token(args.token_ref), args.fingerprint, days_around(all_points))
         else:
-            if args.hub_db:
-                os.environ["TRACKEX_HUB_DB"] = args.hub_db
-            counts = hub_watch_counts_db(days_around(all_points))
+            counts = hub_watch_counts_db(days_around(all_points), args.hub_db)
         delivered = {"hub": True, "counts": counts}
     else:
         delivered = {"hub": False, "counts": delivered_counts(events)}

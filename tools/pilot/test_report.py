@@ -7,6 +7,8 @@ import io
 import json
 import math
 import os
+import shutil
+import sqlite3
 import stat
 import tempfile
 import threading
@@ -387,78 +389,184 @@ class HubOutingTests(LogDirTest):
 
 
 class HubDbOutingTests(LogDirTest):
-    """Delivery read from the hub database: a local copy (mode=ro) and the ssh route through a stand-in ssh."""
+    """Delivery read from the hub database: a local copy (mode=ro, immutable) and the ssh route through a stand-in ssh."""
 
     def setUp(self):
         super().setUp()
         self.times = [T0 + 10 + i * 20 for i in range(5)]
         self.dbdir = tempfile.mkdtemp()
-        self.addCleanup(lambda: __import__("shutil").rmtree(self.dbdir, ignore_errors=True))
+        self.addCleanup(lambda: shutil.rmtree(self.dbdir, ignore_errors=True))
         self.db = os.path.join(self.dbdir, "hub.sqlite")
 
-    def seed(self, watch_times, extra=()):
-        import sqlite3
-        conn = sqlite3.connect(self.db)
+    def seed(self, watch_times, extra=(), day=None, phone_times=(), deleted=(), db=None, wal=False):
+        day = day or iso(T0)[:10]
+        conn = sqlite3.connect(db or self.db)
+        if wal:
+            conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("CREATE TABLE points (id INTEGER PRIMARY KEY, ts_ms INTEGER, source TEXT, day TEXT, lat REAL, lon REAL)")
+        conn.execute("CREATE TABLE deleted_keys (device_id TEXT, ts_ms INTEGER, source TEXT)")
         for t in list(watch_times) + list(extra):
             conn.execute("INSERT INTO points (ts_ms, source, day, lat, lon) VALUES (?, 'watch', ?, 50, 10)",
-                         (round(t * 1000), iso(T0)[:10]))
-        conn.execute("INSERT INTO points (ts_ms, source, day, lat, lon) VALUES (1, 'phone', ?, 50, 10)", (iso(T0)[:10],))
+                         (round(t * 1000), day))
+        for t in phone_times:
+            conn.execute("INSERT INTO points (ts_ms, source, day, lat, lon) VALUES (?, 'phone', ?, 50, 10)",
+                         (round(t * 1000), day))
+        conn.execute("INSERT INTO points (ts_ms, source, day, lat, lon) VALUES (1, 'phone', ?, 50, 10)", (day,))
+        for t in deleted:
+            conn.execute("INSERT INTO deleted_keys VALUES ('dev', ?, 'watch')", (round(t * 1000),))
         conn.commit()
         conn.close()
         log = Log()
         log.outing("o1", T0, self.times)
         log.write(self.dir)
 
-    def run_db(self, extra_args=(), env=None):
+    def run_db(self, extra_args=("--hub",), env=None):
         with mock.patch.dict(os.environ, env or {}):
-            return run(["outing", "--logs", self.dir, "--hub", *extra_args])
+            return run(["outing", "--logs", self.dir, *extra_args])
 
     def test_every_watch_point_in_the_database_once_passes(self):
         self.seed(self.times)
-        code, out = self.run_db(["--hub-db", self.db])
+        code, out = self.run_db(["--hub", "--hub-db", self.db])
         self.assertEqual(code, 0, out)
         self.assertIn("1 of 1 outings pass", out)
 
     def test_lost_and_duplicated_points_fail(self):
         self.seed(self.times[:-1])
-        code, out = self.run_db(["--hub-db", self.db])
+        code, out = self.run_db(["--hub", "--hub-db", self.db])
         self.assertEqual(code, 1)
         self.assertIn("1 kept point(s) never reached the hub", out)
         os.unlink(self.db)
         self.seed(self.times, extra=self.times[:1])
-        code, out = self.run_db(["--hub-db", self.db])
+        code, out = self.run_db(["--hub", "--hub-db", self.db])
         self.assertEqual(code, 1)
         self.assertIn("1 kept point(s) reached the hub twice", out)
 
-    def test_database_is_opened_read_only(self):
-        self.seed(self.times)
-        os.chmod(self.db, 0o444)
-        code, out = self.run_db(["--hub-db", self.db])
-        self.assertEqual(code, 0, out)
-        import hubdb
-        with self.assertRaises(hubdb.HubDBError):
-            hubdb.rows("DELETE FROM points", self.db)
+    def test_hub_db_alone_gives_the_verdict_of_hub(self):
+        # five committed phone deliveries in the logs, four rows in the copy: --hub-db must not fall back to the phone
+        self.seed(self.times[:-1])
+        for args in (["--hub-db", self.db], ["--hub", "--hub-db", self.db]):
+            code, out = self.run_db(args)
+            self.assertEqual(code, 1, out)
+            self.assertIn("1 kept point(s) never reached the hub", out)
 
-    def test_ssh_route_runs_sqlite_readonly_on_the_vps(self):
+    def test_hub_db_and_hub_api_exclude_each_other(self):
         self.seed(self.times)
-        stub = os.path.join(self.dbdir, "ssh-stub")
+        code, out = self.run_db(["--hub-db", self.db, "--hub-api"])
+        self.assertEqual(code, 2)
+        self.assertIn("exclude each other", out)
+
+    def test_phone_row_at_a_watch_timestamp_is_not_a_delivery(self):
+        self.seed(self.times[:-1], phone_times=self.times[-1:])
+        code, out = self.run_db(["--hub", "--hub-db", self.db])
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 kept point(s) never reached the hub", out)
+
+    def test_points_stored_under_the_neighbouring_local_day_count(self):
+        for shift in (-1, 1):
+            day = str(dt.date.fromisoformat(iso(T0)[:10]) + dt.timedelta(days=shift))
+            if os.path.exists(self.db):
+                os.unlink(self.db)
+            self.seed(self.times, day=day)
+            code, out = self.run_db(["--hub", "--hub-db", self.db])
+            self.assertEqual(code, 0, f"{shift}: {out}")
+
+    def test_a_deleted_key_without_its_point_is_a_lost_point(self):
+        self.seed(self.times[:-1], deleted=self.times[-1:])
+        code, out = self.run_db(["--hub", "--hub-db", self.db])
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 kept point(s) never reached the hub", out)
+
+    def test_local_connection_is_read_only_on_a_writable_file(self):
+        import hubdb
+        self.seed(self.times)
+        self.assertTrue(os.access(self.db, os.W_OK))
+        conn = hubdb.connect_local(self.db)
+        try:
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM points")
+        finally:
+            conn.close()
+        self.assertEqual(len(hubdb.rows("SELECT * FROM points", self.db)), len(self.times) + 1)
+
+    def test_reading_a_wal_copy_creates_no_sidecar_files(self):
+        import hubdb
+        self.seed(self.times, wal=True)
+        before = sorted(os.listdir(self.dbdir))
+        self.assertEqual(len(hubdb.rows("SELECT * FROM points", self.db)), len(self.times) + 1)
+        self.assertEqual(sorted(os.listdir(self.dbdir)), before)
+        self.assertFalse(any(n.endswith(("-wal", "-shm")) for n in before), before)
+
+    def test_special_characters_in_the_copy_path_open_that_file(self):
+        import hubdb
+        for name in ("copy#2.sqlite", "a?b c%41.sqlite"):
+            path = os.path.join(self.dbdir, name)
+            self.seed(self.times, db=path)
+            self.assertEqual(len(hubdb.rows("SELECT * FROM points", path)), len(self.times) + 1, name)
+        self.assertEqual(sorted(os.listdir(self.dbdir)), sorted(["a?b c%41.sqlite", "copy#2.sqlite"]))
+
+    def ssh_stub(self):
+        """A stand-in ssh that records its arguments and runs the generated remote command with a pass-through sudo."""
+        bindir = os.path.join(self.dbdir, "bin")
+        os.mkdir(bindir)
+        Path(bindir, "sudo").write_text('#!/bin/sh\n[ "$1" = "-n" ] || exit 99\nshift\nexec "$@"\n', encoding="utf-8")
+        os.chmod(Path(bindir, "sudo"), 0o755)
         record = os.path.join(self.dbdir, "ssh-args")
-        Path(stub).write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n'
-                              f'exec sqlite3 -readonly -separator "$(printf "\\037")" {self.db}\n', encoding="utf-8")
+        stub = os.path.join(self.dbdir, "ssh-stub")
+        Path(stub).write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {record}\n[ "$1" = "--" ] || exit 98\nshift 2\n'
+                              f'PATH={bindir}:$PATH exec sh -c "$1"\n', encoding="utf-8")
+        os.chmod(stub, 0o755)
+        return stub, record
+
+    def test_ssh_route_runs_the_generated_command_readonly_on_the_vps(self):
+        import hubdb
+        for name in ("hub.sqlite", "copy#2.sqlite"):
+            path = os.path.join(self.dbdir, name)
+            if not os.path.exists(path):
+                self.seed(self.times, db=path)
+        stub, record = self.ssh_stub()
+        for name in ("hub.sqlite", "copy#2.sqlite"):
+            path = os.path.join(self.dbdir, name)
+            code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": "", "TRACKEX_HUB_DB_PATH": path})
+            self.assertEqual(code, 0, out)
+            args = Path(record).read_text(encoding="utf-8").split("\n")
+            self.assertEqual(args[:2], ["--", "vps"])
+            self.assertEqual(args[2], hubdb.remote_command(path))
+            for part in ("sudo -n sqlite3", "-init /dev/null", "-readonly", "?mode=ro"):
+                self.assertIn(part, args[2])
+
+    def test_empty_values_survive_the_ssh_route(self):
+        import hubdb
+        conn = sqlite3.connect(self.db)
+        conn.execute("CREATE TABLE t (a TEXT, b TEXT)")
+        conn.executemany("INSERT INTO t VALUES (?, ?)", [("", ""), ("x", ""), ("", "y")])
+        conn.commit()
+        conn.close()
+        stub, _ = self.ssh_stub()
+        with mock.patch.dict(os.environ, {"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": "", "TRACKEX_HUB_DB_PATH": self.db}):
+            self.assertEqual(hubdb.rows("SELECT a, b FROM t ORDER BY rowid"), [("", ""), ("x", ""), ("", "y")])
+            self.assertEqual(hubdb.rows("SELECT a FROM t WHERE a = 'none'"), [])
+
+    def test_ssh_failure_is_unusable_input_and_echoes_nothing(self):
+        self.seed(self.times)
+        stub = os.path.join(self.dbdir, "ssh-fail")
+        Path(stub).write_text('#!/bin/sh\necho "50.123456,10.654321 synthetic" >&2\necho "50.123456" \nexit 1\n', encoding="utf-8")
         os.chmod(stub, 0o755)
         code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": ""})
-        self.assertEqual(code, 0, out)
-        args = Path(record).read_text(encoding="utf-8")
-        self.assertIn("vps", args)
-        self.assertIn("sudo -n sqlite3 -readonly 'file:/var/lib/bolyki/trackex/db/trackex.sqlite?mode=ro'", args)
-
-    def test_ssh_failure_is_unusable_input(self):
-        self.seed(self.times)
-        code, out = self.run_db(env={"TRACKEX_HUB_SSH": "false", "TRACKEX_HUB_DB": ""})
         self.assertEqual(code, 2)
-        self.assertIn("hub database read failed over ssh", out)
+        self.assertIn("hub database read failed over ssh (exit 1)", out)
+        self.assertNotIn("50.123", out)
         self.assertNotIn("Traceback", out)
+
+    def test_host_starting_with_a_dash_is_refused_before_ssh_runs(self):
+        self.seed(self.times)
+        stub = os.path.join(self.dbdir, "ssh-never")
+        marker = os.path.join(self.dbdir, "ran")
+        Path(stub).write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        os.chmod(stub, 0o755)
+        code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": "", "TRACKEX_HUB_SSH_HOST": "-V"})
+        self.assertEqual(code, 2)
+        self.assertIn("not a usable host name", out)
+        self.assertFalse(os.path.exists(marker))
 
 
 class ZoneSleepTests(LogDirTest):
