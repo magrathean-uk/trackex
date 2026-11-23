@@ -112,6 +112,20 @@ Notes on the columns: "held MiB" is what the loaded `MapModel` costs; "peak MiB 
 
 Up to about 1M points the existing all-time reads are fine on the hub and the phone: replies are 3 to 4 MiB at levels 3 to 1, decode is under 0.1 s and the model holds under 20 MiB, so tiles are not needed for size or memory at the current scale. What breaks first as history grows is the renderer, not the data: a 5 km city view already takes over a second to draw at 1M points because every line of the history is drawn, and the 5M hub read takes 9.5 s warm. Tiles should therefore be keyed by zoom level and area (level 3 for the whole-history view, finer levels only for the viewport), so the phone requests and draws only what is on screen, and the hub should cache or precompute per-tile geometry with a cheap validator rather than rebuilding and hashing the full page for a 304 (the revalidation cost equals the build cost today). Level 0 for the whole history (22 MiB at 1M, 110 MiB at 5M, 351 MiB decode peak at 5M) should never be requested without an area. The per-day or per-line cost behind the flat 9.5 s at 5M should be profiled before the tile design fixes its granularity.
 
+## Route tiles at 1M (V11-HUB-TILES)
+
+`GET /v1/tiles/{z}/{x}/{y}` measured by the same harness (`tile_passes` in `hub/examples/v11_bench/main.rs`), 1M commute history, one run on the shared Mac after the tracks passes (day geometry already cached), fastest of 3 for warm and 304. The same run's tracks numbers are given for comparison next to the earlier ones.
+
+| read | tiles | reply | cold s | warm s (stored) | 304 s |
+|---|---|---|---|---|---|
+| first tile read (takes the bounds of all 1000 days) | 1 | 8 B | 0.12 | - | - |
+| whole history at z7 (fits in 4 tiles) | 4 | 20 KB (largest 18 KB) | 0.039 | 0.002 | 0.002 |
+| city view, 3 x 3 tiles at z13 around home | 9 | 2.6 MiB (largest 1.6 MB) | 0.60 | 0.009 | 0.006 |
+| for comparison: tracks level 3, all pages (this run / earlier) | 2 pages | 2.9 MiB / 2.9 MiB | 2.43 / 2.65 | 0.56 / 0.58 | 0.42 (rebuilds the page) |
+| for comparison: tracks level 0, all pages (this run / earlier) | 12 pages | 21.8 MiB / 21.8 MiB | - | 0.76 / 0.78 | - |
+
+Reading: the whole-history view drops from 2.9 MiB to 20 KB, and a revalidation drops from 0.42 s (the full page rebuilt and hashed) to about 1 ms per tile, because the tile tag comes from the day bounds and generations alone. The home tile at z13 hits the 200 000-segment budget (1.6 MB): a thousand days of the same commute at level 0 draw many distinct pixel segments, since GPS noise moves each day by a pixel or two. If that size matters for the phone renderer, the cheapest levers are level 1 at z13 or a lower segment budget; both are one-line changes in `hub/src/geo/tiles.rs`.
+
 ## Reproduce
 
 In a host slot, from the repository root with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.
