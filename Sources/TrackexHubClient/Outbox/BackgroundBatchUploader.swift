@@ -154,7 +154,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         guard !stored.rePairRequired else { throw HubError.unauthorized }
         let body: Data
         do {
-            body = try OverlandCodec.encode(points, deviceID: deviceID)
+            body = try OverlandCodec.encodeUpload(points, install: deviceID)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {

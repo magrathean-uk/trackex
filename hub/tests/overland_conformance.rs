@@ -206,8 +206,17 @@ fn expected(bytes: &[u8]) -> Expected {
         .iter()
         .map(|f| {
             let p = &f.properties;
+            // Imports are keyed under `import` whatever device_id they carry (DEC-054).
+            let import = matches!(
+                p.trackex_source.as_deref(),
+                Some("health" | "gpx" | "timeline")
+            );
             (
-                p.device_id.clone(),
+                if import {
+                    Some("import".to_owned())
+                } else {
+                    p.device_id.clone()
+                },
                 p.timestamp.clone(),
                 p.trackex_source.clone(),
             )
@@ -393,7 +402,7 @@ async fn overland_deleted_keys_are_dropped_and_the_rest_stored() {
 }
 
 #[tokio::test]
-async fn overland_first_feature_with_a_key_wins_and_nothing_is_updated() {
+async fn overland_first_feature_with_a_key_wins_and_only_a_break_is_merged() {
     let hub = Hub::start("first-wins").await;
     hub.ingest(&batch(&[
         feature(
@@ -402,7 +411,8 @@ async fn overland_first_feature_with_a_key_wins_and_nothing_is_updated() {
             50.0,
             r#","trackex_keep":true"#,
         ),
-        // The same instant written with another offset is the same key.
+        // The same instant written with another offset is the same key; its break is merged into
+        // the stored point, nothing else is.
         feature(
             "2026-06-15T08:00:00Z",
             11.0,
@@ -422,7 +432,7 @@ async fn overland_first_feature_with_a_key_wins_and_nothing_is_updated() {
     .assert_ok();
     assert_eq!(
         hub.dump(),
-        "d1|1781510400000|60|2026-06-15|50.0|10.0|NULL|-1.0|-1.0|-1.0|phone|NULL|0|0|1"
+        "d1|1781510400000|60|2026-06-15|50.0|10.0|NULL|-1.0|-1.0|-1.0|phone|NULL|0|1|1"
     );
 }
 

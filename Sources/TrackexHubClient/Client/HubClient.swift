@@ -172,10 +172,12 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 2
 
+    /// Uploads `points`; `deviceID` is the install's identifier, and each point goes out under
+    /// `Contract.uploadDeviceID(for:install:)`.
     public func ingest(_ points: [Point], deviceID: String) async throws {
         let body: Data
         do {
-            body = try OverlandCodec.encode(points, deviceID: deviceID)
+            body = try OverlandCodec.encodeUpload(points, install: deviceID)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {
@@ -330,5 +332,15 @@ struct HubRequest: Sendable {
         }
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         return request
+    }
+}
+
+extension OverlandCodec {
+    /// The interface 2 body of an upload from install `install`: each point under
+    /// `Contract.uploadDeviceID(for:install:)`, so imports go out as `import` (DEC-054).
+    static func encodeUpload(_ points: [Point], install: String) throws -> Data {
+        try encode(points.map {
+            OverlandRecord(deviceID: Contract.uploadDeviceID(for: $0.source, install: install), point: $0)
+        })
     }
 }
