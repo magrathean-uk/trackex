@@ -21,7 +21,7 @@ Every line is `{"t","device","build","commit","kind","fields"}` as written by `J
 
 | kind | device | fields | used for |
 | --- | --- | --- | --- |
-| `session` | either | `event: "phase"`, `phase` (1 to 8), `mechanism` (`A` or `B`) when set on the Diagnostics screen; starts a phase for every device until the next one | per-phase summary |
+| `session` | either | `event: "phase"`, `phase` (1 to 8), `mechanism`; an optional marker that starts a phase for every device until the next one. The app no longer writes it (the phase stepper was removed with the pilot controls), so a log without markers is summarised as one "before any phase" window | per-phase summary |
 | `session` | watch | `event: "outing_start"`, `outing` (id), `mechanism`, `phone_lat`, `phone_lon` (where the phone was left: where the watch was at the last fresh phone heartbeat; never the phone's own fix, whose distance only appears as `distance_m` on `presence_answer`; absent when the watch had no position then); when that place is inside a zone also `zone_lat`, `zone_lon`, `zone_radius_m`. Written when tracking starts and no outing is open | outing |
 | `session` | watch | `event: "tracking_start"`, `trigger` (`auto`, `action_button`, `complication`, `app` for the button on the watch screen), `touches` (0 for `auto`, 1 for a press), `mechanism`, `outing` | Q2, Q4, touch count |
 | `session` | watch | `event: "outing_end"`, `outing`; written once the phone heartbeat is back and the watch no longer tracks | outing window |

@@ -340,13 +340,6 @@ final class AppModel {
         if settings.contextSettings != before { WatchFeature.settingsChanged() }
     }
 
-    func announcePhase(_ phase: Int) {
-        update { $0.phase = phase }
-        services.log.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("phase"), "phase": .int(phase), "mechanism": .string("A")
-        ]))
-    }
-
     func armExitInBackground() {
         exitInBackground.arm()
         exitArmed = true

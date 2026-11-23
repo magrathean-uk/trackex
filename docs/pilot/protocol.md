@@ -20,8 +20,8 @@ The questions are the nine on-device questions of M01 (Q1 to Q9):
 
 - Both devices run the same build. On the hidden Diagnostics screen of each, confirm the build number and commit match.
 - On the phone, tap the Settings build line five times to open Diagnostics. On the watch, hold the status word for one second to open Diagnostics; ordinary taps keep their usual behaviour.
-- Set the mechanism and test zone on the phone's Diagnostics screen. Changes reach the watch without relaunching either app. Check the mechanism and phone zones in watch Diagnostics before leaving the phone behind.
-- Select the phase on the phone's Diagnostics screen as you begin it. Phase markers are phone-only; the report aligns watch log entries with them by time.
+- The phone's Diagnostics screen no longer sets a mechanism or test zone (mechanism A only); use a real zone from the Zones screen and check the phone zones in watch Diagnostics before leaving the phone behind.
+- The phone no longer has a phase stepper (removed after mechanism A was chosen, DEC-053); phase markers are optional and the report summarises an unmarked log as one window.
 - Location is set to Always, Motion and notifications are allowed, and the complication is on the watch face.
 - Both apps are logging diagnostics. Logs are exported only in the last phase and are kept outside the repository (see Phase 8).
 - Note on paper, not in the repository, where the phone was left and where the watch's first point appeared. Coordinates never go into this repository.
