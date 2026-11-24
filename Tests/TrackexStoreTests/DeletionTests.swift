@@ -128,6 +128,25 @@ import TrackexCore
         #expect(try store.rowCount("outbox_operation") == 0)
     }
 
+    @Test func aPolarPurgeIncludesTheFullLongitudeRange() async throws {
+        let store = try PhoneStore.inMemory()
+        let centre = Coordinate(latitude: 90, longitude: -180)
+        let circle = ZoneCircle(centre: centre, radiusMetres: 100)
+        var inside = makePoint(0)
+        inside.latitude = centre.latitude
+        inside.longitude = 180
+        var outside = makePoint(10)
+        outside.latitude = centre.latitude - 1
+        outside.longitude = inside.longitude
+        let receipt = try await store.pointSink.commit([inside, outside], origin: .phone, endOfStream: true)
+        try #require(receipt.stored == 2)
+
+        let ticket = try await store.deleteLocally(.area(circle))
+        #expect(ticket.localDeleted == 1)
+        #expect(try await store.pendingPoints().map(\.timestamp) == [outside.timestamp])
+        #expect(try store.rowCount("point") == 1)
+    }
+
     @Test func tombstonesArePermanentAcrossReopening() async throws {
         let db = try TempDatabase()
         let clock = TestClock()

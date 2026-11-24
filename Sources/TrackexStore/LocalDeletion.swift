@@ -133,7 +133,8 @@ extension PhoneStore {
         let set = ZoneSet(circles: [circle])
         let latSpan = circle.radiusMetres / Contract.earthRadiusMetres * 180 / .pi * 1.01
         let cosLat = cos(circle.centre.latitude * .pi / 180)
-        let lonSpan = cosLat > 0.01 ? min(180, latSpan / cosLat) : 180
+        // The projection uses the unwrapped difference between longitudes, which can reach 360 degrees.
+        let lonSpan = cosLat > 0 ? min(360, latSpan / cosLat) : 360
         let rows = try Row.fetchAll(
             db, sql: "SELECT id, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
             arguments: [
