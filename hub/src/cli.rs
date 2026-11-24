@@ -38,7 +38,8 @@ commands:
   invite                print a single-use pairing invitation
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
-  migrate               apply pending schema migrations
+  migrate               apply pending schema migrations (needs the configured
+                        address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
 
 The configuration defaults to /etc/trackex-hub/config.toml.";
@@ -204,50 +205,113 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
 }
 
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
-/// migrates, so a hub never changes the schema under another hub (an advisory lock on
-/// `<database>.lock`, released when the process exits however it ends).
+/// migrates, so a hub never changes the schema under another hub (an advisory `flock` on
+/// `<database>.lock` beside the resolved database path, released when the process exits however
+/// it ends).
 #[derive(Debug)]
 pub struct DatabaseLock {
     _file: File,
 }
 
 /// Takes [`DatabaseLock`] for `database`, failing at once when another process holds it.
+///
+/// The path is resolved first (symlinks and relative parts), so every alias of one database
+/// shares one lock. The sidecar is opened read-only, which is enough for `flock`, so a sidecar
+/// another user created (`migrate` run as root before the service starts) never stops the
+/// service; when it is missing it is created and, where permitted, given the database's owner.
 pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
-    let mut path = database.as_os_str().to_owned();
+    let mut path = resolved_database(database)?.into_os_string();
     path.push(".lock");
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| CliError(format!("cannot open {}: {e}", Path::new(&path).display())))?;
+    let path = PathBuf::from(path);
+    let file = open_lock_file(&path, database)
+        .map_err(|e| CliError(format!("cannot open {}: {e}", path.display())))?;
     match file.try_lock() {
         Ok(()) => Ok(DatabaseLock { _file: file }),
         Err(TryLockError::WouldBlock) => Err(CliError(format!(
             "{} is in use by another trackex-hub process",
             database.display()
         ))),
-        Err(TryLockError::Error(e)) => Err(CliError(format!(
-            "cannot lock {}: {e}",
-            Path::new(&path).display()
-        ))),
+        Err(TryLockError::Error(e)) => {
+            Err(CliError(format!("cannot lock {}: {e}", path.display())))
+        }
     }
 }
 
-/// Refuses while something listens on `bind`: a running hub from before [`DatabaseLock`] holds
-/// no lock, but it holds its address. An address not present yet has no listener.
-fn ensure_not_serving(bind: SocketAddr) -> Result<(), CliError> {
-    match TcpListener::bind(bind) {
-        Err(e) if e.kind() == ErrorKind::AddrInUse => Err(CliError(format!(
-            "{bind} is in use; stop the running hub before migrating"
-        ))),
-        _ => Ok(()),
+/// `database` with symlinks resolved; a database not created yet resolves its directory.
+fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
+    let failed =
+        |e: std::io::Error| CliError(format!("cannot resolve {}: {e}", database.display()));
+    match database.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let name = database.file_name().ok_or_else(|| failed(e))?;
+            let dir = match database.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                _ => Path::new("."),
+            };
+            Ok(dir.canonicalize().map_err(failed)?.join(name))
+        }
+        Err(e) => Err(failed(e)),
     }
+}
+
+/// Opens the lock sidecar read-only, creating it first when it is missing.
+fn open_lock_file(path: &Path, database: &Path) -> std::io::Result<File> {
+    loop {
+        match File::open(path) {
+            Ok(file) => return Ok(file),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let mut create = OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut create, 0o644);
+        match create.open(path) {
+            Ok(file) => {
+                give_to_database_owner(&file, database);
+                return Ok(file);
+            }
+            // Another process created it between the two opens: open theirs.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Best effort: a sidecar created by root (an offline `migrate`) goes to the owner of the
+/// database, or of its directory before the database exists. Without privilege this is a no-op.
+fn give_to_database_owner(file: &File, database: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(database)
+            .or_else(|_| std::fs::metadata(database.parent().unwrap_or(Path::new("."))));
+        if let (Ok(owner), Ok(mine)) = (owner, file.metadata())
+            && (owner.uid(), owner.gid()) != (mine.uid(), mine.gid())
+        {
+            let _ = std::os::unix::fs::fchown(file, Some(owner.uid()), Some(owner.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, database);
+}
+
+/// Reserves the configured listener for `migrate`. In the deploy shape (one unit, one port) the
+/// port is the guard against a running hub from before [`DatabaseLock`], which takes no lock but
+/// holds its address, so `migrate` refuses unless it can hold that address itself.
+fn reserve_listener(bind: SocketAddr) -> Result<TcpListener, CliError> {
+    TcpListener::bind(bind).map_err(|e| {
+        CliError(format!(
+            "cannot reserve {bind} ({e}); migrate needs the hub's configured address: \
+             stop the running hub and make sure the address is present before migrating"
+        ))
+    })
 }
 
 fn migrate(config: &Config) -> Result<(), CliError> {
     let _lock = lock_database(&config.database)?;
-    ensure_not_serving(config.bind)?;
+    let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
     } else {

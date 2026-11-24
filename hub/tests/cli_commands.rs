@@ -388,6 +388,80 @@ fn cli_migrate_is_refused_while_the_bind_address_is_in_use() {
     assert_eq!(schema_version(&hub.db()), previous);
 }
 
+/// Lead ruling: `migrate` holds the configured address itself, so one it cannot reserve (here an
+/// address not present on the host) refuses with a clear message and creates nothing.
+#[test]
+fn cli_migrate_is_refused_when_it_cannot_reserve_the_bind_address() {
+    let hub = Hub::with_bind("migrate-absent", "10.254.254.254:47123");
+    let out = hub.run(&["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("cannot reserve 10.254.254.254:47123"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("stop the running hub"), "{stderr}");
+    assert!(!hub.db().exists());
+}
+
+/// Review blocker: a lock sidecar this user cannot write (left by `migrate` run as another user,
+/// simulated with mode 0444) stops neither `migrate` nor `serve`, and still excludes a second
+/// owner.
+#[cfg(unix)]
+#[test]
+fn cli_a_read_only_lock_sidecar_stops_neither_migrate_nor_serve() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = Hub::new("readonly-lock");
+    let sidecar = hub.dir.join("hub.sqlite.lock");
+    std::fs::write(&sidecar, b"").unwrap();
+    std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let migrate = hub.run(&["migrate"]);
+    assert!(migrate.status.success(), "{}", text(&migrate.stderr));
+    let mut serving = hub.spawn_serve_until("listening on");
+    let second = hub.run(&["migrate"]);
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(second.status.code(), Some(1));
+    assert!(
+        text(&second.stderr).contains("in use by another trackex-hub process"),
+        "{}",
+        text(&second.stderr)
+    );
+    let mode = std::fs::metadata(&sidecar).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+}
+
+/// Review medium: a symlink to the database, or a database reached through a symlinked
+/// directory before it exists, shares the real path's lock.
+#[cfg(unix)]
+#[test]
+fn database_lock_is_shared_by_every_alias_of_one_database() {
+    let hub = Hub::new("lock-alias");
+    let real_dir = hub.dir.join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let db = real_dir.join("hub.sqlite");
+    let dir_alias = hub.dir.join("alias-dir");
+    std::os::unix::fs::symlink(&real_dir, &dir_alias).unwrap();
+
+    // Not created yet: the directory is resolved.
+    let held = hub::cli::lock_database(&db).unwrap();
+    let refused = hub::cli::lock_database(&dir_alias.join("hub.sqlite"));
+    assert!(refused.unwrap_err().0.contains("in use"));
+    drop(held);
+
+    // Created: a symlink to the file shares the lock too.
+    drop(Store::open(&db).unwrap());
+    let file_alias = hub.dir.join("alias.sqlite");
+    std::os::unix::fs::symlink(&db, &file_alias).unwrap();
+    let held = hub::cli::lock_database(&file_alias).unwrap();
+    let refused = hub::cli::lock_database(&db);
+    assert!(refused.unwrap_err().0.contains("in use"));
+    drop(held);
+    assert!(hub::cli::lock_database(&db).is_ok());
+    assert!(!hub.dir.join("alias.sqlite.lock").exists());
+}
+
 /// Issue #66: a bind address not present yet (a private address no test host holds) keeps
 /// `serve` running and retrying instead of exiting; nothing is migrated while it waits.
 #[test]
