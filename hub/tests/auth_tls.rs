@@ -290,8 +290,23 @@ impl Served {
             .spawn()
             .unwrap();
         let served = Self { dir, child, addr };
+        // `serve` reserves the port before it creates the TLS identity, so an open port is not
+        // ready yet: wait until the pinned HTTPS health check answers.
+        let (cert, key) = tls::paths_for(&served.dir.join("hub.sqlite"));
         let deadline = Instant::now() + Duration::from_secs(20);
-        while TcpStream::connect(addr).is_err() {
+        loop {
+            let ready = TcpStream::connect(addr).is_ok()
+                && tls::load(&cert, &key).is_ok_and(|identity| {
+                    https(
+                        addr,
+                        &identity.pin(),
+                        "GET /healthz HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\r\n",
+                    )
+                    .is_ok_and(|reply| reply.starts_with("HTTP/1.1 200"))
+                });
+            if ready {
+                break;
+            }
             assert!(Instant::now() < deadline, "hub did not start");
             std::thread::sleep(Duration::from_millis(50));
         }
