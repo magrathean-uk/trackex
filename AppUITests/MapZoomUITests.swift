@@ -80,11 +80,12 @@ final class TrackexMapZoomUITests: XCTestCase {
             defer { previous = glow.count }
             return glow.count > 0 && glow.count == previous
         }
-        _ = XCTWaiter().wait(for: [expectation(for: settled, evaluatedWith: map)], timeout: 15)
+        let wait = XCTWaiter().wait(for: [expectation(for: settled, evaluatedWith: map)], timeout: 15)
         let shot = XCTAttachment(data: screenshot.pngRepresentation, uniformTypeIdentifier: "public.png")
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+        XCTAssertEqual(wait, .completed, "\(name): the route never settled")
         return glow
     }
 

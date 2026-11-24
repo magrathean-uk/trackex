@@ -72,7 +72,7 @@ extension PhoneStore {
     }
 
     /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
-    /// install each watch point came from (by timestamp, and on the point itself where two share one), so each goes out
+    /// install each watch point came from (by timestamp, which names one watch point in the store), so each goes out
     /// under its own `device_id` (DEC-059). A watch point stored before that has none and goes out under the phone
     /// install.
     public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
@@ -81,8 +81,7 @@ extension PhoneStore {
 
     private static func batchUpload(_ id: Int64, _ db: Database) throws -> (points: [Point], watchInstalls: [Date: String]) {
         var watchInstalls: [Date: String] = [:]
-        var installs: [String?] = []
-        var points = try Row.fetchAll(db, sql: """
+        let points = try Row.fetchAll(db, sql: """
             SELECT \(PointRows.columns), point.watch_install, import_run.token AS import_token
             FROM point JOIN pending_upload ON pending_upload.point_id = point.id
             LEFT JOIN import_run ON import_run.id = point.import_id
@@ -90,16 +89,10 @@ extension PhoneStore {
             """, arguments: [id]).map { row in
             var point = PointRows.point(row)
             point.importRun = row["import_token"]
-            let install: String? = point.source == .watch ? row["watch_install"] : nil
-            if let install { watchInstalls[point.timestamp] = install }
-            installs.append(install)
+            if point.source == .watch, let install: String = row["watch_install"] {
+                watchInstalls[point.timestamp] = install
+            }
             return point
-        }
-        // Two installs' watch points at one timestamp (#16): the map cannot tell them apart, so each carries its own.
-        let watchTimes = points.filter { $0.source == .watch }.map(\.timestamp)
-        let shared = Set(Dictionary(grouping: watchTimes, by: { $0 }).filter { $0.value.count > 1 }.keys)
-        for index in points.indices where points[index].source == .watch && shared.contains(points[index].timestamp) {
-            points[index].watchInstall = installs[index]
         }
         return (points, watchInstalls)
     }
