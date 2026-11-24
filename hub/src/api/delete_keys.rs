@@ -5,15 +5,15 @@
 //! ever reach imported points. In one transaction, per key: a stored row whose `import_run` equals
 //! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
 //! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
-//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). A tombstone with no
-//! stored row clears the geometry and summary of the days holding the previous and the next stored
-//! point of the source (with mixed UTC offsets near midnight they can differ, and the pair it splits
-//! can lie on either), since the line is broken across it when drawn (`geo::gaps`). It then sets `break_before` on every
+//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). Every new tombstone,
+//! with a stored row or without, clears the geometry and raises the generation of every local day
+//! holding stored points of the source on both sides of it, whatever their UTC offsets, since the
+//! line is broken across it when drawn (`geo::gaps`). It then sets `break_before` on every
 //! remaining point that followed a removed point in its source sequence (the neighbour relation of
 //! `delete.rs`) and clears the cached geometry of every day that changed, taken from the stored
 //! rows. `day_index` follows through its triggers.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use axum::Json;
 use axum::body::Body;
@@ -27,6 +27,7 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::store::StoreError;
 use crate::store::geometry;
 use crate::store::points::{IMPORT_DEVICE_ID, Source, is_run_token};
+use crate::store::tiles;
 
 /// Most timestamps in one request (the ingest batch limit).
 pub const MAX_KEYS: usize = 1000;
@@ -68,6 +69,7 @@ pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Keys
     let (deleted, kept) = state
         .with_store(move |store| delete_keys(store.conn_mut(), &set))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: delete keys deleted={deleted} kept={kept}"
     ));
@@ -146,19 +148,12 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     let mut removed: HashSet<i64> = HashSet::new();
     let mut days: BTreeSet<String> = BTreeSet::new();
     let mut kept = 0;
-    // Days that only gained a tombstone between stored points: their cached geometry and summary
-    // are stale although no row of theirs changed.
-    let mut touched: BTreeSet<String> = BTreeSet::new();
+    // Every new tombstone: it can split a stored pair of any local day it falls inside.
+    let mut tombstones: BTreeSet<i64> = BTreeSet::new();
     {
         let mut find = tx.prepare(
             "SELECT id, day, import_run FROM points
              WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
-        )?;
-        let mut next_day = tx.prepare(
-            "SELECT day FROM points WHERE source = ?1 AND ts_ms > ?2 ORDER BY ts_ms LIMIT 1",
-        )?;
-        let mut previous_day = tx.prepare(
-            "SELECT day FROM points WHERE source = ?1 AND ts_ms < ?2 ORDER BY ts_ms DESC LIMIT 1",
         )?;
         let mut key = tx.prepare(
             "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, ?3)
@@ -175,21 +170,12 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
                     key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
                     removed.insert(id);
                     days.insert(day);
+                    tombstones.insert(*ts);
                 }
                 Some(_) => kept += 1,
                 None => {
-                    // A tombstone alone can split a stored pair (the break is derived when
-                    // geometry is drawn): the pair spans the previous and the next stored point of
-                    // the source, which can lie on different local days.
                     if key.execute(params![IMPORT_DEVICE_ID, ts, source])? > 0 {
-                        for neighbour in [&mut previous_day, &mut next_day] {
-                            if let Some(day) = neighbour
-                                .query_row(params![source, ts], |r| r.get(0))
-                                .optional()?
-                            {
-                                touched.insert(day);
-                            }
-                        }
+                        tombstones.insert(*ts);
                     }
                 }
             }
@@ -209,11 +195,10 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     }
     for day in &days {
         geometry::clear_day(&tx, day)?;
+        tiles::retake_bounds(&tx, day)?;
     }
-    for day in touched.difference(&days) {
-        geometry::clear_day(&tx, day)?;
-        geometry::bump_generation(&tx, day)?;
-    }
+    let keys = BTreeMap::from([(source.to_owned(), tombstones)]);
+    geometry::clear_split_days(&tx, &keys, &days)?;
     tx.commit()?;
     Ok((removed.len(), kept))
 }

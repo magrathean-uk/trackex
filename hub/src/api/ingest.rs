@@ -50,6 +50,7 @@ pub async fn overland(
     let counts = state
         .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: {}",
         ingest_line(&device_prefix(&device.device_id), received, counts)

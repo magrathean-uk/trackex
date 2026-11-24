@@ -504,7 +504,9 @@ async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, S
     (status, tag, raw[split + 4..].to_vec())
 }
 
-/// Tile reads (v1.1): the first read (which takes the bounds of every day), the whole history at
+/// Tile reads (v1.1): the first read, a cold start (every day's geometry cleared, as a migration
+/// leaves it: the overview reads answer partial tiles without building, then every day is warmed
+/// in one go, the work the background warmer spreads over its steps), the whole history at
 /// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
 /// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
 async fn tile_passes(hub: &Hub, reps: usize) -> String {
@@ -512,27 +514,51 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
     let first = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
     assert_eq!(first.0, 200);
     let first_secs = started.elapsed().as_secs_f64();
-    let (min_x, min_y, max_x, max_y): (f64, f64, f64, f64) = hub
+    let (min_lon, max_lon, min_lat, max_lat): (f64, f64, f64, f64) = hub
         .db()
         .query_row(
-            "SELECT min(min_x), min(min_y), max(max_x), max(max_y) FROM day_bounds",
+            "SELECT min(min_lon), max(max_lon), min(min_lat), max(max_lat) FROM day_bounds",
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    let cover = |z: u8| {
-        let n = f64::from(1u32 << z);
-        let cell = |v: f64| ((v * n) as u32).min((1u32 << z) - 1);
-        let mut v = Vec::new();
-        for x in cell(min_x)..=cell(max_x) {
-            for y in cell(min_y)..=cell(max_y) {
-                v.push((z, x, y));
-            }
-        }
-        v
+    let all = hub::store::tiles::Bounds {
+        min_lon,
+        max_lon,
+        min_lat,
+        max_lat,
     };
-    let overview_zoom = (2u8..=16).rev().find(|&z| cover(z).len() <= 4).unwrap_or(2);
-    let overview = cover(overview_zoom);
+    // The tile ranges are counted before any cell is listed: a history spread over the world
+    // would otherwise list billions of z16 cells to find the zoom.
+    let cells = |z: u8| {
+        let (x0, x1, y0, y1) = all.tile_range(z, 0.0);
+        (x1 - x0 + 1) * (y1 - y0 + 1)
+    };
+    let overview_zoom = (2u8..=16).rev().find(|&z| cells(z) <= 4).unwrap_or(2);
+    let overview: Vec<(u8, u32, u32)> = {
+        let (x0, x1, y0, y1) = all.tile_range(overview_zoom, 0.0);
+        (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (overview_zoom, x as u32, y as u32)))
+            .take(16)
+            .collect()
+    };
+    let cleared = hub.db().execute("DELETE FROM day_geometry", []).unwrap();
+    let partial = read_tiles(hub, &overview, None).await;
+    let partial_tagged = partial.tags.iter().filter(|t| !t.is_empty()).count();
+    let started = Instant::now();
+    hub.warm();
+    let warm_all_secs = started.elapsed().as_secs_f64();
+    eprintln!(
+        "  tiles cold start: {cleared} geometry rows cleared, overview read {:.3} s ({} bytes, \
+         {partial_tagged} of {} tagged), warming every day {warm_all_secs:.3} s",
+        partial.secs,
+        partial.bytes,
+        overview.len()
+    );
+    let cold_start = format!(
+        r#""cold_start":{{"rows_cleared":{cleared},"overview_read_secs":{:.3},"overview_bytes":{},"overview_tagged":{partial_tagged},"warm_all_secs":{warm_all_secs:.3}}}"#,
+        partial.secs, partial.bytes
+    );
     let (lat, lon): (f64, f64) = hub
         .db()
         .query_row("SELECT lat, lon FROM points ORDER BY id LIMIT 1", [], |r| {
@@ -544,7 +570,9 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
     let city: Vec<(u8, u32, u32)> = (0..9)
         .map(|i| (13u8, cx + i % 3 - 1, cy + i / 3 - 1))
         .collect();
-    let mut out = format!(r#"{{"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#);
+    let mut out = format!(
+        r#"{{{cold_start},"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#
+    );
     for (name, set) in [("overview", &overview), ("city_z13_3x3", &city)] {
         let cold = read_tiles(hub, set, None).await;
         let mut warm = f64::MAX;

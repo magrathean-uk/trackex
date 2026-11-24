@@ -1,9 +1,11 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::StoreError;
-use super::points::{Event, NewPoint, Source};
+use super::points::{Event, NewPoint, Source, day_key};
 
 /// Replaces the geometry of `day` at `level`.
 pub fn put(
@@ -33,12 +35,89 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
         .optional()?)
 }
 
+/// Up to `limit` days with points but without built geometry, newest first (by day text), only
+/// days before `before` when given: the background warmer's work list.
+pub fn cold_days(
+    conn: &Connection,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.day FROM day_index d
+         WHERE d.point_count > 0 AND (?1 IS NULL OR d.day < ?1)
+           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
+         ORDER BY d.day DESC LIMIT ?2",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![before, limit], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Removes every level of `day`; returns the number of rows removed. Every stored tile the day's
 /// bounds touch goes with it (and the bounds), so a changed or deleted day leaves no trace in a
 /// tile; the tiles rebuild on their next read.
 pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     super::tiles::forget_day(conn, day)?;
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
+}
+
+/// Most hours a point's local day can start before its UTC time (offset +14:00) and end after
+/// it (24 h plus offset -14:00): a day holding points on both sides of a key starts within this
+/// window around the key.
+const DAY_REACH_BEFORE_MS: i64 = 38 * 3_600_000;
+const DAY_REACH_AFTER_MS: i64 = 14 * 3_600_000;
+
+/// The local days whose drawn line new tombstones can split: a day holding a stored point of the
+/// key's source before the key and one after it, whatever their UTC offsets (the break is derived
+/// when the geometry is drawn, `geo::gaps`, so a key splits a pair of any day it falls inside).
+/// `keys` maps a source name to its new tombstoned timestamps.
+pub fn days_split_by(
+    conn: &Connection,
+    keys: &BTreeMap<String, BTreeSet<i64>>,
+) -> Result<BTreeSet<String>, StoreError> {
+    let mut span = conn.prepare_cached(
+        "SELECT min(ts_ms), max(ts_ms) FROM points WHERE day = ?1 AND source = ?2",
+    )?;
+    let mut out = BTreeSet::new();
+    for (source, times) in keys {
+        let mut candidates = BTreeSet::new();
+        for &t in times {
+            // Stepped in milliseconds, not by comparing day keys: as text "10000-01-01" sorts
+            // before "9999-12-31".
+            let end = t.saturating_add(DAY_REACH_AFTER_MS);
+            let mut at = t.saturating_sub(DAY_REACH_BEFORE_MS);
+            while at < end {
+                candidates.insert(day_key(at, 0));
+                at = at.saturating_add(86_400_000);
+            }
+            candidates.insert(day_key(end, 0));
+        }
+        for day in candidates {
+            let (first, last): (Option<i64>, Option<i64>) =
+                span.query_row(params![day, source], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            if let (Some(first), Some(last)) = (first, last)
+                && last - first >= 2
+                && times.range(first + 1..last).next().is_some()
+            {
+                out.insert(day);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Clears the geometry and raises the generation (so the summary and every tile validator move
+/// on) of each day `keys` split that is not in `changed`, whose rows changed already.
+pub fn clear_split_days(
+    conn: &Connection,
+    keys: &BTreeMap<String, BTreeSet<i64>>,
+    changed: &BTreeSet<String>,
+) -> Result<(), StoreError> {
+    for day in days_split_by(conn, keys)?.difference(changed) {
+        clear_day(conn, day)?;
+        bump_generation(conn, day)?;
+    }
+    Ok(())
 }
 
 /// Raises the generation of `day`, so its stored summary is recomputed although none of its rows

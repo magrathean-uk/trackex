@@ -6,7 +6,9 @@
 mod synth;
 
 use hub::geo::format_utc_ms;
-use hub::geo::tiles::{SegmentKey, decode, empty_payload, level_for_zoom, normalised, tile_pixel};
+use hub::geo::tiles::{
+    CLIP_MARGIN, SegmentKey, decode, empty_payload, level_for_zoom, normalised, tile_pixel,
+};
 use synth::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -20,6 +22,7 @@ const LON: f64 = 19.0;
 struct Raw {
     status: u16,
     etag: Option<String>,
+    cache_control: Option<String>,
     body: Vec<u8>,
 }
 
@@ -56,18 +59,31 @@ async fn send_body(
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let head = String::from_utf8(raw[..split].to_vec()).unwrap();
     let status = head[9..12].parse().unwrap();
-    let etag = head.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.eq_ignore_ascii_case("etag").then(|| v.trim().to_owned())
-    });
+    let header = |name: &str| {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+        })
+    };
     Raw {
         status,
-        etag,
+        etag: header("etag"),
+        cache_control: header("cache-control"),
         body: raw[split + 4..].to_vec(),
     }
 }
 
+/// Tile `z/x/y` once every day's geometry is warm (as the background warmer leaves it): a final
+/// reply with a tag.
 async fn tile(hub: &Hub, z: u8, x: u32, y: u32) -> Raw {
+    hub.warm();
+    let r = tile_cold(hub, z, x, y).await;
+    assert!(r.etag.is_some() && r.cache_control.is_none(), "{z}/{x}/{y}");
+    r
+}
+
+/// Tile `z/x/y` as the store stands, cold days included.
+async fn tile_cold(hub: &Hub, z: u8, x: u32, y: u32) -> Raw {
     let r = send(hub, "GET", &format!("/v1/tiles/{z}/{x}/{y}"), true, &[]).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     r
@@ -127,7 +143,7 @@ async fn day_vertices(hub: &Hub, level: u8) -> Vec<[f64; 2]> {
 }
 
 /// Every endpoint of every segment of the tile is a vertex of the day geometry at the zoom's
-/// level, rounded to the tile's pixel grid.
+/// level, rounded to the tile's pixel grid, or a clip point on the margin around the tile.
 async fn assert_zone_safe(hub: &Hub, z: u8, x: u32, y: u32, segments: &[SegmentKey]) {
     let vertices: Vec<(i32, i32)> = day_vertices(hub, level_for_zoom(z))
         .await
@@ -140,7 +156,14 @@ async fn assert_zone_safe(hub: &Hub, z: u8, x: u32, y: u32, segments: &[SegmentK
     for s in segments {
         for p in [(s.x1, s.y1), (s.x2, s.y2)] {
             let p = (i32::from(p.0), i32::from(p.1));
-            assert!(vertices.contains(&p), "z{z}: {p:?} is not a day vertex");
+            let margin = CLIP_MARGIN as i32;
+            let clipped = [p.0, p.1]
+                .iter()
+                .any(|&v| v == -margin || v == 512 + margin);
+            assert!(
+                clipped || vertices.contains(&p),
+                "z{z}: {p:?} is not a day vertex"
+            );
         }
     }
 }
@@ -314,4 +337,389 @@ async fn tiles_follow_an_import_undo_and_a_tombstone_without_a_row() {
     let last = tile(&hub, z, x, y).await;
     assert_ne!(last.etag, after.etag);
     assert_zone_safe(&hub, z, x, y, &decode(&last.body).unwrap()).await;
+}
+
+// ------------------------------------------------------------------ review round (V11-HUB-TILES)
+
+/// 12:00:00 UTC on `DAY`.
+const NOON: i64 = T0 + 3_600_000;
+
+/// A GPX point of run `RUN` at `NOON + secs`, with its UTC offset in minutes.
+fn gpx_at(secs: i64, offset_min: i32, lat: f64, lon: f64) -> Point {
+    let mut p = phone_point(NOON + secs * 1000, lat, lon);
+    p.source = "gpx".into();
+    p.utc_offset_min = offset_min;
+    p
+}
+
+/// The review's history: two points of `DAY` at offset +00:00 inside the watched tile, at 12:00:00
+/// and 12:00:40 UTC, and two far points of the same source at 12:00:10 (offset -14:00, local 13
+/// June) and 12:00:30 (offset +14:00, local 15 June); with `middle`, also a point at 12:00:20
+/// (offset -14:00, local 13 June) far from both.
+async fn offset_history(hub: &Hub, middle: bool) -> (u8, u32, u32, Raw) {
+    let mut points = vec![
+        gpx_at(0, 0, LAT, LON),
+        gpx_at(40, 0, LAT, LON + 0.001),
+        gpx_at(10, -840, 52.5, 24.0),
+        gpx_at(30, 840, 52.5, 24.0),
+    ];
+    if middle {
+        points.push(gpx_at(20, -840, 57.5, 29.0));
+    }
+    hub.ingest(&features(&points, Some(RUN))).await;
+    let z = 13;
+    let (x, y) = tile_of(LAT, LON + 0.0005, z);
+    assert_eq!((x, y), (4528, 2864));
+    let r = tile(hub, z, x, y).await;
+    assert_eq!(
+        decode(&r.body).unwrap().len(),
+        1,
+        "the 14 June edge is drawn"
+    );
+    (z, x, y, r)
+}
+
+/// The watched tile no longer revalidates with its old tag and no longer draws the edge.
+async fn assert_edge_gone(hub: &Hub, (z, x, y): (u8, u32, u32), before: &Raw, what: &str) {
+    let tag = before.etag.clone().unwrap();
+    let path = format!("/v1/tiles/{z}/{x}/{y}");
+    hub.warm();
+    let r = send(hub, "GET", &path, true, &[("If-None-Match", &tag)]).await;
+    assert_eq!(r.status, 200, "{what}: the old tag still revalidates");
+    assert_ne!(r.etag.as_deref(), Some(tag.as_str()), "{what}");
+    assert_eq!(
+        r.body,
+        empty_payload(),
+        "{what}: the split edge is still drawn"
+    );
+}
+
+async fn delete_keys(hub: &Hub, secs: i64) {
+    let ts = format_utc_ms(NOON + secs * 1000);
+    let body = format!(r#"{{"source":"gpx","run":"{RUN}","timestamps":["{ts}"]}}"#);
+    let r = send_body(hub, "POST", "/v1/points/delete-keys", true, &[], &body).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+}
+
+#[tokio::test]
+async fn tiles_follow_a_tombstone_that_splits_a_day_of_another_offset() {
+    let hub = Hub::start("tiles-split-key").await;
+    let (z, x, y, before) = offset_history(&hub, false).await;
+    // The key between the two 14 June points has no row; its stored neighbours lie on 13 and 15
+    // June, but the line it splits is 14 June's.
+    delete_keys(&hub, 20).await;
+    assert_edge_gone(&hub, (z, x, y), &before, "tombstone without a row").await;
+}
+
+#[tokio::test]
+async fn tiles_follow_every_deletion_path_that_splits_a_day_of_another_offset() {
+    for (tag, what) in [
+        ("tiles-split-day", "delete-day"),
+        ("tiles-split-area", "delete-area"),
+        ("tiles-split-undo", "import undo"),
+    ] {
+        let hub = Hub::start(tag).await;
+        let (z, x, y, before) = offset_history(&hub, true).await;
+        let r = match what {
+            "delete-day" => send(&hub, "DELETE", "/v1/days/2026-06-13", true, &[]).await,
+            "delete-area" => {
+                let body = r#"{"lat":57.5,"lon":29.0,"radius_m":10}"#;
+                send_body(&hub, "POST", "/v1/points/delete-area", true, &[], body).await
+            }
+            _ => {
+                delete_keys(&hub, 20).await;
+                Raw {
+                    status: 200,
+                    etag: None,
+                    cache_control: None,
+                    body: Vec::new(),
+                }
+            }
+        };
+        assert_eq!(
+            r.status,
+            200,
+            "{what}: {}",
+            String::from_utf8_lossy(&r.body)
+        );
+        assert_edge_gone(&hub, (z, x, y), &before, what).await;
+    }
+}
+
+#[tokio::test]
+async fn tiles_revalidate_and_answer_other_tiles_without_building_any_day() {
+    let hub = Hub::start("tiles-cheap").await;
+    let (z, x, y, before) = offset_history(&hub, false).await;
+    let tag = before.etag.clone().unwrap();
+    // A new day far away (two points near (52.5, 24) on 16 June).
+    let mut far = vec![
+        gpx_at(2 * 86_400, 60, 52.5, 24.0),
+        gpx_at(2 * 86_400 + 20, 60, 52.5, 24.001),
+    ];
+    for p in &mut far {
+        p.source = "phone".into();
+    }
+    hub.ingest(&features(&far, None)).await;
+    let new_day = "SELECT count(*) FROM day_geometry WHERE day = '2026-06-16'";
+    let all_days = "SELECT count(*) FROM day_geometry";
+    let built = count(&hub, all_days);
+    // A conditional GET of the cached tile: 304, and the new day's geometry is not built.
+    let path = format!("/v1/tiles/{z}/{x}/{y}");
+    let r = send(&hub, "GET", &path, true, &[("If-None-Match", &tag)]).await;
+    assert_eq!(r.status, 304);
+    assert_eq!(count(&hub, new_day), 0, "a 304 built the new day");
+    // An ocean tile and an empty one build nothing either.
+    for (z, x, y) in [(6u8, 20u32, 30u32), (13, 100, 100)] {
+        assert_eq!(tile_cold(&hub, z, x, y).await.body, empty_payload());
+    }
+    assert_eq!(
+        count(&hub, all_days),
+        built,
+        "a read built a day no requested tile shows"
+    );
+    // The tile search goes through the R*Tree index, not a scan of every day.
+    let plan: Vec<String> = {
+        let db = hub.db();
+        let mut stmt = db
+            .prepare(&format!(
+                "EXPLAIN QUERY PLAN {}",
+                hub::store::tiles::TOUCHING_SQL
+            ))
+            .unwrap();
+        stmt.query_map(rusqlite::params![0.0, 1.0, 0.0, 1.0], |r| r.get(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    assert!(
+        plan.iter()
+            .any(|d| d.contains("VIRTUAL TABLE INDEX") && !d.ends_with(':')),
+        "{plan:?}"
+    );
+}
+
+#[tokio::test]
+async fn tiles_an_empty_tile_inside_a_days_box_but_away_from_its_tracks_builds_nothing() {
+    // Review input, scaled down: on each of 30 days, one track near (0, -19) and another near
+    // (0, +19). The overall box of every day spans tile 13/4096/4096 at (0, 0), which no track
+    // touches; the read must not build any day's geometry.
+    let hub = Hub::start("tiles-between-tracks").await;
+    let mut points = Vec::new();
+    for d in 0..30i64 {
+        let start = T0 + d * 86_400_000;
+        for (k, lon) in [(0i64, -19.0), (1, 19.0)] {
+            for i in 0..3i64 {
+                let t = start + k * 3_600_000 + i * 20_000;
+                points.push(phone_point(t, 0.0, lon + i as f64 * 0.001));
+            }
+        }
+    }
+    hub.ingest(&features(&points, None)).await;
+    assert_eq!(count(&hub, "SELECT count(*) FROM day_geometry"), 0);
+    assert_eq!(
+        tile_cold(&hub, 13, 4_096, 4_096).await.body,
+        empty_payload()
+    );
+    assert_eq!(
+        count(&hub, "SELECT count(*) FROM day_geometry"),
+        0,
+        "an empty tile built the geometry of days whose tracks are far from it"
+    );
+    // A tile on one of the tracks still draws it.
+    let (x, y) = tile_of(0.0, 19.001, 13);
+    assert!(!decode(&tile(&hub, 13, x, y).await.body).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tiles_boxes_hold_a_long_segment_at_high_latitude_and_match_a_retake() {
+    // A 4.65 km segment from (84, 10) to (84, 10.4) across several 1/8-degree cells is drawn on
+    // the z16 tile at its middle, which is near neither endpoint's cell.
+    let hub = Hub::start("tiles-long-boxes").await;
+    let points = vec![
+        phone_point(T0, 84.0, 10.0),
+        phone_point(T0 + 20_000, 84.0, 10.4),
+    ];
+    hub.ingest(&features(&points, None)).await;
+    let (x, y) = tile_of(84.0, 10.2, 16);
+    assert_eq!(decode(&tile(&hub, 16, x, y).await.body).unwrap().len(), 1);
+    // The boxes the insert trigger widened are the boxes the deletion paths take again.
+    let rows = |db: &rusqlite::Connection| -> Vec<(i64, f64, f64, f64, f64)> {
+        let mut stmt = db
+            .prepare("SELECT id, min_lon, max_lon, min_lat, max_lat FROM day_bounds ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let db = hub.db();
+    let before = rows(&db);
+    assert_eq!(before.len(), 2, "one box per cell");
+    let day: String = db
+        .query_row("SELECT day FROM points LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    hub::store::tiles::retake_bounds(&db, &day).unwrap();
+    assert_eq!(rows(&db), before);
+}
+
+#[tokio::test]
+async fn tiles_follow_a_tombstone_on_the_last_day_of_year_9999() {
+    // Review input: a GPX edge from 9999-12-31T11:59:40Z to 12:00:20Z and the missing noon key
+    // tombstoned. The day scan must reach 31 December although "10000-01-01" sorts first as text.
+    let hub = Hub::start("tiles-year-9999").await;
+    let noon: i64 = 253_402_257_600_000;
+    assert_eq!(format_utc_ms(noon), "9999-12-31T12:00:00Z");
+    let points: Vec<Point> = [(-20i64, LON), (20, LON + 0.001)]
+        .iter()
+        .map(|&(secs, lon)| {
+            let mut p = phone_point(noon + secs * 1000, LAT, lon);
+            p.source = "gpx".into();
+            p.utc_offset_min = 0;
+            p
+        })
+        .collect();
+    hub.ingest(&features(&points, Some(RUN))).await;
+    let z = 13;
+    let (x, y) = tile_of(LAT, LON + 0.0005, z);
+    let before = tile(&hub, z, x, y).await;
+    assert_eq!(decode(&before.body).unwrap().len(), 1, "the edge is drawn");
+    let body = format!(
+        r#"{{"source":"gpx","run":"{RUN}","timestamps":["{}"]}}"#,
+        format_utc_ms(noon)
+    );
+    let r = send_body(&hub, "POST", "/v1/points/delete-keys", true, &[], &body).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_edge_gone(&hub, (z, x, y), &before, "tombstone on 9999-12-31").await;
+}
+
+// ------------------------------------------------------------------ review round 3 (V11-HUB-TILES)
+
+#[tokio::test]
+async fn tiles_never_build_cold_days_on_a_read_and_the_warmer_makes_them_final() {
+    // Review input, fewer points per day: on each of 5,000 days a route at latitudes -0.02 to
+    // -0.01 and longitudes 0.060 to 0.061, whose boxes all reach empty tile 13/4096/4096. The days
+    // are written straight to the store, so they are all cold and nothing nudged the warmer.
+    const DAYS: i64 = 5_000;
+    const PER_DAY: i64 = 20;
+    let hub = Hub::start_with("tiles-cold-days", true).await;
+    {
+        let mut db = hub.db();
+        let tx = db.transaction().unwrap();
+        for d in 0..DAYS {
+            for i in 0..PER_DAY {
+                let f = i as f64 / (PER_DAY - 1) as f64;
+                let p = hub::store::points::NewPoint {
+                    device_id: "cold".into(),
+                    ts_ms: T0 - d * 86_400_000 + i * 20_000,
+                    utc_offset_min: 0,
+                    lat: -0.02 + 0.01 * f,
+                    lon: 0.060 + 0.001 * f,
+                    altitude: None,
+                    horizontal_accuracy: 5.0,
+                    speed: 2.0,
+                    course: -1.0,
+                    source: hub::store::points::Source::Phone,
+                    event: None,
+                    synthetic: false,
+                    break_before: false,
+                    keep: false,
+                    import_run: None,
+                };
+                hub::store::points::insert_point(&tx, &p).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+    }
+    let geometry = "SELECT count(*) FROM day_geometry WHERE level = 0";
+    assert_eq!(count(&hub, geometry), 0);
+    let (z, x, y) = (13u8, 4_096u32, 4_096u32);
+    assert_eq!(
+        hub::store::tiles::touching(&hub.db(), z, x, y)
+            .unwrap()
+            .len(),
+        DAYS as usize,
+        "every day's box reaches the tile"
+    );
+
+    // Cold: the read builds nothing, answers at once with what is warm (nothing here), and is
+    // marked as not final: no tag, not to be stored.
+    let started = std::time::Instant::now();
+    let r = tile_cold(&hub, z, x, y).await;
+    let took = started.elapsed();
+    assert_eq!(r.body, empty_payload());
+    assert_eq!(r.etag, None, "a reply with cold days must not carry a tag");
+    assert_eq!(r.cache_control.as_deref(), Some("no-store"));
+    assert!(
+        took < std::time::Duration::from_secs(2),
+        "cold read took {took:?}"
+    );
+    assert!(
+        count(&hub, geometry) < DAYS,
+        "the read built the days instead of the warmer"
+    );
+    assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 0);
+
+    // The read nudged the warmer, which builds every day in bounded steps.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while count(&hub, geometry) < DAYS {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the warmer did not warm every day"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // Warm: the same tile is final and cacheable, and revalidates.
+    let r = tile_cold(&hub, z, x, y).await;
+    assert_eq!(r.body, empty_payload());
+    assert_eq!(r.cache_control, None);
+    let tag = r.etag.expect("a warm tile carries a tag");
+    let path = format!("/v1/tiles/{z}/{x}/{y}");
+    let r = send(&hub, "GET", &path, true, &[("If-None-Match", &tag)]).await;
+    assert_eq!(r.status, 304);
+    // The tile on the route draws it.
+    let (x, y) = tile_of(-0.015, 0.0605, z);
+    let r = tile_cold(&hub, z, x, y).await;
+    assert!(r.etag.is_some());
+    assert!(!decode(&r.body).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tiles_polar_boxes_do_not_span_every_longitude() {
+    // Review input, fewer days: a daily route from (85.02, 10) to (85.03, 10.001). Empty tile
+    // 16/50000/0 lies near 94.66 E at the top edge of the map and must find no day.
+    let hub = Hub::start("tiles-polar").await;
+    let mut points = Vec::new();
+    for d in 0..50i64 {
+        let t = T0 - d * 86_400_000;
+        points.push(phone_point(t, 85.02, 10.0));
+        points.push(phone_point(t + 20_000, 85.03, 10.001));
+    }
+    // A route wholly beyond the map's 85.05-degree edge is not drawn and has no box.
+    points.push(phone_point(T0 + 60_000, 85.2, 50.0));
+    points.push(phone_point(T0 + 80_000, 85.21, 50.001));
+    hub.ingest(&features(&points, None)).await;
+    let db = hub.db();
+    assert_eq!(
+        hub::store::tiles::touching(&db, 16, 50_000, 0).unwrap(),
+        Vec::new()
+    );
+    let wide: i64 = db
+        .query_row(
+            "SELECT count(*) FROM day_bounds WHERE max_lon - min_lon > 2 OR min_lat > 85.1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(wide, 0);
+    assert_eq!(tile(&hub, 16, 50_000, 0).await.body, empty_payload());
+    // The route is still drawn on its own tile; the one beyond the edge is not drawn on the top
+    // row it would collapse onto.
+    let (x, y) = tile_of(85.025, 10.0005, 16);
+    assert!(!decode(&tile(&hub, 16, x, y).await.body).unwrap().is_empty());
+    let (x, y) = tile_of(85.2, 50.0005, 13);
+    assert_eq!(y, 0);
+    assert_eq!(tile(&hub, 13, x, y).await.body, empty_payload());
 }

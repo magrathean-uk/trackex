@@ -313,7 +313,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
         server::serve_tls(
             listener,
             tls_config,
-            app(config.database.clone()),
+            app_warming(config.database.clone()),
             shutdown_signal(),
         )
         .await?;
@@ -346,6 +346,14 @@ async fn shutdown_signal() {
 /// The hub's routes plus `GET /readyz`, which checks the database at `database`.
 pub fn app(database: PathBuf) -> Router {
     app_with(ApiState::new(database.clone()), database)
+}
+
+/// [`app`] with the background day geometry warmer started on a first pass, which builds what a
+/// migration or an earlier run left cold; `serve` calls it inside its runtime after migrating.
+fn app_warming(database: PathBuf) -> Router {
+    let state = ApiState::new(database.clone());
+    state.nudge_warmer(Vec::new());
+    app_with(state, database)
 }
 
 /// [`app`] with explicit API state (tests pass a controllable clock).

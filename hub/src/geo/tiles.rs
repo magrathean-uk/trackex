@@ -3,22 +3,24 @@
 //
 // Adapted for trackex: input is the cached, zone-safe day geometry (`day_geometry`, interface 3)
 // in f64 instead of cleaned f32 drives; the day geometry level for the zoom replaces the RDP and
-// guard tiers; one tile is built per call; a segment whose pixel coordinates do not fit i16 is
-// left out of that tile instead of failing the payload. Projection, the antimeridian split, the
-// tile walk, pixel rounding, duplicate weighting, the per-tile segment budget and the payload v1
-// layout are the donor's.
+// guard tiers; one tile is built per call; a segment is clipped to a margin around the tile so its
+// pixel coordinates always fit i16; a segment across the antimeridian is not drawn (the phone's
+// zone filter sees it the long way round); the per-tile budget stops accumulating at the cap.
+// Projection, the tile walk, pixel rounding, duplicate weighting and the payload v1 layout are the
+// donor's.
 
 //! Route tiles: Web Mercator 512-pixel tiles of segments drawn from the per-day geometry.
 //!
 //! Payload v1 (little-endian): `u32` format version (1), `u32` tile count (0 or 1), then per tile
 //! `u32` z, `u32` x, `u32` y, `u32` blob length and the blob: segments of four `i16` (x1, y1, x2,
 //! y2) in pixels of that tile, sorted, without duplicates. Endpoints may lie outside 0..512 when a
-//! segment leaves the tile; the client clips. Every endpoint is a vertex of the day geometry
-//! rounded to the tile's pixel grid, except where a segment crosses the antimeridian (split there).
+//! segment leaves the tile (within [`CLIP_MARGIN`] pixels of it); the client clips. Every endpoint
+//! is a vertex of the day geometry rounded to the tile's pixel grid, except where a long segment
+//! is clipped to that margin. A segment across the antimeridian is not drawn: the phone's zone
+//! filter judges the raw edge the long way round, so drawing the short hop could cross a zone it
+//! never checked.
 
 use std::collections::BTreeMap;
-
-use crate::store::tiles::Bounds;
 
 use super::day::Line;
 
@@ -26,8 +28,12 @@ use super::day::Line;
 pub const FORMAT_VERSION: u32 = 1;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
-/// Most segments kept in one tile; the heaviest (most often drawn) win.
+/// Most segment draws accumulated for one tile, a repeat of a known segment included: the build
+/// stops at this cap (the caller feeds the newest days first, so the newest routes win), so a
+/// route repeated on every day costs no more than as many distinct segments.
 pub const MAX_SEGMENTS_PER_TILE: usize = 200_000;
+/// Pixels around the tile a drawn segment is clipped to, so every coordinate fits i16.
+pub const CLIP_MARGIN: f64 = 1024.0;
 /// Segments longer than this are not drawn (the donor's rule; a gap, not a route).
 const MAX_RENDER_SEGMENT_METERS: f64 = 5_000.0;
 const WEB_MERCATOR_MAX_LATITUDE: f64 = 85.051_128_78;
@@ -58,6 +64,39 @@ pub struct SegmentKey {
 /// Segment weights of one tile: how many times each segment was drawn.
 pub type SegmentWeights = BTreeMap<SegmentKey, u32>;
 
+/// The segments of one tile being built and the draws it took (repeats included), which the cap
+/// bounds.
+#[derive(Debug, Default)]
+pub struct TileSegments {
+    weights: SegmentWeights,
+    drawn: usize,
+}
+
+impl TileSegments {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The distinct segments and their weights.
+    pub fn weights(&self) -> &SegmentWeights {
+        &self.weights
+    }
+
+    /// Draws taken so far, repeats included.
+    pub fn drawn(&self) -> usize {
+        self.drawn
+    }
+
+    /// Whether the build reached [`MAX_SEGMENTS_PER_TILE`] draws.
+    pub fn is_full(&self) -> bool {
+        self.drawn >= MAX_SEGMENTS_PER_TILE
+    }
+
+    pub fn into_weights(self) -> SegmentWeights {
+        self.weights
+    }
+}
+
 #[derive(Clone, Copy)]
 struct ProjectedPoint {
     lat: f64,
@@ -71,52 +110,9 @@ pub fn normalised(lat: f64, lon: f64) -> Option<(f64, f64)> {
     valid_coordinate(lat, lon).then(|| ((lon + 180.0) / 360.0, mercator_y(lat)))
 }
 
-/// The bounds of every vertex of `lines`, over all the given levels; `None` without a vertex. A
-/// segment across the antimeridian widens the bounds to every longitude.
-pub fn bounds_of<'a>(levels: impl IntoIterator<Item = &'a [Line]>) -> Option<Bounds> {
-    let mut b: Option<Bounds> = None;
-    let mut wraps = false;
-    for lines in levels {
-        for line in lines {
-            let mut previous: Option<f64> = None;
-            for &[lon, lat] in &line.coordinates {
-                let Some((x, y)) = normalised(lat, lon) else {
-                    previous = None;
-                    continue;
-                };
-                if previous.is_some_and(|px| (x - px).abs() > 0.5) {
-                    wraps = true;
-                }
-                previous = Some(x);
-                b = Some(match b {
-                    None => Bounds {
-                        min_x: x,
-                        min_y: y,
-                        max_x: x,
-                        max_y: y,
-                    },
-                    Some(b) => Bounds {
-                        min_x: b.min_x.min(x),
-                        min_y: b.min_y.min(y),
-                        max_x: b.max_x.max(x),
-                        max_y: b.max_y.max(y),
-                    },
-                });
-            }
-        }
-    }
-    if wraps {
-        b = b.map(|b| Bounds {
-            min_x: 0.0,
-            max_x: 1.0,
-            ..b
-        });
-    }
-    b
-}
-
-/// Adds every segment of `lines` that crosses tile `z/x/y` to `weights`.
-pub fn add_lines(weights: &mut SegmentWeights, lines: &[Line], z: u8, x: u32, y: u32) {
+/// Adds every segment of `lines` that crosses tile `z/x/y` to `segments`, and returns false as
+/// soon as the tile is full ([`MAX_SEGMENTS_PER_TILE`] draws), without reading further.
+pub fn add_lines(segments: &mut TileSegments, lines: &[Line], z: u8, x: u32, y: u32) -> bool {
     let scale = f64::from(1_u32 << z) * f64::from(TILE_SIZE);
     for line in lines {
         let mut previous: Option<ProjectedPoint> = None;
@@ -128,17 +124,25 @@ pub fn add_lines(weights: &mut SegmentWeights, lines: &[Line], z: u8, x: u32, y:
             let point = ProjectedPoint { lat, lon, nx, ny };
             if let Some(start) = previous
                 && renderable_segment(start, point)
+                && !add_world_segment(
+                    segments,
+                    (z, x, y),
+                    (start.nx * scale, start.ny * scale),
+                    (point.nx * scale, point.ny * scale),
+                )
             {
-                add_projected_segment(weights, (z, x, y), start, point, scale);
+                return false;
             }
             previous = Some(point);
         }
     }
+    !segments.is_full()
 }
 
 /// The payload of tile `z/x/y` with its segments; the empty payload when there are none.
 pub fn encode(z: u8, x: u32, y: u32, weights: SegmentWeights) -> Vec<u8> {
-    let selected = budgeted_segments(weights);
+    // Accumulation stops at the cap, so the keys (sorted) are the payload.
+    let selected: Vec<SegmentKey> = weights.into_keys().take(MAX_SEGMENTS_PER_TILE).collect();
     if selected.is_empty() {
         return empty_payload();
     }
@@ -213,74 +217,18 @@ fn push_u32(output: &mut Vec<u8>, value: u32) {
     output.extend_from_slice(&value.to_le_bytes());
 }
 
-fn budgeted_segments(weights: SegmentWeights) -> Vec<SegmentKey> {
-    if weights.len() <= MAX_SEGMENTS_PER_TILE {
-        return weights.into_keys().collect();
-    }
-    let mut weighted = weights.into_iter().collect::<Vec<_>>();
-    weighted.sort_unstable_by(|(left, left_weight), (right, right_weight)| {
-        right_weight.cmp(left_weight).then_with(|| left.cmp(right))
-    });
-    weighted.truncate(MAX_SEGMENTS_PER_TILE);
-    let mut selected = weighted.into_iter().map(|(s, _)| s).collect::<Vec<_>>();
-    selected.sort_unstable();
-    selected
-}
-
-fn add_projected_segment(
-    output: &mut SegmentWeights,
-    tile: (u8, u32, u32),
-    start: ProjectedPoint,
-    end: ProjectedPoint,
-    scale: f64,
-) {
-    let delta_x = end.nx - start.nx;
-    if delta_x.abs() <= 0.5 {
-        add_world_segment(
-            output,
-            tile,
-            (start.nx * scale, start.ny * scale),
-            (end.nx * scale, end.ny * scale),
-        );
-        return;
-    }
-    let (unwrapped_end_x, boundary_x, first_edge_x, second_edge_x) = if delta_x < 0.0 {
-        (end.nx + 1.0, 1.0, scale - 0.0001, 0.0)
-    } else {
-        (end.nx - 1.0, 0.0, 0.0, scale - 0.0001)
-    };
-    let denominator = unwrapped_end_x - start.nx;
-    if denominator.abs() <= f64::EPSILON {
-        // Exact -180/+180 aliases share a meridian. Retain vertical motion on the starting
-        // alias's edge, as the same-alias path already does.
-        add_world_segment(
-            output,
-            tile,
-            (start.nx * scale, start.ny * scale),
-            (start.nx * scale, end.ny * scale),
-        );
-        return;
-    }
-    let crossing_t = ((boundary_x - start.nx) / denominator).clamp(0.0, 1.0);
-    let edge_y = (start.ny + ((end.ny - start.ny) * crossing_t)) * scale;
-    let (start_x, start_y) = (start.nx * scale, start.ny * scale);
-    let (end_x, end_y) = (end.nx * scale, end.ny * scale);
-    if (start_x - first_edge_x).abs() > f64::EPSILON || (start_y - edge_y).abs() > f64::EPSILON {
-        add_world_segment(output, tile, (start_x, start_y), (first_edge_x, edge_y));
-    }
-    if (second_edge_x - end_x).abs() > f64::EPSILON || (edge_y - end_y).abs() > f64::EPSILON {
-        add_world_segment(output, tile, (second_edge_x, edge_y), (end_x, end_y));
-    }
-}
-
-/// Adds the segment to the target tile when the donor's tile walk visits that tile. A cheap
-/// rectangle test first skips segments nowhere near it.
+/// Adds the segment to the target tile when the donor's tile walk visits that tile, clipped to
+/// [`CLIP_MARGIN`] around it. A cheap rectangle test first skips segments nowhere near it. Every
+/// draw, a repeat included, counts towards the cap; returns false when the tile is full.
 fn add_world_segment(
-    output: &mut SegmentWeights,
+    output: &mut TileSegments,
     (z, tx, ty): (u8, u32, u32),
     (start_x, start_y): (f64, f64),
     (end_x, end_y): (f64, f64),
-) {
+) -> bool {
+    if output.is_full() {
+        return false;
+    }
     let size = f64::from(TILE_SIZE);
     let (left, top) = (f64::from(tx) * size, f64::from(ty) * size);
     if start_x.max(end_x) < left - 1.0
@@ -288,7 +236,7 @@ fn add_world_segment(
         || start_y.max(end_y) < top - 1.0
         || start_y.min(end_y) > top + size + 1.0
     {
-        return;
+        return true;
     }
     let mut hit = false;
     visit_crossed_tiles(start_x, start_y, end_x, end_y, z, |x, y| {
@@ -297,12 +245,18 @@ fn add_world_segment(
         }
     });
     if !hit {
-        return;
+        return true;
     }
-    let start = world_to_tile_pixel(start_x, start_y, tx, ty);
-    let end = world_to_tile_pixel(end_x, end_y, tx, ty);
+    let (sx, sy) = (start_x - left, start_y - top);
+    let (ex, ey) = (end_x - left, end_y - top);
+    let Some(((sx, sy), (ex, ey))) = clip((sx, sy), (ex, ey), -CLIP_MARGIN, size + CLIP_MARGIN)
+    else {
+        return true;
+    };
+    let start = (sx.round() as i32, sy.round() as i32);
+    let end = (ex.round() as i32, ey.round() as i32);
     if start == end {
-        return;
+        return true;
     }
     let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (
         i16::try_from(start.0),
@@ -310,10 +264,46 @@ fn add_world_segment(
         i16::try_from(end.0),
         i16::try_from(end.1),
     ) else {
-        return;
+        return true;
     };
-    let w = output.entry(SegmentKey { x1, y1, x2, y2 }).or_insert(0);
+    let key = SegmentKey { x1, y1, x2, y2 };
+    let w = output.weights.entry(key).or_insert(0);
     *w = w.saturating_add(1);
+    output.drawn += 1;
+    !output.is_full()
+}
+
+/// Liang-Barsky: the part of segment `a`-`b` inside the square `lo..=hi` on both axes.
+fn clip(a: (f64, f64), b: (f64, f64), lo: f64, hi: f64) -> Option<((f64, f64), (f64, f64))> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 - lo),
+        (dx, hi - a.0),
+        (-dy, a.1 - lo),
+        (dy, hi - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    if t0 > t1 {
+        return None;
+    }
+    let at = |t: f64| (a.0 + t * dx, a.1 + t * dy);
+    Some((
+        if t0 > 0.0 { at(t0) } else { a },
+        if t1 < 1.0 { at(t1) } else { b },
+    ))
 }
 
 #[inline]
@@ -430,12 +420,25 @@ fn visit_crossed_tiles(
     }
 }
 
+/// Whether the segment is drawn: shorter than the render limit, not across the antimeridian and
+/// not wholly beyond the map's edge latitude (it would only collapse onto the edge row). The
+/// longitude difference is taken unwrapped, as the phone's zone filter projects a raw edge, so a
+/// hop across the antimeridian is the long way round and never drawn. The point boxes of
+/// `store::tiles` rely on both rules.
 #[inline]
 fn renderable_segment(start: ProjectedPoint, end: ProjectedPoint) -> bool {
     const LAT_M: f64 = 111_320.0;
+    if (end.nx - start.nx).abs() > 0.5 {
+        return false;
+    }
+    if start.lat.min(end.lat) > WEB_MERCATOR_MAX_LATITUDE
+        || start.lat.max(end.lat) < -WEB_MERCATOR_MAX_LATITUDE
+    {
+        return false;
+    }
     let cosine = start.lat.to_radians().cos();
     let dy = (end.lat - start.lat) * LAT_M;
-    let dx = wrapped_longitude_delta(end.lon - start.lon) * LAT_M * cosine;
+    let dx = (end.lon - start.lon) * LAT_M * cosine;
     dy * dy + dx * dx < MAX_RENDER_SEGMENT_METERS * MAX_RENDER_SEGMENT_METERS
 }
 
@@ -445,12 +448,6 @@ fn valid_coordinate(lat: f64, lon: f64) -> bool {
         && lon.is_finite()
         && (-90.0..=90.0).contains(&lat)
         && (-180.0..=180.0).contains(&lon)
-        && !(lat == 0.0 && lon == 0.0)
-}
-
-#[inline]
-fn wrapped_longitude_delta(delta: f64) -> f64 {
-    (delta + 180.0).rem_euclid(360.0) - 180.0
 }
 
 #[cfg(test)]
@@ -478,20 +475,23 @@ mod tests {
         let l = line(vec![[10.0, 50.0], [10.0014, 50.0], [10.0028, 50.0]]);
         let z = 14;
         let (x, y) = tile_of(50.0, 10.0014, z);
-        let mut w = SegmentWeights::new();
+        let mut w = TileSegments::new();
         add_lines(&mut w, std::slice::from_ref(&l), z, x, y);
         add_lines(&mut w, std::slice::from_ref(&l), z, x, y);
-        assert!(!w.is_empty());
-        assert!(w.values().all(|&n| n == 2), "a repeated line weighs twice");
-        let payload = encode(z, x, y, w.clone());
+        assert!(!w.weights().is_empty());
+        assert!(
+            w.weights().values().all(|&n| n == 2),
+            "a repeated line weighs twice"
+        );
+        let payload = encode(z, x, y, w.weights().clone());
         assert_eq!(&payload[..8], &[1, 0, 0, 0, 1, 0, 0, 0]);
         let segments = decode(&payload).unwrap();
-        assert_eq!(segments, w.keys().copied().collect::<Vec<_>>());
+        assert_eq!(segments, w.weights().keys().copied().collect::<Vec<_>>());
         // A tile far away holds nothing, and the empty payload is the header alone.
-        let mut far = SegmentWeights::new();
+        let mut far = TileSegments::new();
         add_lines(&mut far, &[l], z, x + 5, y);
-        assert!(far.is_empty());
-        assert_eq!(encode(z, x + 5, y, far), empty_payload());
+        assert!(far.weights().is_empty());
+        assert_eq!(encode(z, x + 5, y, far.into_weights()), empty_payload());
         assert_eq!(decode(&empty_payload()), Some(Vec::new()));
         assert_eq!(decode(&[2, 0, 0, 0, 0, 0, 0, 0]), None);
     }
@@ -507,9 +507,9 @@ mod tests {
         let l = line(coords.clone());
         for z in [10u8, 13, 16] {
             let (x, y) = tile_of(47.5, 19.018, z);
-            let mut w = SegmentWeights::new();
+            let mut w = TileSegments::new();
             add_lines(&mut w, std::slice::from_ref(&l), z, x, y);
-            assert!(!w.is_empty(), "z{z}");
+            assert!(!w.weights().is_empty(), "z{z}");
             let vertices: Vec<(i32, i32)> = coords
                 .iter()
                 .map(|&[lon, lat]| {
@@ -517,7 +517,7 @@ mod tests {
                     tile_pixel(nx, ny, z, x, y)
                 })
                 .collect();
-            for s in w.keys() {
+            for s in w.weights().keys() {
                 for p in [(s.x1, s.y1), (s.x2, s.y2)] {
                     let p = (i32::from(p.0), i32::from(p.1));
                     assert!(vertices.contains(&p), "z{z}: {p:?} is not a vertex");
@@ -527,51 +527,99 @@ mod tests {
     }
 
     #[test]
-    fn tiles_skip_long_jumps_and_split_at_the_antimeridian() {
+    fn tiles_skip_long_jumps_and_do_not_wrap_the_antimeridian() {
         // A 10 km jump is a gap, not a route.
         let jump = line(vec![[10.0, 50.0], [10.14, 50.0]]);
         let z = 8;
         let (x, y) = tile_of(50.0, 10.0, z);
-        let mut w = SegmentWeights::new();
+        let mut w = TileSegments::new();
         add_lines(&mut w, &[jump], z, x, y);
-        assert!(w.is_empty());
-        // A short hop across the antimeridian widens the bounds to every longitude and draws a
-        // piece on each side.
-        let hop = line(vec![[179.99, 10.0], [-179.99, 10.0]]);
-        let b = bounds_of([std::slice::from_ref(&hop)]).unwrap();
-        assert_eq!((b.min_x, b.max_x), (0.0, 1.0));
-        let n = 1u32 << z;
-        let (_, ty) = tile_of(10.0, 179.99, z);
-        for tx in [0, n - 1] {
-            let mut w = SegmentWeights::new();
-            add_lines(&mut w, std::slice::from_ref(&hop), z, tx, ty);
-            assert_eq!(w.len(), 1, "tile {tx}");
+        assert!(w.weights().is_empty());
+        // Review input: a 50 m zone at (0, 179.999). The phone's zone filter projects the raw edge
+        // (0, 179.998) to (0, -179.998) unwrapped, the long way round, and leaves it intact; the
+        // tile must not draw the short hop east through the zone centre, on either side.
+        let hop = line(vec![[179.998, 0.0], [-179.998, 0.0]]);
+        let z = 16;
+        for tx in [65_535u32, 0] {
+            let mut w = TileSegments::new();
+            add_lines(&mut w, std::slice::from_ref(&hop), z, tx, 32_768);
+            add_lines(&mut w, std::slice::from_ref(&hop), z, tx, 32_767);
+            assert!(w.weights().is_empty(), "tile {tx}: {w:?}");
         }
     }
 
     #[test]
-    fn tiles_budget_keeps_the_heaviest_segments() {
-        let mut w = SegmentWeights::new();
-        for i in 0..(MAX_SEGMENTS_PER_TILE as i32 + 10) {
-            let k = SegmentKey {
-                x1: (i % 30_000) as i16,
-                y1: (i / 30_000) as i16,
-                x2: 0,
-                y2: 0,
-            };
-            w.insert(k, if i < 5 { 9 } else { 1 });
+    fn tiles_clip_long_segments_instead_of_dropping_them() {
+        // Review input: 4.65 km from (84, 10) to (84, 10.4) crosses 16/34588/2011, but its far end
+        // is about 37 500 pixels away, beyond i16.
+        let l = line(vec![[10.0, 84.0], [10.4, 84.0]]);
+        let mut w = TileSegments::new();
+        add_lines(&mut w, std::slice::from_ref(&l), 16, 34_588, 2_011);
+        assert_eq!(w.weights().len(), 1, "{w:?}");
+        let s = *w.weights().keys().next().unwrap();
+        for v in [s.x1, s.y1, s.x2, s.y2] {
+            assert!(
+                f64::from(v).abs() <= f64::from(TILE_SIZE) + CLIP_MARGIN,
+                "{s:?}"
+            );
         }
-        let kept = budgeted_segments(w);
-        assert_eq!(kept.len(), MAX_SEGMENTS_PER_TILE);
-        assert!(kept.windows(2).all(|p| p[0] < p[1]));
-        for i in 0..5 {
-            assert!(kept.contains(&SegmentKey {
-                x1: i,
-                y1: 0,
-                x2: 0,
-                y2: 0
-            }));
+        // From the vertex at x 228 to the clip margin east of the tile.
+        assert_eq!((s.x1.min(s.x2), s.x1.max(s.x2)), (228, 1536), "{s:?}");
+    }
+
+    #[test]
+    fn tiles_draw_a_two_point_line_from_the_origin() {
+        // Review input: (0, 0) is a valid coordinate.
+        let l = line(vec![[0.0, 0.0], [0.002, 0.0]]);
+        let mut w = TileSegments::new();
+        add_lines(&mut w, std::slice::from_ref(&l), 13, 4_096, 4_096);
+        assert_eq!(w.weights().len(), 1);
+    }
+
+    #[test]
+    fn tiles_stop_accumulating_at_the_cap() {
+        let tile = (16u8, 100u32, 100u32);
+        let (left, top) = (100.0 * 512.0, 100.0 * 512.0);
+        let mut w = TileSegments::new();
+        let seg = |i: usize| {
+            let (a, b) = ((i % 500) as f64, (i / 500) as f64);
+            ((left + a, top + b), (left + a + 1.0, top + b))
+        };
+        for i in 0..MAX_SEGMENTS_PER_TILE - 1 {
+            let (a, b) = seg(i);
+            assert!(add_world_segment(&mut w, tile, a, b));
         }
+        let (a, b) = seg(MAX_SEGMENTS_PER_TILE - 1);
+        assert!(
+            !add_world_segment(&mut w, tile, a, b),
+            "the last draw fills it"
+        );
+        assert_eq!(w.weights().len(), MAX_SEGMENTS_PER_TILE);
+        for i in [MAX_SEGMENTS_PER_TILE + 1, 0] {
+            let (a, b) = seg(i);
+            assert!(!add_world_segment(&mut w, tile, a, b), "refused when full");
+        }
+        assert_eq!(w.drawn(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(w.weights().values().max(), Some(&1));
+        let payload = encode(tile.0, tile.1, tile.2, w.into_weights());
+        assert_eq!(decode(&payload).unwrap().len(), MAX_SEGMENTS_PER_TILE);
+    }
+
+    #[test]
+    fn tiles_repeats_count_towards_the_cap_and_the_scan_stops_there() {
+        // Review input: an identical dense route repeated on every day never added a new segment,
+        // so the build never saw a full tile and kept reading days. A line after the cap is not
+        // read.
+        let route = line(vec![[0.0, 0.0], [0.002, 0.0]]);
+        let other = line(vec![[0.0, 0.001], [0.002, 0.001]]);
+        let mut lines = vec![route; MAX_SEGMENTS_PER_TILE];
+        lines.push(other.clone());
+        let mut w = TileSegments::new();
+        assert!(!add_lines(&mut w, &lines, 13, 4_096, 4_096), "full");
+        assert_eq!(w.drawn(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(w.weights().len(), 1, "the line after the cap was not drawn");
+        assert!(!add_lines(&mut w, &[other], 13, 4_096, 4_096));
+        assert_eq!(w.weights().len(), 1);
     }
 
     #[test]

@@ -3,14 +3,16 @@
 //! Both run in one transaction: they remove the matching points, record each removed point's
 //! idempotency key (device, timestamp, source; no coordinates) in `deleted_keys` so ingest never
 //! recreates it, set `break_before` on every remaining point that followed a removed point in its
-//! source sequence, and rebuild the geometry of every day that changed. Delete-area also sets
+//! source sequence, and rebuild the geometry and take the bounds of every day that changed; every
+//! other local day a new tombstone falls inside (any UTC offset) has its geometry cleared and its
+//! generation raised. Delete-area also sets
 //! `break_before` where a remaining raw edge crosses the circle and `keep` per interface 3 rule 5
 //! against the circle. The circle itself is never stored or logged.
 //!
 //! The neighbour relation is the one of `tools/contract/reference.py`: points grouped by source
 //! across all days and devices, each group in (timestamp, device) order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::body::Body;
@@ -25,6 +27,7 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
 use crate::geo::{KEEP_MARGIN_M, edge_circle_gap, parse_date};
 use crate::store::StoreError;
+use crate::store::{geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
@@ -67,6 +70,7 @@ pub async fn day(
     let deleted = state
         .with_store(move |store| delete_day(store.conn_mut(), &date))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!("trackex-hub: delete day deleted={deleted}"));
     Ok(Json(Deleted { deleted }))
 }
@@ -84,6 +88,7 @@ pub async fn area(State(state): State<ApiState>, body: Body) -> Result<Json<Dele
     let deleted = state
         .with_store(move |store| delete_area(store.conn_mut(), &circle))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!("trackex-hub: delete area deleted={deleted}"));
     Ok(Json(Deleted { deleted }))
 }
@@ -211,7 +216,14 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
     }
     for day in &plan.days {
         rebuild_day(&tx, day)?;
+        tiles::retake_bounds(&tx, day)?;
     }
+    // A tombstone also splits a stored pair of any other local day it falls inside.
+    let mut keys: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    for (_, _, ts_ms, source) in &plan.deleted {
+        keys.entry(source.clone()).or_default().insert(*ts_ms);
+    }
+    geometry::clear_split_days(&tx, &keys, &plan.days)?;
     tx.commit()?;
     Ok(plan.deleted.len())
 }
