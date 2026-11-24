@@ -1,7 +1,8 @@
 # trackex hub, a native service under its own user. Hardening follows teslatlas-hub.service.
 # The bind address (the WireGuard address only) and the database path come from the config file;
-# the database lives in the state directory. Restart=always also covers a start before the
-# WireGuard address exists.
+# the database lives in the state directory. `serve` waits for a bind address that is not present
+# yet (the WireGuard address can appear after start), so a late address never uses up the start
+# limit; Restart=always covers any other failed start.
 [Unit]
 Description=trackex hub
 After=network-online.target

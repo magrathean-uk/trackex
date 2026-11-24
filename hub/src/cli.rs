@@ -6,9 +6,12 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -200,7 +203,51 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
     Ok(conn)
 }
 
+/// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
+/// migrates, so a hub never changes the schema under another hub (an advisory lock on
+/// `<database>.lock`, released when the process exits however it ends).
+#[derive(Debug)]
+pub struct DatabaseLock {
+    _file: File,
+}
+
+/// Takes [`DatabaseLock`] for `database`, failing at once when another process holds it.
+pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
+    let mut path = database.as_os_str().to_owned();
+    path.push(".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| CliError(format!("cannot open {}: {e}", Path::new(&path).display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(DatabaseLock { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(CliError(format!(
+            "{} is in use by another trackex-hub process",
+            database.display()
+        ))),
+        Err(TryLockError::Error(e)) => Err(CliError(format!(
+            "cannot lock {}: {e}",
+            Path::new(&path).display()
+        ))),
+    }
+}
+
+/// Refuses while something listens on `bind`: a running hub from before [`DatabaseLock`] holds
+/// no lock, but it holds its address. An address not present yet has no listener.
+fn ensure_not_serving(bind: SocketAddr) -> Result<(), CliError> {
+    match TcpListener::bind(bind) {
+        Err(e) if e.kind() == ErrorKind::AddrInUse => Err(CliError(format!(
+            "{bind} is in use; stop the running hub before migrating"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 fn migrate(config: &Config) -> Result<(), CliError> {
+    let _lock = lock_database(&config.database)?;
+    ensure_not_serving(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
     } else {
@@ -296,13 +343,44 @@ fn invite(config: &Config) -> Result<(), CliError> {
     Ok(())
 }
 
+/// How long `serve` waits between attempts to bind an address that is not present yet.
+pub const BIND_RETRY: Duration = Duration::from_secs(2);
+
+/// Binds `addr` with `bind`, retrying every `retry` while the address is not present on the host
+/// (the WireGuard address can appear after the service starts); any other error is returned.
+pub fn bind_when_available(
+    addr: SocketAddr,
+    retry: Duration,
+    mut bind: impl FnMut(SocketAddr) -> std::io::Result<TcpListener>,
+) -> Result<TcpListener, CliError> {
+    let mut logged = false;
+    loop {
+        match bind(addr) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == ErrorKind::AddrNotAvailable => {
+                if !logged {
+                    eprintln!(
+                        "trackex-hub: {addr} is not available yet ({e}); retrying every {} s",
+                        retry.as_secs()
+                    );
+                    logged = true;
+                }
+                std::thread::sleep(retry);
+            }
+            Err(e) => return Err(CliError(format!("cannot bind {addr}: {e}"))),
+        }
+    }
+}
+
+/// Takes the database, reserves the listener and checks TLS before the store is opened (and
+/// migrated), so a failed start never changes the schema under a running hub.
 fn serve(config: &Config) -> Result<(), CliError> {
-    drop(Store::open(&config.database)?);
+    let _lock = lock_database(&config.database)?;
+    let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, config.bind.ip())?;
     let tls_config = identity.server_config()?;
-    let listener = std::net::TcpListener::bind(config.bind)
-        .map_err(|e| CliError(format!("cannot bind {}: {e}", config.bind)))?;
+    drop(Store::open(&config.database)?);
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         eprintln!(
@@ -410,15 +488,21 @@ pub fn database_ready(database: &Path) -> Result<(), String> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("database unavailable: {e}"))?;
-    let version = migrations::version(&conn).map_err(|e| format!("database unreadable: {e}"))?;
+    connection_ready(&conn)
+}
+
+/// The schema check of [`database_ready`] on an open connection, plus a bounded read of the
+/// points table (at most one row, so a probe costs the same at any history size).
+pub fn connection_ready(conn: &Connection) -> Result<(), String> {
+    let version = migrations::version(conn).map_err(|e| format!("database unreadable: {e}"))?;
     if version != migrations::LATEST {
         return Err(format!(
             "database schema version {version}, this hub needs {}",
             migrations::LATEST
         ));
     }
-    conn.query_row("SELECT count(*) FROM points", [], |row| {
-        row.get::<_, i64>(0)
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM points LIMIT 1)", [], |row| {
+        row.get::<_, bool>(0)
     })
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())
