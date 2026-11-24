@@ -214,7 +214,7 @@ import TrackexUI
         let days = model(history, deletions: deletions)
         await days.load()
         #expect(days.summary(today: today).updating)
-        #expect(days.days.allSatisfy(\.figuresPending))
+        #expect(days.days.allSatisfy { $0.figuresPending })
         #expect(DaysText.rowLabel(days.days[0]).hasSuffix("Updating"))
         deletions.pendingTargets = []
         await days.load()
