@@ -52,8 +52,7 @@ public actor HistoryStore: HistoryReading {
             }
         }
         let (entry, served) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
-        let summaries = try await summariesScrubbedOfAreas(entry)
-        lastCacheCause = served.cause  // a day summed again read its detail; the cause is this read's
+        let summaries = try await summariesMarkedForAreas(entry)
         return HistoryValue(value: summaries, origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 

@@ -109,7 +109,9 @@ struct DayRow: View {
                     Text(DaysText.rowDate(day.date))
                         .font(TTType.cardTitle)
                         .foregroundStyle(Color.textPrimary)
-                    if dynamicTypeSize.isAccessibilitySize {
+                    if day.figuresPending {
+                        reading(DaysText.updating)
+                    } else if dynamicTypeSize.isAccessibilitySize {
                         reading("Distance \(DaysText.distance(day.distanceMetres))")
                         reading("Duration \(DaysText.duration(day.durationSeconds))")
                         reading("Max \(DaysText.speed(day.maxSpeed))")
@@ -151,6 +153,23 @@ struct DaysSummaryCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        if summary.updating {
+            // No figures while an area deletion the hub has not confirmed may still be counted in them.
+            VStack(alignment: .leading, spacing: TTSpace.s) {
+                Text("This month, this year and records").font(TTType.caption).foregroundStyle(Color.textSecondary)
+                Text(DaysText.updating).font(TTType.metricValue).foregroundStyle(Color.textPrimary)
+            }
+            .padding(TTSpace.l)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("days.summary")
+        } else {
+            figures
+        }
+    }
+
+    private var figures: some View {
         VStack(alignment: .leading, spacing: TTSpace.m) {
             if dynamicTypeSize.isAccessibilitySize {
                 period("This month", summary.thisMonth)

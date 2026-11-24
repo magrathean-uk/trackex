@@ -26,12 +26,16 @@ public struct DaysSummary: Equatable, Sendable {
     public var longest: DaySummary?
     public var fastest: DaySummary?
     public var streak: Streak?
+    /// An area deletion the hub has not confirmed may still be counted in some day's figures: the totals
+    /// and records show "Updating" instead of figures until it is.
+    public var updating: Bool
 
     /// `days` may hold a date more than once (overlapping windows); each date counts once, its last entry wins.
     public init(days: [DaySummary], today: LocalDay) {
         var unique: [LocalDay: DaySummary] = [:]
         for day in days { unique[day.date] = day }
         let sorted = unique.values.sorted { $0.date < $1.date }
+        updating = sorted.contains(where: \.figuresPending)
 
         let month = sorted.filter { $0.date.year == today.year && $0.date.month == today.month }
         let year = sorted.filter { $0.date.year == today.year }

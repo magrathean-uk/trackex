@@ -54,8 +54,20 @@ extension PhoneWatchdog {
     /// That opens a stopped episode, so the shell shows Stopped with Fix. The engine is read again after the
     /// notification centre answers, so a recording that resumed meanwhile opens nothing.
     public func reconcileFiredSilentAlert() async {
+        await reconcileSilentAlert(presented: false)
+    }
+
+    /// The "Tracking is off" alert is being presented in front (`willPresent`): it has fired, though the
+    /// notification centre may not list it as delivered yet, so the same reconciliation runs at once.
+    public func silentAlertPresented() async {
+        await reconcileSilentAlert(presented: true)
+    }
+
+    private func reconcileSilentAlert(presented: Bool) async {
         guard !episode.isStoppedEpisodeOpen(), isIdleForSilentAlert(engineState()) else { return }
-        guard await centre.isDelivered(WatchdogIdentifiers.silentAlert) == true else { return }
+        if !presented {
+            guard await centre.isDelivered(WatchdogIdentifiers.silentAlert) == true else { return }
+        }
         let state = engineState()
         guard !episode.isStoppedEpisodeOpen(), isIdleForSilentAlert(state) else { return }
         setStoppedEpisode(true)
@@ -83,7 +95,19 @@ extension PhoneWatchdog {
     /// Any usable fix the current recording received, stored or not (`PhoneTrackingEngine.onUsableFix`):
     /// pushes the pending alert like a stored fix does.
     public func usableFixReceived() {
+        usableFixes += 1
         silentAlertFix()
+    }
+
+    /// True once a usable fix has arrived since `usableFixes` was `start` (read before the re-arm, so a fix
+    /// that comes at once is not missed), waiting at most `limit` from the call; false at the deadline,
+    /// measured in wall time.
+    public func usableFix(since start: Int, within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while usableFixes == start, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return usableFixes != start
     }
 
     /// The location check found access fine: an alert that may be pending from an earlier recording is

@@ -100,6 +100,8 @@ public final class PhoneWatchdog: Watchdog {
     var stopSettle: Duration = .seconds(2)
     /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
     var silent = SilentAlertState()
+    /// Usable fixes received since launch (`usableFixReceived`), so a re-arm can wait for its first one.
+    public internal(set) var usableFixes = 0
     /// Told whenever the stopped episode opens or closes, so the shell can badge Settings with a confirmed
     /// runtime stop ("Recording is paused") and take the badge away on recovery.
     public var onStoppedEpisodeChange: (@MainActor (Bool) -> Void)?

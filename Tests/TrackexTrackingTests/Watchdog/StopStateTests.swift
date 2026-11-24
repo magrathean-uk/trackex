@@ -67,4 +67,36 @@ import TrackexCore
         await dog.reconcileFiredSilentAlert()
         #expect(!dog.isStoppedEpisodeOpen)
     }
+
+    /// Round 2, ruling 3: "Tracking is off" presented in front opens the episode at once, although the
+    /// notification centre does not list it as delivered yet.
+    @Test func silentAlertPresentedInFrontOpensAnEpisode() async {
+        let centre = FakeWatchdogCentre(), store = InMemoryWatchdogEpisodeStore()
+        let dog = PhoneWatchdog(centre: centre, episode: store, engineState: { WatchdogEngineState(phase: .idle) })
+        await dog.silentAlertPresented()
+        #expect(dog.isStoppedEpisodeOpen)
+    }
+
+    @Test func silentAlertPresentedWhileRecordingOpensNothing() async {
+        let dog = PhoneWatchdog(
+            centre: FakeWatchdogCentre(), episode: InMemoryWatchdogEpisodeStore(),
+            engineState: { WatchdogEngineState(phase: .awake) })
+        await dog.silentAlertPresented()
+        #expect(!dog.isStoppedEpisodeOpen)
+    }
+
+    /// A tap's re-arm counts only once a usable fix arrives; a stream that gives none fails at the deadline.
+    @Test func reArmSucceedsOnlyWithAUsableFix() async {
+        let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), episode: InMemoryWatchdogEpisodeStore())
+        #expect(await !dog.usableFix(since: dog.usableFixes, within: .milliseconds(300)))
+        let before = dog.usableFixes
+        let waiting = Task { await dog.usableFix(since: before, within: .seconds(5)) }
+        try? await Task.sleep(for: .milliseconds(150))
+        dog.usableFixReceived()
+        #expect(await waiting.value)
+        // A fix that came between the re-arm and the wait still counts.
+        let early = dog.usableFixes
+        dog.usableFixReceived()
+        #expect(await dog.usableFix(since: early, within: .milliseconds(300)))
+    }
 }

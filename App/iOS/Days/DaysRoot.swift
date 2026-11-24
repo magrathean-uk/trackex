@@ -46,6 +46,8 @@ struct DaysRoot: View {
             if phase == .active { Task { await days.load() } }
         }
         .onChange(of: model.outboxStatus?.lastUploadAt) { Task { await days.load() } }
+        // A deletion confirmed (or given up): "Updating" figures return with the next read.
+        .onChange(of: model.outboxStatus?.pendingDeletions) { Task { await days.load() } }
         .onChange(of: ImportRuntime.shared(for: model.environment).model.finishedRuns) {
             Task { await days.load() }
         }

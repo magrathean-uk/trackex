@@ -24,8 +24,6 @@ use crate::store::points::NewPoint;
 
 /// Days per `GET /v1/days` page.
 pub const DAYS_PER_PAGE: usize = 366;
-/// Longest `from..=to` range of `GET /v1/days`, days.
-pub const MAX_DAY_RANGE: i64 = 3660;
 /// Points per `GET /v1/days/{date}` page.
 pub const POINTS_PER_PAGE: usize = 5000;
 /// Vertices per `GET /v1/tracks` page (a page always holds at least one day).
@@ -42,12 +40,11 @@ pub async fn days(
         let from = q.date("from")?;
         let to = q.date("to")?;
         let (f, t) = (parse_date(&from), parse_date(&to));
+        // Any span is allowed (the phone reads its whole index at once); pages bound each reply.
         if let (Some(f), Some(t)) = (f, t)
-            && (f > t || t - f + 1 > MAX_DAY_RANGE)
+            && f > t
         {
-            return Err(invalid_query(
-                "from must not follow to and the range is at most 3660 days",
-            ));
+            return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
         state

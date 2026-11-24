@@ -74,8 +74,12 @@ enum DaysText {
     static func dayCount(_ count: Int) -> String { count == 1 ? "1 day" : "\(count) days" }
 
     /// The row's one spoken label.
+    /// In place of figures that may still count points of an area deletion the hub has not confirmed.
+    static let updating = "Updating"
+
     static func rowLabel(_ day: DaySummary) -> String {
-        "\(fullDate(day.date)), distance \(spokenDistance(day.distanceMetres)), "
+        if day.figuresPending { return "\(fullDate(day.date)), \(updating)" }
+        return "\(fullDate(day.date)), distance \(spokenDistance(day.distanceMetres)), "
             + "duration \(spokenDuration(day.durationSeconds)), maximum speed \(spokenSpeed(day.maxSpeed))"
     }
 }

@@ -24,10 +24,12 @@ extension AppModel {
     }
 
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
-    /// A re-arm that restarted the engine with Location fine leaves the remembered tab and stack in place;
-    /// anything else shows Settings at the tracking card, where the persisting cause and Fix are.
+    /// A re-arm that restarted the engine with Location fine and then received a usable fix leaves the
+    /// remembered tab and stack in place; anything else shows Settings at the tracking card, where the
+    /// persisting cause and Fix are.
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
+        let fixesBefore = services.watchdog.usableFixes
         switch await services.watchdog.handleTap(reason) {
         // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
         case .rearmTracking:
@@ -35,13 +37,27 @@ extension AppModel {
             let permissionCause = MapStopCause.current(
                 location: PermissionRequester.currentLocationSetting(), runtimeStopped: false)
             let restarted = outcome.map { $0 != .blocked } ?? false
-            if !Self.rearmSucceeded(restarted: restarted, permissionCause: permissionCause) { settingsFocusPending = true }
+            if !Self.rearmSucceeded(restarted: restarted, permissionCause: permissionCause) {
+                settingsFocusPending = true
+            } else {
+                // Not awaited here: the tap's handler returns at once. A stream that reopened but gave no
+                // usable fix is not a success, so Settings opens at Fix.
+                let watchdog = services.watchdog
+                Task { [weak self] in
+                    guard await !watchdog.usableFix(since: fixesBefore, within: Self.rearmFixWait), let self else { return }
+                    self.settingsFocusPending = true
+                    self.refreshRuntimeStop()
+                }
+            }
         case .openLocationSettings:
             settingsFocusPending = true
             PermissionRequester.openSystemSettings()
         }
         refreshRuntimeStop()
     }
+
+    /// How long a tap's re-arm has to deliver its first usable fix before it counts as failed.
+    static let rearmFixWait: Duration = .seconds(30)
 
     /// The engine took the restart (it ran and was not blocked by an explicit stop) and no permission stands
     /// in the way.

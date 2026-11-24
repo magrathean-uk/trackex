@@ -70,19 +70,27 @@ async fn history_days_page_by_366_with_query_bound_cursors() {
         "from=2020-01-01&to=2020-02-30",
         "from=2020-1-01&to=2020-02-01",
         "from=2020-02-01&to=2020-01-31",
-        "from=2010-01-01&to=2020-01-09",
         "from=2020-01-01&from=2020-01-02&to=2020-03-01",
     ] {
         hub.get(&format!("/v1/days?{query}"))
             .await
             .assert_error(400, "invalid_query");
     }
-    // 3660 days inclusive is allowed; days without points do not appear.
+    // Any span is allowed, the whole calendar included; days without points do not appear.
     let wide: Days = hub
         .get("/v1/days?from=2010-01-11&to=2020-01-18")
         .await
         .json();
     assert_eq!(wide.days.len(), 18);
+    let whole: Days = hub
+        .get("/v1/days?from=0001-01-01&to=9999-12-31")
+        .await
+        .json();
+    assert_eq!(
+        (whole.days.len(), whole.days[0].date.as_str()),
+        (366, "2020-01-01")
+    );
+    assert!(whole.cursor.is_some(), "the 400 days take two pages");
     let empty: Days = hub
         .get("/v1/days?from=2030-01-01&to=2030-01-31")
         .await
