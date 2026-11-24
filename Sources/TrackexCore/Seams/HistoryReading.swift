@@ -56,6 +56,15 @@ public protocol HistoryReading: Sendable {
     /// The zones the renderer, hit-testing and export must clip out. Area tombstones are applied to the values
     /// themselves, only to what was recorded before their deletion.
     func clipCircles() async throws -> [ZoneCircle]
+    /// Every area tombstone, oldest first. A value read earlier carries none made since, so a view that keeps
+    /// one (the map's loaded levels, a day's points, an export) applies these to it as well, only to what was
+    /// recorded before each deletion (`PurgedArea`), and never clips a later route through a removed zone (#75).
+    func purgedAreas() async throws -> [PurgedArea]
     /// Drops cache entries a confirmed deletion affected, so the next read refetches them.
     func invalidate(after target: DeletionTarget) async
+}
+
+extension HistoryReading {
+    /// No deleted areas, for readers without a phone store.
+    public func purgedAreas() async throws -> [PurgedArea] { [] }
 }

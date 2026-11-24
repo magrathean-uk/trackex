@@ -16,10 +16,13 @@ public enum GPXExporter {
     ///
     /// Points hidden by a higher-priority source are left out, as on the map. Segments split where the
     /// map splits (breaks, arrivals, gaps over ten minutes, source switches) and wherever a clip circle
-    /// (zones and deleted areas) removes a point or lies across the edge between two, so no line is
-    /// implied through one.
-    public static func data(for day: LocalDay, points: [Point], clipCircles: [ZoneCircle]) -> Data? {
-        let segments = segments(of: points, clipCircles: clipCircles)
+    /// removes a point or lies across the edge between two, so no line is implied through one. The clip
+    /// circles are the zones, plus each deleted area for the points recorded before it (`PurgedArea`), so its
+    /// rounding guard holds for old points and a later route through a removed zone is exported (#75).
+    public static func data(
+        for day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []
+    ) -> Data? {
+        let segments = segments(of: points, clipCircles: clipCircles, purgedAreas: purgedAreas)
         guard !segments.isEmpty else { return nil }
         var xml = """
             <?xml version="1.0" encoding="UTF-8"?>
@@ -62,20 +65,25 @@ public enum GPXExporter {
     /// by a reader that wraps longitude the short way, against each circle and its copies 360 degrees
     /// either side. A written edge that jumps across the antimeridian where the stored one does not
     /// (longitude 180 written as -180) also ends the segment.
-    static func segments(of points: [Point], clipCircles: [ZoneCircle]) -> [[Point]] {
-        let circles = ZoneSet(circles: clipCircles).circles
-        let zones = ZoneSet(circles: circles)
+    static func segments(of points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []) -> [[Point]] {
+        // An area clips a point recorded before it, and an edge whose later end was (`PurgedArea.scrub`).
+        func circles(for point: Point) -> [ZoneCircle] {
+            ZoneSet(circles: PurgedArea.circles(for: point, zones: clipCircles, areas: purgedAreas)).circles
+        }
         var result: [[Point]] = []
-        for segment in RouteSegments.split(DisplayedPoints.displayed(points)) {
+        for segment in RouteSegments.split(DisplayedPoints.displayed(PurgedArea.scrub(points, areas: purgedAreas))) {
             var current: [Point] = []
             for stored in segment {
                 let written = writtenForm(of: stored)
+                let pointCircles = circles(for: stored)
+                let zones = ZoneSet(circles: pointCircles)
                 if isInside(stored, zones) || isInside(written, zones) {
                     if !current.isEmpty { result.append(current) }
                     current = []
                     continue
                 }
-                if let last = current.last, endsSegment(from: last, to: stored, circles: circles) {
+                if let last = current.last,
+                   endsSegment(from: last, to: stored, circles: last.timestamp > stored.timestamp ? circles(for: last) : pointCircles) {
                     result.append(current)
                     current = []
                 }

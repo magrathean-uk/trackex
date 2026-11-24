@@ -185,6 +185,66 @@ import TrackexCore
         #expect(try await store.requeueQuarantined() == 0)
     }
 
+    /// Review sequence (#84): the successor goes out unbroken in flight, a purge that is then refused marks it only
+    /// locally, its upload is acknowledged, and a second purge is accepted while the predecessor stays quarantined.
+    @Test func purgeBreakALocalBreakFromARefusedPurgeOnAnInFlightSuccessorIsNoHubProof() async throws {
+        let held = try await heldRoute(successorBreak: false, successorOnHub: false)
+        let (store, route, area) = (held.store, held.route, held.area)
+        let upload = try #require(try await store.formBatch(limit: 1))
+        try await store.markInFlight(upload.id)
+        let refused = try await store.deleteLocally(.area(area))
+        try await store.acknowledgeBatch(upload.id)
+        try await store.markInFlight(refused.id.rawValue)
+        try await store.quarantine(refused.id.rawValue, errorCode: "invalid_radius")
+        #expect(try await stored(store)[ms(route[2])]?.breakBefore == true)
+        try await runDelete(store, area, accepted: true)
+
+        #expect(try await store.requeueQuarantined() == 0, "the predecessor stays held: the hub never got the break")
+        #expect(try await store.outboxStatus().quarantineReasons.contains(PhoneStore.deletedAreaCode))
+        let next = try #require(try await store.formBatch())
+        #expect(try await store.batchPoints(next.id).map(\.timestamp) == [route[2].timestamp], "the break goes out")
+        #expect(try await store.batchPoints(next.id).first?.breakBefore == true)
+    }
+
+    /// Review sequence (blocker): the predecessor's upload is paused before its body is built, a purge across the
+    /// edge to a successor already on the hub holds it back, then a late fix just before it is dropped by that purge.
+    @Test func purgeBreakAHeldInFlightPredecessorGoesAheadOfItsPurgeAndIsNeverBatchedBehindIt() async throws {
+        let store = try PhoneStore.inMemory()
+        let route = [makePoint(0), east(makePoint(10, metresNorth: 50), 40), makePoint(20, metresNorth: 100)]
+        let centre = Coordinate(
+            latitude: (route[1].latitude + route[2].latitude) / 2, longitude: (route[1].longitude + route[2].longitude) / 2)
+        let area = ZoneCircle(centre: centre, radiusMetres: 10)
+        _ = try await store.pointSink.commit([route[0], route[2]], origin: .phone, endOfStream: true)
+        let synced = try #require(try await store.formBatch())
+        try await store.markInFlight(synced.id)
+        try await store.acknowledgeBatch(synced.id)
+        _ = try await store.pointSink.commit([route[1]], origin: .phone, endOfStream: true)
+        let paused = try #require(try await store.formBatch())
+        try await store.markInFlight(paused.id)
+
+        let ticket = try await store.deleteLocally(.area(area))
+        var late = makePoint(5)
+        late.latitude = centre.latitude
+        late.longitude = centre.longitude
+        let receipt = try await store.pointSink.commit([late], origin: .phone, endOfStream: true)
+        #expect(receipt.droppedByTombstone == 1)
+        #expect(try await stored(store)[ms(route[1])]?.breakBefore == true)
+
+        #expect(try await store.formBatch() == nil, "a held point is never batched behind its purge")
+        #expect(try await store.batchPoints(paused.id).isEmpty, "the paused body goes out without it")
+        try await store.acknowledgeBatch(paused.id)
+        let order = try await store.operations()
+        let resend = try #require(order.first)
+        #expect(resend.id != ticket.id.rawValue, "the predecessor goes again before the purge")
+        #expect(try await store.batchPoints(resend.id).map(\.timestamp) == [route[1].timestamp])
+        await #expect(throws: StoreError.operationNotAvailable(ticket.id.rawValue)) {
+            try await store.markInFlight(ticket.id.rawValue)
+        }
+        try await store.markInFlight(resend.id)
+        try await store.acknowledgeBatch(resend.id)
+        try await store.markInFlight(ticket.id.rawValue)
+    }
+
     // MARK: #28
 
     @Test func purgeBreakAStaleClaimOfADeleteLosesToABatchSentAgainAheadOfIt() async throws {

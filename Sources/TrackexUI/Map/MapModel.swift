@@ -6,7 +6,9 @@ import TrackexCore
 /// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory, so
 /// the period filter and the speed switch only choose what is drawn and never wait on the hub. The level
 /// follows the zoom; a level not loaded yet is fetched once while the current one stays on screen. Clip
-/// circles are the zones plus the history clip circles; distance bars come from `GET /v1/days`.
+/// circles are the zones plus the history clip circles; a loaded level is drawn with every deleted area that
+/// applies to it cut out of the days recorded before it (`PurgedArea.clip`), so geometry read before a purge
+/// never shows the purged interior, also once its zone is removed (#75). Distance bars come from `GET /v1/days`.
 @MainActor
 @Observable
 public final class MapModel {
@@ -62,6 +64,8 @@ public final class MapModel {
     public var isFetching: Bool { !inFlight.isEmpty }
 
     private var loaded: [Int: HistoryValue<TrackSet>] = [:]
+    /// Each loaded level's days as drawn: oldest first, deleted areas cut out (`redraw`).
+    private var drawn: [Int: [DayTrack]] = [:]
     private var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
@@ -70,6 +74,7 @@ public final class MapModel {
     private var lastBackgroundRefreshAt: Date?
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
+    private var purgedAreas: [PurgedArea] = []
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
@@ -92,8 +97,8 @@ public final class MapModel {
 
     /// Every loaded day at the displayed level, oldest first.
     public var allDays: [DayTrack] {
-        guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
-        return set.value.days.sorted { $0.date < $1.date }
+        guard let displayedLevel else { return [] }
+        return drawn[displayedLevel] ?? []
     }
 
     /// The days the period filter selects.
@@ -159,7 +164,10 @@ public final class MapModel {
     }
 
     /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
-    public func trimForBackground() { loaded = loaded.filter { $0.key == displayedLevel } }
+    public func trimForBackground() {
+        loaded = loaded.filter { $0.key == displayedLevel }
+        drawn = drawn.filter { $0.key == displayedLevel }
+    }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
@@ -246,43 +254,6 @@ public final class MapModel {
         }
     }
 
-    public func selectPeriod(_ period: MapPeriod) {
-        filter.period = period
-        if filter.anchor == nil { filter.anchor = allDays.last?.date }
-    }
-
-    /// Time strip: every day.
-    public func chooseAllTime() {
-        filter.period = .allTime
-    }
-
-    /// Time strip: the year, anchored on its latest day with data. A year without data is ignored.
-    public func choose(year: Int) {
-        guard let anchor = allDays.last(where: { $0.date.year == year })?.date else { return }
-        filter = MapPeriodFilter(period: .year, anchor: anchor)
-    }
-
-    /// Time strip: a month of the selected year, anchored on its latest day with data. A month
-    /// without data, or no year selected, is ignored.
-    public func choose(month: Int) {
-        guard filter.period != .allTime, let year = filter.anchor?.year,
-              let anchor = allDays.last(where: { $0.date.year == year && $0.date.month == month })?.date
-        else { return }
-        filter = MapPeriodFilter(period: .month, anchor: anchor)
-    }
-
-    /// Time strip: one day with data; a day without data is ignored.
-    public func choose(day: LocalDay) {
-        guard hasData(day) else { return }
-        filter = MapPeriodFilter(period: .day, anchor: day)
-    }
-
-    /// Moves to the nearest earlier or later period that has data.
-    public func step(_ direction: Int) {
-        guard let anchor = filter.stepped(direction, through: allDays.map(\.date)) else { return }
-        filter.anchor = anchor
-    }
-
     /// Opens the day of the line under a tap, if there is one. While the time strip is open the tap only closes it.
     @discardableResult
     public func open(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
@@ -304,8 +275,10 @@ public final class MapModel {
         defer { inFlight.remove(level) }
         do {
             let value = try await history.tracks(period: .all, level: level)
-            let unchanged = loaded[level]?.value == value.value
+            let previous = drawn[level]
             loaded[level] = value
+            redraw(level)
+            let unchanged = previous == drawn[level]
             if value.origin == .hub { lastFetchedAt = now() }
             if level == requestedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
@@ -341,60 +314,71 @@ public final class MapModel {
         distances = MapDistances(summaries)
     }
 
+    /// Reads the clip circles and the deleted areas; a new deleted area redraws every loaded level.
     private func loadHistoryCircles() async {
-        guard let circles = try? await history.clipCircles(), circles != historyCircles else { return }
-        historyCircles = circles
-        contentRevision += 1
+        let circles = try? await history.clipCircles()
+        let areas = try? await history.purgedAreas()
+        var changed = false
+        if let circles, circles != historyCircles {
+            historyCircles = circles
+            changed = true
+        }
+        if let areas, areas != purgedAreas {
+            purgedAreas = areas
+            for level in loaded.keys { redraw(level) }
+            changed = true
+        }
+        if changed { contentRevision += 1 }
+    }
+
+    /// The level's days as drawn, from what is loaded and the deleted areas known now.
+    private func redraw(_ level: Int) {
+        guard let value = loaded[level] else {
+            drawn[level] = nil
+            return
+        }
+        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, areas: purgedAreas)
+            .sorted { $0.date < $1.date }
     }
 }
 
-/// Distance per day from the days list, summed per year and per month for the time strip's bars.
-public struct MapDistances: Sendable, Equatable {
-    public private(set) var byDay: [LocalDay: Double] = [:]
-    public private(set) var byYear: [Int: Double] = [:]
-    /// Keyed by `year * 100 + month`.
-    private var byMonth: [Int: Double] = [:]
+// MARK: Time strip
 
-    public init() {}
-
-    public init(_ summaries: [DaySummary]) {
-        for summary in summaries {
-            let date = summary.date
-            byDay[date, default: 0] += summary.distanceMetres
-            byYear[date.year, default: 0] += summary.distanceMetres
-            byMonth[date.year * 100 + date.month, default: 0] += summary.distanceMetres
-        }
+extension MapModel {
+    public func selectPeriod(_ period: MapPeriod) {
+        filter.period = period
+        if filter.anchor == nil { filter.anchor = allDays.last?.date }
     }
 
-    public var isEmpty: Bool { byDay.isEmpty }
-
-    public func year(_ year: Int) -> Double { byYear[year] ?? 0 }
-
-    public func month(_ month: Int, of year: Int) -> Double { byMonth[year * 100 + month] ?? 0 }
-
-    public func day(_ day: LocalDay) -> Double { byDay[day] ?? 0 }
-
-    /// The largest month total of `year`, the scale of its month bars.
-    public func longestMonth(of year: Int) -> Double {
-        (1...12).map { month($0, of: year) }.max() ?? 0
+    /// Time strip: every day.
+    public func chooseAllTime() {
+        filter.period = .allTime
     }
 
-    /// The largest day of `month` in `year`, the scale of its calendar dots.
-    public func longestDay(in month: Int, of year: Int) -> Double {
-        byDay.filter { $0.key.year == year && $0.key.month == month }.values.max() ?? 0
+    /// Time strip: the year, anchored on its latest day with data. A year without data is ignored.
+    public func choose(year: Int) {
+        guard let anchor = allDays.last(where: { $0.date.year == year })?.date else { return }
+        filter = MapPeriodFilter(period: .year, anchor: anchor)
     }
 
-    /// Splits `first...last` into windows of at most ten calendar years (at most 3653 days).
-    static func windows(from first: LocalDay, to last: LocalDay) -> [(LocalDay, LocalDay)] {
-        var result: [(LocalDay, LocalDay)] = []
-        var start = first
-        while start <= last {
-            let decadeEnd = LocalDay(year: start.year + 9, month: 12, day: 31) ?? last
-            let end = min(decadeEnd, last)
-            result.append((start, end))
-            guard let next = LocalDay(year: start.year + 10, month: 1, day: 1) else { break }
-            start = next
-        }
-        return result
+    /// Time strip: a month of the selected year, anchored on its latest day with data. A month
+    /// without data, or no year selected, is ignored.
+    public func choose(month: Int) {
+        guard filter.period != .allTime, let year = filter.anchor?.year,
+              let anchor = allDays.last(where: { $0.date.year == year && $0.date.month == month })?.date
+        else { return }
+        filter = MapPeriodFilter(period: .month, anchor: anchor)
+    }
+
+    /// Time strip: one day with data; a day without data is ignored.
+    public func choose(day: LocalDay) {
+        guard hasData(day) else { return }
+        filter = MapPeriodFilter(period: .day, anchor: day)
+    }
+
+    /// Moves to the nearest earlier or later period that has data.
+    public func step(_ direction: Int) {
+        guard let anchor = filter.stepped(direction, through: allDays.map(\.date)) else { return }
+        filter.anchor = anchor
     }
 }

@@ -72,12 +72,7 @@ struct TombstoneScrub: Sendable {
     }
 
     /// The local date of `instant` at UTC+14, the latest local date any device can have there.
-    static func latestDay(of instant: Date) -> LocalDay {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 14 * 3600)!
-        let c = calendar.dateComponents([.year, .month, .day], from: instant)
-        return LocalDay(year: c.year!, month: c.month!, day: c.day!)!
-    }
+    static func latestDay(of instant: Date) -> LocalDay { PurgedArea.latestDay(of: instant) }
 
     // MARK: Day detail
 

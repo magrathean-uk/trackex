@@ -152,11 +152,12 @@ public protocol HistoryReading: Sendable {
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail>
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet>
     func clipCircles() async throws -> [ZoneCircle]
+    func purgedAreas() async throws -> [PurgedArea]
     func invalidate(after target: DeletionTarget) async
 }
 ```
 
-Fetches through `HubAPI` with `If-None-Match`, follows every cursor page, caches replies on disk and serves the cache (`origin == .cache`) when the hub is unreachable. `day` merges the phone's not-yet-uploaded points. Every value, fetched or cached, has the tombstones applied: a tombstoned day is removed; an area tombstone clips the days up to its `deleted_at` like a zone. `clipCircles` returns the zones for the renderer, hit-testing and export; area tombstones are already applied to the values, so a route recorded after a purge stays visible once its zone is removed.
+Fetches through `HubAPI` with `If-None-Match`, follows every cursor page, caches replies on disk and serves the cache (`origin == .cache`) when the hub is unreachable. `day` merges the phone's not-yet-uploaded points. Every value, fetched or cached, has the tombstones applied: a tombstoned day is removed; an area tombstone clips the days up to its `deleted_at` like a zone. `clipCircles` returns the zones for the renderer, hit-testing and export; area tombstones are already applied to the values, so a route recorded after a purge stays visible once its zone is removed. `purgedAreas` returns every area tombstone with its `deleted_at` and confirmation time: a view that keeps a value read earlier (the map's loaded levels, a day's points, a GPX export with its rounding guard) applies them to it, each only to what was recorded before it (`PurgedArea`).
 
 ## `Watchdog`
 

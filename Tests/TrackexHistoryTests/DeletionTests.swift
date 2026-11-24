@@ -180,5 +180,8 @@ import TrackexStore
         #expect(try await rig.history.day(day10).value.points == walk(on: day10))
         #expect(try await rig.history.tracks(period: .day(day10), level: 1).value.days == [straightTrack(day10)])
         #expect(try await rig.history.clipCircles().isEmpty, "the map, day map and export clip nothing")
+        let areas = try await rig.history.purgedAreas()
+        #expect(areas.map(\.circle) == [deletedCircle], "views keep clipping what was read before the purge")
+        #expect(areas.first?.confirmedAt != nil)
     }
 }

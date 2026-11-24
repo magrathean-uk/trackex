@@ -162,6 +162,27 @@ import TrackexCore
         #expect(written.allSatisfy { !set.contains($0) })
     }
 
+    /// #75: a purged area keeps its rounding guard for points recorded before the purge, with no zone left, and
+    /// clips nothing recorded after it.
+    @Test func aPurgedAreaGuardsOldPointsByItsRimAndLeavesLaterOnesAlone() throws {
+        let grid = 0.00009
+        let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
+        let circle = ZoneCircle(
+            centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: (grid + 2e-10) * metresPerDegree)
+        let rim = plain(at: 0, lat: 0, lon: grid + 4e-10)
+        let far = plain(at: 5, lat: 0, lon: 0.01)
+        let set = ZoneSet(circles: [circle])
+        let purged = PurgedArea(circle: circle, deletedAt: far.timestamp.addingTimeInterval(1), confirmedAt: nil)
+        let data = try #require(GPXExporter.data(for: day, points: [rim, far], clipCircles: [], purgedAreas: [purged]))
+        let written = try GPXImporter.parse(data, utcOffsetMinutes: { _ in 0 }).flatMap { $0 }
+        #expect(!written.isEmpty)
+        #expect(written.allSatisfy { !set.contains($0) })
+
+        let later = PurgedArea(circle: circle, deletedAt: rim.timestamp.addingTimeInterval(-1), confirmedAt: nil)
+        let kept = try #require(GPXExporter.data(for: day, points: [rim, far], clipCircles: [], purgedAreas: [later]))
+        #expect(try GPXImporter.parse(kept, utcOffsetMinutes: { _ in 0 }).flatMap { $0 }.count == 2)
+    }
+
     @Test func longitude180IsWrittenInsideTheGPX11Range() throws {
         let data = try #require(GPXExporter.data(for: day, points: [plain(at: 0, lat: 10, lon: 180)], clipCircles: []))
         let text = String(bytes: data, encoding: .utf8) ?? ""
