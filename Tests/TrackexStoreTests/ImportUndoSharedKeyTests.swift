@@ -37,6 +37,12 @@ import TrackexCore
         #expect(newerKeys.timestamps.map(\.storeMilliseconds) == keys)
         #expect(olderKeys.run != newerKeys.run)
 
+        // Claims go in queue order (#28): settle the day delete queued ahead of the undos first.
+        for operation in try await store.operations() {
+            if case .undoImport = operation.kind { break }
+            try await store.markInFlight(operation.id)
+            try await store.acknowledgeDelete(operation.id, hubDeleted: 0)
+        }
         // The hub keeps the newer run's rows for the older undo: the keys stay unconfirmed until the newer one.
         try await store.markInFlight(undos[0].id)
         try await store.acknowledgeDelete(undos[0].id, hubDeleted: 0, hubKept: 3)
