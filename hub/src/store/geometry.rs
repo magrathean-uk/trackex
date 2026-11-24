@@ -64,18 +64,15 @@ pub fn days_split_by(
     for (source, times) in keys {
         let mut candidates = BTreeSet::new();
         for &t in times {
-            let last = day_key(t + DAY_REACH_AFTER_MS, 0);
-            let mut at = t - DAY_REACH_BEFORE_MS;
-            loop {
-                let day = day_key(at, 0);
-                let done = day >= last;
-                candidates.insert(day);
-                if done {
-                    break;
-                }
-                at += 86_400_000;
+            // Stepped in milliseconds, not by comparing day keys: as text "10000-01-01" sorts
+            // before "9999-12-31".
+            let end = t.saturating_add(DAY_REACH_AFTER_MS);
+            let mut at = t.saturating_sub(DAY_REACH_BEFORE_MS);
+            while at < end {
+                candidates.insert(day_key(at, 0));
+                at = at.saturating_add(86_400_000);
             }
-            candidates.insert(last);
+            candidates.insert(day_key(end, 0));
         }
         for day in candidates {
             let (first, last): (Option<i64>, Option<i64>) =

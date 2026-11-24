@@ -482,3 +482,96 @@ async fn tiles_revalidate_and_answer_other_tiles_without_building_any_day() {
         "{plan:?}"
     );
 }
+
+#[tokio::test]
+async fn tiles_an_empty_tile_inside_a_days_box_but_away_from_its_tracks_builds_nothing() {
+    // Review input, scaled down: on each of 30 days, one track near (0, -19) and another near
+    // (0, +19). The overall box of every day spans tile 13/4096/4096 at (0, 0), which no track
+    // touches; the read must not build any day's geometry.
+    let hub = Hub::start("tiles-between-tracks").await;
+    let mut points = Vec::new();
+    for d in 0..30i64 {
+        let start = T0 + d * 86_400_000;
+        for (k, lon) in [(0i64, -19.0), (1, 19.0)] {
+            for i in 0..3i64 {
+                let t = start + k * 3_600_000 + i * 20_000;
+                points.push(phone_point(t, 0.0, lon + i as f64 * 0.001));
+            }
+        }
+    }
+    hub.ingest(&features(&points, None)).await;
+    assert_eq!(count(&hub, "SELECT count(*) FROM day_geometry"), 0);
+    assert_eq!(tile(&hub, 13, 4_096, 4_096).await.body, empty_payload());
+    assert_eq!(
+        count(&hub, "SELECT count(*) FROM day_geometry"),
+        0,
+        "an empty tile built the geometry of days whose tracks are far from it"
+    );
+    // A tile on one of the tracks still draws it.
+    let (x, y) = tile_of(0.0, 19.001, 13);
+    assert!(!decode(&tile(&hub, 13, x, y).await.body).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tiles_boxes_hold_a_long_segment_at_high_latitude_and_match_a_retake() {
+    // A 4.65 km segment from (84, 10) to (84, 10.4) across several 1/8-degree cells is drawn on
+    // the z16 tile at its middle, which is near neither endpoint's cell.
+    let hub = Hub::start("tiles-long-boxes").await;
+    let points = vec![
+        phone_point(T0, 84.0, 10.0),
+        phone_point(T0 + 20_000, 84.0, 10.4),
+    ];
+    hub.ingest(&features(&points, None)).await;
+    let (x, y) = tile_of(84.0, 10.2, 16);
+    assert_eq!(decode(&tile(&hub, 16, x, y).await.body).unwrap().len(), 1);
+    // The boxes the insert trigger widened are the boxes the deletion paths take again.
+    let rows = |db: &rusqlite::Connection| -> Vec<(i64, f64, f64, f64, f64)> {
+        let mut stmt = db
+            .prepare("SELECT id, min_lon, max_lon, min_lat, max_lat FROM day_bounds ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let db = hub.db();
+    let before = rows(&db);
+    assert_eq!(before.len(), 2, "one box per cell");
+    let day: String = db
+        .query_row("SELECT day FROM points LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    hub::store::tiles::retake_bounds(&db, &day).unwrap();
+    assert_eq!(rows(&db), before);
+}
+
+#[tokio::test]
+async fn tiles_follow_a_tombstone_on_the_last_day_of_year_9999() {
+    // Review input: a GPX edge from 9999-12-31T11:59:40Z to 12:00:20Z and the missing noon key
+    // tombstoned. The day scan must reach 31 December although "10000-01-01" sorts first as text.
+    let hub = Hub::start("tiles-year-9999").await;
+    let noon: i64 = 253_402_257_600_000;
+    assert_eq!(format_utc_ms(noon), "9999-12-31T12:00:00Z");
+    let points: Vec<Point> = [(-20i64, LON), (20, LON + 0.001)]
+        .iter()
+        .map(|&(secs, lon)| {
+            let mut p = phone_point(noon + secs * 1000, LAT, lon);
+            p.source = "gpx".into();
+            p.utc_offset_min = 0;
+            p
+        })
+        .collect();
+    hub.ingest(&features(&points, Some(RUN))).await;
+    let z = 13;
+    let (x, y) = tile_of(LAT, LON + 0.0005, z);
+    let before = tile(&hub, z, x, y).await;
+    assert_eq!(decode(&before.body).unwrap().len(), 1, "the edge is drawn");
+    let body = format!(
+        r#"{{"source":"gpx","run":"{RUN}","timestamps":["{}"]}}"#,
+        format_utc_ms(noon)
+    );
+    let r = send_body(&hub, "POST", "/v1/points/delete-keys", true, &[], &body).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    assert_edge_gone(&hub, (z, x, y), &before, "tombstone on 9999-12-31").await;
+}

@@ -1,37 +1,61 @@
 -- trackex hub schema, migration 6: route tiles for the all-time map at scale (v1.1).
 --
--- `day_bounds` is an R*Tree of the bounding box, in degrees, of every stored point of each local
--- day (`id` is the day's Julian day number, `day` its date). The day geometry is a subset of the
--- points, so the box holds every vertex of every level; R*Tree rounds boxes outward. The insert
--- and update triggers widen a day's box as points arrive, so a read never takes bounds; the deletion paths
--- take the box again from the remaining points (`store::tiles::retake_bounds`). A tile finds the
--- days whose box touches it through the tree, without reading every day.
+-- `day_bounds` is an R*Tree of boxes, in degrees, around the stored points of each local day, one
+-- box per day and 1/8-degree cell of the points (a run of a track): `id` is the day's Julian day
+-- number times 2^24 plus the cell number, `day` the date. Each box is the cell's points widened by
+-- 0.05 degrees of latitude and the longitude that 5 km spans at the point's latitude (the whole
+-- world from 85 degrees), so it holds every drawn segment that starts or ends at one of those
+-- points: a drawn segment is at most 5 km long (`geo::tiles`) and lies inside the box of its two
+-- endpoints. A tile then finds only the days with a track near it, not every day whose overall box
+-- spans it. R*Tree rounds boxes outward. The insert and update triggers widen a box as points
+-- arrive, so a read never takes bounds; the deletion paths take a day's boxes again from its
+-- remaining points (`store::tiles::retake_bounds`), finding them by id range in the
+-- `day_bounds_rowid` shadow table.
 CREATE VIRTUAL TABLE day_bounds USING rtree(id, min_lon, max_lon, min_lat, max_lat, +day TEXT);
 
 INSERT INTO day_bounds (id, min_lon, max_lon, min_lat, max_lat, day)
-SELECT CAST(julianday(day) AS INTEGER), min(lon), max(lon), min(lat), max(lat), day
-FROM points GROUP BY day;
+SELECT id, min(lon - d), max(lon + d), min(lat) - 0.05, max(lat) + 0.05, day
+FROM (
+    SELECT day, lat, lon,
+        CAST(julianday(day) AS INTEGER) * 16777216
+            + ((CAST(lat * 8 AS INTEGER) - (lat * 8 < CAST(lat * 8 AS INTEGER))) + 720) * 2881
+            + ((CAST(lon * 8 AS INTEGER) - (lon * 8 < CAST(lon * 8 AS INTEGER))) + 1440) AS id,
+        CASE WHEN abs(lat) < 45 THEN 0.07 WHEN abs(lat) < 60 THEN 0.1 WHEN abs(lat) < 70 THEN 0.14
+            WHEN abs(lat) < 80 THEN 0.27 WHEN abs(lat) < 85 THEN 0.6 ELSE 360.0 END AS d
+    FROM points
+)
+GROUP BY id;
 
 CREATE TRIGGER points_bounds_insert AFTER INSERT ON points
 BEGIN
     INSERT OR REPLACE INTO day_bounds (id, min_lon, max_lon, min_lat, max_lat, day)
-    SELECT k.id, min(coalesce(b.min_lon, NEW.lon), NEW.lon), max(coalesce(b.max_lon, NEW.lon), NEW.lon),
-        min(coalesce(b.min_lat, NEW.lat), NEW.lat), max(coalesce(b.max_lat, NEW.lat), NEW.lat), NEW.day
-    FROM (SELECT CAST(julianday(NEW.day) AS INTEGER) AS id) k
+    SELECT k.id, min(coalesce(b.min_lon, k.lo), k.lo), max(coalesce(b.max_lon, k.hi), k.hi),
+        min(coalesce(b.min_lat, k.la), k.la), max(coalesce(b.max_lat, k.ha), k.ha), NEW.day
+    FROM (SELECT CAST(julianday(NEW.day) AS INTEGER) * 16777216
+            + ((CAST(NEW.lat * 8 AS INTEGER) - (NEW.lat * 8 < CAST(NEW.lat * 8 AS INTEGER))) + 720) * 2881
+            + ((CAST(NEW.lon * 8 AS INTEGER) - (NEW.lon * 8 < CAST(NEW.lon * 8 AS INTEGER))) + 1440) AS id,
+        NEW.lon - p.d AS lo, NEW.lon + p.d AS hi, NEW.lat - 0.05 AS la, NEW.lat + 0.05 AS ha
+        FROM (SELECT CASE WHEN abs(NEW.lat) < 45 THEN 0.07 WHEN abs(NEW.lat) < 60 THEN 0.1 WHEN abs(NEW.lat) < 70 THEN 0.14
+            WHEN abs(NEW.lat) < 80 THEN 0.27 WHEN abs(NEW.lat) < 85 THEN 0.6 ELSE 360.0 END AS d) p) k
     LEFT JOIN day_bounds b ON b.id = k.id
-    WHERE b.id IS NULL OR NEW.lon < b.min_lon OR NEW.lon > b.max_lon
-        OR NEW.lat < b.min_lat OR NEW.lat > b.max_lat;
+    WHERE b.id IS NULL OR k.lo < b.min_lon OR k.hi > b.max_lon
+        OR k.la < b.min_lat OR k.ha > b.max_lat;
 END;
 
 CREATE TRIGGER points_bounds_update AFTER UPDATE OF day, lat, lon ON points
 BEGIN
     INSERT OR REPLACE INTO day_bounds (id, min_lon, max_lon, min_lat, max_lat, day)
-    SELECT k.id, min(coalesce(b.min_lon, NEW.lon), NEW.lon), max(coalesce(b.max_lon, NEW.lon), NEW.lon),
-        min(coalesce(b.min_lat, NEW.lat), NEW.lat), max(coalesce(b.max_lat, NEW.lat), NEW.lat), NEW.day
-    FROM (SELECT CAST(julianday(NEW.day) AS INTEGER) AS id) k
+    SELECT k.id, min(coalesce(b.min_lon, k.lo), k.lo), max(coalesce(b.max_lon, k.hi), k.hi),
+        min(coalesce(b.min_lat, k.la), k.la), max(coalesce(b.max_lat, k.ha), k.ha), NEW.day
+    FROM (SELECT CAST(julianday(NEW.day) AS INTEGER) * 16777216
+            + ((CAST(NEW.lat * 8 AS INTEGER) - (NEW.lat * 8 < CAST(NEW.lat * 8 AS INTEGER))) + 720) * 2881
+            + ((CAST(NEW.lon * 8 AS INTEGER) - (NEW.lon * 8 < CAST(NEW.lon * 8 AS INTEGER))) + 1440) AS id,
+        NEW.lon - p.d AS lo, NEW.lon + p.d AS hi, NEW.lat - 0.05 AS la, NEW.lat + 0.05 AS ha
+        FROM (SELECT CASE WHEN abs(NEW.lat) < 45 THEN 0.07 WHEN abs(NEW.lat) < 60 THEN 0.1 WHEN abs(NEW.lat) < 70 THEN 0.14
+            WHEN abs(NEW.lat) < 80 THEN 0.27 WHEN abs(NEW.lat) < 85 THEN 0.6 ELSE 360.0 END AS d) p) k
     LEFT JOIN day_bounds b ON b.id = k.id
-    WHERE b.id IS NULL OR NEW.lon < b.min_lon OR NEW.lon > b.max_lon
-        OR NEW.lat < b.min_lat OR NEW.lat > b.max_lat;
+    WHERE b.id IS NULL OR k.lo < b.min_lon OR k.hi > b.max_lon
+        OR k.la < b.min_lat OR k.ha > b.max_lat;
 END;
 
 -- One built tile: its payload and the validator it was built at, a hash of the zoom, position,

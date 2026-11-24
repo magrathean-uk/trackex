@@ -3,10 +3,12 @@
 //! phone's zone filtering, deletions and tombstone breaks hold exactly as in `GET /v1/tracks`.
 //!
 //! The strong `ETag` is a hash of the tile key, the payload format and every (day, generation)
-//! whose box touches the tile, read from the `day_bounds` R*Tree and `day_index` alone (the boxes
-//! are kept at write time, never taken on a read): a 304, an empty tile and a current stored tile
-//! cost one indexed query and no build. A tile with no day is the 8-byte empty payload and is not
-//! stored. A build reads the touching days newest first and stops at the segment cap.
+//! with a box touching the tile, read from the `day_bounds` R*Tree and `day_index` alone (the
+//! boxes, one per day and 1/8-degree cell of its points, are kept at write time, never taken on a
+//! read): a 304, an empty tile and a current stored tile cost one indexed query and no build, and
+//! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
+//! is not stored. A build reads the touching days newest first and stops at the segment cap,
+//! repeats included.
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -20,7 +22,7 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::cached_lines;
 use crate::geo::tiles::{
-    FORMAT_VERSION, SegmentWeights, add_lines, empty_payload, encode, level_for_zoom,
+    FORMAT_VERSION, TileSegments, add_lines, empty_payload, encode, level_for_zoom,
 };
 use crate::store::StoreError;
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
@@ -119,14 +121,14 @@ fn payload(
         return Ok(payload);
     }
     let level = level_for_zoom(z);
-    let mut weights = SegmentWeights::new();
+    let mut segments = TileSegments::new();
     for (day, _) in days.iter().rev() {
         let (lines, _) = cached_lines(conn, day, level)?;
-        if !add_lines(&mut weights, &lines, z, x, y) {
+        if !add_lines(&mut segments, &lines, z, x, y) {
             break;
         }
     }
-    let payload = encode(z, x, y, weights);
+    let payload = encode(z, x, y, segments.into_weights());
     if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
         log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
     }

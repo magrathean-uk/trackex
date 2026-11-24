@@ -1,6 +1,8 @@
-//! Route tiles (migration 6): the bounding box of each day's stored points (an R*Tree kept by an
-//! insert trigger and taken again by the deletion paths) and the built tiles with the validator
-//! they were built at.
+//! Route tiles (migration 6): boxes around each day's stored points, one per 1/8-degree cell and
+//! widened by the longest drawn segment (an R*Tree kept by insert triggers and taken again by the
+//! deletion paths), and the built tiles with the validator they were built at.
+
+use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -71,46 +73,82 @@ fn mercator_y(lat: f64) -> f64 {
     ((1.0 - (r.tan() + 1.0 / r.cos()).ln() / std::f64::consts::PI) / 2.0).clamp(0.0, 1.0)
 }
 
-/// Takes the box of `day` again from its remaining points (none: no row). The deletion paths call
-/// it after the tiles of the old box were forgotten; inserts only widen it (the trigger).
+/// Box ids per day: a day's boxes have ids `jd * DAY_ID_SPAN .. (jd + 1) * DAY_ID_SPAN` (`jd` its
+/// Julian day number), one per 1/8-degree cell (migration 6).
+const DAY_ID_SPAN: i64 = 1 << 24;
+
+/// The box rows of `day` taken from its points, exactly as the migration and its triggers take
+/// them: `?1` the day.
+const RETAKE_SQL: &str = "INSERT INTO day_bounds (id, min_lon, max_lon, min_lat, max_lat, day)
+     SELECT id, min(lon - d), max(lon + d), min(lat) - 0.05, max(lat) + 0.05, ?1
+     FROM (
+         SELECT lat, lon,
+             CAST(julianday(?1) AS INTEGER) * 16777216
+                 + ((CAST(lat * 8 AS INTEGER) - (lat * 8 < CAST(lat * 8 AS INTEGER))) + 720) * 2881
+                 + ((CAST(lon * 8 AS INTEGER) - (lon * 8 < CAST(lon * 8 AS INTEGER))) + 1440) AS id,
+             CASE WHEN abs(lat) < 45 THEN 0.07 WHEN abs(lat) < 60 THEN 0.1
+                 WHEN abs(lat) < 70 THEN 0.14 WHEN abs(lat) < 80 THEN 0.27
+                 WHEN abs(lat) < 85 THEN 0.6 ELSE 360.0 END AS d
+         FROM points WHERE day = ?1
+     )
+     GROUP BY id";
+
+/// The ids of the boxes of `day`, read by range from the R*Tree's `_rowid` shadow table (the
+/// R*Tree itself only looks an id up by equality).
+fn box_ids(conn: &Connection, day: &str) -> Result<Vec<i64>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT rowid FROM day_bounds_rowid
+         WHERE rowid >= CAST(julianday(?1) AS INTEGER) * ?2
+           AND rowid < (CAST(julianday(?1) AS INTEGER) + 1) * ?2",
+    )?;
+    let rows = stmt.query_map(params![day, DAY_ID_SPAN], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Takes the boxes of `day` again from its remaining points (none: no row). The deletion paths
+/// call it after the tiles of the old boxes were forgotten; inserts only widen them (the trigger).
 pub fn retake_bounds(conn: &Connection, day: &str) -> Result<(), StoreError> {
-    conn.prepare_cached("DELETE FROM day_bounds WHERE id = CAST(julianday(?1) AS INTEGER)")?
-        .execute(params![day])?;
-    conn.prepare_cached(
-        "INSERT INTO day_bounds (id, min_lon, max_lon, min_lat, max_lat, day)
-         SELECT CAST(julianday(?1) AS INTEGER), min(lon), max(lon), min(lat), max(lat), ?1
-         FROM points WHERE day = ?1 GROUP BY day",
-    )?
-    .execute(params![day])?;
+    let mut del = conn.prepare_cached("DELETE FROM day_bounds WHERE id = ?1")?;
+    for id in box_ids(conn, day)? {
+        del.execute(params![id])?;
+    }
+    conn.prepare_cached(RETAKE_SQL)?.execute(params![day])?;
     Ok(())
 }
 
-/// The stored box of `day`, if it has one.
-pub fn bounds(conn: &Connection, day: &str) -> Result<Option<Bounds>, StoreError> {
-    Ok(conn
-        .prepare_cached(
-            "SELECT min_lon, max_lon, min_lat, max_lat FROM day_bounds
-             WHERE id = CAST(julianday(?1) AS INTEGER)",
-        )?
-        .query_row(params![day], |r| {
-            Ok(Bounds {
-                min_lon: r.get(0)?,
-                max_lon: r.get(1)?,
-                min_lat: r.get(2)?,
-                max_lat: r.get(3)?,
+/// The stored boxes of `day`.
+pub fn day_boxes(conn: &Connection, day: &str) -> Result<Vec<Bounds>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT min_lon, max_lon, min_lat, max_lat FROM day_bounds WHERE id = ?1",
+    )?;
+    let mut out = Vec::new();
+    for id in box_ids(conn, day)? {
+        if let Some(b) = stmt
+            .query_row(params![id], |r| {
+                Ok(Bounds {
+                    min_lon: r.get(0)?,
+                    max_lon: r.get(1)?,
+                    min_lat: r.get(2)?,
+                    max_lat: r.get(3)?,
+                })
             })
-        })
-        .optional()?)
+            .optional()?
+        {
+            out.push(b);
+        }
+    }
+    Ok(out)
 }
 
-/// The query of [`touching`]: an R*Tree range search, then the day's generation.
-pub const TOUCHING_SQL: &str = "SELECT b.day, d.generation FROM day_bounds b
-     JOIN day_index d ON d.day = b.day
-     WHERE b.max_lon >= ?1 AND b.min_lon <= ?2 AND b.max_lat >= ?3 AND b.min_lat <= ?4
-       AND d.point_count > 0
-     ORDER BY b.day";
+/// The query of [`touching`]: an R*Tree range search for the boxes that touch the tile, then the
+/// generation of each distinct day.
+pub const TOUCHING_SQL: &str = "SELECT d.day, d.generation FROM day_index d
+     WHERE d.point_count > 0 AND d.day IN (
+         SELECT b.day FROM day_bounds b
+         WHERE b.max_lon >= ?1 AND b.min_lon <= ?2 AND b.max_lat >= ?3 AND b.min_lat <= ?4)
+     ORDER BY d.day";
 
-/// Every day with points whose box touches tile `z/x/y`, ascending, with its generation.
+/// Every day with points with a box touching tile `z/x/y`, ascending, with its generation.
 pub fn touching(
     conn: &Connection,
     z: u8,
@@ -131,16 +169,24 @@ pub fn touching(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-/// Deletes every stored tile the box of `day` touches, at every zoom. The range is padded twice
-/// as wide as [`touching`], so no tile that counted the day survives. The box itself stays (the
-/// deletion paths take it again with [`retake_bounds`]).
+/// Deletes every stored tile a box of `day` touches, at every zoom. The ranges are padded twice
+/// as wide as [`touching`], so no tile that counted the day survives. The boxes themselves stay
+/// (the deletion paths take them again with [`retake_bounds`]).
 pub fn forget_day(conn: &Connection, day: &str) -> Result<(), StoreError> {
-    if let Some(b) = bounds(conn, day)? {
-        let mut del = conn.prepare_cached(
-            "DELETE FROM tiles WHERE z = ?1 AND x BETWEEN ?2 AND ?3 AND y BETWEEN ?4 AND ?5",
-        )?;
-        for z in MIN_ZOOM..=MAX_ZOOM {
-            let (x0, x1, y0, y1) = b.tile_range(z, 2.0 * PAD_DEG);
+    let boxes = day_boxes(conn, day)?;
+    if boxes.is_empty() {
+        return Ok(());
+    }
+    let mut del = conn.prepare_cached(
+        "DELETE FROM tiles WHERE z = ?1 AND x BETWEEN ?2 AND ?3 AND y BETWEEN ?4 AND ?5",
+    )?;
+    for z in MIN_ZOOM..=MAX_ZOOM {
+        // Boxes of one day often share a tile range at low zooms.
+        let ranges: BTreeSet<_> = boxes
+            .iter()
+            .map(|b| b.tile_range(z, 2.0 * PAD_DEG))
+            .collect();
+        for (x0, x1, y0, y1) in ranges {
             del.execute(params![z, x0, x1, y0, y1])?;
         }
     }
