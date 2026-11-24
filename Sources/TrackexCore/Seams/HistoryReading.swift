@@ -53,7 +53,8 @@ public protocol HistoryReading: Sendable {
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]>
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail>
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet>
-    /// Zones and area tombstones the renderer must clip out.
+    /// The zones the renderer, hit-testing and export must clip out. Area tombstones are applied to the values
+    /// themselves, only to what was recorded before their deletion.
     func clipCircles() async throws -> [ZoneCircle]
     /// Drops cache entries a confirmed deletion affected, so the next read refetches them.
     func invalidate(after target: DeletionTarget) async

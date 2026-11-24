@@ -146,10 +146,18 @@ extension PhoneStore {
         }
     }
 
-    /// Marks a queued operation as sent. A batch in flight is no longer an unsent batch.
+    /// Marks a queued operation as sent. A batch in flight is no longer an unsent batch. Only the head of the FIFO
+    /// can be claimed: when an earlier operation became sendable after the caller read the queue (Send again put a
+    /// batch back in its old place), this throws `operationNotAvailable` and the caller reads the queue again (#28).
     public func markInFlight(_ id: Int64) async throws {
         try await writer.write { db in
-            try db.execute(sql: "UPDATE outbox_operation SET state = 'in_flight' WHERE id = ? AND state = 'queued'", arguments: [id])
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'in_flight' WHERE id = ? AND state = 'queued'
+                  AND NOT EXISTS (SELECT 1 FROM outbox_operation e WHERE e.state IN ('queued', 'in_flight')
+                      AND (COALESCE(e.order_key, e.id) < COALESCE(outbox_operation.order_key, outbox_operation.id)
+                           OR (COALESCE(e.order_key, e.id) = COALESCE(outbox_operation.order_key, outbox_operation.id)
+                               AND e.id < outbox_operation.id)))
+                """, arguments: [id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
         }
     }

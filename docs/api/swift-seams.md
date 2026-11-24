@@ -156,7 +156,7 @@ public protocol HistoryReading: Sendable {
 }
 ```
 
-Fetches through `HubAPI` with `If-None-Match`, follows every cursor page, caches replies on disk and serves the cache (`origin == .cache`) when the hub is unreachable. `day` merges the phone's not-yet-uploaded points. Every value, fetched or cached, has the tombstones applied: a tombstoned day is removed; an area tombstone clips the days up to its `deleted_at` like a zone. `clipCircles` returns the zones and the area tombstones for the renderer.
+Fetches through `HubAPI` with `If-None-Match`, follows every cursor page, caches replies on disk and serves the cache (`origin == .cache`) when the hub is unreachable. `day` merges the phone's not-yet-uploaded points. Every value, fetched or cached, has the tombstones applied: a tombstoned day is removed; an area tombstone clips the days up to its `deleted_at` like a zone. `clipCircles` returns the zones for the renderer, hit-testing and export; area tombstones are already applied to the values, so a route recorded after a purge stays visible once its zone is removed.
 
 ## `Watchdog`
 

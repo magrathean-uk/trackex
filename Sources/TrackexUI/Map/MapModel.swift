@@ -102,7 +102,7 @@ public final class MapModel {
         return allDays.filter { filter.contains($0.date) }
     }
 
-    /// Zones and deleted areas, each once.
+    /// Zones, each once.
     public var clipCircles: [ZoneCircle] {
         var seen = Set<ZoneCircle>()
         return (zoneCircles + historyCircles).filter { seen.insert($0).inserted }

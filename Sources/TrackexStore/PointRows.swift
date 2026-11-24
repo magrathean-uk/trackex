@@ -53,6 +53,11 @@ struct Tombstone {
     var target: DeletionTarget
     var deletedMs: Int64
 
+    var isArea: Bool {
+        if case .area = target { return true }
+        return false
+    }
+
     /// The point matches the tombstone and is older than its `deleted_at`.
     func covers(_ p: Point) -> Bool {
         guard p.timestamp.storeMilliseconds < deletedMs else { return false }

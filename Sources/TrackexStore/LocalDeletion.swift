@@ -102,13 +102,39 @@ extension PhoneStore {
         let ids = try pointIDs(inside: circle, db)
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
+        // A point in flight that gets a break here reaches the hub before its delete-area, which sets the same one.
         for id in plan.breaks {
             try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [id])
+        }
+        for id in plan.gapBreaks {
+            try markBreak(id, db)
         }
         for id in ids {
             try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
         }
         return (ids.count, plan.held)
+    }
+
+    /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
+    /// already holds, hub-v1 interface 2). A point not yet sent (no batch, or a queued or quarantined one) carries
+    /// it in its upload. A point in flight may have gone out without it and one already acknowledged is on the
+    /// hub without it, so either is queued to be sent again on its own (no batch). Nothing changes for a point
+    /// that already has the flag. Every later change goes through here, so a point with the flag and no
+    /// pending-upload row has it on the hub (#84); the one exception, a break an area delete plans for a point
+    /// in flight, is set on the hub by that delete-area too.
+    static func markBreak(_ id: Int64, _ db: Database) throws {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT p.break_before, u.point_id IS NOT NULL AS pending, o.state FROM point p
+            LEFT JOIN pending_upload u ON u.point_id = p.id LEFT JOIN outbox_operation o ON o.id = u.batch_id
+            WHERE p.id = ?
+            """, arguments: [id]), !(row["break_before"] as Bool)
+        else { return }
+        try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [id])
+        if !(row["pending"] as Bool) {
+            try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
+        } else if (row["state"] as String?) == OutboxOperationState.inFlight.rawValue {
+            try db.execute(sql: "UPDATE pending_upload SET batch_id = NULL WHERE point_id = ?", arguments: [id])
+        }
     }
 
     /// Whether the straight edge passes strictly inside the circle (an end inside counts), in the
