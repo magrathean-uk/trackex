@@ -278,7 +278,10 @@ private enum NotAFeature {}
     @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
         #expect(FeatureHost.adopts(ZonesFeature.self))
         #expect(!FeatureHost.adopts(NotAFeature.self))
-        #expect(FeatureHost.launched.count == 4)
+        // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
+        let expected: [Any.Type] = [WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self]
+        #expect(FeatureHost.launched.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
+        #expect(FeatureHost.launched.allSatisfy(FeatureHost.adopts))
     }
 }
 

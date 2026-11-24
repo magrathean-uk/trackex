@@ -41,7 +41,8 @@ public struct GlowMapView: UIViewRepresentable {
 
     public func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.model = model
-        if let spokenState { mapView.accessibilityValue = spokenState }
+        context.coordinator.spokenState = spokenState
+        context.coordinator.updateAccessibilityValue(on: mapView)
         context.coordinator.refresh(mapView)
     }
 
@@ -73,6 +74,17 @@ public struct GlowMapView: UIViewRepresentable {
         private let glowRenderer: GlowOverlayRenderer
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
+        /// What VoiceOver reads; a UI-test launch adds the camera scale after it (`updateAccessibilityValue`).
+        var spokenState: String?
+        /// Launch argument the UI tests already pass (`LocationSetting.uiTestArgument`); it only exists in
+        /// debug builds that a test launched, so the camera scale is never exposed to a user.
+        private static let exposesCameraScale: Bool = {
+            #if DEBUG
+            ProcessInfo.processInfo.arguments.contains("-trackexUITestLocation")
+            #else
+            false
+            #endif
+        }()
         /// Space the map's own controls cover, so a fitted route is not hidden under them.
         private static let fitPadding = UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32)
 
@@ -136,6 +148,17 @@ public struct GlowMapView: UIViewRepresentable {
             return metres / Double(mapView.bounds.width)
         }
 
+        /// The spoken state, then `; zoom <metres per point>` in UI-test launches so a test can tell the camera
+        /// zoomed in or out. VoiceOver-visible text is unchanged otherwise; invisible on screen either way.
+        func updateAccessibilityValue(on mapView: MKMapView) {
+            guard let spokenState else { return }
+            if Self.exposesCameraScale {
+                mapView.accessibilityValue = spokenState + "; zoom " + String(format: "%.3f", metresPerPoint(mapView))
+            } else {
+                mapView.accessibilityValue = spokenState
+            }
+        }
+
         @objc private func tapped(_ recogniser: UITapGestureRecognizer) {
             guard recogniser.state == .ended, let mapView = recogniser.view as? MKMapView else { return }
             let coordinate = mapView.convert(recogniser.location(in: mapView), toCoordinateFrom: mapView)
@@ -157,6 +180,7 @@ public struct GlowMapView: UIViewRepresentable {
 
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             fitRoutesOnce(on: mapView)
+            updateAccessibilityValue(on: mapView)
             let metresPerPoint = metresPerPoint(mapView)
             let model = model
             Task { await model.zoomChanged(metresPerPoint: metresPerPoint) }

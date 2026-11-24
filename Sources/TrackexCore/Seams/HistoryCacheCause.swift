@@ -36,6 +36,9 @@ public enum HistoryCacheCause: Sendable, Hashable {
         }
     }
 
+    /// The day caption when nothing was saved for the day and only the phone's own points show.
+    public var partialDayCaption: String { "Only this phone's points, \(statusPhrase)" }
+
     /// The status dot's spoken phrase while a saved copy shows for this cause.
     public var statusPhrase: String {
         switch self {

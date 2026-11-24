@@ -12,9 +12,14 @@ public struct HistoryValue<Value: Sendable>: Sendable {
     public var fetchedAt: Date
     /// Why the value came from the cache; nil when it came from the hub.
     public var cacheCause: HistoryCacheCause?
+    /// True when the hub could not be asked and nothing was cached, so only the phone's own points are shown.
+    public var partial: Bool
 
-    public init(value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil) {
+    public init(
+        value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil, partial: Bool = false
+    ) {
         self.cacheCause = cacheCause
+        self.partial = partial
         self.value = value
         self.origin = origin
         self.fetchedAt = fetchedAt
