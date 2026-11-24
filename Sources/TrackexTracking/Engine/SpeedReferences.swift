@@ -24,7 +24,9 @@ struct SpeedReferences: Sendable {
     private var recent: [LocationSample] = []
 
     mutating func note(_ sample: LocationSample) {
-        latest = sample
+        if latest.map({ sample.timestamp >= $0.timestamp }) ?? true {
+            latest = sample
+        }
         recent.removeAll { sample.timestamp.timeIntervalSince($0.timestamp) > TrackingPipeline.speedReferenceMaxAgeSeconds }
         if let last = recent.last, sample.timestamp.timeIntervalSince(last.timestamp) < Self.thinningSeconds { return }
         recent.append(sample)

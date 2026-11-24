@@ -17,6 +17,18 @@ import TrackexCore
         steps.flatMap(\.diagnostics).filter { $0.fields["state"] == .string("stay_closed_early") }
     }
 
+    @Test func aDelayedFixCannotMoveTheNextArrival() {
+        let recent = Fix.sample(at: 10, north: 0)
+        let (steps, _) = run([
+            (10, .sample(recent)),
+            (11, Fix.event(at: 5, north: 200)),
+            (12, .stationary(true))
+        ])
+        let points = steps.flatMap(\.points)
+        #expect(points.map(\.event) == [nil, .arrived])
+        #expect(points.last?.latitude == recent.latitude)
+    }
+
     @Test func aFixMillisecondsAfterItsReferenceGetsNoDerivedSpeed() {
         let (steps, _) = run([
             (0, Fix.event(at: 0, north: 0)),                         // kept
