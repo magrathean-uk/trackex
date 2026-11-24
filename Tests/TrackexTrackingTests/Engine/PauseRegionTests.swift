@@ -129,6 +129,17 @@ private struct WatchdogForwardingSink: PointSink {
         #expect(lines.map { field($0, "recentred") } == [.bool(false), .bool(true)])
     }
 
+    @Test func aDelayedSampleDoesNotConsumeThePauseRecentre() async {
+        let monitor = FakePauseRegionMonitor()
+        let recent = Fix.sample(at: 10, north: 0)
+        let next = Fix.sample(at: 20, north: 500)
+        let rig = EngineRig(ScriptedLocationSource([
+            .sample(recent), .stationary(true), Fix.event(at: 5, north: 200), .sample(next)
+        ]), pauseRegion: monitor)
+        _ = await rig.run()
+        #expect(monitor.circles.map(\.centre) == [recent.coordinate, next.coordinate])
+    }
+
     @Test func aUsableFixFarFromANewerFixIsNotTheCentre() async {
         let monitor = FakePauseRegionMonitor()
         let rig = EngineRig(ScriptedLocationSource([
