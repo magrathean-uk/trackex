@@ -6,7 +6,7 @@ import XCTest
 final class TrackexMapZoomUITests: XCTestCase {
     /// The routes stay drawn at every zoom from street to country: from the fitted map the test zooms out
     /// about one level at a time with a pinch, then back in with double taps on the drawn route, and after
-    /// each step finds glow-coloured pixels on the map. Every step is kept as a screenshot
+    /// each step finds route-coloured pixels on the map. Every step is kept as a screenshot
     /// `map-zoom-<step>-<out|in>`.
     func testMapZoomLevelsKeepTheRoutes() throws {
         executionTimeAllowance = 240
@@ -15,7 +15,9 @@ final class TrackexMapZoomUITests: XCTestCase {
         // TrackexAppUITests runs first and pairs the app; the literal is `LocationSetting.uiTestArgument`.
         app.launchArguments = ["-trackexUITestLocation", "always"]
         app.launch()
-        XCTAssertTrue(app.buttons["map.menu"].waitForExistence(timeout: 30), "the map shows (paired by TrackexAppUITests)")
+        let mapTab = app.buttons["tab.map"].exists ? app.buttons["tab.map"] : app.tabBars.buttons["Map"]
+        XCTAssertTrue(mapTab.waitForExistence(timeout: 30), "the tab bar shows (paired by TrackexAppUITests)")
+        mapTab.tap()
         let map = app.descendants(matching: .any)["map.view"]
         XCTAssertTrue(map.waitForExistence(timeout: 30), "map view")
         sleep(3)
@@ -49,8 +51,9 @@ final class TrackexMapZoomUITests: XCTestCase {
         }
     }
 
-    /// Pixels of the amber glow (red well above blue, green between) on the screen, and their centre in
-    /// points; the map's own colours are greys, greens and blues.
+    /// Pixels of the route on the screen, and their centre in points: saturated colours of the speed ramp
+    /// (violet to yellow) or the amber glow for unknown speed. The map's own colours are greys, greens and dark
+    /// blues, so a pixel whose strongest channel is green, or blue with little red, is not a route.
     private func glowPixels(in screenshot: XCUIScreenshot) -> (count: Int, centre: CGPoint) {
         guard let image = screenshot.image.cgImage else { return (0, .zero) }
         let scale = CGFloat(image.width) / screenshot.image.size.width
@@ -70,7 +73,9 @@ final class TrackexMapZoomUITests: XCTestCase {
             for x in 0..<width {
                 let index = (y * width + x) * 4
                 let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
-                if red > 120, red > blue + 60, green > blue, green < red {
+                let high = max(red, green, blue), low = min(red, green, blue)
+                let routeHue = high == red || (high == blue && red >= 100)
+                if high > 110, high - low > 60, routeHue, green < high || red == high {
                     count += 1
                     sumX += x
                     sumY += y

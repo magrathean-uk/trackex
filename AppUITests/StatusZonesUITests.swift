@@ -1,68 +1,61 @@
 import XCTest
 
-/// Status, its pages, and Zones, driven from the map (part of the main test).
+/// Settings, its pages, and Zones, driven from the Settings tab (part of the main test).
 extension TrackexAppUITests {
-    /// The map is the root of one stack with no tab bar; the bar's Status cell opens Status in one tap. Status
-    /// shows the four readings, reaches Upload details, Watch, Hub and (five taps on the build line)
-    /// Diagnostics one level down, and its Zones and Import rows close it and push the feature on the map.
-    func checkStatusNavigation(_ app: XCUIApplication) {
-        XCTAssertEqual(app.tabBars.count, 0, "no tab bar")
-        let headline = app.descendants(matching: .any)["sync.headline"]
-        openStatus(app)
-        for reading in ["status.waiting", "status.heldBack", "status.deletions", "status.lastUpload"] {
-            XCTAssertTrue(app.descendants(matching: .any)[reading].exists, "Status shows \(reading)")
+    /// Settings shows the tracking card, the four upload readings and every group; it reaches Upload details,
+    /// Hub, Watch, About the map, Import and (five taps on Build) Diagnostics one level down on its own stack.
+    func checkSettingsNavigation(_ app: XCUIApplication) {
+        selectTab(app, "tab.settings", "Settings")
+        XCTAssertTrue(app.descendants(matching: .any)["settings.header"].firstMatch.waitForExistence(timeout: 10),
+                      "Settings opens on the tracking card")
+        for reading in ["settings.waiting", "settings.heldBack", "settings.deletions", "settings.lastUpload"] {
+            XCTAssertTrue(app.descendants(matching: .any)[reading].exists, "Settings shows \(reading)")
         }
-        designShot(app, "design-status")
+        designShot(app, "design-settings")
 
-        openStatusPage(app, "status.upload", title: "Upload details")
+        openSettingsRow(app, "settings.upload", title: "Upload details")
         for row in ["Queue", "Last upload", "History", "Pending deletions"] {
             XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Upload details keeps the \(row) row")
         }
-        designShot(app, "design-status-upload")
+        designShot(app, "design-settings-upload")
         goBack(app, from: "Upload details")
 
-        openStatusPage(app, "status.hub", title: "Hub")
+        openSettingsRow(app, "settings.hub", title: "Hub")
         for row in ["Address", "Pairing"] {
             XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Hub keeps the \(row) row")
         }
         XCTAssertTrue(app.buttons["settings.pairAgain"].exists, "Hub offers Pair again")
-        designShot(app, "design-status-hub")
+        designShot(app, "design-settings-hub")
         goBack(app, from: "Hub")
 
-        openStatusPage(app, "status.watch", title: "Watch")
+        openSettingsRow(app, "settings.watch", title: "Watch")
         goBack(app, from: "Watch")
 
-        let build = app.descendants(matching: .any)["status.build"]
-        if !build.isHittable { app.swipeUp() }
-        XCTAssertTrue(build.waitForExistence(timeout: 5), "Status shows the build line")
+        openSettingsRow(app, "settings.importGPX", title: "Import")
+        designShot(app, "design-import")
+        goBack(app, from: "Import")
+
+        openSettingsRow(app, "settings.aboutMap", title: "About the map")
+        XCTAssertTrue(app.descendants(matching: .any)["settings.speedLegend"].firstMatch.waitForExistence(timeout: 5),
+                      "About the map shows the speed key")
+        designShot(app, "design-settings-about-map")
+        goBack(app, from: "About the map")
+
+        let build = app.descendants(matching: .any)["settings.build"]
+        for _ in 0..<6 where !build.isHittable {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(build.waitForExistence(timeout: 5), "Settings shows the build row")
         for _ in 0..<5 { build.tap() }
         XCTAssertTrue(app.navigationBars["Diagnostics"].waitForExistence(timeout: 10), "five taps open Diagnostics")
         goBack(app, from: "Diagnostics")
-
-        for (title, item) in [("Import", "importData")] {
-            let row = app.buttons["map.menu.\(item)"]
-            if !row.isHittable { app.swipeUp() }
-            XCTAssertTrue(row.waitForExistence(timeout: 5), "Status lists \(title)")
-            row.tap()
-            XCTAssertTrue(headline.waitForNonExistence(timeout: 10), "\(title) closes Status")
-            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "Status opens \(title)")
-            XCTAssertEqual(app.tabBars.count, 0, "no tab bar on \(title)")
-            designShot(app, "design-import")
-            goBackToMap(app, from: title)
-            openStatus(app)
-        }
-        app.buttons["status.done"].tap()
-        XCTAssertTrue(headline.waitForNonExistence(timeout: 10), "Done closes Status")
     }
 
-    /// Zones from Status: empty, then a zone added at the cross (after moving the map), the list, the
+    /// Zones from Settings: empty, then a zone added at the cross (after moving the map), the list, the
     /// editor, and the zone deleted again so later tests see the map as seeded.
     func checkZones(_ app: XCUIApplication) {
-        openStatus(app)
-        let row = app.buttons["map.menu.zones"]
-        if !row.isHittable { app.swipeUp() }
-        row.tap()
-        XCTAssertTrue(app.navigationBars["Zones"].waitForExistence(timeout: 10), "Status opens Zones")
+        openSettingsRow(app, "settings.zones", title: "Zones")
         let add = app.buttons["zones.addHere"]
         XCTAssertTrue(add.waitForExistence(timeout: 10), "Zones offers Add zone here")
         XCTAssertGreaterThanOrEqual(add.frame.height, 44, "Add zone here has a 44 pt cell")
@@ -93,29 +86,19 @@ extension TrackexAppUITests {
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "deleting a zone asks first")
         confirm.tap()
         XCTAssertTrue(zoneRow.waitForNonExistence(timeout: 10), "the zone is gone")
-        goBackToMap(app, from: "Zones")
+        goBack(app, from: "Zones")
     }
 
-    func openStatus(_ app: XCUIApplication) {
-        let menu = app.buttons["map.menu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Status cell on the map bar")
-        XCTAssertEqual(menu.label, "Status")
-        menu.tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.headline"].waitForExistence(timeout: 10), "one tap opens Status")
-    }
-
-    func openStatusPage(_ app: XCUIApplication, _ identifier: String, title: String) {
+    /// Scrolls Settings until the row is reachable, opens it and waits for its title.
+    func openSettingsRow(_ app: XCUIApplication, _ identifier: String, title: String) {
         let row = app.buttons[identifier]
-        if !row.isHittable { app.swipeUp() }
-        XCTAssertTrue(row.waitForExistence(timeout: 5), "Status lists \(title)")
+        for _ in 0..<8 where !row.isHittable {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "Settings lists \(title)")
         row.tap()
-        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "Status opens \(title)")
-    }
-
-    func goBack(_ app: XCUIApplication, from title: String) {
-        let bar = app.navigationBars[title]
-        bar.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "back from \(title)")
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), "Settings opens \(title)")
     }
 
     /// Opens Day details from the chart button.
