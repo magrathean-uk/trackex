@@ -35,6 +35,31 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
         .optional()?)
 }
 
+/// True when `day` has geometry at `level`; reads no geometry text.
+pub fn has(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2")?
+        .exists(params![day, level])?)
+}
+
+/// Replaces the line boxes of `day` at `level` (migration 0007 has the layout).
+pub fn put_boxes(conn: &Connection, day: &str, level: u8, boxes: &[u8]) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO day_line_boxes (day, level, boxes) VALUES (?1, ?2, ?3)
+         ON CONFLICT (day, level) DO UPDATE SET boxes = excluded.boxes",
+        params![day, level, boxes],
+    )?;
+    Ok(())
+}
+
+/// The line boxes of `day` at `level`, if kept.
+pub fn get_boxes(conn: &Connection, day: &str, level: u8) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT boxes FROM day_line_boxes WHERE day = ?1 AND level = ?2")?
+        .query_row(params![day, level], |row| row.get(0))
+        .optional()?)
+}
+
 /// Up to `limit` days with points but without built geometry, newest first (by day text), only
 /// days before `before` when given: the background warmer's work list.
 pub fn cold_days(
@@ -58,6 +83,7 @@ pub fn cold_days(
 /// tile; the tiles rebuild on their next read.
 pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     super::tiles::forget_day(conn, day)?;
+    conn.execute("DELETE FROM day_line_boxes WHERE day = ?1", params![day])?;
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
 }
 

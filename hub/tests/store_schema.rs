@@ -103,6 +103,7 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         "day_summary",
         "day_bounds",
         "tiles",
+        "day_line_boxes",
     ] {
         assert!(!columns(conn, table).is_empty(), "missing table {table}");
     }
@@ -715,8 +716,9 @@ fn store_migration_6_boxes_the_points_already_stored() {
         store::tiles::retake_bounds(conn, day).unwrap();
     }
     assert_eq!(rows(conn), migrated);
+    // Migration 7 drops geometry built without line boxes; the warmer builds it again.
     assert_eq!(
         geometry::get(conn, &day_key(points[0].0, 60), 0).unwrap(),
-        Some(("{}".into(), 2))
+        None
     );
 }

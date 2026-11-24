@@ -191,7 +191,7 @@ fn payload(
         segments.begin_day(day);
         let Some(lines) = warm_lines_in_tile(conn, day, level, (z, x, y))? else {
             cold = true;
-            if geometry::get(conn, day, level)?.is_some() {
+            if geometry::has(conn, day, level)? {
                 unreadable.push(day.clone());
             }
             continue;

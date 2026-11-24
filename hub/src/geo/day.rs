@@ -50,12 +50,31 @@ pub fn day_lines(points: &[NewPoint], gaps: &DeletedGaps, level: u8) -> Vec<Line
 /// `bbox` (`[min lon, min lat, max lon, max lat]`, so a tile read skips a line nowhere near it
 /// without walking its vertices); empty when the day has no line.
 pub fn feature_text(date: &str, lines: &[Line]) -> String {
+    feature_text_boxed(date, lines).0
+}
+
+/// As [`feature_text`], with the line box records kept beside it in `day_line_boxes` (layout in
+/// migration 0007): each line's box, mean speed and the byte range of its coordinates in the text.
+pub fn feature_text_boxed(date: &str, lines: &[Line]) -> (String, Vec<u8>) {
     if lines.is_empty() {
-        return String::new();
+        return (String::new(), Vec::new());
     }
     let mut s =
         String::from(r#"{"type":"Feature","geometry":{"type":"MultiLineString","coordinates":["#);
-    push_coordinates(&mut s, lines);
+    let ranges = push_coordinates_ranged(&mut s, lines);
+    let mut boxes = Vec::with_capacity(lines.len() * LINE_BOX_BYTES);
+    for (line, (start, end)) in lines.iter().zip(ranges) {
+        let b = line_box(&line.coordinates).unwrap_or([f64::NAN; 4]);
+        for v in b
+            .into_iter()
+            .chain([line.mean_speed_mps.unwrap_or(f64::NAN)])
+        {
+            boxes.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in [start, end] {
+            boxes.extend_from_slice(&u32::try_from(v).unwrap_or(u32::MAX).to_le_bytes());
+        }
+    }
     s.push_str(r#"]},"properties":{"date":""#);
     s.push_str(date);
     s.push_str(r#"","lines":["#);
@@ -75,15 +94,25 @@ pub fn feature_text(date: &str, lines: &[Line]) -> String {
         s.push('}');
     }
     s.push_str("]}}");
-    s
+    (s, boxes)
 }
+
+/// Bytes of one line box record in `day_line_boxes`.
+const LINE_BOX_BYTES: usize = 48;
 
 /// Appends `[[lon,lat],...],...` for every line.
 pub fn push_coordinates(s: &mut String, lines: &[Line]) {
+    push_coordinates_ranged(s, lines);
+}
+
+/// As [`push_coordinates`]; returns the byte range in `s` of each line's array.
+fn push_coordinates_ranged(s: &mut String, lines: &[Line]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::with_capacity(lines.len());
     for (i, line) in lines.iter().enumerate() {
         if i > 0 {
             s.push(',');
         }
+        let start = s.len();
         s.push('[');
         for (j, [lon, lat]) in line.coordinates.iter().enumerate() {
             if j > 0 {
@@ -96,7 +125,9 @@ pub fn push_coordinates(s: &mut String, lines: &[Line]) {
             s.push(']');
         }
         s.push(']');
+        ranges.push((start, s.len()));
     }
+    ranges
 }
 
 #[derive(Deserialize)]
@@ -195,8 +226,8 @@ pub struct DayRead {
 pub struct DayBuilt {
     day: String,
     generation: Option<i64>,
-    /// Cache text and vertex count per level; empty for a day without points.
-    levels: Vec<(String, u32)>,
+    /// Cache text, line boxes and vertex count per level; empty for a day without points.
+    levels: Vec<(String, Vec<u8>, u32)>,
 }
 
 fn day_generation(conn: &Connection, day: &str) -> Result<Option<i64>, StoreError> {
@@ -234,7 +265,8 @@ pub fn build_levels(read: DayRead) -> DayBuilt {
                 let lines = day_lines(&read.points, gaps, level);
                 let vertices: usize = lines.iter().map(|l| l.coordinates.len()).sum();
                 let count = u32::try_from(vertices).unwrap_or(u32::MAX);
-                (feature_text(&read.day, &lines), count)
+                let (text, boxes) = feature_text_boxed(&read.day, &lines);
+                (text, boxes, count)
             })
             .collect(),
     };
@@ -247,8 +279,9 @@ pub fn build_levels(read: DayRead) -> DayBuilt {
 
 fn put_levels(conn: &Connection, built: &DayBuilt) -> Result<(), StoreError> {
     geometry::clear_day(conn, &built.day)?;
-    for (level, (text, count)) in (0..4u8).zip(&built.levels) {
+    for (level, (text, boxes, count)) in (0..4u8).zip(&built.levels) {
         geometry::put(conn, &built.day, level, text, *count)?;
+        geometry::put_boxes(conn, &built.day, level, boxes)?;
     }
     Ok(())
 }
@@ -333,20 +366,89 @@ pub fn warm_lines(
 }
 
 /// The cached lines of `day` at `level` that can draw in tile `z/x/y`, never building: `None` when
-/// the day is cold. A line whose box misses the tile is dropped before any of its vertices is
-/// projected (a row without boxes has them taken from its vertices).
+/// the day is cold. The line boxes (`day_line_boxes`) decide which lines can reach the tile before
+/// the geometry text is read: a day with none is not read at all, and of the others only those
+/// lines' coordinates are parsed (their `source` is left empty; tiles do not use it). A row without
+/// boxes, or one whose boxes do not fit its text, is parsed whole and filtered by the boxes stored
+/// in it or taken from its vertices.
 pub fn warm_lines_in_tile(
     conn: &Connection,
     day: &str,
     level: u8,
     (z, x, y): (u8, u32, u32),
 ) -> Result<Option<Vec<Line>>, StoreError> {
-    let Some(lines) = geometry::get(conn, day, level)?.and_then(|(text, _)| parse_boxed(&text))
-    else {
-        return Ok(None);
-    };
-    Ok(Some(
-        lines
+    if let Some(boxes) = geometry::get_boxes(conn, day, level)?
+        && boxes.len() % LINE_BOX_BYTES == 0
+    {
+        if !geometry::has(conn, day, level)? {
+            return Ok(None);
+        }
+        let wanted: Vec<LineBox> = boxes
+            .chunks_exact(LINE_BOX_BYTES)
+            .map(LineBox::decode)
+            .filter(|b| b.bbox.iter().all(|v| v.is_finite()) && box_meets_tile(b.bbox, z, x, y))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let Some((text, _)) = geometry::get(conn, day, level)? else {
+            return Ok(None);
+        };
+        let picked: Option<Vec<Line>> = wanted
+            .iter()
+            .map(|b| {
+                let slice = text.as_bytes().get(b.start..b.end)?;
+                let coordinates = Json::<Vec<[f64; 2]>>::from_bytes(slice).ok()?.0;
+                Some(Line {
+                    source: String::new(),
+                    mean_speed_mps: b.mean_speed_mps,
+                    coordinates,
+                })
+            })
+            .collect();
+        if let Some(lines) = picked {
+            return Ok(Some(lines));
+        }
+        return Ok(filter_in_tile(parse_boxed(&text), (z, x, y)));
+    }
+    Ok(filter_in_tile(
+        geometry::get(conn, day, level)?.and_then(|(text, _)| parse_boxed(&text)),
+        (z, x, y),
+    ))
+}
+
+/// One record of `day_line_boxes`.
+struct LineBox {
+    bbox: [f64; 4],
+    mean_speed_mps: Option<f64>,
+    start: usize,
+    end: usize,
+}
+
+impl LineBox {
+    fn decode(record: &[u8]) -> LineBox {
+        let f =
+            |i: usize| f64::from_le_bytes(record[i * 8..i * 8 + 8].try_into().expect("8 bytes"));
+        let u = |at: usize| {
+            u32::from_le_bytes(record[at..at + 4].try_into().expect("4 bytes")) as usize
+        };
+        let speed = f(4);
+        LineBox {
+            bbox: [f(0), f(1), f(2), f(3)],
+            mean_speed_mps: (!speed.is_nan()).then_some(speed),
+            start: u(40),
+            end: u(44),
+        }
+    }
+}
+
+/// The parsed lines that can draw in tile `z/x/y`, by their stored box or one from their vertices.
+fn filter_in_tile(
+    lines: Option<Vec<(Line, Option<[f64; 4]>)>>,
+    (z, x, y): (u8, u32, u32),
+) -> Option<Vec<Line>> {
+    Some(
+        lines?
             .into_iter()
             .filter(|(line, bbox)| {
                 bbox.or_else(|| line_box(&line.coordinates))
@@ -354,7 +456,7 @@ pub fn warm_lines_in_tile(
             })
             .map(|(line, _)| line)
             .collect(),
-    ))
+    )
 }
 
 /// What one [`warm_step`] did.
@@ -505,6 +607,99 @@ mod tests {
         let text = geometry::get(store.conn(), day, 0).unwrap().unwrap().0;
         assert!(text.contains(r#""bbox":[10,50,10.00"#), "{text}");
         assert!(next_cold(store.conn(), Some(day), None).unwrap().is_none());
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tiles_a_tile_read_parses_only_lines_whose_box_reaches_the_tile() {
+        // The review's input, scaled down: days of 1,000 fixes at latitudes -0.02 to -0.01 and
+        // longitudes 0.060 to 0.061, read for the empty tile 13/4096/4096 next to them.
+        let dir = std::env::temp_dir().join(format!("trackex-geo-boxes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let p = |day: i64, i: i64, lat: f64, lon: f64| NewPoint {
+            device_id: "d".into(),
+            ts_ms: 1_781_420_400_000 + day * 86_400_000 + i * 20_000,
+            utc_offset_min: 0,
+            lat,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 1.0,
+            course: -1.0,
+            source: Source::Phone,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        let days = ["2026-06-14", "2026-06-15", "2026-06-16"];
+        for d in 0..3 {
+            for i in 0..1_000 {
+                let f = i as f64 / 1_000.0;
+                // Zigzag so simplification keeps every fix.
+                let lat = -0.02 + 0.01 * f + if i % 2 == 0 { 0.0 } else { 0.0005 };
+                insert_point(store.conn(), &p(d, i, lat, 0.060 + 0.001 * f)).unwrap();
+            }
+        }
+        // The last day also has a line inside the tile, before a 2-hour gap.
+        for i in 0..3 {
+            insert_point(
+                store.conn(),
+                &p(2, 2_000 + i, -0.001, 0.001 + i as f64 * 0.001),
+            )
+            .unwrap();
+        }
+        for day in days {
+            rebuild_day(store.conn(), day).unwrap();
+        }
+        let tile = (13, 4096, 4096);
+        let near = warm_lines_in_tile(store.conn(), days[2], 0, tile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].coordinates.len(), 2);
+        assert_eq!(near[0].coordinates[0], [0.001, -0.001]);
+        let full = cached_lines(store.conn(), days[2], 0).unwrap().0;
+        assert_eq!(near[0].mean_speed_mps, full[1].mean_speed_mps);
+
+        // Unparseable vertices in every far line: a read that parsed them would find the day
+        // unreadable (None) instead of warm.
+        for day in days {
+            let (text, count) = geometry::get(store.conn(), day, 0).unwrap().unwrap();
+            let start = text.find("[[").unwrap();
+            let end = text.find("]]").unwrap();
+            let broken = format!(
+                "{}{}{}",
+                &text[..start + 2],
+                "x".repeat(end - start - 2),
+                &text[end..]
+            );
+            geometry::put(store.conn(), day, 0, &broken, count).unwrap();
+        }
+        for day in &days[..2] {
+            assert_eq!(
+                warm_lines_in_tile(store.conn(), day, 0, tile).unwrap(),
+                Some(Vec::new())
+            );
+        }
+        let near = warm_lines_in_tile(store.conn(), days[2], 0, tile)
+            .unwrap()
+            .unwrap();
+        assert_eq!(near.len(), 1);
+        assert_eq!(near[0].coordinates[0], [0.001, -0.001]);
+        // A day whose geometry was cleared is cold, whatever boxes remain.
+        store
+            .conn()
+            .execute("DELETE FROM day_geometry WHERE day = ?1", [days[0]])
+            .unwrap();
+        assert_eq!(
+            warm_lines_in_tile(store.conn(), days[0], 0, tile).unwrap(),
+            None
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
