@@ -27,14 +27,21 @@ final class DaysModel {
     private(set) var cacheCause: HistoryCacheCause?
     /// Bumped on every finished read, so VoiceOver can announce a change once.
     private(set) var revision = 0
+    /// True when the last read ended while the phone knew it had no network path ("Offline").
+    private(set) var offline = false
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
+    private let isOffline: @MainActor () -> Bool
     private var loading = false
 
-    init(history: any HistoryReading, zones: (any ZoneStoring)?) {
+    init(
+        history: any HistoryReading, zones: (any ZoneStoring)?,
+        isOffline: @escaping @MainActor () -> Bool = { NetworkPath.shared.isOffline }
+    ) {
         self.history = history
         self.zones = zones
+        self.isOffline = isOffline
     }
 
     var months: [DaysMonth] { DaysMonth.groups(days) }
@@ -49,6 +56,8 @@ final class DaysModel {
         loading = true
         defer {
             loading = false
+            // Read when the result arrives, so the wording matches the connection at that moment.
+            offline = isOffline()
             revision += 1
         }
         let trackSet: HistoryValue<TrackSet>
@@ -63,7 +72,7 @@ final class DaysModel {
         var cause = trackSet.cacheCause
         var fromCache = trackSet.origin == .cache
         if let first = dates.min(), let last = dates.max() {
-            for (start, end) in Self.windows(from: first, to: last) {
+            for (start, end) in DayRangeWindows.windows(from: first, to: last) {
                 do {
                     let value = try await history.days(from: start, to: end)
                     summaries += value.value
@@ -88,18 +97,5 @@ final class DaysModel {
         cacheCause = fromCache ? (cause ?? .unreachable) : nil
         fetchedAt = trackSet.fetchedAt
         phase = .ready
-    }
-
-    /// Windows of at most ten calendar years, as the hub accepts.
-    static func windows(from first: LocalDay, to last: LocalDay) -> [(LocalDay, LocalDay)] {
-        var result: [(LocalDay, LocalDay)] = []
-        var start = first
-        while start <= last {
-            let decadeEnd = LocalDay(year: start.year + 9, month: 12, day: 31) ?? last
-            result.append((start, min(decadeEnd, last)))
-            guard let next = LocalDay(year: start.year + 10, month: 1, day: 1) else { break }
-            start = next
-        }
-        return result
     }
 }

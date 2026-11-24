@@ -19,9 +19,7 @@ struct MapRoot: View {
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        let model = MapModel(history: environment.history, zones: environment.zones)
-        model.colourBySpeed = true  // speed colour is permanent (build 13)
-        _model = State(initialValue: model)
+        _model = State(initialValue: MapModel(history: environment.history, zones: environment.zones))
     }
 
     var body: some View {

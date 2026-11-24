@@ -26,11 +26,10 @@ public struct GlowOverlayContent: Sendable {
 
     let entries: [Entry]
     public let clipCircles: [ZoneCircle]
-    public let colourBySpeed: Bool
     /// Changes whenever the content does, so the map view swaps content only when needed.
     public let revision: Int
 
-    public init(days: [DayTrack], clipCircles: [ZoneCircle], colourBySpeed: Bool, revision: Int) {
+    public init(days: [DayTrack], clipCircles: [ZoneCircle], revision: Int) {
         entries = days.flatMap { track in
             track.lines.compactMap { line -> Entry? in
                 guard line.coordinates.count >= 2 else { return nil }
@@ -38,11 +37,10 @@ public struct GlowOverlayContent: Sendable {
             }
         }
         self.clipCircles = clipCircles
-        self.colourBySpeed = colourBySpeed
         self.revision = revision
     }
 
-    public static let empty = GlowOverlayContent(days: [], clipCircles: [], colourBySpeed: false, revision: 0)
+    public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
 
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
@@ -99,8 +97,7 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
             tracks, in: context,
             projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
             clipCircles: content.clipCircles,
-            style: GlowStyle(
-                lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha, colourBySpeed: content.colourBySpeed))
+            style: GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha))
     }
 }
 

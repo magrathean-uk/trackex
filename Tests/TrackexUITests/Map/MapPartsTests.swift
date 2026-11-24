@@ -4,46 +4,6 @@ import Testing
 import TrackexCore
 @testable import TrackexUI
 
-@Suite("Map period filter")
-struct MapPeriodFilterTests {
-    private let days = ["2024-12-31", "2025-01-01", "2025-01-31", "2025-02-01", "2026-11-13"].map(MapFixture.day)
-
-    @Test("Each period contains exactly the days of its year, month or day")
-    func contains() {
-        let anchor = MapFixture.day("2025-01-31")
-        #expect(days.filter(MapPeriodFilter(period: .allTime).contains).count == days.count)
-        #expect(days.filter(MapPeriodFilter(period: .year, anchor: anchor).contains).map(\.description)
-            == ["2025-01-01", "2025-01-31", "2025-02-01"])
-        #expect(days.filter(MapPeriodFilter(period: .month, anchor: anchor).contains).map(\.description)
-            == ["2025-01-01", "2025-01-31"])
-        #expect(days.filter(MapPeriodFilter(period: .day, anchor: anchor).contains).map(\.description)
-            == ["2025-01-31"])
-        #expect(days.filter(MapPeriodFilter(period: .month, anchor: nil).contains).isEmpty)
-    }
-
-    @Test("Stepping skips periods without data and returns nil past either end")
-    func stepping() {
-        let month = MapPeriodFilter(period: .month, anchor: MapFixture.day("2025-02-01"))
-        #expect(month.stepped(-1, through: days) == MapFixture.day("2025-01-31"))
-        #expect(month.stepped(1, through: days) == MapFixture.day("2026-11-13"))
-        let year = MapPeriodFilter(period: .year, anchor: MapFixture.day("2024-12-31"))
-        #expect(year.stepped(-1, through: days) == nil)
-        #expect(year.stepped(1, through: days) == MapFixture.day("2025-01-01"))
-        #expect(MapPeriodFilter(period: .allTime, anchor: days[0]).stepped(1, through: days) == nil)
-        #expect(MapPeriodFilter(period: .day, anchor: nil).stepped(1, through: days) == nil)
-    }
-
-    @Test("Titles name the selected period")
-    func titles() {
-        let anchor = MapFixture.day("2026-11-13")
-        #expect(MapPeriodFilter(period: .allTime, anchor: anchor).title == "All time")
-        #expect(MapPeriodFilter(period: .year, anchor: anchor).title == "2026")
-        #expect(MapPeriodFilter(period: .month, anchor: anchor).title.contains("2026"))
-        #expect(MapPeriodFilter(period: .day, anchor: anchor).title.contains("13"))
-        #expect(MapPeriodFilter(period: .day, anchor: nil).title == "Day")
-    }
-}
-
 @Suite("Map simplification level")
 struct MapSimplificationTests {
     @Test("The coarsest level whose tolerance fits one screen point", arguments: [

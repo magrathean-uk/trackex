@@ -57,7 +57,7 @@ public struct GlowRenderCore: GlowRendering {
                 let path = Self.path(
                     of: line.coordinates.map(projection.point(for:)), within: visible, minimumStep: minimumStep)
                 guard !path.isEmpty else { continue }
-                let colour = Self.colour(for: line, style: style)
+                let colour = Self.colour(for: line)
                 let alpha = TTRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
                 // A wide faint halo under a narrow core gives the glow.
                 stroke(
@@ -104,9 +104,9 @@ public struct GlowRenderCore: GlowRendering {
         return path
     }
 
-    /// The colour of a line: the glow colour, or the speed ramp when asked and known.
-    static func colour(for line: TrackLine, style: GlowStyle) -> CGColor {
-        guard style.colourBySpeed, let speed = line.meanSpeed, speed >= 0 else { return TTRoute.glow }
+    /// The colour of a line: the speed ramp, or the amber glow colour when its speed is unknown.
+    static func colour(for line: TrackLine) -> CGColor {
+        guard let speed = line.meanSpeed, speed >= 0 else { return TTRoute.glow }
         return TTRoute.speedColour(speed)
     }
 }
