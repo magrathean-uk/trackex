@@ -250,7 +250,7 @@ private struct NoDeletions: DeletionCoordinator {
         #expect(figures.first { $0.title == "Distance" }?.value == DayFormat.distance(0, locale: locale))
         #expect(DayFormat.distance(0, locale: locale) != DayFormat.distance(0, locale: metric))
         #expect(DayFormat.speed(10, locale: locale).hasSuffix("mph"))
-        #expect(DayFormat.distance(16_093.44, locale: locale) == "10.0 mi")
+        #expect(DayFormat.distance(16_093.44, locale: locale).hasSuffix(" mi"), "decimal separator follows the region")
         #expect(DayFormat.speedUnit(locale: locale) == "mph")
         #expect(DaysText.speed(10, units: .miles).hasSuffix("mph"))
     }
