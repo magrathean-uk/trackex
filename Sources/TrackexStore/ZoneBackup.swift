@@ -123,21 +123,22 @@ public final class ZoneBackup: @unchecked Sendable {
     @discardableResult
     public func replaceBackup() -> Status {
         serially {
-            // The owner confirmed against an unreadable item; one that became readable meanwhile is merged, never
-            // written over.
+            // The owner confirmed against an unreadable item. The write happens only while it is still unreadable
+            // (`replaceUnreadable`); one that became readable at any point before it is merged, never written over.
+            let local: ZoneSnapshot
             do {
-                _ = try vault.load()
-                return syncNow()
-            } catch ZoneSnapshotError.unreadable {
-            } catch {
-                return syncNow()
-            }
-            do {
-                let local = try store.zoneStore.snapshot()
-                write(local)
-                refresh(local, adopted: false)
+                local = try store.zoneStore.snapshot()
             } catch {
                 setBackup(.notSaved(reason: "the zone store could not be read"))
+                return
+            }
+            do {
+                guard try vault.replaceUnreadable(with: local) else { return syncNow() }
+                setBackup(.saved)
+                refresh(local, adopted: false)
+            } catch {
+                setBackup(.notSaved(reason: "the backup could not be saved"))
+                refresh(local, adopted: false)
             }
         }
         return status

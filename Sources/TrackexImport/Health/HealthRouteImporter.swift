@@ -1,5 +1,6 @@
 import Foundation
 import TrackexCore
+import TrackexStore
 
 /// How far an import run has got: routes finished (imported or failed to stop the run) of the routes
 /// it has to read, and the points read so far.
@@ -119,9 +120,9 @@ public struct HealthRouteImporter: Sendable {
     /// returns after the current commit.
     private func importPending(
         _ pending: [UUID], into report: inout HealthImportReport,
-        progress: (@Sendable (HealthImportProgress) -> Void)?, rulesUnchanged: (@Sendable () async -> Bool)? = nil
+        progress: (@Sendable (HealthImportProgress) -> Void)?, rules: PreviewRules? = nil
     ) async throws {
-        if let rulesUnchanged, await !rulesUnchanged() {
+        if let rules, await !rules.unchanged() {
             report.rulesChanged = true
             return
         }
@@ -137,7 +138,7 @@ public struct HealthRouteImporter: Sendable {
             let end = await backgroundTime?()
             let offset = start
             do {
-                try await importChunk(chunk, sink: sink, into: &report, rulesUnchanged: rulesUnchanged) { done, pointsRead in
+                try await importChunk(chunk, sink: sink, into: &report, rules: rules) { done, pointsRead in
                     progress?(HealthImportProgress(done: offset + done, total: pending.count, pointsRead: pointsRead))
                 }
             } catch is HealthRulesChanged {
@@ -164,7 +165,7 @@ public struct HealthRouteImporter: Sendable {
     /// if they do not stop, abandoned, so the run never waits for them.
     private func importChunk(
         _ ids: [UUID], sink: any PointSink, into report: inout HealthImportReport,
-        rulesUnchanged: (@Sendable () async -> Bool)?, routeDone: (Int, Int) -> Void
+        rules: PreviewRules?, routeDone: (Int, Int) -> Void
     ) async throws {
         let source = source
         try await withThrowingTaskGroup(of: (UUID, [HealthRoutePoint]).self) { group in
@@ -182,12 +183,18 @@ public struct HealthRouteImporter: Sendable {
                     group.cancelAll()
                     throw CancellationError()
                 }
-                if let rulesUnchanged, await !rulesUnchanged() {
+                if let rules, await !rules.unchanged() {
                     group.cancelAll()
                     throw HealthRulesChanged()
                 }
                 if next < ids.count { startRead() }
-                try await commit(id, raw, sink: sink, into: &report)
+                do {
+                    try await commit(id, raw, sink: sink, rules: rules?.revision, into: &report)
+                } catch StoreError.rulesChanged {
+                    // A change between the check above and the write: the transaction wrote nothing.
+                    group.cancelAll()
+                    throw HealthRulesChanged()
+                }
                 done += 1
                 routeDone(done, report.pointsRead)
                 if Task.isCancelled {
@@ -244,8 +251,11 @@ public struct HealthRouteImporter: Sendable {
         return plan
     }
 
-    private func commit(_ id: UUID, _ raw: [HealthRoutePoint], sink: any PointSink, into report: inout HealthImportReport)
-        async throws {
+    /// With `rules`, a sink that can (`RulesCheckedSink`) checks them inside the commit's transaction.
+    private func commit(
+        _ id: UUID, _ raw: [HealthRoutePoint], sink: any PointSink, rules: StoreRulesRevision?,
+        into report: inout HealthImportReport
+    ) async throws {
         let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
         report.pointsRead += points.count
         report.skipped += skipped
@@ -255,8 +265,11 @@ public struct HealthRouteImporter: Sendable {
         let state = state
         let (receipt, recordError) = try await Task { () throws -> (PointSinkReceipt, (any Error)?) in
             var receipt = PointSinkReceipt()
-            if !points.isEmpty {
-                receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+            let origin = PointOrigin.health(routeID: id.uuidString)
+            if !points.isEmpty, let rules, let checked = sink as? any RulesCheckedSink {
+                receipt = try await checked.commit(points, origin: origin, endOfStream: true, rules: rules)
+            } else if !points.isEmpty {
+                receipt = try await sink.commit(points, origin: origin, endOfStream: true)
             }
             do {
                 try await state.markRouteImported(id, source: .health)
@@ -349,9 +362,10 @@ final class ResumeOnce<T: Sendable>: @unchecked Sendable {
 
 extension HealthRouteImporter {
     /// Imports exactly the routes of a confirmed preview, whatever has arrived in Health since: routes that
-    /// arrived later wait for the next run. Before each route the store's rules revision is checked against the
-    /// preview's; when it differs nothing more is committed and the report has `rulesChanged` set. A previewed
-    /// route another run has imported meanwhile is skipped and counted in `routesAlreadyImported`. The anchor
+    /// arrived later wait for the next run. Before each route, and again inside each route's write transaction, the
+    /// store's rules revision is checked against the preview's; when it differs nothing more is committed and the
+    /// report has `rulesChanged` set. A previewed route another run has imported meanwhile is skipped and counted
+    /// in `routesAlreadyImported`. The anchor
     /// moves to the preview's only when every previewed route is in and no other run has moved it, so nothing
     /// after it is ever skipped.
     public func importRoutes(
@@ -370,7 +384,7 @@ extension HealthRouteImporter {
                 }
             }
             try await importPending(
-                pending, into: &report, progress: progress, rulesUnchanged: { await plan.rulesUnchanged() })
+                pending, into: &report, progress: progress, rules: plan.rules)
             if !report.cancelled, !report.rulesChanged, plan.newAnchor != plan.anchor, try await state.healthAnchor() == plan.anchor {
                 try await state.setHealthAnchor(plan.newAnchor)
                 report.anchorAdvanced = true

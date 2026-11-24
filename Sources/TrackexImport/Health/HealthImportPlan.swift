@@ -46,8 +46,7 @@ public struct HealthImportPlan: Sendable, Hashable {
 
     /// Whether the zones and deletions are still the ones the preview showed; a failed read counts as changed.
     public func rulesUnchanged() async -> Bool {
-        guard let rules else { return true }
-        return (try? await rules.previewer.rulesRevision() == rules.revision) ?? false
+        await rules?.unchanged() ?? true
     }
 }
 
@@ -55,6 +54,9 @@ public struct HealthImportPlan: Sendable, Hashable {
 struct PreviewRules: Sendable, Hashable {
     let revision: StoreRulesRevision
     let previewer: any ImportPreviewing
+
+    /// Whether the store's revision is still this one; a failed read counts as changed.
+    func unchanged() async -> Bool { (try? await previewer.rulesRevision() == revision) ?? false }
 
     static func == (a: Self, b: Self) -> Bool { a.revision == b.revision }
     func hash(into hasher: inout Hasher) { hasher.combine(revision) }

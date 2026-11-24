@@ -67,7 +67,7 @@ public struct GRDBPointSink: PointSink {
 
     // MARK: Transaction body
 
-    private func commit(
+    fileprivate func commit(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64, _ db: Database
     ) throws -> PointSinkReceipt {
         guard case .watch(let key) = origin else {
@@ -259,9 +259,7 @@ public struct GRDBPointSink: PointSink {
     /// It is a persisted counter that every such write raises, so an edit that is later reverted still
     /// counts as a change.
     public func rulesRevision() async throws -> StoreRulesRevision {
-        try await store.writer.read { db in
-            StoreRulesRevision(value: try Int64.fetchOne(db, sql: "SELECT value FROM rules_revision WHERE id = 1") ?? 0)
-        }
+        try await store.writer.read { db in try Self.rulesRevision(db) }
     }
 
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches `1...n` are
@@ -347,6 +345,26 @@ public struct CommitPreview: Sendable, Hashable {
     public var keys: [StoredPointKey] = []
 
     public init() {}
+}
+
+extension GRDBPointSink {
+    /// `commit`, bound to the zones and deletions an import preview was worked out under: the revision is read in
+    /// the same write transaction, before anything is written, and when it differs from `rules` nothing is written
+    /// and `StoreError.rulesChanged` is thrown. A zone edit or deletion queued at any point before the commit is
+    /// therefore never stored or uploaded past the preview.
+    public func commit(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, rules: StoreRulesRevision
+    ) async throws -> PointSinkReceipt {
+        let nowMs = store.clock().storeMilliseconds
+        return try await store.writer.write { db in
+            guard try Self.rulesRevision(db) == rules else { throw StoreError.rulesChanged }
+            return try self.commit(points, origin: origin, endOfStream: endOfStream, nowMs: nowMs, db)
+        }
+    }
+
+    static func rulesRevision(_ db: Database) throws -> StoreRulesRevision {
+        StoreRulesRevision(value: try Int64.fetchOne(db, sql: "SELECT value FROM rules_revision WHERE id = 1") ?? 0)
+    }
 }
 
 /// The zones and deletions in force, from `GRDBPointSink.rulesRevision`: equal values mean no zone, deletion

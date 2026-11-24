@@ -57,6 +57,62 @@ import TrackexStore
         #expect(report.rulesChanged && report.routesImported == 1)
         #expect(try await store.healthAnchor() == nil)
     }
+
+    /// The review's case: a zone removal lands after the last revision read and before the route's write. The
+    /// write transaction sees it, stores and uploads none of the points the preview excluded.
+    @Test func aZoneRemovedJustBeforeTheWriteStoresNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = Zone(id: UUID(), name: "Z", circle: ZoneCircle(centre: Coordinate(latitude: 20, longitude: 40), radiusMetres: 500))
+        try await store.zoneStore.save(zone)
+        let health = FakeHealth()
+        let route = UUID()
+        health.save(route, healthRoute(count: 6))
+        // Reads: the preview's, the run's before it starts, and the check just before the route's commit.
+        let previewer = RemovingPreviewer(store, zone: zone.id, afterRead: 3)
+        let importer = HealthRouteImporter(
+            source: health, state: store, sink: store.pointSink, utcOffsetMinutes: { _ in 60 }, concurrency: 1)
+        let plan = try await importer.preview(with: previewer)
+        #expect(plan.preview.receipt.stored == 0 && plan.preview.receipt.droppedInZone == 6)
+        let (report, error) = await importer.importRoutes(of: plan)
+        #expect(error == nil)
+        #expect(previewer.removed)
+        #expect(report.rulesChanged && report.stored == 0 && report.routesImported == 0)
+        #expect(try await store.pendingPoints().isEmpty)
+        #expect(try await !store.isRouteImported(route))
+        #expect(try await store.healthAnchor() == nil)
+    }
+}
+
+/// The store's previewer; removes `zone` right after its `afterRead`-th revision read returns.
+private final class RemovingPreviewer: ImportPreviewing, @unchecked Sendable {
+    private let store: PhoneStore
+    private let zone: UUID
+    private let afterRead: Int
+    private let reads = Mutex(0)
+    private let done = Mutex(false)
+
+    init(_ store: PhoneStore, zone: UUID, afterRead: Int) {
+        self.store = store
+        self.zone = zone
+        self.afterRead = afterRead
+    }
+
+    var removed: Bool { done.withLock { $0 } }
+
+    func preview(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, excluding seen: Set<StoredPointKey>
+    ) async throws -> CommitPreview {
+        try await store.pointSink.preview(points, origin: origin, endOfStream: endOfStream, excluding: seen)
+    }
+
+    func rulesRevision() async throws -> StoreRulesRevision {
+        let revision = try await store.pointSink.rulesRevision()
+        if reads.withLock({ $0 += 1; return $0 }) == afterRead {
+            try await store.zoneStore.remove(id: zone)
+            done.withLock { $0 = true }
+        }
+        return revision
+    }
 }
 
 /// Commits through the store, then deletes `day` after the first commit.

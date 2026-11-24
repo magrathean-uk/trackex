@@ -72,4 +72,24 @@ import TrackexCore
         let back = try #require(GPXImporter.parse(Data(stripped.utf8), utcOffsetMinutes: { _ in -300 }).first)
         #expect(back.allSatisfy { $0.utcOffsetMinutes == -300 })
     }
+
+    /// The export with every point's offset text replaced by `text`, imported on a phone at UTC-5.
+    private func reimported(offsetText text: String) throws -> [Point] {
+        let points = nearMidnight()
+        let data = try #require(GPXExporter.data(for: points[0].day, points: points, clipCircles: []))
+        let edited = (String(bytes: data, encoding: .utf8) ?? "")
+            .replacingOccurrences(of: "<trackex:offset>60</trackex:offset>", with: "<trackex:offset>\(text)</trackex:offset>")
+        return try #require(GPXImporter.parse(Data(edited.utf8), utcOffsetMinutes: { _ in -300 }).first)
+    }
+
+    /// An offset outside -12:00 to +14:00, too large for `Int` or not whole minutes is ignored, never a crash.
+    @Test(arguments: ["-9223372036854775808", "9223372036854775807", "99999999999999999999", "900", "-721", "841", "1.5", "x"])
+    func anOffsetOutsideTheRangeFallsBackToTheImportersOffset(text: String) throws {
+        #expect(try reimported(offsetText: text).allSatisfy { $0.utcOffsetMinutes == -300 })
+    }
+
+    @Test(arguments: [-720, 840, 0])
+    func anOffsetAtTheRangeEdgesIsKept(minutes: Int) throws {
+        #expect(try reimported(offsetText: String(minutes)).allSatisfy { $0.utcOffsetMinutes == minutes })
+    }
 }
