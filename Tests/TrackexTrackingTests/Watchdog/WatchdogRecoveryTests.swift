@@ -155,6 +155,26 @@ import TrackexCore
         #expect(!store.isStoppedEpisodeOpen())
     }
 
+    /// Build 13: the shell badges Settings from the episode, so every open and close is reported.
+    @Test func episodeChangesReachTheShell() async {
+        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), store = InMemoryWatchdogEpisodeStore()
+        let dog = PhoneWatchdog(centre: centre, episode: store, clock: { clock.now }, wait: { try await clock.wait($0) })
+        var changes: [Bool] = []
+        dog.onStoppedEpisodeChange = { changes.append($0) }
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
+        dog.regionDidExit(exit)
+        await settle("timer") { clock.installed == 1 }
+        clock.advance(61)
+        await settle("episode open") { store.isStoppedEpisodeOpen() }
+        #expect(dog.isStoppedEpisodeOpen)
+        #expect(changes == [true])
+        #expect(await dog.handleTap(.notRunningWhileMoving) == .rearmTracking)
+        #expect(dog.isStoppedEpisodeOpen, "a tap retries; only a recorded point ends the stop")
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 1))
+        #expect(!dog.isStoppedEpisodeOpen)
+        #expect(changes == [true, false])
+    }
+
     @Test func newPhonePointEndsEpisodeButWatchAndOldPointsDoNot() async {
         let centre = FakeWatchdogCentre(), clock = VirtualClock(now), store = InMemoryWatchdogEpisodeStore()
         let dog = PhoneWatchdog(centre: centre, episode: store, clock: { clock.now }, wait: { try await clock.wait($0) })

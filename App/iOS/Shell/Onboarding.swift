@@ -77,7 +77,7 @@ enum LocationNote {
         case .whileUsing: "Choose Always in Settings"
         case .locationOff: "Turn Location on in Settings and choose Always"
         case .preciseOff: "Turn Precise Location on in Settings"
-        case .notSetUp: ""
+        case .notSetUp, .paused: ""
         }
         return "\(cause.message). \(fix), or continue and trackex will remind you."
     }

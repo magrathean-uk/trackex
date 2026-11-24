@@ -132,6 +132,10 @@ final class AppModel {
     private(set) var exitArmed = false
     /// False only on a fresh install waiting for its zones (DEC-062): tracking, watch zones and imports wait.
     var zonesSettled: Bool
+    /// A confirmed runtime stop (open stopped episode, no zone sleep): badge and "Recording is paused".
+    var runtimeStopped = false
+    /// A stop notification tap: the tabs show Settings at the tracking card, ahead of restored navigation.
+    var settingsFocusPending = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
@@ -178,6 +182,8 @@ final class AppModel {
                 log.flush()
                 kill(getpid(), SIGKILL)
             })
+        services.watchdog.onStoppedEpisodeChange = { [weak self] _ in self?.refreshRuntimeStop() }
+        refreshRuntimeStop()
     }
 
     /// `didFinishLaunching`, background relaunches included: launches every feature entry, starts the
@@ -261,11 +267,13 @@ final class AppModel {
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
+        settingsFocusPending = true  // Settings at the tracking card; a persisting stop shows its cause there
         switch await services.watchdog.handleTap(reason) {
         // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
         case .rearmTracking: if permissions.locationAnswer() != .notAsked { services.engine.restart(.tap) }
         case .openLocationSettings: PermissionRequester.openSystemSettings()
         }
+        refreshRuntimeStop()
     }
 
     /// `handleEventsForBackgroundURLSession`. Calls `completion` itself when the identifier is not the

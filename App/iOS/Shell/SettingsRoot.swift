@@ -6,7 +6,8 @@ import TrackexWatchSync
 /// A destination on the Settings stack.
 enum SettingsPage: Hashable {
     case upload, hub, watch, zones, stopAlerts, diagnostics, licences, aboutMap
-    case importData
+    /// The Import view, scrolled to Apple Health or Files.
+    case importData(ImportFocus)
     /// "Choose a day" for Export GPX or Delete a day.
     case chooseDay(ChooseDayPurpose)
     /// A Day opened from the chooser.
@@ -35,7 +36,9 @@ struct SettingsRoot: View {
     @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
-    private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
+    private var stopCause: MapStopCause? {
+        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -82,25 +85,12 @@ struct SettingsRoot: View {
 
     private func refresh() {
         watchSummary = StatusWatchSummary.load()
-        zoneSleeping = model.services.engine.isZoneSleeping
+        zoneSleeping = model.isZoneSleeping
+        model.refreshRuntimeStop()
     }
 
     private func readZoneCount() async {
         zoneCount = try? await model.environment.zones.zones().count
-    }
-
-    // MARK: Tracking card
-
-    private var trackingState: TrackingCard.State {
-        if let stopCause { return .stopped(stopCause) }
-        if !model.zonesSettled { return .restoring }
-        if location == nil { return .checking }
-        if zoneSleeping { return .sleeping }
-        return .recording
-    }
-
-    private var fix: () -> Void {
-        { PermissionRequester.openSystemSettings() }
     }
 
     // MARK: Sections
@@ -185,10 +175,14 @@ struct SettingsRoot: View {
 
     private var data: some View {
         SettingsSection("Data") {
-            SettingsRow(symbol: "heart", title: "Import Health", value: nil) { path.append(.importData) }
+            SettingsRow(symbol: "heart", title: "Import Health", value: nil) {
+                path.append(.importData(.health))
+            }
                 .accessibilityIdentifier("settings.importHealth")
             SettingsDivider()
-            SettingsRow(symbol: "square.and.arrow.down", title: "Import GPX", value: nil) { path.append(.importData) }
+            SettingsRow(symbol: "square.and.arrow.down", title: "Import GPX", value: nil) {
+                path.append(.importData(.files))
+            }
                 .accessibilityIdentifier("settings.importGPX")
             SettingsDivider()
             SettingsRow(symbol: "square.and.arrow.up", title: "Export GPX", value: nil) {
@@ -259,7 +253,8 @@ struct SettingsRoot: View {
         case .diagnostics: DiagnosticsScreen(model: model)
         case .licences: LicencesScreen()
         case .aboutMap: AboutMapScreen()
-        case .importData: FeatureHost.entry(ImportFeature.self, model.environment)
+        case let .importData(focus):
+            FeatureHost.entry(ImportFeature.self, model.environment).environment(\.importFocus, focus)
         default: EmptyView()
         }
     }
@@ -281,6 +276,30 @@ struct SettingsRoot: View {
                 .environment(\.openedDay, date)
                 .environment(\.dayOrigin, .chooser)
                 .toolbar(.hidden, for: .tabBar)
+        }
+    }
+}
+
+extension SettingsRoot {
+    // MARK: Tracking card
+
+    var trackingState: TrackingCard.State {
+        if let stopCause { return .stopped(stopCause) }
+        if !model.zonesSettled { return .restoring }
+        if location == nil { return .checking }
+        if zoneSleeping { return .sleeping }
+        return .recording
+    }
+
+    /// A permission cause opens the system settings; a confirmed runtime stop re-arms tracking.
+    var fix: () -> Void {
+        let model = model, rearms = stopCause?.fixRearms == true
+        return {
+            if rearms {
+                Task { await model.rearmTracking() }
+            } else {
+                PermissionRequester.openSystemSettings()
+            }
         }
     }
 }

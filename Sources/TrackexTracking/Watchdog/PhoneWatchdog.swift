@@ -100,6 +100,18 @@ public final class PhoneWatchdog: Watchdog {
     var stopSettle: Duration = .seconds(2)
     /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
     var silent = SilentAlertState()
+    /// Told whenever the stopped episode opens or closes, so the shell can badge Settings with a confirmed
+    /// runtime stop ("Recording is paused") and take the badge away on recovery.
+    public var onStoppedEpisodeChange: (@MainActor (Bool) -> Void)?
+
+    /// True while a confirmed runtime stop's episode is open (it outlives the process).
+    public var isStoppedEpisodeOpen: Bool { episode.isStoppedEpisodeOpen() }
+
+    /// Opens or closes the stopped episode and tells the shell.
+    func setStoppedEpisode(_ open: Bool) {
+        episode.setStoppedEpisodeOpen(open)
+        onStoppedEpisodeChange?(open)
+    }
 
     public init(
         centre: any WatchdogNotificationCentre, settings: any WatchdogSettings = DefaultWatchdogSettings(),
@@ -158,7 +170,7 @@ public final class PhoneWatchdog: Watchdog {
         }
         // Only an open episode has an alert to take back.
         if episode.isStoppedEpisodeOpen() {
-            episode.setStoppedEpisodeOpen(false)
+            setStoppedEpisode(false)
             episodeOwner = nil
             episodeToken += 1
             let centre = centre

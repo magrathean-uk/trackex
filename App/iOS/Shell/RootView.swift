@@ -41,7 +41,9 @@ private struct MainTabs: View {
     @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
     @Environment(\.scenePhase) private var scenePhase
 
-    private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
+    private var stopCause: MapStopCause? {
+        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+    }
 
     private var selection: Binding<AppTab> {
         Binding(
@@ -50,11 +52,14 @@ private struct MainTabs: View {
                 let previous = AppTab(rawValue: storedTab) ?? .map
                 storedTab = next.rawValue
                 // Badged Settings chosen from another tab: back to its root, scrolled to the tracking card.
-                if next == .settings, previous != .settings, stopCause != nil {
-                    settingsPath = []
-                    headerRequest += 1
-                }
+                if next == .settings, previous != .settings, stopCause != nil { showTrackingCard() }
             })
+    }
+
+    /// Settings at its root, scrolled to the tracking card.
+    private func showTrackingCard() {
+        settingsPath = []
+        headerRequest += 1
     }
 
     var body: some View {
@@ -92,10 +97,18 @@ private struct MainTabs: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { readLocation() }
         }
+        // A stop notification tap: Settings at the tracking card, ahead of the restored tab and stack.
+        .onChange(of: model.settingsFocusPending, initial: true) { _, pending in
+            guard pending, model.takeSettingsFocus() else { return }
+            storedTab = AppTab.settings.rawValue
+            showTrackingCard()
+        }
     }
 
-    /// Tracking runs only with Location set to Always and precise; the badge and the card read the same value.
+    /// Tracking runs only with Location set to Always and precise, and stops at a confirmed runtime stop; the
+    /// badge and the card read the same values.
     private func readLocation() {
         location = PermissionRequester.currentLocationSetting()
+        model.refreshRuntimeStop()
     }
 }

@@ -4,9 +4,23 @@ import TrackexImport
 import TrackexUI
 import UniformTypeIdentifiers
 
+/// The section Settings > Data opened the Import view at (docs/design/DESIGN.md, "Settings inventory").
+/// Opening it starts no import.
+enum ImportFocus: String, Hashable, Sendable {
+    case health = "import.health"
+    case files = "import.files"
+}
+
+extension EnvironmentValues {
+    /// Set by Settings on the Import entry: the view scrolls to that section once when it appears.
+    @Entry var importFocus: ImportFocus?
+}
+
 struct ImportView: View {
     @State private var model: ImportModel
     @State private var picking = false
+    @State private var focused = false
+    @Environment(\.importFocus) private var focus
 
     init(model: ImportModel) {
         _model = State(initialValue: model)
@@ -15,9 +29,21 @@ struct ImportView: View {
     private static let types: [UTType] = [UTType(filenameExtension: "gpx")].compactMap { $0 }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .onAppear {
+                    guard let focus, !focused else { return }
+                    focused = true
+                    // One turn later, once the list has laid out its sections.
+                    Task { @MainActor in proxy.scrollTo(focus, anchor: .top) }
+                }
+        }
+    }
+
+    private var list: some View {
         List {
             if !model.zonesSettled { zoneGateSection }
-            healthSection
+            healthSection.id(ImportFocus.health)
             if model.previews.healthChecking {
                 Section {
                     checkingRow("Checking Health routes", fraction: healthCheckFraction) { model.cancelHealthPreview() }
@@ -46,7 +72,7 @@ struct ImportView: View {
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
-            filesSection
+            filesSection.id(ImportFocus.files)
             if let text = model.previews.fileChecking {
                 Section { checkingRow(text, fraction: nil) { model.cancelFilePreview() } }
                     .listRowBackground(Color.surfaceRaised)
@@ -189,92 +215,6 @@ struct ImportView: View {
         }
     }
 
-    private var healthSection: some View {
-        Section {
-            if !model.healthAvailable {
-                Text("Health is not available on this device.")
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textSecondary)
-            } else if !model.healthAsked {
-                Text("Trackex can add the routes of your Health workouts to your history. It only reads them.")
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textPrimary)
-                Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
-                    .buttonStyle(CapsuleButtonStyle())
-                    .disabled(model.healthBlocked || !model.zonesSettled)
-            } else {
-                accentButton("Import Health routes now", busy: model.healthBlocked || !model.zonesSettled) {
-                    Task { await model.previewHealth() }
-                }
-            }
-            if let note = model.healthNote {
-                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
-            }
-        } header: {
-            TTListSectionHeader("Apple Health")
-        } footer: {
-            if model.healthAvailable, model.healthAsked {
-                if model.healthWorked {
-                    Text("New workout routes are added automatically in the background.").font(TTType.footnote)
-                } else {
-                    Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
-                        + "Settings > Health > Data Access & Devices > Trackex.")
-                        .font(TTType.footnote)
-                }
-            }
-        }
-        .listRowBackground(Color.surfaceRaised)
-    }
-
-    private var filesSection: some View {
-        Section {
-            accentButton("Choose GPX files", busy: model.filesBlocked || !model.zonesSettled) { picking = true }
-        } header: {
-            TTListSectionHeader("Files")
-        } footer: {
-            Text("GPX tracks from Files. You see what a file adds before it is imported; importing it twice adds nothing.")
-                .font(TTType.footnote)
-        }
-        .listRowBackground(Color.surfaceRaised)
-    }
-
-    /// A plain accent text button, dimmed while its import runs.
-    private func accentButton(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(TTType.rowTitle)
-            .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
-            .disabled(busy)
-    }
-
-    @ViewBuilder
-    private func reportRows(_ line: ImportReportLine) -> some View {
-        if let note = line.cancelledNote {
-            Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
-        }
-        row("Read (\(line.readUnit))", line.read)
-        row("Kept", line.kept)
-        row("Dropped in zones", line.droppedInZone)
-        row("Dropped by deletions", line.droppedByTombstone)
-        row("Duplicates", line.duplicates)
-        if line.skipped > 0 { row("Skipped (unusable or inaccurate)", line.skipped) }
-    }
-
-    private func row(_ title: String, _ value: Int) -> some View {
-        LabeledContent {
-            Text(value, format: .number)
-                .font(TTType.rowTitle.monospacedDigit())
-                .foregroundStyle(Color.textSecondary)
-        } label: {
-            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-        }
-        .listRowBackground(Color.surfaceRaised)
-    }
-}
-
-/// The zone gate: shown instead of imports until the zones are settled.
-extension ImportView {
-    /// Imports wait for the zones on a fresh install (DEC-055, DEC-062): they come back from the Keychain backup,
-    /// or the owner adds them, starts without them or says there are none.
     fileprivate var zoneGateSection: some View {
         Section {
             if model.zoneState == .restoring {
@@ -368,4 +308,93 @@ extension ImportView {
                 .accessibilityHint("Nothing is imported.")
         }
     }
+}
+
+extension ImportView {
+    private var healthSection: some View {
+        Section {
+            if !model.healthAvailable {
+                Text("Health is not available on this device.")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textSecondary)
+            } else if !model.healthAsked {
+                Text("Trackex can add the routes of your Health workouts to your history. It only reads them.")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textPrimary)
+                Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
+                    .buttonStyle(CapsuleButtonStyle())
+                    .disabled(model.healthBlocked || !model.zonesSettled)
+            } else {
+                accentButton("Import Health routes now", busy: model.healthBlocked || !model.zonesSettled) {
+                    Task { await model.previewHealth() }
+                }
+            }
+            if let note = model.healthNote {
+                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+            }
+        } header: {
+            TTListSectionHeader("Apple Health")
+        } footer: {
+            if model.healthAvailable, model.healthAsked {
+                if model.healthWorked {
+                    Text("New workout routes are added automatically in the background.").font(TTType.footnote)
+                } else {
+                    Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
+                        + "Settings > Health > Data Access & Devices > Trackex.")
+                        .font(TTType.footnote)
+                }
+            }
+        }
+        .listRowBackground(Color.surfaceRaised)
+    }
+
+    private var filesSection: some View {
+        Section {
+            accentButton("Choose GPX files", busy: model.filesBlocked || !model.zonesSettled) { picking = true }
+        } header: {
+            TTListSectionHeader("Files")
+        } footer: {
+            Text("GPX tracks from Files. You see what a file adds before it is imported; importing it twice adds nothing.")
+                .font(TTType.footnote)
+        }
+        .listRowBackground(Color.surfaceRaised)
+    }
+
+    /// A plain accent text button, dimmed while its import runs.
+    private func accentButton(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(TTType.rowTitle)
+            .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
+            .disabled(busy)
+    }
+
+    @ViewBuilder
+    private func reportRows(_ line: ImportReportLine) -> some View {
+        if let note = line.cancelledNote {
+            Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+        }
+        row("Read (\(line.readUnit))", line.read)
+        row("Kept", line.kept)
+        row("Dropped in zones", line.droppedInZone)
+        row("Dropped by deletions", line.droppedByTombstone)
+        row("Duplicates", line.duplicates)
+        if line.skipped > 0 { row("Skipped (unusable or inaccurate)", line.skipped) }
+    }
+
+    private func row(_ title: String, _ value: Int) -> some View {
+        LabeledContent {
+            Text(value, format: .number)
+                .font(TTType.rowTitle.monospacedDigit())
+                .foregroundStyle(Color.textSecondary)
+        } label: {
+            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        }
+        .listRowBackground(Color.surfaceRaised)
+    }
+}
+
+/// The zone gate: shown instead of imports until the zones are settled.
+extension ImportView {
+    /// Imports wait for the zones on a fresh install (DEC-055, DEC-062): they come back from the Keychain backup,
+    /// or the owner adds them, starts without them or says there are none.
 }
