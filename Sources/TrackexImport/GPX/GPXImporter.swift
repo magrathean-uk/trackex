@@ -237,7 +237,7 @@ enum GPXTrackReader {
     /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
     /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
     static func read(_ data: Data) throws -> [[[GPXFix]]] {
-        let raw = RawTrack.read(data)
+        let raw = try RawTrack.read(data)
         let isLegacy = declaredVersion(data) == "1.0"
         let tracks: [[[GPXFix?]]]
         if isLegacy {
