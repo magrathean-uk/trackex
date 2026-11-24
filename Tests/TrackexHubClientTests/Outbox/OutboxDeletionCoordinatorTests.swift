@@ -48,8 +48,12 @@ import TrackexStore
         await rig.hub.release()
         await flush.value
         try await eventually("the hub delete") { try await deletions.pending().isEmpty }
-        #expect(await rig.hub.calls.count == 2)
-        #expect(await rig.hub.calls.last.map { if case .deleteArea = $0 { true } else { false } } == true)
+        try await eventually("the survivor's break") { try await rig.store.pendingPoints().isEmpty }
+        let calls = await rig.hub.calls
+        #expect(calls.count == 3)
+        #expect(calls.dropFirst().first.map { if case .deleteArea = $0 { true } else { false } } == true)
+        // The survivor's break was planned while its batch was in flight, so it goes again with the flag (#84).
+        #expect(calls.last == .ingest(1))
         // The hub had all five points from the batch; the area held three of them.
         #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
         #expect(await rig.hub.stored.count == 2)

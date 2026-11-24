@@ -32,6 +32,8 @@ public final class DayModel {
     public private(set) var lines: [TrackLine] = []
     public private(set) var chart: TTSeriesCanvas.Model?
     public private(set) var clipCircles: [ZoneCircle] = []
+    /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
+    public private(set) var purgedAreas: [PurgedArea] = []
     /// True when the figures come from the cache because the hub was unreachable.
     public private(set) var fromCache = false
     /// Why the saved copy shows; nil while the hub's answer does.
@@ -81,8 +83,11 @@ public final class DayModel {
                 return
             }
             let circles = try await history.clipCircles()
+            // Read after the day, so a purge made while it was read still applies to its points.
+            let areas = try await history.purgedAreas()
             clipCircles = circles
-            points = value.value.points
+            purgedAreas = areas
+            points = PurgedArea.scrub(value.value.points, areas: areas)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             // Hidden points stay in `points` and the count, never in the route or the figures.

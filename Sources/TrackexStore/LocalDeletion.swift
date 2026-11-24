@@ -102,13 +102,52 @@ extension PhoneStore {
         let ids = try pointIDs(inside: circle, db)
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
-        for id in plan.breaks {
-            try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [id])
+        // Through `markBreak` also for a point in flight: its body may have gone out without the flag, and only an
+        // acknowledged upload that carries it may count as the hub having it (#84), whatever this delete's fate.
+        for id in plan.breaks + plan.gapBreaks {
+            try markBreak(id, db)
         }
         for id in ids {
             try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
         }
         return (ids.count, plan.held)
+    }
+
+    /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
+    /// already holds, hub-v1 interface 2). A point not yet sent (no batch, or a queued or quarantined one) carries
+    /// it in its upload. A point in flight may have gone out without it and one already acknowledged is on the
+    /// hub without it, so either is queued to be sent again. Nothing changes for a point that already has the
+    /// flag. Every change goes through here, so a point with the flag and no pending-upload row has had it
+    /// acknowledged by the hub in an upload that carried it (#84).
+    ///
+    /// A point in flight that an area delete holds back (`held_by`, the delete not refused) was judged as reaching
+    /// the hub before that delete, so it is never left for `formBatch` (which skips held rows): it goes again in a
+    /// batch of its own in the in-flight batch's place in the FIFO, ahead of the delete. Should that batch be
+    /// refused, the hold keeps it out of Send again once the hub may have run the delete.
+    static func markBreak(_ id: Int64, _ db: Database) throws {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT p.break_before, u.point_id IS NOT NULL AS pending, o.state, o.created_ms,
+                   COALESCE(o.order_key, o.id) AS place,
+                   u.held_by IS NOT NULL AND COALESCE(d.state, '') != 'quarantined' AS held
+            FROM point p
+            LEFT JOIN pending_upload u ON u.point_id = p.id LEFT JOIN outbox_operation o ON o.id = u.batch_id
+            LEFT JOIN outbox_operation d ON d.id = u.held_by
+            WHERE p.id = ?
+            """, arguments: [id]), !(row["break_before"] as Bool)
+        else { return }
+        try db.execute(sql: "UPDATE point SET break_before = 1 WHERE id = ?", arguments: [id])
+        if !(row["pending"] as Bool) {
+            try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
+        } else if (row["state"] as String?) == OutboxOperationState.inFlight.rawValue {
+            var batch: Int64?
+            if row["held"] as Bool {
+                try db.execute(
+                    sql: "INSERT INTO outbox_operation (kind, state, created_ms, order_key) VALUES ('batch', 'queued', ?, ?)",
+                    arguments: [row["created_ms"] as Int64, row["place"] as Int64])
+                batch = db.lastInsertedRowID
+            }
+            try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [batch, id])
+        }
     }
 
     /// Whether the straight edge passes strictly inside the circle (an end inside counts), in the

@@ -150,11 +150,12 @@ public struct GRDBPointSink: PointSink {
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let (filtered, state) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        let (filtered, zoneState) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
 
-        let kept = try Self.tombstoneFiltered(filtered.points, db)
+        let (kept, areaGaps) = try Self.tombstoneFiltered(filtered.points, db)
         receipt.droppedByTombstone += filtered.points.count - kept.count
         try store.step(.tombstonesApplied)
 
@@ -191,6 +192,9 @@ public struct GRDBPointSink: PointSink {
         }
         try store.step(.pendingRowsWritten)
 
+        for gap in areaGaps {
+            try Self.breakAfter(gap, state: &state, db)
+        }
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
     }
@@ -209,17 +213,6 @@ public struct GRDBPointSink: PointSink {
         return ((filtered, inside), state)
     }
 
-    /// The points no tombstone covers and whose key no import undo removed. Reads only.
-    private static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> [Point] {
-        let tombstones = try Tombstone.fetchAll(db)
-        let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
-        return try points.filter { p in
-            guard !tombstones.contains(where: { $0.covers(p) }) else { return false }
-            let key = StoredPointKey(p)
-            return try !(Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false)
-        }
-    }
-
     // MARK: Import preview
 
     /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
@@ -233,7 +226,7 @@ public struct GRDBPointSink: PointSink {
         let stream = Self.streamKey(origin)
         return try await store.writer.read { db in
             let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, db)
+            let kept = try Self.tombstoneFiltered(filtered.points, db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone
             result.receipt.droppedByTombstone = filtered.points.count - kept.count
@@ -324,6 +317,55 @@ public struct GRDBPointSink: PointSink {
         case .gpx(let id): "gpx:\(id)"
         case .timeline(let id): "timeline:\(id)"
         }
+    }
+}
+
+extension GRDBPointSink {
+    /// The points no tombstone covers and whose key no import undo removed, and the last point of each run of
+    /// points of one source that an area tombstone dropped (`breakAfter`). Reads only.
+    private static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> (kept: [Point], areaGaps: [Point]) {
+        let tombstones = try Tombstone.fetchAll(db)
+        let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
+        var kept: [Point] = []
+        var open: [PointSource: Point] = [:]
+        var gaps: [Point] = []
+        for p in points {
+            let covering = tombstones.filter { $0.covers(p) }
+            if !covering.isEmpty {
+                if covering.contains(where: \.isArea) { open[p.source] = p }
+                continue
+            }
+            let key = StoredPointKey(p)
+            if try Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false { continue }
+            if let gap = open.removeValue(forKey: p.source) { gaps.append(gap) }
+            kept.append(p)
+        }
+        return (kept, gaps + open.values)
+    }
+
+    /// A point an area tombstone dropped lay between its neighbours, and the hub never saw it, so the next point
+    /// of its source must start a new segment or the hub joins the two across the deleted area (#19): the
+    /// stream's held point when that comes first (it is stored by a later commit), otherwise the next stored
+    /// one, this commit's or an earlier one; one already sent goes again with the flag (`PhoneStore.markBreak`).
+    private static func breakAfter(_ gap: Point, state: inout ZoneFilterState, _ db: Database) throws {
+        let after = gap.timestamp.storeMilliseconds
+        // With nothing of the source before it, there is no line to break.
+        guard try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND t_ms < ?)",
+            arguments: [gap.source.rawValue, after]) ?? false
+        else { return }
+        let next = try Row.fetchOne(
+            db, sql: "SELECT id, t_ms FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 1",
+            arguments: [gap.source.rawValue, after])
+        if var held = state.held, held.source == gap.source {
+            let heldMs = held.timestamp.storeMilliseconds
+            if heldMs > after, next.map({ heldMs < ($0["t_ms"] as Int64) }) ?? true {
+                held.breakBefore = true
+                state.held = held
+                return
+            }
+        }
+        if let id: Int64 = next?["id"] { try PhoneStore.markBreak(id, db) }
     }
 }
 

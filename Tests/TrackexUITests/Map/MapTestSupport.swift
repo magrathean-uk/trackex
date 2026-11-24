@@ -93,6 +93,10 @@ actor MapStubHistory: HistoryReading {
         return circles
     }
 
+    private var areas: [PurgedArea] = []
+    func setPurgedAreas(_ areas: [PurgedArea]) { self.areas = areas }
+    func purgedAreas() async throws -> [PurgedArea] { areas }
+
     func invalidate(after target: DeletionTarget) async {}
 }
 

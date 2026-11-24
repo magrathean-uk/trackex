@@ -89,14 +89,20 @@ public actor HistoryStore: HistoryReading {
             origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
-    /// The stored zones, then every area tombstone's circle.
+    /// The stored zones. Area tombstones are not among them: every history value already has them applied up to
+    /// their `deleted_at` (`TombstoneScrub`), views apply them to values kept from before (`purgedAreas`), and a
+    /// route recorded later through a deleted area whose zone was removed is drawn and exported (#75).
     public func clipCircles() async throws -> [ZoneCircle] {
-        let zones = try await store.zoneStore.zones().map(\.circle)
-        let areas = try await store.historyTombstones().compactMap { tombstone -> ZoneCircle? in
-            if case let .area(circle) = tombstone.target { return circle }
-            return nil
+        try await store.zoneStore.zones().map(\.circle)
+    }
+
+    /// Every area tombstone with its `deleted_at` and the hub's confirmation time, for views that keep a value
+    /// read before it (the map's loaded levels, a day's points, an export).
+    public func purgedAreas() async throws -> [PurgedArea] {
+        try await store.historyTombstones().compactMap { tombstone in
+            guard case let .area(circle) = tombstone.target else { return nil }
+            return PurgedArea(circle: circle, deletedAt: tombstone.deletedAt, confirmedAt: tombstone.confirmedAt)
         }
-        return zones + areas
     }
 
     /// Clears the `ETag` of every cached query the deletion can have changed, so the next read

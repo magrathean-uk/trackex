@@ -260,13 +260,13 @@ import TrackexStore
         #expect(try await rig.store.pendingPoints(on: day10).count == 4)
     }
 
-    @Test func clipCirclesAreTheZonesAndTheDeletedAreas() async throws {
+    @Test func clipCirclesAreTheZonesOnlySinceTombstonesAreAppliedToTheValues() async throws {
         let rig = try Rig()
         let zone = ZoneCircle(centre: coordinate(north: 5000), radiusMetres: 150)
         try await rig.store.zoneStore.save(Zone(id: UUID(), name: "Z", circle: zone))
         _ = try await rig.store.deleteLocally(.day(day1))
         _ = try await rig.store.deleteLocally(.area(deletedCircle))
-        #expect(try await rig.history.clipCircles() == [zone, deletedCircle])
+        #expect(try await rig.history.clipCircles() == [zone])
     }
 
     @Test func circleClipCutsAtTheRimAndKeepsTheOutsideParts() {

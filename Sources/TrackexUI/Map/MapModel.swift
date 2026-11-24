@@ -5,7 +5,9 @@ import TrackexCore
 /// State of the all-time map (build 13: pure map, speed colour only, no period filter or time strip).
 /// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory. The
 /// level follows the zoom; a level not loaded yet is fetched once while the current one stays on screen. Clip
-/// circles are the zones plus the history clip circles.
+/// circles are the zones plus the history clip circles; a loaded level is drawn with every deleted area that
+/// applies to it cut out of the days recorded before it (`PurgedArea.clip`), so geometry read before a purge
+/// never shows the purged interior, also once its zone is removed (#75).
 @MainActor
 @Observable
 public final class MapModel {
@@ -40,6 +42,8 @@ public final class MapModel {
     public var isFetching: Bool { !inFlight.isEmpty }
 
     private var loaded: [Int: HistoryValue<TrackSet>] = [:]
+    /// Each loaded level's days as drawn: oldest first, deleted areas cut out (`redraw`).
+    private var drawn: [Int: [DayTrack]] = [:]
     private var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
@@ -48,6 +52,7 @@ public final class MapModel {
     private var lastBackgroundRefreshAt: Date?
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
+    private var purgedAreas: [PurgedArea] = []
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
@@ -70,11 +75,11 @@ public final class MapModel {
 
     /// Every loaded day at the displayed level, oldest first.
     public var allDays: [DayTrack] {
-        guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
-        return set.value.days.sorted { $0.date < $1.date }
+        guard let displayedLevel else { return [] }
+        return drawn[displayedLevel] ?? []
     }
 
-    /// Zones and deleted areas, each once.
+    /// Zones, each once.
     public var clipCircles: [ZoneCircle] {
         var seen = Set<ZoneCircle>()
         return (zoneCircles + historyCircles).filter { seen.insert($0).inserted }
@@ -111,7 +116,10 @@ public final class MapModel {
     }
 
     /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
-    public func trimForBackground() { loaded = loaded.filter { $0.key == displayedLevel } }
+    public func trimForBackground() {
+        loaded = loaded.filter { $0.key == displayedLevel }
+        drawn = drawn.filter { $0.key == displayedLevel }
+    }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
     /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
@@ -215,8 +223,10 @@ public final class MapModel {
         defer { inFlight.remove(level) }
         do {
             let value = try await history.tracks(period: .all, level: level)
-            let unchanged = loaded[level]?.value == value.value
+            let previous = drawn[level]
             loaded[level] = value
+            redraw(level)
+            let unchanged = previous == drawn[level]
             if value.origin == .hub { lastFetchedAt = now() }
             if level == requestedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
@@ -239,10 +249,31 @@ public final class MapModel {
         if redraw || levelChanged { contentRevision += 1 }
     }
 
+    /// Reads the clip circles and the deleted areas; a new deleted area redraws every loaded level.
     private func loadHistoryCircles() async {
-        guard let circles = try? await history.clipCircles(), circles != historyCircles else { return }
-        historyCircles = circles
-        contentRevision += 1
+        let circles = try? await history.clipCircles()
+        let areas = try? await history.purgedAreas()
+        var changed = false
+        if let circles, circles != historyCircles {
+            historyCircles = circles
+            changed = true
+        }
+        if let areas, areas != purgedAreas {
+            purgedAreas = areas
+            for level in loaded.keys { redraw(level) }
+            changed = true
+        }
+        if changed { contentRevision += 1 }
+    }
+
+    /// The level's days as drawn, from what is loaded and the deleted areas known now.
+    private func redraw(_ level: Int) {
+        guard let value = loaded[level] else {
+            drawn[level] = nil
+            return
+        }
+        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, areas: purgedAreas)
+            .sorted { $0.date < $1.date }
     }
 }
 
