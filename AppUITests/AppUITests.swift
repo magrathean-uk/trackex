@@ -204,7 +204,7 @@ final class TrackexAppUITests: XCTestCase {
     // MARK: Helpers
 
     /// The card says Stopped with the cause, and offers exactly one Fix with a 44 pt hit area.
-    private func expectStopCard(_ app: XCUIApplication, cause: String) {
+    func expectStopCard(_ app: XCUIApplication, cause: String) {
         let label = app.descendants(matching: .any)["settings.stopCause"].firstMatch
         XCTAssertTrue(label.waitForExistence(timeout: 15), "the stop cause shows (\(cause))")
         let match = NSPredicate(format: "label CONTAINS %@", cause)

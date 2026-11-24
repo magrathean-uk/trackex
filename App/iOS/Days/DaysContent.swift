@@ -18,9 +18,10 @@ struct DaysContent: View {
                 case .loading:
                     DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
                 case .failed:
+                    let message = DaysStateText.unavailable(offline: days.offline)
                     DaysMessage(
-                        identifier: "days.unavailable", symbol: "wifi.exclamationmark", title: "Hub unreachable",
-                        detail: "Days could not be loaded.", retry: { Task { await days.load() } })
+                        identifier: "days.unavailable", symbol: message.symbol, title: message.title,
+                        detail: message.detail, retry: { Task { await days.load() } })
                 case .ready:
                     ready
                 }
@@ -43,7 +44,9 @@ struct DaysContent: View {
 
     @ViewBuilder private var ready: some View {
         if days.isSaved {
-            DaysSavedNotice(cause: days.cacheCause ?? .unreachable, fetchedAt: days.fetchedAt, empty: days.days.isEmpty)
+            DaysSavedNotice(
+                cause: days.cacheCause ?? .unreachable, offline: days.offline, fetchedAt: days.fetchedAt,
+                empty: days.days.isEmpty)
         }
         if days.days.isEmpty {
             if !days.isSaved {
@@ -248,12 +251,13 @@ struct DaysMessage: View {
 /// Above the summary while the rows come from the saved copy: the cause and when it was last fetched.
 struct DaysSavedNotice: View {
     let cause: HistoryCacheCause
+    let offline: Bool
     let fetchedAt: Date?
     let empty: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: TTSpace.m) {
-            Image(systemName: cause.symbolName)
+            Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
                 .foregroundStyle(Color.statusPending)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -274,11 +278,7 @@ struct DaysSavedNotice: View {
     }
 
     private var causeText: String {
-        let reason: String = switch cause {
-        case .slow: "Hub catching up"
-        case .unreachable: "Hub unreachable"
-        case .notPaired, .unauthorized, .pinMismatch: "Pairing needed: open Settings > Hub"
-        }
+        let reason = DaysStateText.savedReason(cause, offline: offline)
         guard let fetchedAt else { return reason }
         return "\(reason) \u{00B7} saved \(fetchedAt.formatted(date: .abbreviated, time: .shortened))"
     }

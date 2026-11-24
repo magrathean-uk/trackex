@@ -13,7 +13,7 @@ struct DaysRoot: View {
 
     init(model: AppModel) {
         self.model = model
-        _days = State(initialValue: DaysModel(history: model.environment.history, zones: model.environment.zones))
+        _days = State(initialValue: DaysModel(history: DaysUITest.history(model.environment.history), zones: model.environment.zones))
     }
 
     var body: some View {
@@ -60,7 +60,7 @@ struct ChooseDayScreen: View {
         self.model = model
         self.purpose = purpose
         self.open = open
-        _days = State(initialValue: DaysModel(history: model.environment.history, zones: model.environment.zones))
+        _days = State(initialValue: DaysModel(history: DaysUITest.history(model.environment.history), zones: model.environment.zones))
     }
 
     var body: some View {
