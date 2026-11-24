@@ -51,6 +51,16 @@
   --barDivider: 16px;
   --mapVeil: 0.50;
   --zonePeekRows: 3;
+  --dayThumbnail: 52px;
+  --settingsIconSize: 30px;
+  --settingsIconColumn: 34px;
+  --settingsRowMinHeight: 52px;
+
+  /* AX5 specimen only. Native screens use the scaling system text styles. */
+  --axTitle: 700 58px/1.08 var(--font);
+  --axHeading: 600 48px/1.12 var(--font);
+  --axBody: 400 42px/1.18 var(--font);
+  --axValue: 500 34px/1.18 var(--font);
 
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, monospace;
