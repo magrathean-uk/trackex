@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-/// Status > Upload details (`status.uploadDetail`): the queue, the full last upload, where the map's history
+/// Settings > Upload details (`settings.uploadDetail`): the queue, the full last upload, where the map's history
 /// came from and why a saved copy shows, the waiting points and deletions explained, and anything held back
 /// with the hub's own reason codes and Send again. Automatic flushing carries on regardless.
 struct StatusUploadDetail: View {
@@ -37,7 +37,7 @@ struct StatusUploadDetail: View {
         .navigationTitle("Upload details")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
-        .accessibilityIdentifier("status.uploadDetail")
+        .accessibilityIdentifier("settings.uploadDetail")
     }
 
     private func heldBack(_ status: OutboxStatus?) -> some View {
@@ -65,7 +65,7 @@ struct StatusUploadDetail: View {
     }
 }
 
-/// Status > Hub (`status.hubDetail`): the address, the pairing and its expiry, and Pair or Pair again, which
+/// Settings > Hub (`settings.hubDetail`): the address, the pairing and its expiry, and Pair or Pair again, which
 /// asks first before forgetting a valid pairing.
 struct StatusHubDetail: View {
     let model: AppModel
@@ -107,7 +107,7 @@ struct StatusHubDetail: View {
         .navigationTitle("Hub")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.surfaceBase, for: .navigationBar)
-        .accessibilityIdentifier("status.hubDetail")
+        .accessibilityIdentifier("settings.hubDetail")
         .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
             Button("Pair again", role: .destructive) { Task { await pairAgain() } }
         } message: {
