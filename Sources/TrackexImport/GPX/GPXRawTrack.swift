@@ -19,12 +19,12 @@ struct RawPoint {
 struct RawTrack {
     var segments: [[RawPoint]] = []
 
-    static func read(_ data: Data) -> [RawTrack] {
+    static func read(_ data: Data) throws -> [RawTrack] {
         let reader = RawTrackReader()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.delegate = reader
-        parser.parse()
+        guard parser.parse() else { throw GPXImportError.notGPX }
         return reader.tracks
     }
 }
