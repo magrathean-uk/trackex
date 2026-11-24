@@ -171,10 +171,12 @@ extension StoreOutbox {
             throw OutboxWaiting()
         }
         // The exact body again, each point under the device_id it carried (a watch point's is its watch install).
-        let points = records.map(\.point)
-        var watchInstalls: [Date: String] = [:]
-        for record in records where record.point.source == .watch { watchInstalls[record.point.timestamp] = record.deviceID }
-        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
+        let points = records.map { record in
+            var point = record.point
+            if point.source == .watch { point.watchInstall = record.deviceID }
+            return point
+        }
+        let identity = UploadIdentity(install: deviceID)
         rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {

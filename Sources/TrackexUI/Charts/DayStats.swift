@@ -27,6 +27,11 @@ public enum DayRoute {
     /// Runs of consecutive edges of one segment on the same speed stop, short runs merged into the
     /// longer neighbour; empty below two points. Neighbouring stretches share their boundary point.
     static func stretches(of segment: [Point]) -> [[Point]] {
+        mergingShortStretches(runs(of: segment))
+    }
+
+    /// Runs of consecutive edges of one segment on the same speed stop, before any merging.
+    static func runs(of segment: [Point]) -> [[Point]] {
         guard segment.count >= 2 else { return [] }
         var result: [[Point]] = []
         var current = [segment[0]]
@@ -41,29 +46,58 @@ public enum DayRoute {
             current.append(b)
         }
         result.append(current)
-        return mergingShortStretches(result)
+        return result
     }
 
     /// Repeatedly folds the shortest stretch under `minimumStretchSeconds` into its longer neighbour,
-    /// until none is short or one stretch is left.
-    private static func mergingShortStretches(_ stretches: [[Point]]) -> [[Point]] {
-        var result = stretches
-        func seconds(_ stretch: [Point]) -> TimeInterval {
-            guard let first = stretch.first, let last = stretch.last else { return 0 }
+    /// until none is short or one stretch is left. Ties go to the earliest stretch, and a tie between
+    /// the neighbours goes to the earlier one. A min-heap with lazy invalidation and a linked list of
+    /// neighbours keep this linear-logarithmic, however many runs a dense route has.
+    static func mergingShortStretches(_ runs: [[Point]]) -> [[Point]] {
+        let count = runs.count
+        guard count > 1 else { return runs }
+        // Each live stretch covers runs lo...hi, which share their boundary points.
+        var lo = Array(0..<count), hi = Array(0..<count)
+        var previous = (0..<count).map { $0 - 1 }
+        var next = (0..<count).map { $0 + 1 < count ? $0 + 1 : -1 }
+        var alive = [Bool](repeating: true, count: count)
+        var version = [Int](repeating: 0, count: count)
+        func seconds(_ node: Int) -> TimeInterval {
+            guard let first = runs[lo[node]].first, let last = runs[hi[node]].last else { return 0 }
             return last.timestamp.timeIntervalSince(first.timestamp)
         }
-        while result.count > 1,
-              let shortest = result.indices.filter({ seconds(result[$0]) < minimumStretchSeconds })
-                  .min(by: { seconds(result[$0]) < seconds(result[$1]) }) {
-            let before = shortest > 0 ? seconds(result[shortest - 1]) : -1
-            let after = shortest + 1 < result.count ? seconds(result[shortest + 1]) : -1
+        var heap = StretchHeap()
+        for node in 0..<count where seconds(node) < minimumStretchSeconds {
+            heap.push(StretchHeap.Item(seconds: seconds(node), node: node, version: 0))
+        }
+        var remaining = count
+        while remaining > 1, let item = heap.pop() {
+            let shortest = item.node
+            guard alive[shortest], version[shortest] == item.version else { continue }
+            let before = previous[shortest] >= 0 ? seconds(previous[shortest]) : -1
+            let after = next[shortest] >= 0 ? seconds(next[shortest]) : -1
+            let target: Int
             if before >= after {
-                result[shortest - 1] += result[shortest].dropFirst()
-                result.remove(at: shortest)
+                target = previous[shortest]
+                hi[target] = hi[shortest]
             } else {
-                result[shortest + 1] = result[shortest] + result[shortest + 1].dropFirst()
-                result.remove(at: shortest)
+                target = next[shortest]
+                lo[target] = lo[shortest]
             }
+            alive[shortest] = false
+            remaining -= 1
+            if previous[shortest] >= 0 { next[previous[shortest]] = next[shortest] }
+            if next[shortest] >= 0 { previous[next[shortest]] = previous[shortest] }
+            version[target] += 1
+            if seconds(target) < minimumStretchSeconds {
+                heap.push(StretchHeap.Item(seconds: seconds(target), node: target, version: version[target]))
+            }
+        }
+        var result: [[Point]] = []
+        for node in 0..<count where alive[node] {
+            var stretch = runs[lo[node]]
+            for run in lo[node] + 1..<hi[node] + 1 { stretch += runs[run].dropFirst() }
+            result.append(stretch)
         }
         return result
     }
@@ -86,6 +120,50 @@ public enum DayRoute {
         let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : DisplayedPoints.plausibleSpeed(of: b)
         guard let speed else { return nil }
         return Int((TTRoute.speedPosition(speed) * Double(TTRoute.speedStops.count - 1)).rounded())
+    }
+}
+
+/// Min-heap of stretches by (duration, original order).
+private struct StretchHeap {
+    struct Item {
+        let seconds: TimeInterval
+        let node: Int
+        let version: Int
+    }
+
+    private var items: [Item] = []
+
+    private static func before(_ a: Item, _ b: Item) -> Bool {
+        a.seconds != b.seconds ? a.seconds < b.seconds : a.node < b.node
+    }
+
+    mutating func push(_ item: Item) {
+        items.append(item)
+        var child = items.count - 1
+        while child > 0 {
+            let parent = (child - 1) / 2
+            guard Self.before(items[child], items[parent]) else { break }
+            items.swapAt(child, parent)
+            child = parent
+        }
+    }
+
+    mutating func pop() -> Item? {
+        guard let top = items.first else { return nil }
+        let last = items.removeLast()
+        if !items.isEmpty {
+            items[0] = last
+            var parent = 0
+            while true {
+                var best = parent
+                for child in [2 * parent + 1, 2 * parent + 2]
+                where child < items.count && Self.before(items[child], items[best]) { best = child }
+                if best == parent { break }
+                items.swapAt(best, parent)
+                parent = best
+            }
+        }
+        return top
     }
 }
 

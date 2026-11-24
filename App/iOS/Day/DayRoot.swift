@@ -233,7 +233,7 @@ struct DayBar: View {
                     .padding(.horizontal, TTSpace.s)
                 if model.fromCache {
                     let cause = model.cacheCause ?? .unreachable
-                    Label(cause.dayCaption, systemImage: cause.symbolName)
+                    Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
                         .font(TTType.caption).foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, TTSpace.xs)

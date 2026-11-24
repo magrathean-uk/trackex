@@ -10,7 +10,7 @@ enum Schema {
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
-        "0018-point-watch-install"
+        "0018-point-watch-install", "0019-point-watch-key"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -280,6 +280,52 @@ enum Schema {
             // sources and for watch points stored before, which go out under the phone install as they did.
             try db.execute(sql: "ALTER TABLE point ADD COLUMN watch_install TEXT")
         }
+        m.registerMigration("0019-point-watch-key") { db in try rebuildPointWithWatchKey(db) }
         return m
+    }
+}
+
+extension Schema {
+    // A point's key becomes (timestamp, source, watch install), so two watch installs' fixes at one millisecond
+    // are both kept (the hub keys a watch point by its device_id too). The table-level UNIQUE (t_ms, source)
+    // cannot be dropped, so the table is rebuilt (SQLite's documented procedure; GRDB runs migrations with
+    // foreign keys off and checks them at the end). Ids and the AUTOINCREMENT high-water mark are kept, so
+    // marker and pending_upload rows still name their points and no id is reused. Every other source keeps
+    // a null install, so its key is (timestamp, source) as before; a watch point stored before 0018 has a
+    // null install too and still blocks the same fix from any install (`PointRows.insert`).
+    static func rebuildPointWithWatchKey(_ db: Database) throws {
+        try db.execute(sql: """
+            CREATE TABLE point_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                t_ms INTEGER NOT NULL,
+                utc_offset_min INTEGER NOT NULL,
+                day TEXT NOT NULL,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                altitude REAL,
+                horizontal_accuracy REAL NOT NULL,
+                speed REAL NOT NULL,
+                course REAL NOT NULL,
+                source TEXT NOT NULL,
+                event TEXT,
+                synthetic INTEGER NOT NULL,
+                break_before INTEGER NOT NULL,
+                keep INTEGER NOT NULL,
+                import_id INTEGER,
+                watch_install TEXT
+            );
+            INSERT INTO point_new (id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed,
+                                   course, source, event, synthetic, break_before, keep, import_id, watch_install)
+            SELECT id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed,
+                   course, source, event, synthetic, break_before, keep, import_id, watch_install FROM point;
+            DELETE FROM sqlite_sequence WHERE name = 'point_new';
+            INSERT INTO sqlite_sequence (name, seq) SELECT 'point_new', seq FROM sqlite_sequence WHERE name = 'point';
+            DROP TABLE point;
+            ALTER TABLE point_new RENAME TO point;
+            CREATE INDEX point_day ON point(day);
+            CREATE INDEX point_lat_lon ON point(lat, lon);
+            CREATE INDEX point_import ON point(import_id) WHERE import_id IS NOT NULL;
+            CREATE UNIQUE INDEX point_key ON point(t_ms, source, COALESCE(watch_install, ''));
+            """)
     }
 }

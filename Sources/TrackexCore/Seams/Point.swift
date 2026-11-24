@@ -58,6 +58,9 @@ public struct Point: Sendable, Hashable {
     /// undo on the hub removes only rows its own run wrote; nil for tracking points and for imports read
     /// back from anywhere but an upload batch.
     public var importRun: String?
+    /// The watch install a watch point was received from (its upload `device_id`, DEC-059), set only where an upload
+    /// batch holds watch points of two installs at one timestamp (#16), so each goes out under its own; nil otherwise.
+    public var watchInstall: String?
 
     public init(
         timestamp: Date,
@@ -73,7 +76,8 @@ public struct Point: Sendable, Hashable {
         synthetic: Bool = false,
         breakBefore: Bool = false,
         keep: Bool = false,
-        importRun: String? = nil
+        importRun: String? = nil,
+        watchInstall: String? = nil
     ) {
         self.timestamp = timestamp
         self.utcOffsetMinutes = utcOffsetMinutes
@@ -89,6 +93,7 @@ public struct Point: Sendable, Hashable {
         self.breakBefore = breakBefore
         self.keep = keep
         self.importRun = importRun
+        self.watchInstall = watchInstall
     }
 
     public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
