@@ -98,6 +98,16 @@ public actor HistoryStore: HistoryReading {
         return zones + areas
     }
 
+    /// Every day tombstone's day with its latest `deleted_at`.
+    public func dayDeletions() async throws -> [LocalDay: Date] {
+        var result: [LocalDay: Date] = [:]
+        for tombstone in try await store.historyTombstones() {
+            guard case let .day(day) = tombstone.target else { continue }
+            result[day] = max(result[day] ?? tombstone.deletedAt, tombstone.deletedAt)
+        }
+        return result
+    }
+
     /// Clears the `ETag` of every cached query the deletion can have changed, so the next read
     /// refetches each of its pages; until then the cached items, scrubbed, remain the offline fallback.
     public func invalidate(after target: DeletionTarget) async {

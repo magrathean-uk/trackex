@@ -40,6 +40,7 @@ struct PurgeOffer: Equatable, Identifiable {
 final class ZoneEditorModel {
     static let defaultRadiusMetres: Double = 150
     static let radiusRange = Contract.circleRadiusRange
+    static let polarMessage = "A zone cannot reach beyond 85 degrees latitude, where the map ends."
 
     private(set) var zones: [Zone] = []
     var selection: UUID?
@@ -119,6 +120,10 @@ final class ZoneEditorModel {
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
+        guard zone.circle.staysWithinMapLatitudes else {
+            errorMessage = Self.polarMessage
+            return
+        }
         do {
             try await store.save(zone)
         } catch {

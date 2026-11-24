@@ -21,6 +21,7 @@ public struct GRDBZoneStore: ZoneStoring {
 
     public func save(_ zone: Zone) async throws {
         try validateRadius(zone.circle.radiusMetres)
+        guard zone.circle.staysWithinMapLatitudes else { throw StoreError.zoneBeyondMapLatitudes }
         try await edit(ZoneRecord(zone: zone, version: 0, modifiedMs: store.clock().storeMilliseconds))
     }
 

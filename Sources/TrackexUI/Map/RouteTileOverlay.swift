@@ -203,27 +203,32 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.strokePath()
     }
 
-    /// Loads `keys` off the drawing thread; the area of every tile that changed is drawn again. A partial
-    /// tile (the hub still warming) has its area drawn again when its retry is due, which asks for it again.
+    /// Loads `keys` off the drawing thread; the area of each tile that changed is drawn again as soon as
+    /// that tile is in. A partial tile (the hub still warming) has its area drawn again when its retry is
+    /// due, which asks for it again; the store's growing wait sets when, and never sooner than
+    /// `minimumRetryDelay`.
     private func request(_ keys: [RouteTileKey]) {
         guard !keys.isEmpty else { return }
         let tiles = self.tiles
         Task.detached(priority: .utility) { [weak self] in
-            let changed = await tiles.load(keys)
-            if !changed.isEmpty {
+            await tiles.load(keys) { [weak self] changed in
+                guard let renderer = self else { return }
                 let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-                await MainActor.run { self?.setNeedsDisplay(area) }
+                Task { @MainActor in renderer.setNeedsDisplay(area) }
             }
             self?.scheduleRetry(keys)
         }
     }
+
+    /// The shortest wait before a partial tile's area is drawn again, whatever its retry date says.
+    static let minimumRetryDelay: TimeInterval = 1
 
     private func scheduleRetry(_ keys: [RouteTileKey]) {
         let fresh = retrying.withLock { scheduled in keys.filter { !scheduled.contains($0) } }
         guard let due = tiles.retryDate(for: fresh) else { return }
         let partial = fresh.filter { tiles.retryDate(for: [$0]) != nil }
         retrying.withLock { $0.formUnion(partial) }
-        let delay = max(0, due.timeIntervalSinceNow) + 0.05
+        let delay = max(Self.minimumRetryDelay, due.timeIntervalSinceNow + 0.05)
         Task.detached(priority: .utility) { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard let self else { return }

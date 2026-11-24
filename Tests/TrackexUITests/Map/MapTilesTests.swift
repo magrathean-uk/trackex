@@ -333,3 +333,33 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(alpha(4, 32) > 0)
     }
 }
+
+/// Local deletions on the local drawing path (tiles off).
+@MainActor
+@Suite struct MapLocalDeletionTests {
+    @Test func aDayDeletedOnThePhoneLeavesTheLocalDrawingBeforeTheReloadWaitsOnTheHub() async {
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let deleted = history[5].date
+        let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])
+        let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []))
+        let model = MapModel(history: stub, zones: nil, tiles: tiles)
+        await model.load()
+        #expect(model.drawsFromTiles)
+
+        // The day is deleted, unconfirmed: tiles go off and the slow tracks read still holds the day.
+        await stub.deleteDay(deleted, at: Date().addingTimeInterval(1))
+        tiles.deletionsAllow.withLock { $0 = false }
+        await stub.holdNextTracks()
+        let reload = Task { await model.reload() }
+        let deadline = Date().addingTimeInterval(5)
+        while await !stub.isHolding, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await stub.isHolding)
+        #expect(!model.drawsFromTiles)
+        let drawn = model.locallyDrawnDays(today: nil).map(\.date)
+        #expect(!drawn.contains(deleted), "the loaded tracks read before the deletion do not draw it")
+        #expect(drawn.count == 29)
+        #expect(model.open(at: MapFixture.coordinate(500, 250), toleranceMetres: 20) == nil)
+        await stub.release()
+        await reload.value
+    }
+}

@@ -57,4 +57,11 @@ public protocol HistoryReading: Sendable {
     func clipCircles() async throws -> [ZoneCircle]
     /// Drops cache entries a confirmed deletion affected, so the next read refetches them.
     func invalidate(after target: DeletionTarget) async
+    /// Each locally deleted day with its latest `deleted_at`. A value read before that instant still
+    /// holds the day, so the map leaves it out of every drawing made from such a value.
+    func dayDeletions() async throws -> [LocalDay: Date]
+}
+
+extension HistoryReading {
+    public func dayDeletions() async throws -> [LocalDay: Date] { [:] }
 }

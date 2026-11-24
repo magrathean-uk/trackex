@@ -1,12 +1,26 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 /// The download queue of `RouteTileStore`, shared by every draw: at most `maxDownloads` requests at once,
 /// the most recently asked-for key first, a key no longer asked for within `queueLifetime` dropped.
 extension RouteTileStore {
     public func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
+        let collected = Mutex<[RouteTileKey]>([])
+        await load(keys) { changed in collected.withLock { $0 += changed } }
+        return collected.withLock { $0 }
+    }
+
+    public func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
+        await run(keys, probe: false, onChange: onChange)
+    }
+
+    /// Queues `keys` and downloads while slots are free. A `probe` asks for `probeKey` only to learn
+    /// whether the hub serves tiles: unless a draw asks for the same key, its reply is not kept.
+    private func run(_ keys: [RouteTileKey], probe: Bool, onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
         let now = clock()
-        var redraw: [RouteTileKey] = state.withLock { state in
+        let excess: [RouteTileKey] = state.withLock { state in
+            Self.markProbe(keys, probe: probe, &state)
             for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {
                 state.order &+= 1
                 state.queue[key] = Queued(requestedAt: now, order: state.order)
@@ -16,23 +30,33 @@ extension RouteTileStore {
             for (key, _) in excess { state.queue[key] = nil }
             return excess.map(\.key)
         }
+        if !excess.isEmpty { onChange(excess) }
         // This call downloads while slots are free and the queue holds keys, its own or another draw's;
-        // with every slot taken it returns and the running calls take its keys.
+        // with every slot taken it returns and the running calls take its keys. Each key is handed to
+        // `onChange` when its download ends, not when the whole group has.
         await withTaskGroup(of: (RouteTileKey, Bool).self) { group in
             var active = 0
             while true {
                 let next = takeClaims(now: clock())
-                redraw += next.dropped
+                if !next.dropped.isEmpty { onChange(next.dropped) }
                 for claim in next.claims {
                     group.addTask { (claim.key, await self.loadOne(claim)) }
                     active += 1
                 }
                 guard active > 0, let (key, changed) = await group.next() else { break }
                 active -= 1
-                if changed { redraw.append(key) }
+                if changed { onChange([key]) }
             }
         }
-        return redraw
+    }
+
+    /// A probe of a key nothing else holds is kept apart from the tiles; a draw asking for it takes it back.
+    private static func markProbe(_ keys: [RouteTileKey], probe: Bool, _ state: inout State) {
+        if probe {
+            state.probeOnly = state.memory[probeKey] == nil && state.queue[probeKey] == nil && !state.inFlight.contains(probeKey)
+        } else if keys.contains(probeKey) {
+            state.probeOnly = false
+        }
     }
 
     /// True when `key` is not in memory, was not checked in this generation, or is a partial tile due again.
@@ -63,18 +87,14 @@ extension RouteTileStore {
         }
     }
 
-    /// Until the hub has answered a tile request since launch, asks it for one small tile, so a hub that
-    /// answers the route with 404 or 400 turns tiles off before the map selects them.
+    /// Until the hub has answered a tile request since launch, and again on every refresh while it last
+    /// answered the route with 404 or 400, asks it for one small tile through the shared download queue
+    /// (never a download beyond `maxDownloads`; with every slot taken the probe waits in the queue and
+    /// this refresh keeps the last answer). A 404 or 400 turns tiles off before the map selects them; a
+    /// later successful reply turns them on again.
     func probeTileRoute() async {
-        guard !state.withLock({ $0.tilesServed || $0.quietUntil.map { clock() < $0 } ?? false }) else { return }
-        do {
-            _ = try await hub.tile(Self.probeKey, ifNoneMatch: nil)
-            markServed()
-        } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
-            state.withLock { $0.tilesUnsupported = true }
-        } catch {
-            // Unreachable or failing: the cache rules decide; the next refresh asks again.
-        }
+        guard state.withLock({ !$0.tilesServed || $0.tilesUnsupported }) else { return }
+        await run([Self.probeKey], probe: true) { _ in }
     }
 
     func markServed() {

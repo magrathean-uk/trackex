@@ -13,7 +13,8 @@ import TrackexStore
 /// A tile in memory is drawn at once. After each `refresh` (every map reload) a tile is revalidated
 /// once with `If-None-Match`; a 304 keeps it, a 200 replaces it on disk and in memory. A partial tile (the
 /// hub still warming a day: no `ETag`, `Cache-Control: no-store`) is drawn from memory only, never written
-/// to disk, and asked for again on the next view after `partialRetry` (`retryDate` tells the map when). The
+/// to disk, and asked for again on the next view after `partialRetry`, doubled after each retry that is
+/// partial again or fails, up to `backoff` and never inside it (`retryDate` tells the map when). The
 /// disk cache holds at most
 /// `diskLimit` bytes; past it the least recently used files (by modification date, touched on every disk
 /// read and 304) go first. No request is
@@ -27,7 +28,7 @@ import TrackexStore
 /// many bodies of at most `RouteTilePayload.maxPayloadBytes` are buffered), the most recently asked-for
 /// key first; a queued key not asked for again within `queueLifetime` (no longer drawn) is dropped. A hub that answers the tile
 /// route with 404 or 400 (a build without tiles, or without payload v2) turns tiles off, so the map draws
-/// locally.
+/// locally, until a later refresh's probe (through the same queue) is answered.
 public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     /// Memory limits after Tesatlas's route tile cache: 128 MB up to 4 GB of RAM, 192 MB up to 6 GB,
     /// 256 MB above; at least 4096 entries, one per 64 KB of the byte limit.
@@ -62,6 +63,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var lastUse: UInt64
         /// Set for a partial tile: it is asked for again from this time, even within its generation.
         var retryAt: Date?
+        /// Retries of a partial tile since it was first drawn (partial again, failed or skipped while the
+        /// hub is quiet); each doubles the wait before the next, up to `backoff`.
+        var retries = 0
     }
 
     struct State {
@@ -92,6 +96,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var tilesServed = false
         /// The hub answered the tile route with 404 or 400 since the last successful tile reply.
         var tilesUnsupported = false
+        /// `probeKey` is queued or in flight for the probe alone: its reply is not kept.
+        var probeOnly = false
     }
 
     struct Queued {
@@ -111,7 +117,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let directory: URL
     private let limits: Limits
     let diskLimit: Int
-    private let partialRetry: TimeInterval
+    let partialRetry: TimeInterval
     let backoff: TimeInterval
     let clock: @Sendable () -> Date
     let deletionState: @Sendable () async throws -> RouteTileDeletionState
@@ -254,6 +260,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
                 state.running -= 1
             }
         }
+        if key == Self.probeKey, state.withLock({ $0.probeOnly }) { return await probeOnce(epoch: epoch) }
         var changed = false
         var etag = state.withLock { $0.memory[key]?.etag }
         if !state.withLock({ $0.memory[key] != nil }), let (tile, tag) = readDisk(key) {
@@ -261,7 +268,10 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             etag = tag
         }
         let quiet = state.withLock { state in state.quietUntil.map { clock() < $0 } ?? false }
-        guard !quiet else { return changed }
+        guard !quiet else {
+            postponePartial(key, epoch: epoch)
+            return changed
+        }
         do {
             let reply = try await hub.tile(key, ifNoneMatch: etag)
             markServed()
@@ -279,37 +289,39 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
                 writeDisk(key, payload: payload, etag: tag, epoch: epoch)
                 changed = insert(tile, etag: tag, checked: generation, epoch: epoch) || changed
             case let .fresh(payload, nil):
-                // Partial: drawn, never kept as final; the next view after `partialRetry` asks again.
+                // Partial: drawn, never kept as final; asked for again after a wait that doubles while the
+                // hub keeps answering partial.
                 let tile = try RouteTilePayload.decode(payload, for: key)
-                let retryAt = clock().addingTimeInterval(partialRetry)
-                changed = insert(tile, etag: nil, checked: generation, epoch: epoch, retryAt: retryAt) || changed
+                changed = insertPartial(tile, checked: generation, epoch: epoch) || changed
             }
         } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
             // A hub without tiles or payload v2: the next refresh turns tiles off; stop asking meanwhile.
-            state.withLock { state in
-                state.tilesUnsupported = true
-                state.quietUntil = clock().addingTimeInterval(backoff)
-            }
+            state.withLock { $0.tilesUnsupported = true }
+            quieten(after: key, epoch: epoch)
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
             // Unreachable, unpaired or refused: serve the cache and stop asking until the next reload or
             // the backoff ends.
-            let until = clock().addingTimeInterval(backoff)
-            state.withLock { $0.quietUntil = until }
+            quieten(after: key, epoch: epoch)
         } catch {
-            // A 5xx or a malformed tile: keep what is cached; the next refresh tries again.
+            // A 5xx or a malformed tile: keep what is cached; the next refresh tries again, and a partial
+            // tile's retry waits longer.
+            postponePartial(key, epoch: epoch)
         }
         return changed
     }
 
     /// Puts `tile` in memory unless a clear happened since the load began; evicts the least recently
     /// used tiles past the limits. True when it was stored and differs from what was there.
-    private func insert(_ tile: RouteTile, etag: String?, checked: Int, epoch: Int, retryAt: Date? = nil) -> Bool {
+    func insert(
+        _ tile: RouteTile, etag: String?, checked: Int, epoch: Int, retryAt: Date? = nil, retries: Int = 0
+    ) -> Bool {
         state.withLock { state in
             guard state.epoch == epoch else { return false }
             let previous = state.memory[tile.key]
             state.tick &+= 1
             state.bytes += tile.cost - (previous?.tile.cost ?? 0)
-            state.memory[tile.key] = Entry(tile: tile, etag: etag, checked: checked, lastUse: state.tick, retryAt: retryAt)
+            state.memory[tile.key] = Entry(
+                tile: tile, etag: etag, checked: checked, lastUse: state.tick, retryAt: retryAt, retries: retries)
             Self.evict(&state, limits: limits, keeping: tile.key)
             return previous?.tile != tile
         }

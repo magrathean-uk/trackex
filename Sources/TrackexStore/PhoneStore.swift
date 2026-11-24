@@ -7,6 +7,8 @@ public enum StoreError: Error, Sendable, Equatable {
     case invalidSequence(Int)
     /// A zone or delete-area radius outside `Contract.circleRadiusRange`.
     case radiusOutOfRange(Double)
+    /// A zone reaching past `ZoneCircle.maxZoneLatitude`, where the map cannot clip it out.
+    case zoneBeyondMapLatitudes
     /// A batch limit below 1 or above `Contract.maxOverlandFeatures`.
     case invalidBatchLimit(Int)
     /// The operation does not exist or is not in a state that allows the change.

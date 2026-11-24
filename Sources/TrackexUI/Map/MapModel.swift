@@ -71,6 +71,8 @@ public final class MapModel {
     private var refreshQueued = false
     /// When a background refresh (upload or import) last ran; uploads within a minute of it are skipped.
     private var lastBackgroundRefreshAt: Date?
+    /// Locally deleted days with their latest `deleted_at` (`HistoryReading.dayDeletions`).
+    private var dayDeletions: [LocalDay: Date] = [:]
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
 
@@ -95,10 +97,14 @@ public final class MapModel {
 
     // MARK: What is drawn
 
-    /// Every loaded day at the displayed level, oldest first.
+    /// Every loaded day at the displayed level, oldest first, without a day deleted on this phone after
+    /// the level was read (every drawing, with tiles or without, starts from these).
     public var allDays: [DayTrack] {
         guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
-        return set.value.days.sorted { $0.date < $1.date }
+        let deletions = dayDeletions
+        return set.value.days
+            .filter { day in deletions[day.date].map { $0 <= set.fetchedAt } ?? true }
+            .sorted { $0.date < $1.date }
     }
 
     /// The days the period filter selects.
@@ -135,6 +141,7 @@ public final class MapModel {
 
     /// Loads the clip circles and the requested level, unless already loaded.
     public func load() async {
+        await loadDayDeletions()
         await checkTileDeletions()
         if historyCircles.isEmpty { await loadHistoryCircles() }
         await fetch(requestedLevel)
@@ -158,7 +165,9 @@ public final class MapModel {
         repeat {
             refreshQueued = false
             let level = requestedLevel
-            // A deletion made while the map was away takes tiles off before anything waits on the hub.
+            // A deletion made while the map was away leaves the drawing (tiles off, its day out of the
+            // loaded tracks) before anything waits on the hub.
+            await loadDayDeletions()
             await checkTileDeletions()
             trimForBackground()
             await loadHistoryCircles()
@@ -335,6 +344,12 @@ public final class MapModel {
         let next = await routeTiles.refresh()
         guard next != tileRefresh else { return }
         tileRefresh = next
+        contentRevision += 1
+    }
+
+    private func loadDayDeletions() async {
+        guard let deletions = try? await history.dayDeletions(), deletions != dayDeletions else { return }
+        dayDeletions = deletions
         contentRevision += 1
     }
 

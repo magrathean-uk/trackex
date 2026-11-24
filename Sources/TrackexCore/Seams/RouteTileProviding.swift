@@ -50,6 +50,9 @@ public protocol RouteTileProviding: AnyObject, Sendable {
     /// drawn content changed, or they were dropped from the download queue and are asked for again when
     /// next drawn).
     func load(_ keys: [RouteTileKey]) async -> [RouteTileKey]
+    /// As `load(_:)`, but hands over each key to draw again as soon as it is known (a tile completing
+    /// while other downloads of the same call still run is drawn at once), instead of all at the end.
+    func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async
     /// Called on every map reload: drops the cache when the deletions changed, marks every tile for one
     /// revalidation, and reports whether tiles may be drawn and what is pending upload.
     func refresh() async -> RouteTileRefresh
@@ -69,4 +72,9 @@ extension RouteTileProviding {
     public func checkDeletions() async -> Bool { true }
     public func noteHubDays(_ days: Set<LocalDay>) async {}
     public func retryDate(for keys: [RouteTileKey]) -> Date? { nil }
+
+    public func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
+        let changed = await load(keys)
+        if !changed.isEmpty { onChange(changed) }
+    }
 }

@@ -1,0 +1,56 @@
+import Foundation
+import TrackexCore
+
+// MARK: Partial tiles
+
+extension RouteTileStore {
+    /// The wait before retry `retries` of a partial tile: `partialRetry`, doubled per retry, at most `backoff`.
+    func partialDelay(_ retries: Int) -> TimeInterval {
+        min(partialRetry * pow(2, Double(min(retries, 16))), max(backoff, partialRetry))
+    }
+
+    /// Stores a partial tile: drawn, never kept as final, asked for again after a wait that doubles
+    /// while the hub keeps answering partial.
+    func insertPartial(_ tile: RouteTile, checked: Int, epoch: Int) -> Bool {
+        let retries = state.withLock { state in state.memory[tile.key].map { $0.retryAt == nil ? 0 : $0.retries + 1 } ?? 0 }
+        let retryAt = clock().addingTimeInterval(partialDelay(retries))
+        return insert(tile, etag: nil, checked: checked, epoch: epoch, retryAt: retryAt, retries: retries)
+    }
+
+    /// The probe's request: marks the tile route served or, on 404 or 400, unsupported; keeps no tile.
+    func probeOnce(epoch: Int) async -> Bool {
+        state.withLock { $0.probeOnly = false }
+        guard !state.withLock({ state in state.quietUntil.map { clock() < $0 } ?? false }) else { return false }
+        do {
+            _ = try await hub.tile(Self.probeKey, ifNoneMatch: nil)
+            markServed()
+        } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
+            state.withLock { $0.tilesUnsupported = true }
+            quieten(after: Self.probeKey, epoch: epoch)
+        } catch {
+            // Unreachable or failing: the cache rules decide; the next refresh asks again.
+        }
+        return false
+    }
+
+    /// Sends no request for `backoff` (until the next reload), and postpones `key` if it is partial.
+    func quieten(after key: RouteTileKey, epoch: Int) {
+        let until = clock().addingTimeInterval(backoff)
+        state.withLock { $0.quietUntil = until }
+        postponePartial(key, epoch: epoch)
+    }
+
+    /// A partial tile's retry found no new answer (failed, or skipped while the hub is quiet): its next
+    /// retry waits longer, and never before the quiet time ends, so its area is not drawn again sooner.
+    func postponePartial(_ key: RouteTileKey, epoch: Int) {
+        let now = clock()
+        state.withLock { state in
+            guard state.epoch == epoch, var entry = state.memory[key], entry.retryAt != nil else { return }
+            entry.retries += 1
+            var next = now.addingTimeInterval(partialDelay(entry.retries))
+            if let quiet = state.quietUntil, quiet > next { next = quiet }
+            entry.retryAt = next
+            state.memory[key] = entry
+        }
+    }
+}

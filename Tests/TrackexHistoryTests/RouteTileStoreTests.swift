@@ -13,6 +13,8 @@ actor TileHub: HubTileFetching {
     var reachable = true
     /// Answers every tile request with 404, as a hub built before route tiles.
     var withoutTiles = false
+    /// Answers every tile request with this 5xx status.
+    var failingStatus: Int?
     private(set) var requests: [(key: RouteTileKey, ifNoneMatch: String?)] = []
     /// Requests for `RouteTileStore.probeKey`, kept apart from `requests`.
     private(set) var probes = 0
@@ -28,11 +30,13 @@ actor TileHub: HubTileFetching {
 
     func setReachable(_ value: Bool) { reachable = value }
     func setWithoutTiles(_ value: Bool) { withoutTiles = value }
+    func setFailingStatus(_ value: Int?) { failingStatus = value }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
         if key == RouteTileStore.probeKey { probes += 1 } else { requests.append((key, ifNoneMatch)) }
         guard reachable else { throw HubError.unreachable }
         if withoutTiles { throw HubError.rejected(status: 404, code: "not_found", message: "") }
+        if let failingStatus { throw HubError.server(status: failingStatus, code: nil) }
         if let payload = partial[key] { return .fresh(payload, etag: nil) }
         guard let tile = tiles[key] else { return .fresh(tilePayload(key, segments: 0), etag: "\"empty\"") }
         if tile.etag == ifNoneMatch { return .notModified }
