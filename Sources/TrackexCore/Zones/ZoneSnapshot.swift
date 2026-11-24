@@ -123,4 +123,20 @@ public protocol ZoneSnapshotVault: Sendable {
     /// other error when the item could not be read at all.
     func load() throws -> ZoneSnapshot?
     func save(_ snapshot: ZoneSnapshot) throws
+    /// Writes `snapshot` only while the item is still unreadable and returns true; returns false and writes
+    /// nothing when it became readable (or was removed) since, so a record that arrived meanwhile is never lost.
+    func replaceUnreadable(with snapshot: ZoneSnapshot) throws -> Bool
+}
+
+extension ZoneSnapshotVault {
+    /// Reads the item again just before the write. A vault that can compare and swap in one step overrides it.
+    public func replaceUnreadable(with snapshot: ZoneSnapshot) throws -> Bool {
+        do {
+            _ = try load()
+            return false
+        } catch ZoneSnapshotError.unreadable {
+            try save(snapshot)
+            return true
+        }
+    }
 }

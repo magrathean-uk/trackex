@@ -1,25 +1,6 @@
 import Foundation
 import TrackexCore
-
-public struct HealthImportReport: Sendable, Hashable {
-    public var routesSeen = 0
-    public var routesImported = 0
-    /// Routes whose UUID was already recorded as imported (their points are not read again).
-    public var routesAlreadyImported = 0
-    public var pointsRead = 0
-    public var stored = 0
-    public var droppedInZone = 0
-    public var droppedByTombstone = 0
-    public var duplicates = 0
-    /// Points left out: an impossible position or time, or a known accuracy worse than 100 m.
-    public var skipped = 0
-    public var anchorAdvanced = false
-    /// The run was cancelled: every route counted above is whole and recorded, the rest is left for the
-    /// next run and the anchor is unchanged.
-    public var cancelled = false
-
-    public init() {}
-}
+import TrackexStore
 
 /// How far an import run has got: routes finished (imported or failed to stop the run) of the routes
 /// it has to read, and the points read so far.
@@ -32,24 +13,6 @@ public struct HealthImportProgress: Sendable, Hashable {
         self.done = done
         self.total = total
         self.pointsRead = pointsRead
-    }
-}
-
-/// A Health preview waiting for Import: what it showed and the routes it covers, from
-/// `HealthRouteImporter.preview`. `HealthRouteImporter.importRoutes(of:)` commits exactly those routes.
-public struct HealthImportPlan: Sendable, Hashable {
-    public var preview: ImportPreview
-    /// The previewed routes: added since `anchor` and not imported then.
-    public var routeIDs: [UUID]
-    /// The stored anchor the preview read from, and the one covering its routes.
-    var anchor: Data?
-    var newAnchor: Data
-
-    public init(preview: ImportPreview, routeIDs: [UUID], anchor: Data?, newAnchor: Data) {
-        self.preview = preview
-        self.routeIDs = routeIDs
-        self.anchor = anchor
-        self.newAnchor = newAnchor
     }
 }
 
@@ -153,43 +116,16 @@ public struct HealthRouteImporter: Sendable {
         }
     }
 
-    /// Imports exactly the routes of a confirmed preview, whatever has arrived in Health since: routes that
-    /// arrived later wait for the next run. A previewed route another run has imported meanwhile is skipped
-    /// and counted in `routesAlreadyImported`. The anchor moves to the preview's only when every previewed
-    /// route is in and no other run has moved it, so nothing after it is ever skipped.
-    public func importRoutes(
-        of plan: HealthImportPlan, progress: (@Sendable (HealthImportProgress) -> Void)? = nil
-    ) async -> (report: HealthImportReport, error: (any Error)?) {
-        var report = HealthImportReport()
-        var failure: (any Error)?
-        do {
-            var pending: [UUID] = []
-            for id in plan.routeIDs {
-                report.routesSeen += 1
-                if try await state.isRouteImported(id) {
-                    report.routesAlreadyImported += 1
-                } else {
-                    pending.append(id)
-                }
-            }
-            try await importPending(pending, into: &report, progress: progress)
-            if !report.cancelled, plan.newAnchor != plan.anchor, try await state.healthAnchor() == plan.anchor {
-                try await state.setHealthAnchor(plan.newAnchor)
-                report.anchorAdvanced = true
-            }
-        } catch {
-            failure = error
-        }
-        if report.stored > 0 { requestUpload?() }
-        return (report, failure)
-    }
-
     /// Reads and commits `pending` a chunk of background time at a time; a cancel sets `cancelled` and
     /// returns after the current commit.
     private func importPending(
         _ pending: [UUID], into report: inout HealthImportReport,
-        progress: (@Sendable (HealthImportProgress) -> Void)?
+        progress: (@Sendable (HealthImportProgress) -> Void)?, rules: PreviewRules? = nil
     ) async throws {
+        if let rules, await !rules.unchanged() {
+            report.rulesChanged = true
+            return
+        }
         progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
         let sink = runSink?() ?? self.sink
         var start = 0
@@ -202,9 +138,13 @@ public struct HealthRouteImporter: Sendable {
             let end = await backgroundTime?()
             let offset = start
             do {
-                try await importChunk(chunk, sink: sink, into: &report) { done, pointsRead in
+                try await importChunk(chunk, sink: sink, into: &report, rules: rules) { done, pointsRead in
                     progress?(HealthImportProgress(done: offset + done, total: pending.count, pointsRead: pointsRead))
                 }
+            } catch is HealthRulesChanged {
+                await end?()
+                report.rulesChanged = true
+                return
             } catch is CancellationError {
                 // A cancel stops between routes: what was committed stays, the run ends without an error.
                 await end?()
@@ -224,7 +164,8 @@ public struct HealthRouteImporter: Sendable {
     /// `CancellationError` once the current commit is done; reads still outstanding are cancelled and,
     /// if they do not stop, abandoned, so the run never waits for them.
     private func importChunk(
-        _ ids: [UUID], sink: any PointSink, into report: inout HealthImportReport, routeDone: (Int, Int) -> Void
+        _ ids: [UUID], sink: any PointSink, into report: inout HealthImportReport,
+        rules: PreviewRules?, routeDone: (Int, Int) -> Void
     ) async throws {
         let source = source
         try await withThrowingTaskGroup(of: (UUID, [HealthRoutePoint]).self) { group in
@@ -242,8 +183,18 @@ public struct HealthRouteImporter: Sendable {
                     group.cancelAll()
                     throw CancellationError()
                 }
+                if let rules, await !rules.unchanged() {
+                    group.cancelAll()
+                    throw HealthRulesChanged()
+                }
                 if next < ids.count { startRead() }
-                try await commit(id, raw, sink: sink, into: &report)
+                do {
+                    try await commit(id, raw, sink: sink, rules: rules?.revision, into: &report)
+                } catch StoreError.rulesChanged {
+                    // A change between the check above and the write: the transaction wrote nothing.
+                    group.cancelAll()
+                    throw HealthRulesChanged()
+                }
                 done += 1
                 routeDone(done, report.pointsRead)
                 if Task.isCancelled {
@@ -263,6 +214,8 @@ public struct HealthRouteImporter: Sendable {
     public func preview(
         with previewer: any ImportPreviewing, progress: (@Sendable (HealthImportProgress) -> Void)? = nil
     ) async throws -> HealthImportPlan {
+        // The revision goes first: a zone or deletion changed during the dry run makes the plan stale.
+        let revision = try await previewer.rulesRevision()
         let anchor = try await state.healthAnchor()
         try Task.checkCancellation()
         let source = source
@@ -293,11 +246,16 @@ public struct HealthRouteImporter: Sendable {
                 progress?(HealthImportProgress(done: done, total: pending.count, pointsRead: tally.preview.points))
             }
         }
-        return HealthImportPlan(preview: tally.preview, routeIDs: pending, anchor: anchor, newAnchor: batch.newAnchor)
+        var plan = HealthImportPlan(preview: tally.preview, routeIDs: pending, anchor: anchor, newAnchor: batch.newAnchor)
+        plan.rules = PreviewRules(revision: revision, previewer: previewer)
+        return plan
     }
 
-    private func commit(_ id: UUID, _ raw: [HealthRoutePoint], sink: any PointSink, into report: inout HealthImportReport)
-        async throws {
+    /// With `rules`, a sink that can (`RulesCheckedSink`) checks them inside the commit's transaction.
+    private func commit(
+        _ id: UUID, _ raw: [HealthRoutePoint], sink: any PointSink, rules: StoreRulesRevision?,
+        into report: inout HealthImportReport
+    ) async throws {
         let (points, skipped) = Self.sanitised(raw, offset: utcOffsetMinutes)
         report.pointsRead += points.count
         report.skipped += skipped
@@ -307,8 +265,11 @@ public struct HealthRouteImporter: Sendable {
         let state = state
         let (receipt, recordError) = try await Task { () throws -> (PointSinkReceipt, (any Error)?) in
             var receipt = PointSinkReceipt()
-            if !points.isEmpty {
-                receipt = try await sink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+            let origin = PointOrigin.health(routeID: id.uuidString)
+            if !points.isEmpty, let rules, let checked = sink as? any RulesCheckedSink {
+                receipt = try await checked.commit(points, origin: origin, endOfStream: true, rules: rules)
+            } else if !points.isEmpty {
+                receipt = try await sink.commit(points, origin: origin, endOfStream: true)
             }
             do {
                 try await state.markRouteImported(id, source: .health)
@@ -396,5 +357,42 @@ final class ResumeOnce<T: Sendable>: @unchecked Sendable {
             return continuation
         }
         waiting?.resume(with: value)
+    }
+}
+
+extension HealthRouteImporter {
+    /// Imports exactly the routes of a confirmed preview, whatever has arrived in Health since: routes that
+    /// arrived later wait for the next run. Before each route, and again inside each route's write transaction, the
+    /// store's rules revision is checked against the preview's; when it differs nothing more is committed and the
+    /// report has `rulesChanged` set. A previewed route another run has imported meanwhile is skipped and counted
+    /// in `routesAlreadyImported`. The anchor
+    /// moves to the preview's only when every previewed route is in and no other run has moved it, so nothing
+    /// after it is ever skipped.
+    public func importRoutes(
+        of plan: HealthImportPlan, progress: (@Sendable (HealthImportProgress) -> Void)? = nil
+    ) async -> (report: HealthImportReport, error: (any Error)?) {
+        var report = HealthImportReport()
+        var failure: (any Error)?
+        do {
+            var pending: [UUID] = []
+            for id in plan.routeIDs {
+                report.routesSeen += 1
+                if try await state.isRouteImported(id) {
+                    report.routesAlreadyImported += 1
+                } else {
+                    pending.append(id)
+                }
+            }
+            try await importPending(
+                pending, into: &report, progress: progress, rules: plan.rules)
+            if !report.cancelled, !report.rulesChanged, plan.newAnchor != plan.anchor, try await state.healthAnchor() == plan.anchor {
+                try await state.setHealthAnchor(plan.newAnchor)
+                report.anchorAdvanced = true
+            }
+        } catch {
+            failure = error
+        }
+        if report.stored > 0 { requestUpload?() }
+        return (report, failure)
     }
 }

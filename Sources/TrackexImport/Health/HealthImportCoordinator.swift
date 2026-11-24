@@ -267,9 +267,10 @@ public actor HealthImportCoordinator {
     private func execute(
         _ id: Int, _ trigger: HealthImportTrigger, plan: HealthImportPlan?, onStart: (@Sendable () -> Void)?
     ) async -> HealthImportOutcome {
-        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing.
+        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing; a
+        // preview whose zones or deletions changed since confirms nothing either (the run then imports nothing).
         let zonesOpen = await zonesSettled?() ?? true
-        if zonesOpen { onStart?() }
+        if zonesOpen, await plan?.rulesUnchanged() ?? true { onStart?() }
         let outcome = await runOnce(trigger, plan: plan, zonesOpen: zonesOpen)
         if current?.id == id {
             current = nil

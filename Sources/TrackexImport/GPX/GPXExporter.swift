@@ -4,8 +4,9 @@ import TrackexCore
 /// Writes one local day as a GPX 1.1 file: one track, one segment per continuous run.
 ///
 /// Speed goes in a `trackex:speed` extension (metres per second), because GPX 1.1 has no `<speed>`
-/// element on a track point; `GPXImporter` reads it back. Elevation and speed are written only where
-/// the stored point has them. Times are UTC ISO 8601 with fractional seconds.
+/// element on a track point, and the capture offset in `trackex:offset` (minutes east of UTC), so each
+/// point keeps its local day; `GPXImporter` reads both back and other readers ignore them. Elevation and
+/// speed are written only where the stored point has them. Times are UTC ISO 8601 with fractional seconds.
 public enum GPXExporter {
     public static let extensionNamespace = "https://trackex.app/gpx/1"
 
@@ -143,9 +144,10 @@ public enum GPXExporter {
         var s = "<trkpt lat=\"\(number(p.latitude))\" lon=\"\(number(p.longitude))\">\n"
         if let altitude = p.altitude, altitude.isFinite { s += "<ele>\(number(altitude))</ele>\n" }
         s += "<time>\(time(p.timestamp))</time>\n"
-        if p.speed.isFinite, p.speed >= 0 {
-            s += "<extensions><trackex:speed>\(number(p.speed))</trackex:speed></extensions>\n"
-        }
+        // The capture offset keeps each point on its own local day when Trackex imports the file again.
+        s += "<extensions>"
+        if p.speed.isFinite, p.speed >= 0 { s += "<trackex:speed>\(number(p.speed))</trackex:speed>" }
+        s += "<trackex:offset>\(p.utcOffsetMinutes)</trackex:offset></extensions>\n"
         return s + "</trkpt>\n"
     }
 

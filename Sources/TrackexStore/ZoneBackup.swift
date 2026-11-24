@@ -123,12 +123,22 @@ public final class ZoneBackup: @unchecked Sendable {
     @discardableResult
     public func replaceBackup() -> Status {
         serially {
+            // The owner confirmed against an unreadable item. The write happens only while it is still unreadable
+            // (`replaceUnreadable`); one that became readable at any point before it is merged, never written over.
+            let local: ZoneSnapshot
             do {
-                let local = try store.zoneStore.snapshot()
-                write(local)
-                refresh(local, adopted: false)
+                local = try store.zoneStore.snapshot()
             } catch {
                 setBackup(.notSaved(reason: "the zone store could not be read"))
+                return
+            }
+            do {
+                guard try vault.replaceUnreadable(with: local) else { return syncNow() }
+                setBackup(.saved)
+                refresh(local, adopted: false)
+            } catch {
+                setBackup(.notSaved(reason: "the backup could not be saved"))
+                refresh(local, adopted: false)
             }
         }
         return status
@@ -234,6 +244,8 @@ public final class ZoneBackup: @unchecked Sendable {
             // A record from the item this phone cannot hold: the edit alone still commits.
             try store.zoneStore.apply(edited)
             settledHere = false
+            // The item holds records this phone has not taken yet: keep the retry running until a sync adopts them.
+            if read != nil { setBackup(.notSaved(reason: "the backup could not be restored")) }
         }
         refresh(try store.zoneStore.snapshot(), adopted: settledHere)
     }
