@@ -272,3 +272,284 @@ async fn cli_readyz_reports_database_readiness() {
 
     server.abort();
 }
+
+impl Hub {
+    /// A scratch hub whose config binds `bind`.
+    fn with_bind(tag: &str, bind: &str) -> Self {
+        let hub = Self::new(tag);
+        let config = format!("bind = \"{bind}\"\ndatabase = \"{}\"\n", hub.db().display());
+        std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+        hub
+    }
+
+    /// Starts `serve` and waits (up to 30 s) for a stderr line containing `wanted`.
+    fn spawn_serve_until(&self, wanted: &str) -> std::process::Child {
+        use std::io::{BufRead, BufReader};
+        let mut child = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(self.dir.join("hub.toml"))
+            .arg("serve")
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(line) if line.contains(wanted) => return child,
+                Ok(_) => {}
+                Err(_) => {
+                    let _ = child.kill();
+                    panic!("serve never printed {wanted:?}: {:?}", child.wait());
+                }
+            }
+        }
+    }
+}
+
+/// A database one migration behind this build.
+fn previous_schema(db: &Path) -> u32 {
+    let conn = Connection::open(db).unwrap();
+    let previous = hub::store::migrations::LATEST - 1;
+    for sql in &hub::store::migrations::MIGRATIONS[..previous as usize] {
+        conn.execute_batch(sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", previous).unwrap();
+    previous
+}
+
+fn schema_version(db: &Path) -> u32 {
+    Connection::open(db)
+        .unwrap()
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap()
+}
+
+/// Issue #2: a start that cannot reserve its listener leaves the schema alone.
+#[test]
+fn cli_serve_that_cannot_bind_leaves_the_schema_alone() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hub = Hub::with_bind("bind-taken", &taken.local_addr().unwrap().to_string());
+    let previous = previous_schema(&hub.db());
+    let out = hub.run(&["serve"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("cannot bind"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(schema_version(&hub.db()), previous);
+}
+
+/// Issue #2: one owner per database. While `serve` runs, `migrate` and a second `serve` are
+/// refused without touching it.
+#[test]
+fn cli_migrate_and_a_second_serve_are_refused_while_serve_owns_the_database() {
+    let hub = Hub::new("owner");
+    let mut serving = hub.spawn_serve_until("listening on");
+    let migrate = hub.run(&["migrate"]);
+    let second = hub.run(&["serve"]);
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(migrate.status.code(), Some(1), "{}", text(&migrate.stdout));
+    assert!(
+        text(&migrate.stderr).contains("in use by another trackex-hub process"),
+        "{}",
+        text(&migrate.stderr)
+    );
+    assert_eq!(second.status.code(), Some(1));
+    assert!(text(&second.stderr).contains("in use by another trackex-hub process"));
+    // Once the owner has gone, migrate runs again.
+    let after = hub.run(&["migrate"]);
+    assert!(after.status.success(), "{}", text(&after.stderr));
+}
+
+/// Issue #2: `migrate` refuses while something already listens on the configured address (a
+/// running hub from before the lock holds no lock, but it holds its address).
+#[test]
+fn cli_migrate_is_refused_while_the_bind_address_is_in_use() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hub = Hub::with_bind("migrate-taken", &taken.local_addr().unwrap().to_string());
+    let previous = previous_schema(&hub.db());
+    let out = hub.run(&["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("stop the running hub"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(schema_version(&hub.db()), previous);
+}
+
+/// Lead ruling: `migrate` holds the configured address itself, so one it cannot reserve (here an
+/// address not present on the host) refuses with a clear message and creates nothing.
+#[test]
+fn cli_migrate_is_refused_when_it_cannot_reserve_the_bind_address() {
+    let hub = Hub::with_bind("migrate-absent", "10.254.254.254:47123");
+    let out = hub.run(&["migrate"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("cannot reserve 10.254.254.254:47123"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("stop the running hub"), "{stderr}");
+    assert!(!hub.db().exists());
+}
+
+/// Review blocker: a lock sidecar this user cannot write (left by `migrate` run as another user,
+/// simulated with mode 0444) stops neither `migrate` nor `serve`, and still excludes a second
+/// owner.
+#[cfg(unix)]
+#[test]
+fn cli_a_read_only_lock_sidecar_stops_neither_migrate_nor_serve() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = Hub::new("readonly-lock");
+    let sidecar = hub.dir.join("hub.sqlite.lock");
+    std::fs::write(&sidecar, b"").unwrap();
+    std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    let migrate = hub.run(&["migrate"]);
+    assert!(migrate.status.success(), "{}", text(&migrate.stderr));
+    let mut serving = hub.spawn_serve_until("listening on");
+    let second = hub.run(&["migrate"]);
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(second.status.code(), Some(1));
+    assert!(
+        text(&second.stderr).contains("in use by another trackex-hub process"),
+        "{}",
+        text(&second.stderr)
+    );
+    let mode = std::fs::metadata(&sidecar).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+}
+
+/// Review medium: a symlink to the database, or a database reached through a symlinked
+/// directory before it exists, shares the real path's lock.
+#[cfg(unix)]
+#[test]
+fn database_lock_is_shared_by_every_alias_of_one_database() {
+    let hub = Hub::new("lock-alias");
+    let real_dir = hub.dir.join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let db = real_dir.join("hub.sqlite");
+    let dir_alias = hub.dir.join("alias-dir");
+    std::os::unix::fs::symlink(&real_dir, &dir_alias).unwrap();
+
+    // Not created yet: the directory is resolved.
+    let held = hub::cli::lock_database(&db).unwrap();
+    let refused = hub::cli::lock_database(&dir_alias.join("hub.sqlite"));
+    assert!(refused.unwrap_err().0.contains("in use"));
+    drop(held);
+
+    // Created: a symlink to the file shares the lock too.
+    drop(Store::open(&db).unwrap());
+    let file_alias = hub.dir.join("alias.sqlite");
+    std::os::unix::fs::symlink(&db, &file_alias).unwrap();
+    let held = hub::cli::lock_database(&file_alias).unwrap();
+    let refused = hub::cli::lock_database(&db);
+    assert!(refused.unwrap_err().0.contains("in use"));
+    drop(held);
+    assert!(hub::cli::lock_database(&db).is_ok());
+    assert!(!hub.dir.join("alias.sqlite.lock").exists());
+}
+
+/// Issue #66: a bind address not present yet (a private address no test host holds) keeps
+/// `serve` running and retrying instead of exiting; nothing is migrated while it waits.
+#[test]
+fn cli_serve_waits_for_a_late_bind_address() {
+    let hub = Hub::with_bind("late-address", "10.254.254.254:47123");
+    let mut waiting = hub.spawn_serve_until("not available yet");
+    std::thread::sleep(hub::cli::BIND_RETRY + std::time::Duration::from_millis(500));
+    let still_running = waiting.try_wait().unwrap().is_none();
+    let _ = waiting.kill();
+    let _ = waiting.wait();
+    assert!(still_running);
+    assert!(!hub.db().exists());
+}
+
+/// Issue #66: only a missing address is retried, with the delay between attempts.
+#[test]
+fn bind_when_available_retries_only_a_missing_address() {
+    use std::io::{Error, ErrorKind};
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let delay = std::time::Duration::from_millis(20);
+    let mut attempts = 0;
+    let started = std::time::Instant::now();
+    let listener = hub::cli::bind_when_available(addr, delay, |a| {
+        attempts += 1;
+        if attempts < 4 {
+            Err(Error::from(ErrorKind::AddrNotAvailable))
+        } else {
+            std::net::TcpListener::bind(a)
+        }
+    })
+    .unwrap();
+    assert_eq!(attempts, 4);
+    assert!(started.elapsed() >= delay * 3);
+    assert!(listener.local_addr().is_ok());
+
+    let mut tries = 0;
+    let refused = hub::cli::bind_when_available(addr, delay, |_| {
+        tries += 1;
+        Err(Error::from(ErrorKind::AddrInUse))
+    });
+    assert!(refused.unwrap_err().0.contains("cannot bind"));
+    assert_eq!(tries, 1);
+}
+
+/// Pages this connection has read from the file since it opened.
+fn cache_misses(conn: &Connection) -> i32 {
+    let (mut current, mut high) = (0, 0);
+    // SAFETY: the handle is the live connection's; the call only reads its counters.
+    let rc = unsafe {
+        rusqlite::ffi::sqlite3_db_status(
+            conn.handle(),
+            rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+            &mut current,
+            &mut high,
+            0,
+        )
+    };
+    assert_eq!(rc, 0);
+    current
+}
+
+/// Issue #4: readiness reads a bounded part of the points table, so a probe costs the same at any
+/// history size, and accepts an empty table.
+#[test]
+fn readiness_reads_a_bounded_part_of_the_points() {
+    let hub = Hub::new("ready-bounded");
+    let mut store = Store::open(&hub.db()).unwrap();
+    assert_eq!(cli::connection_ready(store.conn()), Ok(()));
+    let tx = store.conn_mut().transaction().unwrap();
+    for i in 0..50_000_i64 {
+        tx.execute(
+            "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+             VALUES ('d', ?1, 0, '2026-06-14', 50.0, 10.0, 5.0, 1.0, -1.0, 'phone', 0, 0, 0)",
+            params![1_781_395_200_000 + i * 1000],
+        )
+        .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(store);
+    let conn = Connection::open(hub.db()).unwrap();
+    let pages: i64 = conn
+        .pragma_query_value(None, "page_count", |r| r.get(0))
+        .unwrap();
+    assert!(pages > 500, "{pages}");
+    let before = cache_misses(&conn);
+    assert_eq!(cli::connection_ready(&conn), Ok(()));
+    let read = cache_misses(&conn) - before;
+    assert!(read < 20, "readiness read {read} pages");
+    assert_eq!(cli::database_ready(&hub.db()), Ok(()));
+}

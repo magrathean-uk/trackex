@@ -1,5 +1,7 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::StoreError;
@@ -45,6 +47,51 @@ pub fn bump_generation(conn: &Connection, day: &str) -> Result<usize, StoreError
         "UPDATE day_index SET generation = generation + 1 WHERE day = ?1",
         params![day],
     )?)
+}
+
+/// Wider than the UTC span of any local day (24 h plus the widest offset difference, 28 h).
+const DAY_SPAN_MS: i64 = 3 * 86_400_000;
+
+/// The local days holding a point of `source` before and a point after one of `keys`
+/// (ascending, UTC ms). A tombstone there splits a pair of that day's points when its lines and
+/// summary are drawn (DEC-060), although none of its rows changes. With mixed UTC offsets near
+/// midnight such a day can lie apart from the points next to the key in UTC order. One
+/// index-backed scan of the source between the keys, widened by [`DAY_SPAN_MS`] on each side.
+pub fn days_spanning(
+    conn: &Connection,
+    source: &str,
+    keys: &[i64],
+) -> Result<BTreeSet<String>, StoreError> {
+    let (Some(&first), Some(&last)) = (keys.first(), keys.last()) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT day, min(ts_ms), max(ts_ms) FROM points
+         WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3 GROUP BY day",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            source,
+            first.saturating_sub(DAY_SPAN_MS),
+            last.saturating_add(DAY_SPAN_MS)
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
+    let mut days = BTreeSet::new();
+    for row in rows {
+        let (day, min, max) = row?;
+        let i = keys.partition_point(|&k| k <= min);
+        if keys.get(i).is_some_and(|&k| k < max) {
+            days.insert(day);
+        }
+    }
+    Ok(days)
 }
 
 /// The interface 3 rule 2 order: timestamp, source priority, device, then source name.

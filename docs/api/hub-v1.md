@@ -144,7 +144,7 @@ Inclusive range, `from <= to`, any span (`0001-01-01` to `9999-12-31` reads the 
 
 ### `GET /v1/days/{date}`
 
-Full-resolution points of every source with their flags, in the order of interface 3 rule 2, at most 5000 per page. Reply `day-detail.schema.json`; an unknown or empty day is 200 with no points. Points carry no `device_id`.
+Full-resolution points of every source with their flags, in the order of interface 3 rule 2, at most 5000 per page. Reply `day-detail.schema.json`; an unknown or empty day is 200 with no points. Points carry no `device_id`. A cursor issued before the day's points changed (an upload or a deletion between pages) is 400 `invalid_cursor`: start again from the first page.
 
 ```json
 {"date":"2026-06-14","points":[{"timestamp":"2026-06-14T07:00:00Z","utc_offset_min":60,"lat":50.0,"lon":10.0,
@@ -214,7 +214,7 @@ Error codes:
 | 400 | `invalid_body` | a body fails its schema or a rule above |
 | 400 | `too_many_features` | more than 1000 features |
 | 400 | `invalid_query` | a missing or malformed query parameter or path date |
-| 400 | `invalid_cursor` | a cursor not issued for this query |
+| 400 | `invalid_cursor` | a cursor not issued for this query, or a day detail cursor issued before that day changed |
 | 400 | `invalid_radius` | delete-area radius outside 10 to 5000 m |
 | 401 | `unauthorized` | missing, wrong, expired or revoked bearer |
 | 401 | `invitation_invalid` | pairing code used, expired or unknown |

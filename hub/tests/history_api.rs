@@ -186,6 +186,81 @@ async fn history_day_detail_pages_by_5000_in_contract_order() {
     }
 }
 
+/// Every point of 2020-01-01 by following the cursor from the first page; panics on an error.
+async fn whole_day(hub: &Hub) -> Vec<Point> {
+    let base = "/v1/days/2020-01-01";
+    let mut got = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let path = cursor
+            .as_ref()
+            .map_or(base.to_owned(), |c| format!("{base}?cursor={c}"));
+        let page: Detail = hub.get(&path).await.json();
+        got.extend(page.points);
+        cursor = page.cursor;
+        if cursor.is_none() {
+            return got;
+        }
+    }
+}
+
+/// Issue #8: an upload or deletion between pages moves the rows behind a day detail offset. The
+/// old cursor is refused (`invalid_cursor`, which makes the phone start again) and a fresh
+/// traversal returns every current point once; an unchanged day pages and tags as before.
+#[tokio::test]
+async fn history_day_detail_cursor_is_refused_after_the_day_changes() {
+    let hub = Hub::start("detail-changed").await;
+    let points: Vec<Point> = (0..6000)
+        .map(|i| phone_point(D0 + i * 1000, 47.5, 19.0 + i as f64 * 1e-4))
+        .collect();
+    insert_direct(&mut hub.db(), &points, "p");
+    let base = "/v1/days/2020-01-01";
+
+    // Unchanged: the same cursor gives the same page and tag.
+    let first: Detail = hub.get(base).await.json();
+    let c = first.cursor.unwrap();
+    let second = hub.get(&format!("{base}?cursor={c}")).await;
+    let tag = second.etag.clone().unwrap();
+    assert_eq!(second.json::<Detail>().points.len(), 1000);
+    let again = hub
+        .get_with(&format!("{base}?cursor={c}"), &[("If-None-Match", &tag)])
+        .await;
+    assert_eq!(again.status, 304);
+
+    // An earlier point arrives after the first page.
+    insert_direct(&mut hub.db(), &[phone_point(D0 + 500, 47.5, 19.0)], "p");
+    hub.get(&format!("{base}?cursor={c}"))
+        .await
+        .assert_error(400, "invalid_cursor");
+    let all = whole_day(&hub).await;
+    assert_eq!(all.len(), 6001);
+    let mut stamps: Vec<i64> = all.iter().map(ts_ms).collect();
+    stamps.dedup();
+    assert_eq!(stamps.len(), 6001);
+
+    // A deletion before the page boundary.
+    let first: Detail = hub.get(base).await.json();
+    let c = first.cursor.unwrap();
+    let removed = hub::api::delete::delete_area(
+        &mut hub.db(),
+        &hub::api::delete::Circle {
+            lat: 47.5,
+            lon: 19.0 + 10.0 * 1e-4,
+            radius_m: 10.0,
+        },
+    )
+    .unwrap();
+    assert!(removed > 0);
+    hub.get(&format!("{base}?cursor={c}"))
+        .await
+        .assert_error(400, "invalid_cursor");
+    let all = whole_day(&hub).await;
+    assert_eq!(all.len(), 6001 - removed);
+    let mut stamps: Vec<i64> = all.iter().map(ts_ms).collect();
+    stamps.dedup();
+    assert_eq!(stamps.len(), 6001 - removed);
+}
+
 /// `n` phone points `step_ms` apart heading east 5 m at a time with up to 20 m of sideways
 /// noise, so level 0 keeps most of them.
 fn noisy_day(d: i64, n: i64, step_ms: i64, rng: &mut Rng) -> Vec<Point> {

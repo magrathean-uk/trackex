@@ -22,6 +22,8 @@ for line in "${required[@]}"; do
 done
 grep -q '^ExecStart=.* --config /etc/trackex-hub/config.toml serve$' "$unit" \
   || { echo "not ok - ExecStart does not serve with /etc/trackex-hub/config.toml" >&2; bad=1; }
+! grep -q '^ExecStartPre=' "$unit" \
+  || { echo "not ok - ExecStartPre found; serve migrates only after it holds its listener" >&2; bad=1; }
 grep -q 'DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml"' "$hub_dir/src/cli.rs" \
   || { echo "not ok - cli.rs default config differs" >&2; bad=1; }
 grep -q 'DEFAULT_DATABASE: &str = "/var/lib/trackex-hub/' "$hub_dir/src/config.rs" \

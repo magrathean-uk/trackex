@@ -10,7 +10,7 @@
 //! The neighbour relation is the one of `tools/contract/reference.py`: points grouped by source
 //! across all days and devices, each group in (timestamp, device) order.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
 use axum::body::Body;
@@ -24,7 +24,7 @@ use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
 use crate::geo::{KEEP_MARGIN_M, edge_circle_gap, parse_date};
-use crate::store::StoreError;
+use crate::store::{StoreError, geometry};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
@@ -211,6 +211,20 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
     }
     for day in &plan.days {
         rebuild_day(&tx, day)?;
+    }
+    // A day none of whose rows changed can still hold remaining points of a source on both sides
+    // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
+    // and summary are rebuilt too.
+    let mut keys: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    for (_, _, ts_ms, source) in &plan.deleted {
+        keys.entry(source.as_str()).or_default().push(*ts_ms);
+    }
+    for (source, mut ts) in keys {
+        ts.sort_unstable();
+        for day in geometry::days_spanning(&tx, source, &ts)?.difference(&plan.days) {
+            rebuild_day(&tx, day)?;
+            geometry::bump_generation(&tx, day)?;
+        }
     }
     tx.commit()?;
     Ok(plan.deleted.len())
