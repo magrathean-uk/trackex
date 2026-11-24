@@ -143,13 +143,28 @@ final class TrackexAppUITests: XCTestCase {
             "the last chosen tab, Settings, comes back after relaunch")
         designShot(app, "design-settings-large-text")
         selectTab(app, "tab.days", "Days")
-        let row = app.buttons.matching(identifier: "days.row").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "Days rows at the largest text size")
-        XCTAssertTrue(row.label.contains("15 June 2025"), "the latest day left is 2025-06-15 (\(row.label))")
         designShot(app, "design-days-large-text")
+        // Month rows are lazy: at this size they sit screens below the summary, so scroll down to them.
+        let row = app.buttons.matching(identifier: "days.row").firstMatch
+        let list = app.descendants(matching: .any)["days.list"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 30), "the Days list at the largest text size")
+        var swipes = 0
+        while !row.waitForExistence(timeout: swipes == 0 ? 15 : 2), swipes < 12 {
+            list.swipeUp()
+            swipes += 1
+        }
+        XCTAssertTrue(row.exists, "Days rows at the largest text size")
+        XCTAssertTrue(row.label.contains("15 June 2025"), "the latest day left is 2025-06-15 (\(row.label))")
+        designShot(app, "design-days-large-text-rows")
         row.tap()
         checkDayBarAtLargestTextSize(app, title: "Sun 15 Jun 2025")
         app.buttons["day.back"].tap()
+        // Scrolling down minimised the tab bar: scroll back up until the Settings tab shows again.
+        var back = 0
+        while !waitForTab(app, "tab.settings", "Settings", timeout: 2), back < 12 {
+            list.swipeDown()
+            back += 1
+        }
         checkZonesAtLargestTextSize(app)
     }
 
