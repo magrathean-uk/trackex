@@ -9,7 +9,7 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
@@ -24,8 +24,6 @@ use crate::store::points::NewPoint;
 
 /// Days per `GET /v1/days` page.
 pub const DAYS_PER_PAGE: usize = 366;
-/// Longest `from..=to` range of `GET /v1/days`, days.
-pub const MAX_DAY_RANGE: i64 = 3660;
 /// Points per `GET /v1/days/{date}` page.
 pub const POINTS_PER_PAGE: usize = 5000;
 /// Vertices per `GET /v1/tracks` page (a page always holds at least one day).
@@ -42,12 +40,11 @@ pub async fn days(
         let from = q.date("from")?;
         let to = q.date("to")?;
         let (f, t) = (parse_date(&from), parse_date(&to));
+        // Any span is allowed (the phone reads its whole index at once); pages bound each reply.
         if let (Some(f), Some(t)) = (f, t)
-            && (f > t || t - f + 1 > MAX_DAY_RANGE)
+            && f > t
         {
-            return Err(invalid_query(
-                "from must not follow to and the range is at most 3660 days",
-            ));
+            return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
         state
@@ -73,12 +70,19 @@ pub async fn day_detail(
             return Err(invalid_query("the path date is not YYYY-MM-DD"));
         }
         let q = Query::parse(raw.as_deref())?;
-        let offset = q
-            .cursor(&format!("day|{date}"), |p| p.parse::<u64>().is_ok())?
-            .map_or(0, |p| p.parse::<i64>().unwrap_or(i64::MAX));
+        let position = q
+            .cursor(&format!("day|{date}"), |p| detail_position(p).is_some())?
+            .and_then(|p| detail_position(&p));
         state
-            .with_store(move |store| detail_page(store.conn(), &date, offset))
-            .await
+            .with_store(move |store| {
+                // One read snapshot for the generation check and the page.
+                let tx = store.conn_mut().transaction()?;
+                let page = detail_page(&tx, &date, position)?;
+                tx.commit()?;
+                Ok(page)
+            })
+            .await?
+            .ok_or_else(invalid_cursor)
     }
     .await;
     respond(reply, &headers)
@@ -204,7 +208,31 @@ fn store_summaries(
     Ok(())
 }
 
-fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, StoreError> {
+/// A day detail cursor position, `<offset>:<generation>`: the points already returned and the
+/// day's `day_index` generation when they were.
+fn detail_position(p: &str) -> Option<(i64, i64)> {
+    let (offset, generation) = p.split_once(':')?;
+    let parse = |n: &str| n.parse::<u64>().ok().and_then(|n| i64::try_from(n).ok());
+    Some((parse(offset)?, parse(generation)?))
+}
+
+/// One day detail page after `position`; `None` when the day changed since that position was
+/// issued (an upload or deletion moved its points), so the offset no longer means the same rows.
+fn detail_page(
+    conn: &Connection,
+    date: &str,
+    position: Option<(i64, i64)>,
+) -> Result<Option<String>, StoreError> {
+    let generation: i64 = conn
+        .prepare_cached("SELECT generation FROM day_index WHERE day = ?1")?
+        .query_row([date], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    let offset = match position {
+        Some((_, issued)) if issued != generation => return Ok(None),
+        Some((offset, _)) => offset,
+        None => 0,
+    };
     let mut points = geometry::day_points_page(conn, date, offset, POINTS_PER_PAGE as i64 + 1)?;
     let more = points.len() > POINTS_PER_PAGE;
     points.truncate(POINTS_PER_PAGE);
@@ -217,10 +245,13 @@ fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, Sto
         push_point(&mut s, p);
     }
     s.push_str("],\"cursor\":");
-    let next = (offset.saturating_add(points.len() as i64)).to_string();
+    let next = format!(
+        "{}:{generation}",
+        offset.saturating_add(points.len() as i64)
+    );
     push_cursor(&mut s, &format!("day|{date}"), more.then_some(next));
     s.push('}');
-    Ok(s)
+    Ok(Some(s))
 }
 
 /// Sets `break_before` on each point of a day detail page whose previous point of the same source

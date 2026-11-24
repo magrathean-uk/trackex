@@ -67,7 +67,7 @@ public struct GRDBPointSink: PointSink {
 
     // MARK: Transaction body
 
-    private func commit(
+    fileprivate func commit(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64, _ db: Database
     ) throws -> PointSinkReceipt {
         guard case .watch(let key) = origin else {
@@ -150,11 +150,12 @@ public struct GRDBPointSink: PointSink {
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let (filtered, state) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        let (filtered, zoneState) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
 
-        let kept = try Self.tombstoneFiltered(filtered.points, db)
+        let (kept, areaGaps) = try Self.tombstoneFiltered(filtered.points, db)
         receipt.droppedByTombstone += filtered.points.count - kept.count
         try store.step(.tombstonesApplied)
 
@@ -191,6 +192,9 @@ public struct GRDBPointSink: PointSink {
         }
         try store.step(.pendingRowsWritten)
 
+        for gap in areaGaps {
+            try Self.breakAfter(gap, state: &state, db)
+        }
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
     }
@@ -209,17 +213,6 @@ public struct GRDBPointSink: PointSink {
         return ((filtered, inside), state)
     }
 
-    /// The points no tombstone covers and whose key no import undo removed. Reads only.
-    private static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> [Point] {
-        let tombstones = try Tombstone.fetchAll(db)
-        let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
-        return try points.filter { p in
-            guard !tombstones.contains(where: { $0.covers(p) }) else { return false }
-            let key = StoredPointKey(p)
-            return try !(Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false)
-        }
-    }
-
     // MARK: Import preview
 
     /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
@@ -233,7 +226,7 @@ public struct GRDBPointSink: PointSink {
         let stream = Self.streamKey(origin)
         return try await store.writer.read { db in
             let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, db)
+            let kept = try Self.tombstoneFiltered(filtered.points, db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone
             result.receipt.droppedByTombstone = filtered.points.count - kept.count
@@ -259,9 +252,7 @@ public struct GRDBPointSink: PointSink {
     /// It is a persisted counter that every such write raises, so an edit that is later reverted still
     /// counts as a change.
     public func rulesRevision() async throws -> StoreRulesRevision {
-        try await store.writer.read { db in
-            StoreRulesRevision(value: try Int64.fetchOne(db, sql: "SELECT value FROM rules_revision WHERE id = 1") ?? 0)
-        }
+        try await store.writer.read { db in try Self.rulesRevision(db) }
     }
 
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches `1...n` are
@@ -347,6 +338,26 @@ public struct CommitPreview: Sendable, Hashable {
     public var keys: [StoredPointKey] = []
 
     public init() {}
+}
+
+extension GRDBPointSink {
+    /// `commit`, bound to the zones and deletions an import preview was worked out under: the revision is read in
+    /// the same write transaction, before anything is written, and when it differs from `rules` nothing is written
+    /// and `StoreError.rulesChanged` is thrown. A zone edit or deletion queued at any point before the commit is
+    /// therefore never stored or uploaded past the preview.
+    public func commit(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, rules: StoreRulesRevision
+    ) async throws -> PointSinkReceipt {
+        let nowMs = store.clock().storeMilliseconds
+        return try await store.writer.write { db in
+            guard try Self.rulesRevision(db) == rules else { throw StoreError.rulesChanged }
+            return try self.commit(points, origin: origin, endOfStream: endOfStream, nowMs: nowMs, db)
+        }
+    }
+
+    static func rulesRevision(_ db: Database) throws -> StoreRulesRevision {
+        StoreRulesRevision(value: try Int64.fetchOne(db, sql: "SELECT value FROM rules_revision WHERE id = 1") ?? 0)
+    }
 }
 
 /// The zones and deletions in force, from `GRDBPointSink.rulesRevision`: equal values mean no zone, deletion

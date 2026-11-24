@@ -38,6 +38,20 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
         writer.sync { state in state.synchronize() }
     }
 
+    /// Like `flush`, but returns after `limit` even when the writer is stalled (for example on disk I/O):
+    /// true when everything recorded so far is on disk. The flush keeps running on a background thread.
+    @discardableResult
+    public func flush(within limit: Duration) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        let writer = writer
+        DispatchQueue.global(qos: .userInitiated).async {
+            writer.sync { state in state.synchronize() }
+            done.signal()
+        }
+        let nanos = limit.components.seconds * 1_000_000_000 + limit.components.attoseconds / 1_000_000_000
+        return done.wait(timeout: .now() + .nanoseconds(Int(nanos))) == .success
+    }
+
     /// Every log file of this directory, oldest first.
     public func logFiles() -> [URL] {
         writer.sync { state in state.files(maxRotatedFiles: maxRotatedFiles) }
@@ -52,7 +66,10 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
             state.synchronize()
             var data = Data()
             for file in state.files(maxRotatedFiles: maxRotatedFiles) {
-                data.append(try Data(contentsOf: file))
+                let contents = try Data(contentsOf: file)
+                if let lastNewline = contents.lastIndex(of: 0x0A) {
+                    data.append(contentsOf: contents[...lastNewline])
+                }
             }
             try data.write(to: target, options: .atomic)
             return target
@@ -80,6 +97,7 @@ enum DiagnosticsLine {
         switch value {
         case .string(let string): quoted(string)
         case .int(let int): String(int)
+        case .int64(let int): String(int)
         case .double(let double): double.isFinite ? "\(double)" : "null"
         case .bool(let bool): bool ? "true" : "false"
         }
@@ -188,11 +206,36 @@ final class DiagnosticsFileWriter: @unchecked Sendable {
             if !manager.fileExists(atPath: current.path) {
                 manager.createFile(atPath: current.path, contents: nil)
             }
-            guard let opened = try? FileHandle(forWritingTo: current),
-                  let end = try? opened.seekToEnd() else { return nil }
-            handle = opened
-            size = Int(end)
-            return opened
+            guard let opened = try? FileHandle(forUpdating: current) else { return nil }
+            do {
+                let end = try opened.seekToEnd()
+                let completeEnd = try lastCompleteLineEnd(in: opened, before: end)
+                if completeEnd < end { try opened.truncate(atOffset: completeEnd) }
+                try opened.seek(toOffset: completeEnd)
+                handle = opened
+                size = Int(completeEnd)
+                return opened
+            } catch {
+                try? opened.close()
+                return nil
+            }
+        }
+
+        /// Search backwards in bounded reads so reopening a healthy log reads only its last block.
+        private func lastCompleteLineEnd(in file: FileHandle, before end: UInt64) throws -> UInt64 {
+            var offset = end
+            while offset > 0 {
+                let count = min(offset, 4_096)
+                offset -= count
+                try file.seek(toOffset: offset)
+                guard let block = try file.read(upToCount: Int(count)), block.count == Int(count) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                if let newline = block.lastIndex(of: 0x0A) {
+                    return offset + UInt64(newline + 1)
+                }
+            }
+            return 0
         }
 
         private mutating func close() {

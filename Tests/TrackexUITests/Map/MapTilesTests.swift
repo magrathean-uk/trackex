@@ -87,19 +87,14 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(hit == pendingDay)
     }
 
-    @Test func aSmallHistoryOrAPeriodIsDrawnLocally() async {
+    @Test func aSmallHistoryIsDrawnLocally() async {
         let (small, _) = await model(history: bigHistory(days: 3, vertices: 100), answer: .init(tilesAllowed: true, pending: []))
         #expect(!small.drawsFromTiles)
         #expect(small.locallyDrawnDays(today: nil).count == 3)
 
-        // Tiles carry speed bands (payload v2), so the speed map draws from them too.
-        let (speed, _) = await model(history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
-        speed.colourBySpeed = true
-        #expect(speed.drawsFromTiles)
-
-        let (period, _) = await model(history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
-        period.selectPeriod(.month)
-        #expect(!period.drawsFromTiles)
+        // Tiles carry speed bands (payload v2), so the speed-coloured map (build 13) draws from them.
+        let (large, _) = await model(history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
+        #expect(large.drawsFromTiles)
     }
 
     @Test func offlineWithNothingCachedTheSavedHistoryIsDrawnLocallyWithPendingPoints() async {

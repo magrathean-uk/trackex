@@ -7,6 +7,9 @@ import SwiftUI
 public struct MapSpeedLegend: View {
     public init() {}
 
+    /// The shell's locale, whose measurement system follows the Distance units picker.
+    @Environment(\.locale) private var locale
+
     /// The tick row, the legend's width and the labels' estimated width grow with the text size, so the
     /// numbers neither clip nor collide. The width is a maximum: the legend takes what the screen inset
     /// leaves, and drops tick labels that would still touch.
@@ -19,7 +22,7 @@ public struct MapSpeedLegend: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(Self.title())
+            Text(Self.title(locale: locale))
                 .foregroundStyle(Color.textSecondary)
             LinearGradient(
                 stops: Self.stops.map { Gradient.Stop(color: Color(cgColor: $0.colour), location: $0.location) },
@@ -36,9 +39,9 @@ public struct MapSpeedLegend: View {
         .padding(.vertical, TTSpace.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: width)  // at most the scaled width, less where the screen inset is narrower
-        .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.accessibilityText())
+        .accessibilityLabel(Self.accessibilityText(locale: locale))
         .accessibilityIdentifier("map.speedLegend")
     }
 
@@ -46,7 +49,9 @@ public struct MapSpeedLegend: View {
     /// touch its neighbour is left out.
     private var tickLabels: some View {
         GeometryReader { proxy in
-            let ticks = Self.tickSpeeds().map { (location: Self.tickLocation($0), text: Self.tickText($0)) }
+            let ticks = Self.tickSpeeds(locale: locale).map {
+                (location: Self.tickLocation($0), text: Self.tickText($0, locale: locale))
+            }
             ForEach(Self.tickPlacements(ticks, width: proxy.size.width, characterWidth: characterWidth), id: \.index) { place in
                 Text(ticks[place.index].text)
                     .fixedSize()

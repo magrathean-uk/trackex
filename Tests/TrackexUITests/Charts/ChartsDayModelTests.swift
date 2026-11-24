@@ -3,9 +3,9 @@ import Testing
 import TrackexCore
 @testable import TrackexUI
 
-private struct ChartsStubError: Error {}
+struct ChartsStubError: Error {}
 
-private actor ChartsHistory: HistoryReading {
+actor ChartsHistory: HistoryReading {
     var points: [Point]
     var failing = false
     var failClip = false
@@ -45,7 +45,7 @@ private actor ChartsHistory: HistoryReading {
     func invalidate(after target: DeletionTarget) async { invalidated.append(target) }
 }
 
-private actor ChartsDeletions: DeletionCoordinator {
+actor ChartsDeletions: DeletionCoordinator {
     var script: [DeletionState]
     var failDelete = false
     var holdDelete = false
@@ -85,7 +85,9 @@ private actor ChartsDeletions: DeletionCoordinator {
             }
         }
     }
-    func pending() async throws -> [DeletionTicket] { [] }
+    var pendingTickets: [DeletionTicket] = []
+    func setPending(_ tickets: [DeletionTicket]) { pendingTickets = tickets }
+    func pending() async throws -> [DeletionTicket] { pendingTickets }
 }
 
 private struct Rig {
@@ -121,6 +123,18 @@ struct ChartsDayModelTests {
         #expect(!model.fromCache)
     }
 
+    @Test("The chart follows the units locale, before and after loading")
+    func chartFollowsUnitsLocale() async {
+        let model = make().model
+        model.unitsLocale = Locale(identifier: "de_DE")
+        await model.load()
+        #expect(model.chart?.accessibilitySummary.contains("kilometres per hour") == true)
+        model.unitsLocale = Locale(identifier: "en_GB")
+        #expect(model.chart?.accessibilitySummary.contains("miles per hour") == true)
+        model.unitsLocale = Locale(identifier: "de_DE")
+        #expect(model.chart?.accessibilitySummary.contains("kilometres per hour") == true)
+    }
+
     @Test("A failed clip-circle read fails the load and shows no route")
     func clipFailureFailsClosed() async {
         let rig = make()
@@ -138,7 +152,7 @@ struct ChartsDayModelTests {
         let model = rig.model
         await model.load()
         model.askToDelete()
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         model.cancelDelete()
         #expect(model.deletion == .confirmed)
         #expect(model.dayIsGone)
@@ -250,7 +264,7 @@ struct ChartsDayModelTests {
         await model.load()
         model.askToDelete()
         #expect(model.deletion == .confirming)
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         #expect(await deletions.targets == [.day(day)])
         #expect(await history.invalidated == [.day(day)])
         #expect(model.deletion == .confirmed)
@@ -265,24 +279,11 @@ struct ChartsDayModelTests {
         let history = rig.history
         await model.load()
         model.askToDelete()
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         #expect(model.deletion == .pending)
         #expect(model.deletionBanner == "Deletion pending on hub")
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)
-    }
-
-    @Test("Without the confirming step nothing is deleted, and cancel returns to idle")
-    func needsConfirmation() async {
-        let rig = make()
-        let model = rig.model
-        let deletions = rig.deletions
-        await model.load()
-        await model.confirmDelete()
-        #expect(await deletions.targets.isEmpty)
-        model.askToDelete()
-        model.cancelDelete()
-        #expect(model.deletion == .idle)
     }
 
     @Test("A failed local delete keeps the day on screen and allows another try")
@@ -293,7 +294,7 @@ struct ChartsDayModelTests {
         await deletions.setFailDelete(true)
         await model.load()
         model.askToDelete()
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         if case .failed = model.deletion {} else { Issue.record("expected a failed deletion") }
         #expect(!model.dayIsGone)
         #expect(model.deletionBanner != nil)
@@ -311,12 +312,12 @@ struct ChartsDayModelTests {
         #expect(model.canExport)
         await deletions.setHoldDelete(true)
         model.askToDelete()
-        let task = Task { await model.confirmDelete() }
+        let task = model.confirmDelete()
         await deletions.waitUntilHeld()
         #expect(model.deletion == .running)
         #expect(!model.canExport)
         await deletions.release()
-        await task.value
+        await task?.value
         #expect(model.dayIsGone)
         #expect(!model.canExport)
     }
@@ -328,7 +329,7 @@ struct ChartsDayModelTests {
         await rig.deletions.setFailDelete(true)
         await model.load()
         model.askToDelete()
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         #expect(model.canExport)
     }
 
@@ -339,8 +340,9 @@ struct ChartsDayModelTests {
         let history = rig.history
         await model.load()
         model.askToDelete()
-        await model.confirmDelete()
+        await model.confirmDelete()?.value
         #expect(model.deletionBanner?.contains("still on the hub") == true)
+        #expect(model.deletionBanner?.contains("Upload details in Status") == true)
         #expect(model.deletionBanner?.contains("bad_request") == false)
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)

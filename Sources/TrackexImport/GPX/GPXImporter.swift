@@ -199,7 +199,7 @@ public struct GPXImporter: Sendable {
         let raw = usable.enumerated().map { i, fix in
             let time = fix.time ?? Date(timeIntervalSince1970: 0)
             return Point(
-                timestamp: time, utcOffsetMinutes: utcOffsetMinutes(time),
+                timestamp: time, utcOffsetMinutes: fix.utcOffsetMinutes ?? utcOffsetMinutes(time),
                 latitude: fix.latitude, longitude: fix.longitude, altitude: ImportSanity.altitude(fix.elevation),
                 horizontalAccuracy: -1, speed: ImportSanity.nonNegative(fix.speed),
                 course: ImportSanity.course(fix.course), source: .gpx, breakBefore: i == 0)
@@ -229,6 +229,9 @@ struct GPXFix {
     var timeInRange: Bool?
     var speed: Double?
     var course: Double?
+    /// The capture offset a Trackex export kept (`trackex:offset`); nil for any other file, which takes the
+    /// importer's local offset.
+    var utcOffsetMinutes: Int?
 }
 
 /// Reads CoreGPX (1.1 model, or the legacy model for 1.0 so `speed` and `course` survive).
@@ -236,8 +239,9 @@ enum GPXTrackReader {
     /// tracks, then segments, then fixes. Times come from the raw `<time>` text (`GPXTime`), because
     /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
     /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
-    static func read(_ data: Data) throws -> [[[GPXFix]]] {
-        let raw = RawTrack.read(data)
+    static func read(_ file: Data) throws -> [[[GPXFix]]] {
+        let data = GPXNamespace.unprefixed(file) ?? file
+        let raw = try RawTrack.read(data)
         let isLegacy = declaredVersion(data) == "1.0"
         let tracks: [[[GPXFix?]]]
         if isLegacy {
@@ -274,6 +278,7 @@ enum GPXTrackReader {
         return zip(segment, raw).compactMap { fix, entry in
             guard var fix else { return nil }
             guard entry.isGPX else { return fix }
+            fix.utcOffsetMinutes = entry.utcOffsetMinutes
             if let text = entry.time {
                 if let exact = GPXTime.parseChecked(text) {
                     fix.time = exact.date

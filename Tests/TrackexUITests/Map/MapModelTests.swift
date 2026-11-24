@@ -17,7 +17,7 @@ struct MapModelTests {
         return (model, history)
     }
 
-    @Test("Loading reads every day once at the coarsest level and anchors on the latest day")
+    @Test("Loading reads every day once at the coarsest level")
     func loadReadsAllTime() async {
         let (model, history) = await loadedModel()
         let calls = await history.trackCalls
@@ -26,50 +26,7 @@ struct MapModelTests {
         #expect(calls.first?.level == MapSimplification.coarsest)
         #expect(model.phase == .ready)
         #expect(model.displayedLevel == 3)
-        #expect(model.visibleDays.map(\.date.description) == dates)
-        #expect(model.filter.anchor == MapFixture.day("2026-11-13"))
-    }
-
-    @Test("Period filter and speed switch redraw from the cache without a history call")
-    func filterAndSpeedNeedNoRequest() async {
-        let (model, history) = await loadedModel()
-        let before = await history.callCount
-        let revision = model.contentRevision
-
-        model.selectPeriod(.year)
-        #expect(model.visibleDays.map(\.date.description) == ["2026-03-04", "2026-11-12", "2026-11-13"])
-        model.selectPeriod(.month)
-        #expect(model.visibleDays.map(\.date.description) == ["2026-11-12", "2026-11-13"])
-        model.selectPeriod(.day)
-        #expect(model.visibleDays.map(\.date.description) == ["2026-11-13"])
-        model.colourBySpeed = true
-        model.selectPeriod(.allTime)
-        #expect(model.visibleDays.count == dates.count)
-
-        // Let any work the switches might have started run before counting.
-        for _ in 0..<20 { await Task.yield() }
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(await history.callCount == before)
-        #expect(model.contentRevision > revision)
-    }
-
-    @Test("Stepping moves to the nearest period with data and stops at the ends")
-    func stepping() async {
-        let (model, _) = await loadedModel()
-        model.selectPeriod(.year)
-        #expect(model.canStepBack)
-        #expect(!model.canStepForward)
-        model.step(-1)
-        #expect(model.visibleDays.map(\.date.description) == ["2025-06-01"])
-        #expect(!model.canStepBack)
-        model.step(-1)
-        #expect(model.filter.anchor == MapFixture.day("2025-06-01"))
-        model.step(1)
-        #expect(model.filter.anchor == MapFixture.day("2026-03-04"))
-
-        model.selectPeriod(.day)
-        model.step(1)
-        #expect(model.visibleDays.map(\.date.description) == ["2026-11-12"])
+        #expect(model.allDays.map(\.date.description) == dates)
     }
 
     @Test("The level follows the zoom and each level is fetched once")
@@ -99,7 +56,7 @@ struct MapModelTests {
         #expect(model.requestedLevel == 0)
         #expect(model.displayedLevel == 3)
         #expect(model.phase == .ready)
-        #expect(model.visibleDays.count == dates.count)
+        #expect(model.allDays.count == dates.count)
     }
 
     @Test("Cached history is marked stale")
@@ -109,7 +66,7 @@ struct MapModelTests {
         let model = MapModel(history: history, zones: nil)
         await model.load()
         #expect(model.isStale)
-        #expect(model.visibleDays.count == dates.count)
+        #expect(model.allDays.count == dates.count)
 
         await history.setOrigin(.hub)
         await model.reload()
@@ -129,7 +86,7 @@ struct MapModelTests {
         await history.setFailing(false)
         await model.reload()
         #expect(model.phase == .ready)
-        #expect(model.visibleDays.count == dates.count)
+        #expect(model.allDays.count == dates.count)
     }
 
     @Test("Coming back reads the history again, so a deleted day is gone")
@@ -157,7 +114,7 @@ struct MapModelTests {
         #expect(await history.clipCalls == 3)
     }
 
-    @Test("A tap opens the nearest visible day; inside a zone or off every line it opens nothing")
+    @Test("A tap opens the nearest day; inside a zone or off every line it opens nothing")
     func tapOpensDay() async {
         let zone = ZoneCircle(centre: MapFixture.coordinate(0, 1000), radiusMetres: 200)
         let (model, _) = await loadedModel(circles: [zone])
@@ -169,9 +126,6 @@ struct MapModelTests {
         #expect(model.open(at: MapFixture.coordinate(0, 1000), toleranceMetres: 50) == nil)
         #expect(model.open(at: MapFixture.coordinate(0, 250), toleranceMetres: 50) == nil)
         #expect(model.openedDay == nil)
-
-        model.selectPeriod(.day)
-        #expect(model.open(at: MapFixture.coordinate(300, 1020), toleranceMetres: 50) == nil)
         #expect(model.open(at: MapFixture.coordinate(300, 1490), toleranceMetres: 50) == MapFixture.day("2026-11-13"))
     }
 
@@ -281,22 +235,6 @@ struct MapModelTests {
         await model.reloadIfStale()
         #expect(model.phase == .ready)
         #expect(model.lastFetchedAt != nil)
-    }
-
-    @Test("Only a change of the period filter asks the map to bring the routes into view")
-    func fitRequestFollowsFilter() async {
-        let (model, _) = await loadedModel()
-        let first = model.fitRequest
-        model.colourBySpeed = true
-        #expect(model.fitRequest == first)
-        model.selectPeriod(.month)
-        #expect(model.fitRequest > first)
-        let second = model.fitRequest
-        model.step(-1)
-        #expect(model.fitRequest > second)
-        let third = model.fitRequest
-        model.selectPeriod(.month)
-        #expect(model.fitRequest == third)
     }
 }
 

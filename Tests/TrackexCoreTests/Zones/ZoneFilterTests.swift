@@ -88,6 +88,40 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out[1].timestamp < out[2].timestamp)
     }
 
+    /// #12: two outside fixes whose chord would cross the zone, either side of a discontinuity, whole or split
+    /// between calls: both raw fixes pass, the break stays, no rim point and no line across.
+    @Test(arguments: [false, true])
+    func zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap(splitCalls: Bool) {
+        var broken = pt(30, east: 300, north: 20)
+        broken.breakBefore = true
+        let late = pt(30 + Int(Contract.segmentGapSeconds) + 1, east: 300, north: 20)
+        for (second, expectedBreaks) in [(broken, [false, true]), (late, [false, false])] {
+            let input = [pt(0, east: -300, north: 20), second]
+            var out: [Point]
+            if splitCalls {
+                var state = ZoneFilterState()
+                let f = ZoneFilter()
+                out = f.filter([input[0]], zones: [zone], state: &state)
+                out += f.filter([input[1]], zones: [zone], state: &state)
+                out += f.finish(zones: [zone], state: &state)
+            } else {
+                out = run(input, [zone])
+            }
+            #expect(out.map(\.timestamp) == input.map(\.timestamp))
+            #expect(out.map(\.synthetic) == [false, false])
+            #expect(out.map(\.breakBefore) == expectedBreaks)
+            #expect(RouteSegments.split(out).allSatisfy { $0.count == 1 }, "no line across the discontinuity")
+        }
+    }
+
+    @Test func zoneFilterBreakOnAHiddenFixPassesToTheNextOneEmitted() {
+        var hidden = pt(30, east: 0, north: 0)
+        hidden.breakBefore = true
+        let out = run([pt(0, east: -300, north: 20), hidden, pt(60, east: 300, north: 20)], [zone])
+        #expect(out.first?.breakBefore == false)
+        #expect(out.count >= 2 && out[1].breakBefore, "the first point after the hidden break starts a segment")
+    }
+
     @Test func farAwayChordIsNotSplitNorKept() {
         let out = run([pt(0, east: -300, north: 300), pt(30, east: 300, north: 300)], [zone])
         #expect(out.count == 2 && out.allSatisfy { !$0.keep && !$0.synthetic })

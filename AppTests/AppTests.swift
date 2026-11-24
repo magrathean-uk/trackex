@@ -30,7 +30,7 @@ struct ScriptedHub: HubAPI {
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
-    func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage> { throw HubError.notPaired }
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
@@ -278,7 +278,10 @@ private enum NotAFeature {}
     @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
         #expect(FeatureHost.adopts(ZonesFeature.self))
         #expect(!FeatureHost.adopts(NotAFeature.self))
-        #expect(FeatureHost.launched.count == 4)
+        // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
+        let expected: [Any.Type] = [WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self]
+        #expect(FeatureHost.launched.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
+        #expect(FeatureHost.launched.allSatisfy(FeatureHost.adopts))
     }
 }
 

@@ -89,11 +89,11 @@ public final class PhoneTrackingEngine {
         var consumer: Task<Void, Never>?
         /// The stream delivered at least one usable fix.
         var deliveredUsable = false
+        /// The unheard fix that started this recording from idle: its consumer handles it once, first.
+        var recoverySample: LocationSample?
 
         init(number: Int, subscription: LocationSubscription, openedAt: Date) {
-            self.number = number
-            self.subscription = subscription
-            self.openedAt = openedAt
+            (self.number, self.subscription, self.openedAt) = (number, subscription, openedAt)
         }
     }
 
@@ -185,7 +185,7 @@ public final class PhoneTrackingEngine {
     var pause: PauseRegionKeeper
 
     var phase: Phase = .idle {
-        didSet { if !isDraining(phase) { resumeSettleWaiters() } }
+        didSet { phaseChanged() }
     }
     /// The recording generation: changes on every start from idle and on `stop`.
     var generation = 0
@@ -221,6 +221,11 @@ public final class PhoneTrackingEngine {
     public internal(set) var emittedCount = 0
     /// Receives each commit's inserted phone fix (the shell forwards it to the watchdog).
     public var onRecorded: Recorded?
+    /// Receives each change of `activity` (the shell forwards it to the watchdog's silent-tracking alert).
+    public var onActivity: (@MainActor (TrackingActivity) -> Void)?
+    /// Told of every usable fix the stream receives, stored or not (for the silent-tracking alert).
+    public var onUsableFix: (@MainActor () -> Void)?
+    var reportedActivity: TrackingActivity?
     var probe: ((Probe) -> Void)?
 
     public init(
@@ -332,6 +337,7 @@ public final class PhoneTrackingEngine {
             // Not recording: only the sessions a stream that ended on its own left behind.
             sessions?.invalidate()
             sessions = nil
+            noteActivity()
             return
         }
         // Inside a zone nothing is held, and ending the stream would reset the filter's inside state.

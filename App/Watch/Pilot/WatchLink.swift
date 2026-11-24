@@ -87,10 +87,17 @@ final class WatchLink: NSObject, WCSessionDelegate {
         }
     }
 
-    func publish(_ context: WatchContext) {
+    /// Whether WatchConnectivity accepted the context; false when the session is not activated or the update failed.
+    @discardableResult
+    func publish(_ context: WatchContext) -> Bool {
         guard let session, session.activationState == .activated,
-              let body = try? WatchPayloadCodec.encode(context) else { return }
-        try? session.updateApplicationContext(WatchPayloadCodec.envelope(body))
+              let body = try? WatchPayloadCodec.encode(context) else { return false }
+        do {
+            try session.updateApplicationContext(WatchPayloadCodec.envelope(body))
+            return true
+        } catch {
+            return false
+        }
     }
 
     func sendLog(_ url: URL, requestID: String) -> Bool {

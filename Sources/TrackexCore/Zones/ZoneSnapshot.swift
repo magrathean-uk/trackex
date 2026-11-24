@@ -110,7 +110,7 @@ public struct ZoneRecord: Sendable, Hashable, Codable {
 
     var isValid: Bool {
         guard version >= 1 else { return false }
-        if deleted { return true }
+        if deleted { return name == nil && lat == nil && lon == nil && radiusM == nil }
         guard let lat, let lon, let radiusM, name != nil else { return false }
         return lat.isFinite && lon.isFinite && (-90...90).contains(lat) && (-180...180).contains(lon)
             && Contract.circleRadiusRange.contains(radiusM)
@@ -123,4 +123,20 @@ public protocol ZoneSnapshotVault: Sendable {
     /// other error when the item could not be read at all.
     func load() throws -> ZoneSnapshot?
     func save(_ snapshot: ZoneSnapshot) throws
+    /// Writes `snapshot` only while the item is still unreadable and returns true; returns false and writes
+    /// nothing when it became readable (or was removed) since, so a record that arrived meanwhile is never lost.
+    func replaceUnreadable(with snapshot: ZoneSnapshot) throws -> Bool
+}
+
+extension ZoneSnapshotVault {
+    /// Reads the item again just before the write. A vault that can compare and swap in one step overrides it.
+    public func replaceUnreadable(with snapshot: ZoneSnapshot) throws -> Bool {
+        do {
+            _ = try load()
+            return false
+        } catch ZoneSnapshotError.unreadable {
+            try save(snapshot)
+            return true
+        }
+    }
 }

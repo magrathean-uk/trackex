@@ -15,6 +15,15 @@ public protocol ImportPreviewing: Sendable {
 
 extension GRDBPointSink: ImportPreviewing {}
 
+/// A sink whose commit can be bound to an import preview's rules (`GRDBPointSink.commit(_:origin:endOfStream:rules:)`):
+/// the revision is checked inside the write transaction and a change throws `StoreError.rulesChanged`.
+public protocol RulesCheckedSink: PointSink {
+    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool, rules: StoreRulesRevision) async throws
+        -> PointSinkReceipt
+}
+
+extension GRDBPointSink: RulesCheckedSink {}
+
 /// Import runs and their undo (IMP-12, DEC-058), for the Import screen. `GRDBPointSink` is the
 /// implementation: each GPX file and each Health run commits through a sink of its own, so its points can
 /// be listed and undone as one import, and nothing else (tracking or another import) is touched.

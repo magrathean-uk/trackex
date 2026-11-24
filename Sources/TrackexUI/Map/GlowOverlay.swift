@@ -25,35 +25,65 @@ public struct GlowOverlayContent: Sendable {
     }
 
     let entries: [Entry]
+    /// Entry indices ordered by the left edge of their bounds, with those edges and the widest bounds,
+    /// so a tile only looks at entries whose horizontal span can reach it.
+    private let indexByMinX: [Int]
+    private let sortedMinX: [Double]
+    private let widest: Double
     public let clipCircles: [ZoneCircle]
-    public let colourBySpeed: Bool
     /// Changes whenever the content does, so the map view swaps content only when needed.
     public let revision: Int
 
-    public init(days: [DayTrack], clipCircles: [ZoneCircle], colourBySpeed: Bool, revision: Int) {
-        entries = days.flatMap { track in
+    public init(days: [DayTrack], clipCircles: [ZoneCircle], revision: Int) {
+        let built = days.flatMap { track in
             track.lines.compactMap { line -> Entry? in
                 guard line.coordinates.count >= 2 else { return nil }
                 return Entry(date: track.date, line: line, bounds: Self.bounds(of: line.coordinates))
             }
         }
+        entries = built
+        let order = built.indices.sorted {
+            built[$0].bounds.minX != built[$1].bounds.minX
+                ? built[$0].bounds.minX < built[$1].bounds.minX : $0 < $1
+        }
+        indexByMinX = order
+        sortedMinX = order.map { built[$0].bounds.minX }
+        widest = built.map(\.bounds.width).max() ?? 0
         self.clipCircles = clipCircles
-        self.colourBySpeed = colourBySpeed
         self.revision = revision
     }
 
-    public static let empty = GlowOverlayContent(days: [], clipCircles: [], colourBySpeed: false, revision: 0)
+    public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
 
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
     }
 
-    /// The lines whose bounds meet `rect`, each as a day of its own (lines are drawn one by one).
+    /// The lines whose bounds meet `rect`, each as a day of its own (lines are drawn one by one), in
+    /// content order.
     func tracks(intersecting rect: MKMapRect) -> [DayTrack] {
-        entries.compactMap { entry in
-            entry.bounds.intersects(rect) ? DayTrack(date: entry.date, lines: [entry.line]) : nil
+        candidates(for: rect).sorted().compactMap { index in
+            let entry = entries[index]
+            return entry.bounds.intersects(rect) ? DayTrack(date: entry.date, lines: [entry.line]) : nil
         }
+    }
+
+    /// Indices of the entries whose horizontal span can reach `rect`; a superset of the hits.
+    func candidates(for rect: MKMapRect) -> ArraySlice<Int> {
+        let low = lowerBound(of: rect.minX - widest)
+        let high = lowerBound(of: rect.maxX.nextUp)
+        return low < high ? indexByMinX[low..<high] : []
+    }
+
+    /// First position whose left edge is at least `value`.
+    private func lowerBound(of value: Double) -> Int {
+        var low = 0, high = sortedMinX.count
+        while low < high {
+            let mid = (low + high) / 2
+            if sortedMinX[mid] < value { low = mid + 1 } else { high = mid }
+        }
+        return low
     }
 
     private static func bounds(of coordinates: [Coordinate]) -> MKMapRect {
@@ -99,8 +129,7 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
             tracks, in: context,
             projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
             clipCircles: content.clipCircles,
-            style: GlowStyle(
-                lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha, colourBySpeed: content.colourBySpeed))
+            style: GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha))
     }
 }
 

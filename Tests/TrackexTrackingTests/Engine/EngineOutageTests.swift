@@ -59,6 +59,35 @@ import TrackexCore
         #expect(rig.diagnostics.events(.launch).last?.fields["reason"] == .string("location"))
     }
 
+    /// Issue #40: an unheard moving fix that restarts an idle engine is stored once, through the new run,
+    /// although the replacement stream stays silent.
+    @Test func anIdleRecoveryStoresTheUnheardFixThatWokeIt() async {
+        let rig = EngineRig(ScriptedLocationSource(
+            segments: [[Fix.event(at: 0, north: 0)], []], endsEachStream: true))
+        _ = await rig.run()
+        #expect(!rig.engine.isRunning)
+        rig.engine.recover(unheard: UnheardLocationEvent(
+            sample: Fix.sample(at: 100, north: 500), epoch: rig.source.epoch))
+        #expect(rig.engine.isRunning)
+        await rig.engine.finished()
+        #expect(rig.source.updatesCount == 2)
+        #expect(rig.sink.points.map(\.timestamp) == [0, 100].map(Fix.time))
+    }
+
+    /// Issue #40: a run superseded before it consumed its recovery fix does not commit it.
+    @Test func aSupersededRecoveryRunDoesNotCommitItsFix() async {
+        let rig = EngineRig(ScriptedLocationSource(
+            segments: [[Fix.event(at: 0, north: 0)], [], []], endsEachStream: true))
+        _ = await rig.run()
+        rig.engine.recover(unheard: UnheardLocationEvent(
+            sample: Fix.sample(at: 100, north: 500), epoch: rig.source.epoch))
+        rig.engine.stop()
+        rig.engine.start(launch: .user)
+        await rig.engine.finished()
+        #expect(rig.source.updatesCount == 3)
+        #expect(rig.sink.points.map(\.timestamp) == [Fix.time(0)])
+    }
+
     @Test func aStopAfterTheOutageEndsTheKeptSessionsAndALaterStartRegistersNewOnes() async {
         let rig = await outage()
         rig.engine.stop()

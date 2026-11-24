@@ -102,13 +102,51 @@ import TrackexCore
         let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), log: log, clock: { now })
         await dog.appDidLaunch(authorization: .denied)
         _ = await dog.handleTap(.locationOff)
-        #expect(log.events.map(\.kind) == [.alert, .rearm])
+        #expect(log.events.map(\.kind) == [.alert, .alert, .alert, .alert, .rearm])
+        #expect(log.names == ["location_check", "silent_alert", "alert", "notification", "rearm"])
         #expect(log.events.allSatisfy { $0.time == now })
     }
+
+    /// R1-ALERTS: every location decision leaves a line, with the wake that ran it, so a walk can be judged
+    /// from the log (build 11 logged nothing unless it scheduled).
+    @Test func everyLocationDecisionIsLogged() async {
+        let log = RecordingLog()
+        let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), log: log)
+        await dog.checkLocationAccess(.always, trigger: "launch")
+        await dog.checkLocationAccess(.whenInUse, trigger: "unlock")
+        await dog.checkLocationAccess(.denied, trigger: "presence_ping")
+        await dog.checkLocationAccess(.always, trigger: "foreground")
+        let checks = log.events.filter { $0.fields["watchdog"] == .string("location_check") }
+        #expect(checks.map { $0.fields["trigger"] } == ["launch", "unlock", "presence_ping", "foreground"].map(DiagnosticsValue.string))
+        #expect(checks.map { $0.fields["outcome"] } == ["ok", "scheduled", "suppressed", "closed"].map(DiagnosticsValue.string))
+        #expect(checks[1].fields["authorization"] == .string("when_in_use"))
+        #expect(checks[2].fields["reason"] == .string("episode_open"))
+        let notifications = log.events.filter { $0.fields["watchdog"] == .string("notification") }
+        #expect(notifications.map { $0.fields["result"] } == [.string("scheduled")])
+    }
+
+    @Test func refusedNotificationIsLogged() async {
+        let log = RecordingLog()
+        let dog = PhoneWatchdog(centre: RefusingCentre(), log: log)
+        await dog.checkLocationAccess(.denied, trigger: "unlock")
+        let line = log.events.first { $0.fields["watchdog"] == .string("notification") }
+        #expect(line?.fields["result"] == .string("not_authorised"))
+        #expect(line?.fields["status"] == .string("denied"))
+    }
+}
+
+/// A notification centre where trackex may not post notifications.
+final class RefusingCentre: WatchdogNotificationCentre {
+    func schedule(_ notification: WatchdogNotification) async {}
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult { .notAuthorised("denied") }
+    func remove(identifiers: [String]) async {}
 }
 
 final class RecordingLog: DiagnosticsLog {
     private let store = Mutex<[DiagnosticsEvent]>([])
     var events: [DiagnosticsEvent] { store.withLock { $0 } }
+    var names: [String] {
+        events.compactMap { if case .string(let name) = $0.fields["watchdog"] { name } else { nil } }
+    }
     func record(_ event: DiagnosticsEvent) { store.withLock { $0.append(event) } }
 }

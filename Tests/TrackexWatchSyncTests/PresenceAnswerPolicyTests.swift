@@ -219,15 +219,27 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy == after)
     }
 
-    /// While the watch tracks, a late answer, near or far, neither ends the stretch nor moves the takeover time.
-    @Test func aLateAnswerDuringTheStretchChangesNothing() throws {
-        for near in [true, false] {
-            var (policy, id) = try pinged(at: 190)
-            _ = policy.handle(.presenceTimeout, at: at(220))
-            #expect(policy.handle(presenceAnswer(id, near: near), at: at(230)) == [])
-            #expect(policy.state == .full && policy.elsewhereSince == at(220) && policy.answeredNearAt == nil)
-            #expect(policy.activePing == nil && policy.phoneAbsent)
-        }
+    /// While the watch tracks, a late far answer neither ends the stretch nor moves the takeover time.
+    @Test func aLateFarAnswerDuringTheStretchChangesNothing() throws {
+        var (policy, id) = try pinged(at: 190)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        #expect(policy.handle(presenceAnswer(id, near: false), at: at(230)) == [])
+        #expect(policy.state == .full && policy.elsewhereSince == at(220) && policy.answeredNearAt == nil)
+        #expect(policy.activePing == nil && policy.phoneAbsent)
+    }
+
+    /// Review of round 2: a late near answer to the ping the stretch still holds ends it; the phone then counts
+    /// as present for the near answer's validity. An answer to another ping changes nothing.
+    @Test func aLateNearAnswerToTheCurrentPingEndsTheStretch() throws {
+        var (policy, id) = try pinged(at: 190)
+        _ = policy.handle(.presenceTimeout, at: at(220))
+        let before = policy
+        #expect(policy.handle(presenceAnswer(UUID(), near: true), at: at(229)) == [])
+        #expect(policy == before)
+        #expect(policy.handle(presenceAnswer(id, near: true), at: at(230)) == [.flush])
+        #expect(policy.state == .dormant && !policy.phoneAbsent && policy.elsewhereSince == nil)
+        #expect(policy.answeredNearAt == at(230) && policy.activePing == nil)
+        #expect(!policy.isPhoneAbsent(at: at(290)))
     }
 
     @Test func zoneSleepAfterATakeoverEndsOnAHeartbeat() throws {

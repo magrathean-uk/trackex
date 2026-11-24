@@ -10,6 +10,8 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var delivered: [WatchdogNotification] = []
         var scheduledIdentifiers: [String] = []
         var removedIdentifiers: [String] = []
+        var failures = 0
+        var fired: Set<String> = []
     }
 
     private let state = Mutex(State())
@@ -27,6 +29,20 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         }
     }
 
+    /// The next `count` adds fail as the notification centre would refuse them.
+    func failNextAdds(_ count: Int) { state.withLock { $0.failures = count } }
+
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        let fail = state.withLock { state -> Bool in
+            guard state.failures > 0 else { return false }
+            state.failures -= 1
+            return true
+        }
+        if fail { return .failed("UNErrorDomain 1") }
+        await schedule(notification)
+        return .scheduled(alertSetting: nil)
+    }
+
     func remove(identifiers: [String]) async {
         state.withLock { state in
             for id in identifiers {
@@ -36,6 +52,11 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
             }
         }
     }
+
+    /// The system showed the time-triggered notification `id` (it is in Notification Centre).
+    func markFired(_ id: String) { state.withLock { _ = $0.fired.insert(id) } }
+
+    func isDelivered(_ identifier: String) async -> Bool? { state.withLock { $0.fired.contains(identifier) } }
 
     func seedLegacy() {
         let note = WatchdogNotification(

@@ -1,6 +1,6 @@
 # Trackex design
 
-Visual and interaction design for the iPhone app, the Apple Watch Ultra 2 app and its complication. Agreed with G in the design side session of 13 November 2026. Mockups: `docs/design/mockups/index.html` (open in a browser; no server needed).
+Build 13 gives iPhone three destinations after onboarding. Map shows where you have been, Days lets you find a particular date, and Settings tells you whether the phone is recording and what needs attention. Day, Zones, import, onboarding and the watch retain their build 12 layouts. Open the [tab fixtures](mockups/tabs.html) or the [component index](mockups/index.html) locally.
 
 Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSystem/` (colour sets in `Sources/TrackexUI/Resources/Colors.xcassets/`). Nothing outside that module names a colour or a font; `scripts/lint-design.sh` enforces it. The hex values below are the token values, written once here and once in the colour sets; the mockups read the same values from `docs/design/mockups/tokens.css`.
 
@@ -8,29 +8,33 @@ Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSys
 
 | topic | decision |
 |---|---|
-| Mood | Night instrument: near-black surfaces, neutral greys, one warm amber that is both the route glow and the app accent. The routes are the only colour on the map. |
+| Mood | Night instrument: near-black surfaces, neutral greys, one warm amber that is both the route glow and the app accent. Route colour carries speed and visit intensity on the muted map. |
 | Appearance | Dark only, phone and watch. No light palette. |
-| All-time route colour | One amber glow, brightness by visit frequency (additive with a soft ceiling, so a busy route stays amber). |
-| Speed colour | Perceptual warm ramp, violet to magenta to orange to pale yellow, on a square-root scale so walking, cycling, town and motorway speeds all separate. |
-| Map chrome | Floating minimal: full-bleed map, no tab bar, period pill at the top, round buttons bottom right, status dot top left. |
-| Period navigation | The pill steps with chevrons; tapping it opens a time strip of years, months and days with small distance bars. |
-| Zones and deleted areas on the map | Invisible. Routes stop at the edge; nothing outlines the place. Zones are visible only on the Zones screen. |
-| Sync state | A status dot, hidden when all is well, amber when something waits or the map is cached, red when points are held back or tracking stopped. Tap opens the Sync sheet. |
-| Stop alert in the app | Pinned banner on the map with the cause and one Fix button until tracking runs again; the status dot is red meanwhile. |
-| Day view | Full-screen map of the day coloured by speed, with a floating figures strip that expands to the chart and delete. |
-| Zones editing | "Add zone here" at the map centre or a long press on the map, panel below the map, restyled dark and amber. |
-| Numbers | SF Pro everywhere, tabular figures; no SF Rounded. |
-| Watch app | Minimal: it is a tracker, not a display. State glyph and word, one quiet caption, one control. |
+| All-time routes | Speed colour is permanent. Use the existing violet-to-yellow ramp for known segment speeds, amber for unknown speed and the existing glow intensity for visits. |
+| Tab bar | Native bottom Liquid Glass TabView on iPhone. Map, Days, Settings. Remember the selected tab. |
+| Pure map | Full-bleed all-time history under the tab bar. Keep native gestures and attribution. Omit locate-me. |
+| Base map | Neutral veil over muted dark cartography. Routes, labels and attribution retain their contrast. |
+| Days | Newest first, grouped by calendar month, with clipped route thumbnails, three day figures, period totals and three all-time records. |
+| Settings | A tracking header followed by inset groups modelled on Tesatlas. Sync readings, pairing, restore, imports and Diagnostics each have a named home. |
+| Stop alert | One Settings tab badge and the existing notification. The stopped header owns the reason and Fix. |
+| Removed | Map period picker, previous/next, time strip, speed switch, inline stop banner, ellipsis and Status sheet. |
+| Day view | Both Map and Days open the same Day. Previous/Next still step through recorded days here. Day details owns export and confirmed deletion. |
+| Zones and deleted areas | Clip at their edges. Only the Zones editor draws zone rings. |
+
+| Zones editing | Full-height map with a content-sized list or editor at the foot. One Add zone here control marks the placement workflow. |
+| Numbers | SF Pro text styles with tabular figures and local units. |
+| Watch app | Glyph beside state word, two lines of context and one full-width tracking control. |
 | Complication | Glyph first: the glyph's shape carries the state, so it reads in Wayfinder's red night mode. |
 
 ## Principles
 
-1. **The map is the product.** Chrome floats, is small and is translucent. Nothing sits permanently over the map that the map does not need.
-2. **One colour means one thing.** Amber is the route and the accent. Status colours (pending, error, OK) appear only where a status is being reported. Speed colours appear only in speed mode and on the day route.
-3. **Quiet when healthy, unmissable when broken.** A healthy app shows no status at all. Waiting data is a small amber dot; a stopped tracker is a banner.
+1. **Give the route the screen.** On Map, the system tab bar is the only app navigation.
+2. **One colour means one thing.** Amber is the route and the accent. Status colours (pending, error, OK) appear only where a status is being reported. Speed colours encode speed on routes, thumbnails and legends.
+3. **Keep recovery findable.** A confirmed stop badges Settings. Queue, connection and watch conditions have their own labelled rows.
+
 4. **Never outline a private place.** Zones and deleted areas leave no mark on the map or the day view; routes simply end.
 5. **State by shape and word, not colour alone.** Every status carries a glyph and a label, so it survives colour blindness, Reduce Transparency and the watch's monochrome night mode.
-6. **Numbers are instruments.** Tabular figures, units always shown, the locale's units.
+6. **Numbers are instruments.** Tabular figures, units always shown, the selected units, initially the locale’s units.
 
 ## Colour tokens
 
@@ -49,7 +53,7 @@ Names are the Swift `Color` static names in `ColorPalette.swift` and the colour 
 | `textTertiary` | `TextTertiary` | `#868B93` | hints, disabled, axis labels; never for essential text (5.8:1 on `surfaceBase`, 5.3:1 on `surfaceRaised`, 4.8:1 on `surfaceControl`) |
 | `hairline` | `Hairline` | `#FFFFFF` at 8 % | separators, floating-surface border |
 
-Floating surfaces (pill, round buttons, time strip, legend, day strip, banner base) use `TTUI.floatingSurface`, which is `.ultraThinMaterial` in the dark environment with a `hairline` border. With Reduce Transparency on it falls back to `surfaceRaised` at full opacity.
+Custom floating surfaces (Day bar, Day details button and Zones controls) use `TTUI.barSurface`, which is `.regularMaterial` in the dark environment with a `hairline` border. With Reduce Transparency on it falls back to `surfaceRaised` at full opacity.
 
 ### Accent, route and status
 
@@ -57,10 +61,10 @@ Floating surfaces (pill, round buttons, time strip, legend, day strip, banner ba
 |---|---|---|---|
 | `trackexAccent` | `TrackexAccent` | `#FFA845` | the accent: primary buttons, selected chips, active toggles, zone rings, watch tracking glyph (9.9:1 on `surfaceBase`) |
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on any accent or status fill |
-| `routeGlow` | `RouteGlow` | `#FF9E33` | the all-time glow colour, drawn by `GlowRenderCore` with the `screen` blend (additive, soft ceiling) |
+| `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` with the `screen` blend (additive, soft ceiling) |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
-| `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, destructive actions |
-| `statusOK` | `StatusOK` | `#5FD49B` | "everything is on the hub" in the Sync sheet, Health background import on; nowhere else |
+| `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
+| `statusOK` | `StatusOK` | `#5FD49B` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
 
 Zone rings on the Zones screen: stroke `trackexAccent`, fill `trackexAccent` at `TTOpacity.light` (selected or draft: `TTOpacity.medium` fill and the thicker stroke).
 
@@ -76,7 +80,7 @@ Five stops, interpolated in sRGB. Position on the ramp is `t = sqrt(min(1, max(0
 | `speedRamp3` | `SpeedRamp3` | `#FA8E3F` | 0.75 | town and A-road driving |
 | `speedRamp4` | `SpeedRamp4` | `#FCE68E` | 1.00 | motorway |
 
-The legend labels 5, 20, 50 and 100 km/h (or 5, 10, 30, 60 mph in a miles locale) at their ramp positions. Slow is dim and fast is bright, but the two slow stops keep at least 3:1 against the map and surfaces, so the additive glow keeps its meaning in speed mode.
+The legend labels 5, 20, 50 and 100 km/h (or 5, 10, 30, 60 mph in a miles locale) at their ramp positions. Slow is dim and fast is bright, but the two slow stops keep at least 3:1 against the map and surfaces, so the additive glow keeps its meaning on speed-coloured routes.
 
 The renderer needs `CGColor`s on the macOS test host, so the ramp, the glow colour and the glow geometry live in a new `TTRoute` enum in the design system: `TTRoute.glow`, `TTRoute.speedStops`, `TTRoute.speedPosition(_:)`, `TTRoute.speedColour(_:)`, `TTRoute.speedScaleTop` (36 m/s), `TTRoute.legendTicksKmh`, and the glow numbers: `TTRoute.allTimeLineWidth` (2.5 pt), `TTRoute.allTimeBaseAlpha` (0.35), `TTRoute.dayLineWidth` (2.5 pt), `TTRoute.dayBaseAlpha` (0.9), `TTRoute.haloWidthFactor` (3), `TTRoute.haloAlpha` (0.4, was 0.25) and `TTRoute.minimumCoreAlpha` (0.6): a core is never drawn fainter than that, so a single visit in the slowest colour, with its halo, reaches 3:1 on the dark map (A11-14); `TTRoute.coreAlpha(base:visits:)` is the one place the rule lives. `GlowRenderCore`, `GlowOverlay`, `MapSpeedLegend` and the day route read only these.
 
@@ -103,11 +107,10 @@ SF Pro (the system font) only, always a text style so Dynamic Type works. Every 
 | `caption` | caption medium, tabular | adds tabular |
 | `footnote` | footnote medium | unchanged |
 | `code` | caption monospaced | unchanged |
-| `mapPill` | subheadline semibold, tabular | new: period pill title |
-| `mapPillDetail` | caption medium, tabular | new: day count under or beside the pill title |
-| `stripLabel` | caption2 semibold, tabular | new: time strip chips, legend ticks, chart axes |
-| `bannerTitle` | subheadline semibold | new: stop banner, Sync sheet header |
-| `bannerBody` | footnote | new: stop banner cause line |
+| `mapPill` | subheadline semibold, tabular | date on Day and title on Zones |
+| `stripLabel` | caption2 semibold, tabular | legend ticks and chart axes |
+| `bannerTitle` | subheadline semibold | compact state titles |
+| `bannerBody` | footnote | state explanations |
 | `watchGlyph` | title2 semibold | new: watch state glyph |
 | `watchState` | title3 semibold | new: watch state word |
 | `watchCaption` | footnote, tabular | new: watch caption line |
@@ -117,84 +120,155 @@ Widget and complication text uses `watchState` (rectangular title), `watchCaptio
 
 ## Space, shape and motion
 
-Keep `TTSpace` and `TTMotion` as they are. Additions:
+Default sizes below are points at the system Large text size. New tokens go in the existing design system. Bars measure their children before choosing a layout.
 
-- `TTLayout.floatingButton` 44 pt (round map buttons, back button), `TTLayout.mapEdgeInset` = `TTSpace.m` (12 pt from the safe area), `TTLayout.pillHeight` 40 pt, `TTLayout.statusDot` 10 pt, `TTLayout.stripBarMaxHeight` 22 pt, `TTLayout.legendWidth` 200 pt, `TTLayout.zoneStroke` 1.5 pt, `TTLayout.zoneStrokeSelected` 3 pt.
-- `TTRadius.floating` 16 pt (time strip, legend, day strip, banner); pills and round buttons use `Capsule`/`Circle`.
-- The time strip and the day strip move with `TTMotion.swapCurve`; with Reduce Motion they fade (`TTMotion.fade`).
+| Token | Value | Application |
+|---|---|---|
+| `TTLayout.compactBarHeight` | 36 pt | Minimum *drawn* single-line bar height. Centre its background in a layout row at least 44 pt high. |
+| `TTLayout.dayThumbnail` | 52 pt | New. Square thumbnail in a Days row, with 8 pt clear inset for the route. |
+| `TTLayout.settingsIconSize` | 30 pt | New. Rounded SF Symbol tile in a 34 pt leading column. |
+| `TTLayout.settingsIconColumn` | 34 pt | New. Reserved leading width, including when title and value stack. |
+| `TTLayout.settingsRowMinHeight` | 52 pt | New. Regular Settings rows can grow beyond this height. |
+| `TTOpacity.mapVeil` | 0.50 | Composite the existing neutral `surfaceRaised` (#131518) at 50% over base cartography. |
+| `TTLayout.zonePeekRows` | 3 | Maximum number of full rows in the resting list before it scrolls. |
+
+Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 pt either side), `floatingButton` and `minimumTapTarget` (44 pt), `TTRadius.floating` (16 pt) and `TTSpace` (4/8/12/16/20 pt). Day and Zones bars use `TTUI.barSurface` and a 0.5 pt `hairline` border. Single-line bars have capsule ends, multiline surfaces have 16 pt corners. Neighbouring targets occupy distinct layout cells of at least 44 × 44 pt. Allocate the cells before drawing the background. The unused 4 pt above and below a 36 pt bar belong to those cells. All interactive rows, chips, slider, close controls and watch control obey the same minimum. Figures are read-only and can sit closer together.
+
+### Base cartography
+
+Apply the muted, flat standard MapKit configuration to all three maps in dark appearance. Exclude POIs and traffic. Draw a world-covering, uniform fill at the roads overlay level, below the glow overlay in drawing order. On Zones put the same fill below all circles and the user annotation. Use only the two tokens in the veil recipe above. For each sRGB component the intended swatch is 0.5 × base + 0.5 × surfaceRaised. This halves land-cover chroma and preserves road hierarchy. The layer has no outline, accessibility element or gesture. Keep MapKit labels and attribution above it. Keep it installed across pan, zoom and tab changes, including an empty map. Maintain one veil per map. Reduce Transparency affects controls only. Compare the same fixture viewport with park, water, road and a single-visit route. The glow, speed ramp and zone strokes use their full source colours above the veil.
 
 ## Screens
 
-### All-time map (the app's root)
+### Tab bar and navigation
 
-Full-bleed `GlowMapView` under the status bar, the muted dark map configuration it already uses. No tab bar: the map is the root of one `NavigationStack`, and Zones, Import, Sync and Settings are reached from the menu button.
+After onboarding present one native `TabView(selection:)` with three `Tab(_:systemImage:value:)` entries, in this order. Each has its own navigation stack. Use the existing iOS 26.4 target in `project.yml`. The system supplies the current Liquid Glass shape, material, safe-area margins, selected capsule, text scaling and hit regions. The mock-up approximates the expanded appearance at Large. Its drawn height is illustrative.
 
-- **Top left: status dot.** A `floatingButton`-sized circle on `floatingSurface` holding a `statusDot` (`statusPending` or `statusError`) and, when the hub is unreachable, the waiting point count. Hidden when all of these hold: the last upload attempt succeeded, no deletion is pending, no point is held back, the map is not showing cached history, notifications are allowed, tracking runs. Amber for any of the first four failing (or notifications off); red when points are held back or tracking stopped. Tap opens the Sync sheet.
-- **Top centre: period pill.** `floatingSurface` capsule, `pillHeight`: chevron, title (`mapPill`), day count (`mapPillDetail`), chevron. "All time · 1,284 days" has no chevrons. "2026 · 214 days", "November 2026 · 12 days", "Tue 11 Nov 2026". Chevrons step to the previous or next period and are disabled at the ends. Tap the title to open the time strip. Accessibility identifiers `map.period`, `map.previous`, `map.next` and `map.dayCount` move here.
-- **Time strip.** Drops from the pill, full width minus `mapEdgeInset`, `floatingSurface`, `TTRadius.floating`. Row 1: "All time" then one chip per year with history, each chip a label over a small bar whose height is that year's distance (max `stripBarMaxHeight`). Choosing a year adds row 2: twelve month chips with bars. Choosing a month adds row 3: a seven-column calendar of that month with a dot per day, dot opacity by distance, days without history in `textTertiary`. Every choice applies at once (the map redraws from the cache) and updates the pill. The selected chip has a `trackexAccent` outline and label. Tapping the map or swiping up closes it. Data: the `GET /v1/days` list already carries per-day distance.
-- **Bottom right: round buttons.** `floatingButton` circles on `floatingSurface`, `TTSpace.s` apart: speed (`speedometer` glyph; on: `trackexAccent` fill with `onFill` glyph; identifier `map.speed`) and menu (`ellipsis`): Zones, Import, Sync, Settings.
-- **Bottom left: speed legend** (speed mode only). `floatingSurface`, `legendWidth`: "Speed" (`stripLabel`, `textSecondary`), a 6 pt capsule of the ramp, ticks at 5, 20, 50, 100 km/h at their ramp positions. Identifier `map.speedLegend`.
-- **Stop banner.** Under the top row, full width minus `mapEdgeInset`, `TTRadius.floating`: `floatingSurface` with a `statusError` tint at `TTOpacity.medium` and a `statusError` border. `location.slash.fill` glyph, "Tracking stopped" (`bannerTitle`), the cause (`bannerBody`): "Location is set to While Using", "Location is off", "Precise location is off". Trailing "Fix" capsule (`statusError` fill, `onFill` text): re-arm, or open iOS Settings when a permission must change. It stays until tracking runs again. It reads the permission state the shell already has (`Permissions`), so the `Watchdog` seam does not change.
-- **Loading**: a 2 pt indeterminate `trackexAccent` line under the pill. **Pairing lost** (never paired, expired or revoked, or the hub's certificate changed, after first-run onboarding): the map stays, with a `surfaceRaised` card at the bottom left, clear of the round buttons and lifted above the speed legend: "Pair with your hub to see your history.", "Your pairing expired or was revoked. Pair again." or "The hub's certificate has changed. Pair again.", and "Pair" (accent), which opens the pairing screen as a sheet with "Not now". Onboarding is never shown again. Settings has a "Pair again" row. **No history yet**: centred `textSecondary` caption "No routes yet. Trackex records as you move." **Hub unreachable on first load with no cache**: the same card with "Try again".
-- Tapping a route opens its day (unchanged hit testing).
+| Title | SF Symbol | Tab button identifier |
+|---|---|---|
+| Map | `map` | `tab.map` |
+| Days | `calendar` | `tab.days` |
+| Settings | `gearshape` | `tab.settings` |
+
+Use `trackexAccent` for the selection. System text, icon shape and selected trait identify the current tab. Minimum target 44 × 44 pt. Use `.tabBarMinimizeBehavior(.onScrollDown)` on the scrolling Days and Settings roots. Upward scrolling re-expands it. Map stays expanded while panning or zooming. Retain native accessibility behaviour, including the large-content viewer, and let the system adapt the bar to AX5 and Reduce Transparency. On custom surfaces use the opaque fallback specified below.
+
+First launch selects Map. Persist the last user-selected tab across relaunch (stable string values, unknown values fall back to Map). Changing tabs preserves camera, list scroll and navigation context while mounted. Hide the tab bar on pushed Day, Zones and their modal sheets to preserve their controls and attribution. Settings list destinations otherwise use system navigation and Back. On return restore focus to the invoking route, list row or disclosure. If that row has been deleted, use the next visible day or the Days heading. An explicit notification action takes precedence over restored navigation.
+
+### Pure Map
+
+Show all available clipped history edge to edge, including under the status area and native tab bar. Pan and pinch to explore. Tap a visible route to push Day on Map’s stack. Back restores the same camera. Keep the existing zoom-level handover and visit glow. Colour each line by its mean speed, using amber for unknown speed. No locate-me control on the history map. Leave a safe, unobscured position for MapKit attribution and Legal, including at narrow widths. Fit history using the actual bar and safe-area insets. Panning the map leaves the tab bar in place.
+
+No app title, navigation bar, year/month/day filter, date stepper, count, strip, legend, speed control, recovery card or status banner. While loading or empty, the muted base map remains available. Give the existing `map.view` an accessibility value for loading, failed, empty, saved history or number of recorded days. Days provides a fully labelled alternative to selecting geometry and owns the visible empty, retry and saved-copy states. Pull to refresh in Days retries both history reads, including failed map geometry when the day index has loaded. Expose the same Refresh action to VoiceOver. Returning to Map shows recovered geometry. Settings > About the map contains the speed key. Pairing and zone restore now live in Settings and remain reachable from onboarding.
+
+### Days
+
+One vertically scrolling inset list (`days.list`) on `surfaceBase`, title “Days” in the system large-title style. Use 16 pt side insets and 16 pt between groups. Read top to bottom, including the summary in the scroll. Opening a date pushes the existing Day on the current stack. There is no destructive gesture on a list row.
+
+**Summary** (`days.summary`). One `surfaceRaised` card with 16 pt padding and `TTRadius.card`. At Large place “This month” and “This year” side by side, each with total distance (`metricValue`, tabular) and recorded-day count (`caption`). Below a hairline, “Records” groups “Longest day” (greatest day distance), “Fastest” (highest known day top speed), “Most days in a row” (longest series of consecutive recorded local dates). Show value and short date for the first two, count with “day” or “days” for the streak. In a tie show the most recent matching date. The summary is read-only. Use two full-width period blocks then labelled record rows with values and dates below at AX sizes or whenever content would truncate.
+
+Use the complete, paged, tombstone-filtered `HistoryReading.days(from:to:)` snapshot for rows, totals and records. Group unique `LocalDay` keys by civil month and year. “This” follows today in the device calendar/time zone, using the stored civil date for each entry. For a streak, advance by calendar date across month/year boundaries and daylight-saving changes. Sum unrounded distances, format at display time. An empty period in a valid snapshot has zero days and zero distance. Unknown metrics display a dash and speak “Not available”. Omit unknown speeds from fastest. Never present partial pages as all-time records. Recompute from the same snapshot after uploads, imports and local deletions.
+
+**Day rows.** Heading “November 2026” (`cardTitle`, heading trait), then dates newest first. `days.row` on each whole navigation link, stable list identity by ISO civil day. Tests select a row by identifier and its full date label. At Large use 12 pt row insets, 8 pt vertical padding, a 52 pt thumbnail with card corners, 12 pt gap, date in `cardTitle` (“Tuesday 24 November”), then distance, duration and “Max” speed in `caption`, and a trailing system disclosure. Read as one button, e.g. “Tuesday 24 November 2026, distance 18.4 kilometres, duration 47 minutes, maximum speed 38 kilometres per hour”. Thumbnail and chevron are decorative. Wrap metrics only between readings. At AX sizes put the date above one labelled reading per line, omit the decorative thumbnail if it crowds the date. The row expands without clipping.
+
+For each thumbnail, look up this day’s existing simplified day track by date. Use the same current zone and applicable tombstone clipping as Map, preserve segment breaks, fit visible fragments with 8 pt inset and keep their speed colours. Draw on `mapBackdrop` without tiles, place labels, markers or rings. On a privacy change discard stale thumbnails before redisplay. If a clip source or geometry is unavailable, leave the tile blank. Do not fetch a full Day per row or connect separate fragments to fill a tile. Rows and summaries remain usable while geometry loads.
+
+| Data condition | Presentation and action |
+|---|---|
+| First load, no snapshot | `days.loading`: progress and “Loading days”. Hide the summary until populated. Subsequent refresh keeps known content visible. |
+| Successful, current empty response | `days.empty`: calendar symbol, “No days yet”, “Recorded days will appear here.” If points are known to be waiting, use “Your first points are waiting to upload.” Hide summary and month headings. |
+| Saved days | `days.saved`: compact glyph and cause above summary, “Showing saved days” and last fetched time. Rows, figures and records reflect that snapshot. An empty saved snapshot says “No saved days”. |
+| No connection | Use “Offline” only when disconnection is known. An ambiguous transport failure uses “Hub unreachable”. With no saved response use `days.unavailable`, “Offline”, “No saved days on this iPhone.” Retain `days.retry`, “Try again”. |
+| Hub unreachable | With cache, show “Hub unreachable” on the saved-days notice. Without cache show “Hub unreachable”, “Days could not be loaded.” Use `days.retry`. A slow first reply uses “Hub catching up”. Retain pairing-specific causes and link to Settings > Hub when pairing is required. |
+
+Refresh when foregrounded, on history changes and on retry. Never substitute an empty success for an error. At AX5 title, status, timestamp, explanation and retry form a single scrolling column. Speak a change once when the result arrives.
 
 ### Day view
 
-Pushed from a tapped route. Full-bleed dark map fitted to the day's route with padding for the chrome, route drawn by `GlowRenderCore` with the day style and coloured by speed, zones and deleted areas clipped and invisible.
+Use the same map treatment and clipping, with the speed-coloured day route. One 12 pt inset surface at the top: Back, Previous day, centred date (`mapPill`), Next day in a minimum 44 pt navigation row. Below it, a single centred `caption` line, e.g. "42.7 km · 1 h 15 min · Max 118 km/h", 4 pt below the navigation row, 8 pt bottom padding. Announce Distance, Duration and Max speed individually with full units. A missing speed displays a dash and reads "Not available". Use an `arrow.left` for Back and smaller chevrons for period steps. Use the actual neighbour list and keep boundary steps disabled. A cached day adds the existing cause glyph and `dayCaption` below the figures. Keep `day.back`, `day.pill`, `day.previous`, `day.next`, `day.route` and `day.cached`. New summary group `day.summary`.
 
-- **Top**: round back button (`chevron.left`) top left; a pill with "‹ Tue 11 Nov 2026 ›" stepping to the previous and next day that has history.
-- **Bottom: figures strip** (collapsed), `floatingSurface`, `TTRadius.floating`, a grabber, three figures in a row: distance, duration, max speed (`metricSecondaryValue` over `caption` labels). When the day comes from the cache, a `caption` line "Saved copy, hub unreachable" with `wifi.slash`.
-- **Expanded** (tap or drag the strip up to about 60 % of the height; the map stays visible above): the four figures (distance, duration, max speed, mean speed) in a 2×2 grid, "Speed over time" chart (`TTSeriesCanvas`, line coloured by the speed ramp along its value, a faint `trackexAccent` fill at `TTOpacity.subtle`, `stripLabel` axes "km/h" and hours), the compact speed legend, and at the bottom a full-width "Delete this day" button (`statusError` text on `surfaceControl`; identifier `day.delete`).
-- **Delete**: the confirmation alert as now ("Delete this day?", "Every point of this day is removed from this phone and from the hub."). On confirm the view returns to the map without the day; the status dot shows the pending deletion until the hub confirms, and the Sync sheet lists it.
+At AX sizes or insufficient width put the wrapped date first, Back/Previous/Next on their own row, then the three figures wrapping between complete readings. Allow a vertical stack. Scroll the bar if necessary, keeping the chart control reachable. Fit the route to the exposed map using the measured bar and safe-area insets plus 12 pt clearance. At rest only the 44 pt `chart.xyaxis.line` button, labelled "Day details" (`day.details`), sits at bottom trailing. When details opens, fit once to the map above the settled detent if it has room for the route. Restore the pre-sheet camera on dismissal. Keep MapKit attribution in the exposed viewport while a medium sheet is open.
+
+**Day details** (`day.detailsSheet`). Open at medium, large at accessibility sizes. Keep an explicit "Done" (`day.detailsDone`) and native swipe dismissal. Scroll one column. Use 16 pt side insets and 12 pt section gaps. Start with all four named readings including Mean speed (2 × 2, one column when labels/values need it), then "Speed over time", existing 140 pt scrub chart/readout, local units, axes and Slow/Fast ramp, or "No speed was recorded for this day." Preserve chart accessibility. Follow with "Export GPX" (`day.exportGPX`, only when export is allowed and points exist) and "Delete this day" (`day.delete`) as separate 44 pt rows. Use a trash glyph and primary text for the destructive row, native destructive styling in the confirmation. Export uses the existing clipped data and system share sheet. Confirm "Delete this day?" with "Every point of this day is removed from this phone and from the hub." Cancel stays in details. Keep local deletion and pending/held-back/failed messages. Label Back with its actual destination (Map, Days or the Settings date chooser) while pending. On hub confirmation pop to that origin. Refresh affected history and neighbours immediately after local removal. Dismiss details as soon as local removal succeeds so the existing deletion panel is visible. Point to “Settings > Upload details”. Keep the existing eligibility and confirmation for deleting an unread day by date. Preserve existing loading, no-day and retry states.
+
+### Settings
+
+Follow the Tesatlas dashboard structure with a large navigation title “Settings”, one tracking header card, then inset groups on a single scrolling page (`settings.list`). Use `surfaceBase` behind `surfaceRaised` groups with `TTRadius.card`, a 0.5 pt `hairline` border and separators starting at the text column. Page and row horizontal insets are 16 pt. Leave 16 pt between groups, 8 pt from section heading to group. A row is at least 52 pt high with 8 pt vertical padding, a 30 pt rounded-square symbol tile in a 34 pt column and 12 pt to the text. Use 8 pt (`TTSpace.s`) tile corners. Use an existing label-style SF Symbol in `trackexAccent` on the same tint at `TTOpacity.light`. Reserve status tints for glyphs that report a condition. Destructive navigation rows use a neutral trash glyph until confirmation.
+
+Use `TTType.rowTitle` for the title, a tabular secondary value and a chevron only for a destination. Read-only rows have a single label/value element. Use a native picker for Distance units. Row hit regions include the tile and value. At accessibility sizes use a leading icon with wrapped title, value underneath and action on its own 44 pt minimum line. If the icon would squeeze text, place the icon above it. Exclude decorative tiles from VoiceOver. Allow the entire page, including header, sections and actions, to scroll clear of the system bar. No text shrinking or fixed row maximum.
+
+**Tracking card** (`settings.header`). Use 16 pt padding with 12 pt between glyph and text. State in `TTType.section`, one line of explanation in `footnote`. Read state and cause together, then the separate Fix control. Fix is a small plain text button (G, 24 Nov 2026: no big Fix button): "Fix" in `TTType.rowTitle` semibold, `trackexAccent`, no fill or capsule, trailing in the card, padded to a 44 pt hit area. At AX5 the symbol sits above the full-width state and cause, and Fix follows as a leading-aligned text button on its own line. Use a current phone engine/permission snapshot, refreshed on state change and foreground, independently of queue and watch status.
+
+| Evidence | Symbol, copy and action |
+|---|---|
+| Phone tracking normally | `location.fill` in `statusOK`, “Recording”, “Location tracking is on.” A normal stationary pause is healthy and need not raise an alert. |
+| Confirmed zone sleep | `moon.fill` in `trackexAccent`, “Sleeping in a zone”, “Recording resumes when you leave.” No name or position. |
+| Known permission or confirmed runtime stop | `location.slash.fill` in `statusError`, “Stopped”, then the exact cause in primary/secondary text. “Fix” (`settings.fix`) is a plain accent text button, no fill. See Stop alert. |
+| Waiting for restored zones | `circle.dashed`, “Restoring zones”. Surface the existing restore choices under Tracking > Zones with direct access from the card. A permission stop can still lead the card. |
+| Initial or unresolved engine state | Neutral `clock`, “Checking tracking”. Unknown permission, outbox state, stale watch contact, an empty map or missing fixes alone cannot establish a stop or successful recording. |
+
+**Settings inventory.** Section order and destinations are fixed below. Preserve the live sources, wording, plural forms and eligibility checks used in the build 12 child screens. Each secondary issue keeps its own row when another needs attention.
+
+| Group | Row, SF Symbol and identifier | Content and destination |
+|---|---|---|
+| Tracking | Watch · `applewatch` · `settings.watch` | Last reported state and contact or no contact. Keep the 12-hour “last known” qualifier. Watch details retains State, Last contact, Sent, not yet saved, outstanding group count/unknown, batches caveat, stale warning and restart/Re-arm instructions. |
+| Tracking | Zones · `circle.dashed` · `settings.zones` | Count (or “Restoring zones”). Open editor. When restore is unsettled keep `zones.restoring` and its Add zones, Done adding zones (once a zone exists), Start without zones and No zones to restore actions. Keep onboarding and import gates. Saving a zone alone does not settle restore. |
+| Tracking | Stop alerts · `bell` / `bell.slash` · `settings.stopAlerts` | Current permission “Allowed”, “Off” or “Not requested”. Details explains the existing alert, shows the system permission state, requests it on explicit action when undetermined, or offers Open Settings (`sync.openSettings`) when refused. No second alert switch. |
+| Sync and hub | Waiting · `arrow.up.circle`, Held back · `exclamationmark.triangle`, Deletions · `trash`, Last upload · `clock` | The four read-only rows use `settings.waiting`, `settings.heldBack`, `settings.deletions` and `settings.lastUpload`. The first two count points and the third counts pending deletions. Show units with quantities. Last upload shows time today, short date earlier and full date/time in VoiceOver. Known never is “Never”, unknown is a dash spoken as “Not available”. |
+| Sync and hub | Hub · `link` · `settings.hub` | “Paired until [date]”, unpaired, expired/revoked or certificate changed. Hub details retains address, pairing state, expiry/max-lifetime warning, Pair/Pair again, invitation, scan, picture, paste, Not now and errors. Keep confirmation before forgetting a valid pairing. When pairing is lost, also offer the existing direct Pair action (`sync.pair`) beside or below the Hub row, including during other faults. |
+| Sync and hub | Upload details · `arrow.triangle.2.circlepath` · `settings.upload` | Show a glyph and words for the first known issue in build 12 priority order. Held-back operations or points take priority, followed by lost pairing, saved history with cause, then waiting points, deletions or another operation. Preserve “Checking the outbox” and “Nothing waiting to upload” when history is unknown. Show “Everything is on the hub” only with current history and a known empty queue. Continue to show non-leading faults in their own rows. |
+| Data | Import Health · `heart` · `settings.importHealth` and Import GPX · `square.and.arrow.down` · `settings.importGPX` | Open the existing Import view focused on Apple Health or Files respectively. Permission, preview/confirm, concurrent progress, reports, undo and errors remain there. Selecting a disclosure starts no import. |
+| Data | Export GPX · `square.and.arrow.up` · `settings.export` and Delete a day · `trash` · `settings.delete` | Push “Choose a day” on the Settings stack using the same date rows and history states as Days, without the summary. Choosing opens that Day and its details when available. Only the existing Day action starts a clipped GPX share or the destructive confirmation. Keep Back, Cancel, unread-day deletion eligibility and pending/held-back outcomes. |
+| Units | Distance units · `ruler` · `settings.units` | Native picker with System, Kilometres, Miles. Persist on iPhone, default System. Reformat distance and speed (km/h or mph) in Days, records, Day figures/chart and key immediately. GPX data, zone radius controls and stored SI values keep their own units. |
+| Advanced | Diagnostics · `stethoscope` · `settings.diagnostics` | One visible disclosure. Inside keep build/commit, zone backup text/check/replace confirmation, recovery options, Watch stale-after stepper, Exit in background/Disarm, confirmed Stop relaunch services and exit, Export logs (including partial/missing watch logs) and Export zones. Use the existing share sheets and errors. |
+| About | Build · `number` · `settings.build`, Licences · `doc.text` · `settings.licences` and About the map · `map` · `settings.aboutMap` | Build reads live identity. Keep the existing five-tap build shortcut and “Open diagnostics” accessibility action as aliases. Licences opens a readable, offline bundled list and texts from `NOTICE`, `LICENSE` and `LICENSES/`. About the map shows the speed key. |
+
+Upload details keeps Queue (operation and point counts), full Last upload, History source/timestamp/cause and Pending deletions. Retain separate held-back operations and points, selectable hub reason codes, local retention and retry explanation. Retrying eligible points through “Send again” requeues them once. A held-back deletion can coexist with zero held-back points and cannot be replayed. Automatic flushing continues. Use `settings.uploadDetail` and `settings.hubDetail` on the child screens. Keep `sync.sendAgain` and `settings.pairAgain` on their actions. Refresh outbox, displayed history, permission and pairing independently, retaining the other known values on each update. Opening Settings first after relaunch must work before Map has appeared.
+
+**About the map** (`settings.speedLegend`). Label “Route speed”. Display the 200 pt wide, 6 pt high ramp inside a readable card with “Slow” and “Fast”, local unit and existing tick values at their ramp positions. Explain “Colour shows the average speed of each stretch. Amber means no speed was recorded. Brighter routes have more visits.” At AX5 give the ramp the available width and list the tick readings on separate lines. Speak the meanings and tick values in order. Day details retains its chart key.
+
+### Removed from the iPhone root
+
+Remove MapBar, map-only date steps, MapPeriodFilter UI, time strip, distance bars, speed button and the plain-colour branch for known speeds. Remove the map Status control, map stop/restore/pairing overlays and the Status sheet presentation, including its detents and Done. Delete unused selection, strip focus, filter-fit and speed-mode state and obsolete `map.bar`, `map.period`, `map.strip.*`, `map.speed`, `map.stopBanner.*`, `map.menu.*`, `sync.sheet` and `status.*` selectors as their views move. Preserve day stepping, speed ramp/legend, all-history loading, cache freshness, zone clipping, attribution and test seams shared by surviving features.
 
 ### Zones
 
-Pushed from the menu. The map opens on the phone's last known position, about 1 km across, with the user dot; a long press still adds a zone.
+Full-height muted map behind a compact back/title bar ("Zones", or "Zone" during editing). Use the same insets and 44 pt back target. Keep the last-position start (about 1 km across), user location, 60 km camera ceiling, existing zone strokes (1.5 pt normal, 3 pt selected) and light/medium accent fills. Map attribution sits in the exposed map above the panel. No route history on this screen.
 
-- Top: the same muted dark map configuration as the main map (`.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll)`, dark), routes not drawn. The map runs up behind a transparent navigation bar and ends `TTLayout.zonesMapHeight` (372 pt) below it; the camera pulls back no further than 60 km, past which MapKit shows coloured land cover and city pins instead of the muted map. Zone rings `trackexAccent` per the colour section; the draft ring selected. A small cross marks the map centre and a `floatingSurface` chip, "Add zone here", puts a new zone there, while no draft is open. Until the phone has a position or the owner has moved the map, the chip is disabled and reads "Move the map to the place first", so a zone is never placed at the map's arbitrary default view.
-- Below: a `surfaceRaised` panel. No draft: the zone list (name, radius in `caption` tabular), tapping a row centres the map and opens it as a draft. Draft: name field, "Radius 150 m" (`label`, tabular), slider 10 m to 5000 m in 10 m steps on a `surfaceControl` track with `trackexAccent` fill (spoken as "Radius, N metres"), then Cancel (plain), Delete (`statusError`, existing zones only), Save (`trackexAccent` capsule with `onFill`), each at least 44 pt. The draft panel scrolls at large text sizes. Delete asks first: "Points you chose to keep inside it will show on the map again."
-- Purge offer: the alert ("Remove points inside this zone?", Remove / Keep), which says that removal also deletes from the hub and cannot be undone. Afterwards a line in the panel: `statusPending` dot, "Removed 312 here. Waiting for the hub.", turning to `statusOK` "Removed 312 here and 309 on the hub." when the hub answers.
-
-### Sync sheet (outbox and deletion status)
-
-Opened from the status dot and from the menu. Sheet with medium and large detents on `surfaceBase`, with no title bar: the header line is the top.
-
-- **Header**: glyph and line in `bannerTitle`: `checkmark.circle.fill` `statusOK` "Everything is on the hub"; `arrow.up.circle` `statusPending` "312 points waiting"; `wifi.slash` `statusPending` "Hub unreachable"; `exclamationmark.triangle.fill` `statusError` "3 points held back"; while the pairing is lost `link.badge.plus` `statusPending` "Not paired", "Pairing expired" or "Hub certificate changed" (instead of "Hub unreachable"), with the card's line under it and a "Pair" button that opens the pairing sheet; with notifications refused and nothing else pending `bell.slash` `statusPending` "Notifications are off". The headline agrees with the status dot: it is green only while the dot is hidden. While tracking is stopped, including before Location was ever answered ("Location is not set up") the header comes first: `location.slash.fill` `statusError` "Tracking stopped", with the cause under it and an "Open Settings" button. The header sits above the list, with no gap under it. Otherwise a `caption` line with the last upload time.
-- **Upload**: Waiting points, Queue ("1 item", "3 items"), Last upload, Held back points (value in `statusError` when above zero, with the footnote "The hub did not accept some of what this phone sent. It stays on this phone. Send again tries the points once more. Held back deletions are not sent again."), then the hub's reason (the code it gave) and a "Send again" button that moves the held back points to the outbox once; a point the hub refuses again is held back again. A held back deletion stays listed with its reason and is not sent again, because the hub request has no time cutoff and could remove newer points. These are the same rows and `SettingsText` formatting Settings already shows.
-- **Deletions**: Pending deletions count, `statusPending` when above zero, footnote "A deletion shows as pending until the hub confirms it."
-- **Map**: "History updated 10:42", "Showing saved history, hub unreachable", or just "Showing saved history" while the pairing is lost.
-- **Alerts**: when notifications are refused, the existing "Notifications are off" card with "Open Settings".
-- No upload actions: the outbox flushes on its own and also retries each time the app is opened.
+- **Idle.** A bottom panel (`zones.panel`) on opaque `surfaceRaised` with 16 pt top corners, 12 pt top padding, 16 pt sides and safe bottom padding. Size to a count heading and up to three 44 pt name/radius rows with chevrons. For more rows, scroll the list in place. At accessibility sizes the height cap is the space below the top bar, with each row free to grow and the radius wrapping below the name. With zero zones show only "No zones" in the panel. One 36 pt capsule (44 pt hit area), centred horizontally 8 pt above the panel, says "+ Add zone here" (`zones.addHere`). Without a valid location or a user-moved centre show the disabled "Move the map to the place first". A non-interactive cross marks the centre of the *visible map between the bar and panel*. Convert that marked screen point to the draft location, including after panel resizing. Long press still adds at the pressed position. Tap an existing row to centre and edit. Keep swipe-to-delete and its confirmation.
+- **Editing.** Replace the list with a content-sized editor (`zones.editor`), hide the add capsule and cross, keep the selected/draft ring centred in the visible map. Three groups separated by 8 pt: 44 pt minimum Name field, Radius with tabular value and adjustable slider (10 m to 5 km in 10 m steps, endpoint labels and `zoneRadiusSlider`), then Cancel / Delete / Save with equal minimum targets. Use `zones.name`, `zones.cancel`, `zones.delete` and `zones.save` for the editor controls. Delete is for an existing zone. Use accent fill for Save, a trash glyph for Delete and a native destructive confirmation. Preserve Cancel, in-flight Save disablement, validation and error feedback. An edit exits through Save or Cancel. Resizing the panel retains the draft.
+- **Large type and keyboard.** Name and radius values wrap above their controls. Stack action buttons in order when they cannot fit across. Expand a short panel to the natural content height up to the space below the back bar, then scroll the list/editor. The keyboard reduces that space and scrolls the focused field into view. Keep Cancel and Save in the same scroll view. With the keyboard dismissed the resting panel shrinks to content again.
+- **Purge and restore.** Retain "Remove points inside this zone?", its existing zone-specific explanation, hub consequence and Remove / Keep. Keep the separate zone-delete confirmation about retained points showing again. Show the actual purge result plus Done above the list (`zonePurgeResult`): clock and pending, check and local/hub counts on confirmation, warning and reason if held back or failed. The restoring-zones choices remain available during onboarding and under Settings > Tracking > Zones.
 
 ### Stop alert
 
 - Notification: one per episode as now. Copy unchanged ("Tracking is off" for a permission cause, "Tracking has stopped" with "You are on the move but trackex is not recording. Tap to resume." for not running).
-- In the app: the stop banner on the map (see the map screen) and the red status dot, until tracking runs again. Opening the app from the notification tap re-arms as now; if a permission must change, Fix opens iOS Settings.
+- Pre-armed "Tracking is off" (R1-ALERTS): while the phone records movement one notification stays pending ten minutes ahead, pushed by every usable fix (an open stay stores nothing but still pushes it) and removed at once on a pause, a zone sleep or Stop and exit. Location is checked on every wake (launch, foreground, unlock, authorisation change, location event, upload session, Health delivery); a Location alert that was not delivered is tried again on the next wake, and one made stale by access coming back is taken back and not shown in front.
+- Known iOS limit (lead ruling): an app already paused or asleep in a zone has nothing pending. If Always is revoked or Location Services switched off while it is suspended and no later wake comes, no app code runs and nothing alerts until the next wake or the owner opens the app.
+- In the app, a confirmed stop adds one native red “1” badge on `tab.settings`. The accessible tab value includes “Tracking stopped”. A stopped notification or a badge never exposes a zone name. Opening Settings leaves the badge present until recovery. Choosing badged Settings from a different root lands on the tracking header with Fix visible. A stop arriving while editing leaves the edit intact.
+- Fix is `settings.fix` and the cause is `settings.stopCause`. Map permission causes to “Location is off”, “Location is set to While Using”, “Precise location is off” or “Location is not set up”. Fix opens the existing system settings action. A confirmed runtime stop reads “Recording is paused” and Fix calls the existing re-arm action. Refresh after returning to the foreground. Remove the badge and Fix on confirmed recovery or healthy zone sleep. Queue, connectivity and notification permission faults alone never badge Settings.
+- Deliver the existing notification action once. Keep tap-to-rearm or open system settings as appropriate. On return, if the stop persists, show Settings with the cause and Fix. A successful re-arm resumes the remembered context.
 
 ### Import
 
-Pushed from the menu. Dark grouped list (`surfaceBase` background, `surfaceRaised` rows, `hairline` separators).
+Opened from Settings > Data. Dark grouped list (`surfaceBase` background, `surfaceRaised` rows, `hairline` separators).
 
 - **Apple Health**: status row with glyph: `statusOK` dot "Background import on"; not allowed: explanation and "Allow Health and import" (`trackexAccent` capsule). "Import Health routes now" as a plain accent text button. Footnote "New workout routes are added automatically in the background."
 - **Files**: "Choose GPX files" (accent text button), footnote as now.
 - **Running**: a determinate `trackexAccent` progress bar on `surfaceControl`; a Health import shows "120 of 640 workouts, 48,200 points" in `caption` tabular, a GPX file its points read and kept.
 - **Results**: one section per import with the report rows as now, values tabular. Errors: `exclamationmark.triangle` in `statusError`.
 
-### Settings, pairing, onboarding
+### Pairing and onboarding
 
-- Settings: the same dark grouped list. The notifications-off card at the top uses `statusPending` for its glyph and title. Sections and rows as before (they satisfy M03-T09), with Quarantined points now Held back points and a "Pair again" row under the pairing line; the build line in `footnote` `textTertiary`.
 - Pairing: dark screen, the invitation field in `code`, Paste, Scan (live camera QR scan) and Picture (photo picker, the fallback where the camera cannot scan) as `surfaceControl` buttons, Pair as the accent capsule. Camera access is asked on the first Scan. The scanner accepts only a code that reads as a trackex invitation; any other QR code is ignored and a line under the camera says so. A camera restricted by Screen Time says that Settings cannot help. A pairing sheet also shows why pairing was lost and "Not now".
 - Onboarding: one dark page per step. A large glyph in `trackexAccent` (`heroSymbol`: `location.fill`, `bell.badge.fill`, `link`, `heart.fill` for the Health import step), title (`pageTitle`), two or three lines of `bodyText` in `textSecondary`, one accent capsule button at `TTLayout.buttonHeight`, page dots at the bottom. The text scrolls at large sizes while the buttons stay in view. Four steps: Location (when it is not Always and precise, a note naming the cause and an Open Settings button; the step moves on by itself when Location is fixed), notifications, pairing (with "Not now"), then places to leave out (one plain line and a button to Zones) above the Health import. The phone asks for no Motion access: it records from location alone.
-- Watch (Settings): a read-only list from the last word the phone received from the watch. State (marked ", last known" when the last contact is over 12 hours old), Last contact, and "Sent, not yet saved" ("None known", "1 group of points", "Unknown" when the phone cannot read its own record), with the footnote that recent points may still be on the watch. A `statusPending` line, "No word from the watch for 14 hours. It may not be tracking.", appears when the last state was Armed or Tracking and the contact is that old; the restart line ("Open Trackex on the watch and tap Re-arm") shows when the watch restarted.
 - The iPhone app is portrait only.
 
 ### Watch app
 
-A tracker, not a display. One screen, no scrolling on the 49 mm Ultra 2, black (`surfaceBase`) background.
+Below the system clock, use the 49 mm Ultra 2 safe area, 12 pt horizontal insets and `surfaceBase`. Centre the glyph and word in a single baseline-aligned row, separated by 8 pt (`watch.state`). Use the table below for colour and action, with primary text for the secondary-tone word. Preserve the one-second hold on the state for pilot diagnostics and expose it as a VoiceOver custom action. Give that gesture a minimum 44 pt target. Allow 8 pt before the captions and at least 8 pt before the bottom control. At default text size all content fits on one screen. If the state does not fit alongside the glyph, wrap the word then stack the glyph above it. Let both captions and the button label grow; use a single Crown-scrollable column when the full content exceeds the safe height. Keep the control in the scroll content in that case. Avoid forced single lines and scale-to-fit.
 
-- Centred glyph (`watchGlyph`) over the state word (`watchState`), both in the state colour.
 - One caption (`watchCaption`, `textSecondary`), two short lines: the phone and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space. The phone line claims only what the watch knows: "Phone with you" (a recent heartbeat), "Checking for phone" (the watch has asked the phone and waits for its answer), "Phone is elsewhere" (A is tracking after taking over and the phone is in touch again, but has not been heard from since the takeover, for example after it answered from far away; until a heartbeat from after the takeover), "Phone left behind" (A is tracking because the phone is out of touch), "No word from phone since 10:42" or "No word from phone" (quiet while the watch is not tracking: the phone may be in the next room). When the watch cannot record, the line is the fix instead: "Allow location in Settings" or "Turn on Precise Location".
-- One full-width capsule control at the bottom (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onFill`.
+- One full-width capsule control at the bottom (`watch.control`, at least 44 pt high, outlined with primary text in Always On) (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onFill`.
 
 | state | glyph | colour | word | control |
 |---|---|---|---|---|
@@ -222,31 +296,8 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 
 `GlowRenderCore` colours each line by its mean speed, and `TrackLine` carries only `meanSpeed` (DEC-017), so the seam types stay as they are. `DayRoute.lines` cuts each segment into stretches whose edges fall on the same stop of the speed ramp, one line per stretch with that stretch's mean speed; neighbouring stretches share their boundary point, so the route stays continuous and changes colour along its way (the walk violet, the motorway stretch yellow). The all-time map stays one line per segment.
 
-## Accessibility
+## Accessibility and evidence
 
-- All type is a text style; layouts allow Dynamic Type up to the accessibility sizes (the pill truncates the day count first, then the title).
-- Every tap target is at least `TTLayout.minimumTapTarget` (44 pt).
-- Status is always glyph plus words; colour is never the only signal.
-- Reduce Transparency: floating surfaces become opaque `surfaceRaised`. Reduce Motion: strips fade instead of sliding.
-- VoiceOver: the status dot reads its state ("312 points waiting, hub unreachable"; held-back points read "held back"), the pill reads "Period: 2026, 214 days", the legend reads its range.
-
-## Proposed implementation tasks
-
-For the lead to turn into tasks through change control. Ownership notes follow ARCHITECTURE.md. Each keeps `scripts/lint-design.sh`, `scripts/swift-test.sh TrackexUITests` and `scripts/build-apps.sh` passing.
-
-1. **Trackex palette and dark-only colour sets.** Files: `Sources/TrackexUI/Resources/Colors.xcassets/**`, `Sources/TrackexUI/DesignSystem/ColorPalette.swift`, `Sources/TrackexUI/DesignSystem/BackgroundGradient.swift`, `Sources/TrackexUI/DesignSystem/TeslatlasPremiumUI.swift` (`TTUI` surfaces), `Tests/TrackexUITests/DesignSystemTests.swift`; call sites in `App/**` for the renamed tokens. Done: every colour set in the colour tables exists with one value; the retired names are gone and every call site uses the mapping above; a test checks `textPrimary` and `textSecondary` reach 4.5:1 and `trackexAccent` 3:1 on `surfaceBase` and `surfaceRaised`.
-2. **Type and layout tokens.** Files: `Sources/TrackexUI/DesignSystem/TeslatlasPremiumUI.swift`. Done: `TTType`, `TTLayout` and `TTRadius` match the tables (no `.rounded`, tabular figures where listed, the new tokens present).
-3. **Route colour tokens in the renderer.** Files: new `Sources/TrackexUI/DesignSystem/TTRoute.swift`, `Sources/TrackexUI/Map/Render/GlowRenderCore.swift`, `Sources/TrackexUI/Map/GlowOverlay.swift`, `Sources/TrackexUI/Map/MapSpeedLegend.swift`, `App/iOS/Day/DayRoot.swift` (day style), `Tests/TrackexUITests/Render/**`. Done: the renderer and legend hold no colour literal and no glow constant; the speed colour follows the five stops on the square-root scale (a test checks the colour at 0, walking, cycling, 50 km/h and 130 km/h); the legend ticks sit at their ramp positions; `ZoneClip` still passes.
-4. **Dark-only appearance.** Files: `App/iOS/Info.plist` (`UIUserInterfaceStyle` Dark; watchOS is dark already). Done: the iPhone app renders dark with the device in light mode (simulator check).
-5. **Design lint covers render colours and bare fonts.** Files: `scripts/lint-design.sh` and its test. Done: the lint also fails on `CGColor(` colour literals and on bare text-style fonts (`.font(.headline)` and the like) outside the design system, with a seeded failing case each; the tree passes after tasks 3, 11 and 12.
-6. **Map-rooted navigation without a tab bar.** Files: `App/iOS/Shell/RootView.swift` (ios-shell, outside its finished writer chain, so this needs the lead's change control), `App/iOS/Map/**`. Done: the map is the root of one `NavigationStack`; the menu button reaches Zones, Import, Sync and Settings; no tab bar shows; Settings keeps its rows and the Diagnostics entry.
-7. **Floating map chrome, period pill and time strip.** Files: `Sources/TrackexUI/Map/MapControls.swift` (split into pill, round buttons and strip), `Sources/TrackexUI/Map/MapModel.swift` (year and month distance totals from the days list), `Sources/TrackexUI/Map/MapSpeedLegend.swift`, `Tests/TrackexUITests/Map/**`, `AppUITests/**` (identifier moves). Done: the map matches `mockups/map.html`; the strip chooses all time, a year, a month and a day and redraws from the cache; `tools/e2e/ui-test.sh` passes with the moved identifiers.
-8. **Status dot and Sync sheet.** Files: new `Sources/TrackexUI/Map/MapStatusDot.swift`, a Sync sheet view in `App/iOS/Shell/**` (it reads `AppModel.outboxStatus`, the history staleness and the notification answer), `App/iOS/Map/**`. Done: the dot is hidden, amber or red exactly per the map section, with a unit test of that state mapping; the sheet matches `mockups/sync.html`.
-9. **Stop banner on the map.** Files: `App/iOS/Map/**`, `App/iOS/Shell/Permissions.swift` (expose the current location authorisation and accuracy). Done: with Location set to While Using, off, or precise location off, the map shows the banner with the right cause and Fix; it disappears when tracking runs; simulator check for While Using and off.
-10. **Day view as a full map with a figures strip.** Files: `App/iOS/Day/**`, `Sources/TrackexUI/Charts/**`, `Tests/TrackexUITests/Charts/**`. Fold into M05-T04 if that task is still open. Done: matches `mockups/day.html` (collapsed, expanded, cached); previous and next day step through days with history; delete-this-day behaves as M05-T04 requires.
-11. **Zones screen restyle.** Files: `App/iOS/Zones/**`. Done: dark muted map, amber rings, hint chip, restyled panel and purge result line as in `mockups/zones.html`; long press, radius range and purge offer unchanged.
-12. **Import, Settings, pairing and onboarding restyle.** Files: `App/iOS/Import/ImportView.swift`, `App/iOS/Shell/SettingsScreen.swift`, `App/iOS/Shell/Onboarding.swift`, `App/iOS/Shell/Pairing.swift`, `App/iOS/Shell/Permissions.swift` (view parts only). Done: matches `mockups/screens.html`; no bare system fonts remain; behaviour unchanged.
-13. **Minimal watch screen.** Files: `App/Watch/UI/**`. Done: matches `mockups/watch.html` for every state in the watch table; no scrolling on a 49 mm simulator; the four M04-T04 facts and the control remain.
-14. **Glyph-first complication.** Files: `App/WatchWidget/**`. Done: circular, corner, rectangular and inline families show the glyph per state as in `mockups/watch.html`, the glyph is `widgetAccentable`, and the colour mapping matches the watch screen.
-
-Order: 1 to 5 first (tokens and lint), then 6 before 7, 8 and 9; 10 to 14 after 1 to 3 and independent of each other.
+- Preserve native tab roles, selection and large-content viewer. Respect system accessibility choices for bar minimisation. App-defined controls have separate 44 × 44 pt minimum targets. Keep full labels, VoiceOver heading order, number/unit grouping and absolute spoken dates through AX5.
+- With Reduce Transparency use the system’s accessible tab appearance and opaque `surfaceRaised` with a hairline wherever the app supplies material. With Reduce Motion use the native accessibility-aware tab transition and instant content updates or `TTMotion.fade`. Avoid animated camera refits, bouncing badges, auto-scroll animations and looping shimmer. Show static loading text.
+- Capture fixtures at the same viewport for Map healthy and badged. Include attribution and distinct speed colours. Capture Days populated across months, empty, loading, offline with saved rows and unreachable without cache. Capture Settings recording, zone sleep, stopped with a second sync fault, and AX5 stopped with Fix and stacked rows reachable by scrolling. Capture Unit changes and About the map, blocked uploads, Day details/deletion from both entry tabs and the opaque tab bar. Use synthetic geometry and dates throughout. See [tab compositions](mockups/tabs.html), [Day](mockups/day.html) and [Zones](mockups/zones.html).

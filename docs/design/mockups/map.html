@@ -1,171 +1,179 @@
 <!doctype html>
 <html lang="en-GB">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trackex map</title>
-<link rel="stylesheet" href="tokens.css">
-<script src="mock.js"></script>
-<style>
-  .strip .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 2px; }
-  .strip .months .chip { min-width: 0; padding: 6px 0 5px; }
-  .strip .years { display: grid; grid-template-columns: repeat(8, 1fr); gap: 3px; }
-  .strip .years .chip { min-width: 0; padding: 6px 0 5px; }
-</style>
-</head>
-<body>
-<div class="page">
-  <header>
-    <h1>All-time map</h1>
-    <p>The app's root. Full-bleed muted dark map, routes in one amber glow brighter where you have been more often. No tab bar: the pill changes the period, the round buttons switch speed colours and open the menu, the status dot appears only when something needs attention. Zones (home, office) and a deleted area are clipped out and leave no mark.</p>
-  </header>
-  <nav class="top"><a href="index.html">Overview and tokens</a><a class="here" href="map.html">Map</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="sync.html">Sync sheet</a><a href="screens.html">Import, Settings, onboarding</a><a href="watch.html">Watch</a></nav>
-
-  <div class="row">
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="all"></canvas>
-        <div class="pill floating solo"><div class="title"><span class="t-mapPill">All time</span><span class="t-mapPillDetail">1,284 days</span></div></div>
-        <div class="mapbtns">
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-speed"/></svg></div>
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Healthy, all time.</b> No status dot: everything is on the hub and tracking runs. The home and office zones are invisible; the routes simply stop at their edge.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="year" data-mode="speed"></canvas>
-        <div class="pill floating"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">2026</span><span class="t-mapPillDetail">214 days</span></div><span class="chev off"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="legend floating">
-          <div class="t-stripLabel c-secondary">Speed, km/h</div>
-          <div class="ramp"></div>
-          <div class="ticks t-stripLabel"><span style="left:19.6%">5</span><span style="left:39.3%">20</span><span style="left:62.1%">50</span><span style="left:87.8%">100</span></div>
-        </div>
-        <div class="mapbtns">
-          <div class="roundbtn floating on"><svg class="i lg"><use href="#i-speed"/></svg></div>
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Speed on, one year.</b> Violet walks, magenta and rose cycling, orange town driving, pale yellow motorway. Slow is dim and fast is bright, so the glow still reads. The forward chevron is off at the current year.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="month"></canvas>
-        <div class="pill floating"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">November 2026</span><span class="t-mapPillDetail">12 days</span></div><span class="chev off"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="strip floating">
-          <div class="chips years t-stripLabel">
-            <div class="chip text">All</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:6px"></div></div>2020</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:9px"></div></div>2021</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:14px"></div></div>2022</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:18px"></div></div>2023</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:22px"></div></div>2024</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:17px"></div></div>2025</div>
-            <div class="chip sel"><div class="barbox"><div class="bar" style="height:20px"></div></div>2026</div>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Trackex | All-time map</title>
+    <link rel="stylesheet" href="tokens.css">
+    <script src="mock.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header>
+        <h1>Build 12 · All-time map</h1><p>Historical compact layout. <a href="tabs.html#map">Open the current iPhone tabs</a>.</p><p>The period and Status share one surface. The stop message stays anchored while the date picker opens.</p>
+      </header>
+      <nav class="top">
+        <a href="index.html">Overview and tokens</a><a class="here" aria-current="page" href="map.html">Map</a><a href="day.html">Day</a><a href="status.html">Status</a>
+        <a href="zones.html">Zones</a><a href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a>
+      </nav>
+      <div class="row">
+        <figure class="shot" id="healthy">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+            </div>
           </div>
-          <div class="months t-stripLabel">
-            <div class="chip"><div class="barbox"><div class="bar" style="height:9px;width:10px"></div></div>J</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:7px;width:10px"></div></div>F</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:12px;width:10px"></div></div>M</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:15px;width:10px"></div></div>A</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:20px;width:10px"></div></div>M</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:22px;width:10px"></div></div>J</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:18px;width:10px"></div></div>J</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:21px;width:10px"></div></div>A</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:14px;width:10px"></div></div>S</div>
-            <div class="chip"><div class="barbox"><div class="bar" style="height:11px;width:10px"></div></div>O</div>
-            <div class="chip sel"><div class="barbox"><div class="bar" style="height:6px;width:10px"></div></div>N</div>
-            <div class="chip" style="opacity:.35"><div class="barbox"></div>D</div>
+          <figcaption>
+            <b>Healthy.</b> All time has no step buttons. The trailing ellipsis opens Status.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="stopped">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#problem"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+                <div class="stop-row">
+                  <svg aria-hidden="true" class="i c-error"><use href="#i-loc-slash"/></svg>
+                  <div class="stop-copy">
+                    <span class="t-bannerTitle">Tracking stopped</span> <span class="t-bannerBody c-secondary">· Location is off</span>
+                  </div>
+                  <span class="cell t-bannerTitle" aria-label="Fix, opens iOS Settings"><span class="fix">Fix</span></span>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Show speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+            </div>
           </div>
-          <div class="cal t-stripLabel" id="cal"></div>
-        </div>
-        <div class="mapbtns">
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-speed"/></svg></div>
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Time strip open.</b> Tap the pill: years with distance bars, then the months of 2026, then November as a calendar (dot brightness is that day's distance). Every tap applies at once from the cache; tap the map to close.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="all"></canvas>
-        <div class="statusdot floating pending"><span class="dot"></span>312</div>
-        <div class="pill floating solo"><div class="title"><span class="t-mapPill">All time</span><span class="t-mapPillDetail">1,284 days</span></div></div>
-        <div class="loadline"><i></i></div>
-        <div class="mapbtns">
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-speed"/></svg></div>
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Hub unreachable.</b> Amber dot with the number of points waiting (the tunnel is off); the map shows the saved history. The thin amber line under the pill is the loading state while it retries. Tap the dot for the Sync sheet.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="all"></canvas>
-        <div class="statusdot floating error"><span class="dot"></span></div>
-        <div class="pill floating solo"><div class="title"><span class="t-mapPill">All time</span><span class="t-mapPillDetail">1,284 days</span></div></div>
-        <div class="banner">
-          <svg class="i lg c-error"><use href="#i-loc-slash"/></svg>
-          <div class="txt"><div class="t-bannerTitle">Tracking stopped</div><div class="t-bannerBody">Location is set to While Using</div></div>
-          <span class="capsule error">Fix</span>
-        </div>
-        <div class="mapbtns">
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-speed"/></svg></div>
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Tracking stopped.</b> Pinned banner with the cause and one Fix (here it opens iOS Settings). It stays until tracking runs again; the status dot is red meanwhile.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="none"></canvas>
-        <div class="pill floating solo"><div class="title"><span class="t-mapPill">All time</span><span class="t-mapPillDetail">0 days</span></div></div>
-        <div class="centercard">
-          <svg class="i xl c-accent" style="width:40px;height:40px"><use href="#i-link"/></svg>
-          <div class="t-cardTitle">Pair with your hub</div>
-          <div class="t-footnote c-secondary">Your history lives on your hub. Pair once to see it here.</div>
-          <span class="capsule accent" style="margin-top:6px">Pair</span>
-        </div>
-        <div class="mapbtns">
-          <div class="roundbtn floating"><svg class="i lg"><use href="#i-ellipsis"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Unpaired.</b> The map without routes and a single card. With pairing done but no history yet, the card is replaced by a quiet caption: "No routes yet. Trackex records as you move."</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-period="all"></canvas>
-        <div class="pill floating solo"><div class="title"><span class="t-mapPill">All time</span><span class="t-mapPillDetail">1,284 days</span></div></div>
-        <div class="floating" style="position:absolute;right:12px;bottom:46px;width:220px;border-radius:14px;overflow:hidden;z-index:25;background:rgba(36,38,43,.86)">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;font-size:17px">Zones<svg class="i"><use href="#i-zones"/></svg></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;font-size:17px;border-top:0.5px solid var(--hairline)">Import<svg class="i"><use href="#i-import"/></svg></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;font-size:17px;border-top:0.5px solid var(--hairline)">Sync<svg class="i"><use href="#i-sync"/></svg></div>
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;font-size:17px;border-top:0.5px solid var(--hairline)">Settings<svg class="i"><use href="#i-gear"/></svg></div>
-        </div>
-      </div></div>
-      <figcaption><b>Menu.</b> The ellipsis button opens a standard menu: Zones, Import, Sync, Settings. Each pushes its screen over the map.</figcaption>
-    </figure>
-  </div>
-</div>
-<script>
-  // November 2026, weeks starting Monday; 1 November is a Sunday; today is the 13th.
-  const cal = document.getElementById("cal");
-  const had = { 1: .5, 2: 1, 3: .8, 4: 1, 5: .9, 6: .7, 8: .4, 9: 1, 10: .9, 11: .6, 12: 1, 13: .3 };
-  let html = ["M","T","W","T","F","S","S"].map(d => `<div class="h">${d}</div>`).join("");
-  for (let k = 0; k < 6; k++) html += "<div></div>";
-  for (let d = 1; d <= 30; d++) {
-    if (d > 13) html += `<div class="d future">${d}</div>`;
-    else if (had[d]) html += `<div class="d">${d}<i style="opacity:${had[d]}"></i></div>`;
-    else html += `<div class="d none">${d}<i style="opacity:0"></i></div>`;
-  }
-  cal.innerHTML = html;
-</script>
-</body>
+          <figcaption>
+            <b>Tracking stopped.</b> The cause and Fix sit in one row. The map stays available while permission is restored.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="strip">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-period="month"></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <span class="cell" aria-label="Previous period"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span><a class="cell period-label" aria-label="Close time strip" href="map.html#stopped">
+                  <span class="t-mapPill">November 2026 <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-up"/></svg></span><span class="t-mapPillDetail c-secondary">12 days</span></a>
+                  <span class="cell off" aria-label="Next period unavailable"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span><i class="divide"></i>
+                  <a class="cell status-end" aria-label="Status" href="status.html#problem"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+                <div class="stop-row">
+                  <svg aria-hidden="true" class="i c-error"><use href="#i-loc-slash"/></svg>
+                  <div class="stop-copy">
+                    <span class="t-bannerTitle">Tracking stopped</span> <span class="t-bannerBody c-secondary">· Location is off</span>
+                  </div>
+                  <span class="cell t-bannerTitle" aria-label="Fix, opens iOS Settings"><span class="fix">Fix</span></span>
+                </div>
+                <div class="strip floating">
+                  <div class="chips">
+                    <span class="chip t-stripLabel ">All time</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:6px"></i></i>2023</span>
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:14px"></i></i>2024</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:22px"></i></i>2025</span>
+                    <span class="chip t-stripLabel sel"><i class="barbox"><i class="bar" style="height:17px"></i></i>2026</span>
+                  </div>
+                  <div class="chips month-chips">
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:4px"></i></i>Jan</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:7px"></i></i>Feb</span>
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:10px"></i></i>Mar</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:13px"></i></i>Apr</span>
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:16px"></i></i>May</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:19px"></i></i>Jun</span>
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:22px"></i></i>Jul</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:6px"></i></i>Aug</span>
+                    <span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:9px"></i></i>Sep</span><span class="chip t-stripLabel "><i class="barbox"><i class="bar" style="height:12px"></i></i>Oct</span>
+                    <span class="chip t-stripLabel sel"><i class="barbox"><i class="bar" style="height:15px"></i></i>Nov</span><span class="chip t-stripLabel ">Dec</span>
+                  </div>
+                  <div class="cal t-stripLabel">
+                    <span class="h">M</span><span class="h">T</span><span class="h">W</span><span class="h">T</span><span class="h">F</span><span class="h">S</span>
+                    <span class="h">S</span><span></span><span></span><span></span><span></span><span></span><span></span><span class="d ">1<i style="opacity:0.5"></i></span>
+                    <span class="d ">2<i style="opacity:0.6000000000000001"></i></span><span class="d none">3</span><span class="d ">4<i style="opacity:0.8"></i></span>
+                    <span class="d ">5<i style="opacity:0.9"></i></span><span class="d none">6</span><span class="d none">7</span><span class="d ">8<i style="opacity:0.5"></i></span>
+                    <span class="d none">9</span><span class="d ">10<i style="opacity:0.7"></i></span><span class="d ">11<i style="opacity:0.8"></i></span><span class="d none">12</span>
+                    <span class="d none">13</span><span class="d ">14<i style="opacity:0.4"></i></span><span class="d none">15</span><span class="d ">16<i style="opacity:0.6000000000000001"></i></span>
+                    <span class="d none">17</span><span class="d ">18<i style="opacity:0.8"></i></span><span class="d none">19</span><span class="d ">20<i style="opacity:1"></i></span>
+                    <span class="d none">21</span><span class="d ">22<i style="opacity:0.5"></i></span><span class="d none">23</span><span class="d none">24</span>
+                    <span class="d none">25</span><span class="d none">26</span><span class="d none">27</span><span class="d none">28</span><span class="d none">29</span>
+                    <span class="d none">30</span>
+                  </div>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Show speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            <b>Choosing a period during a stop.</b> The strip opens below Fix. Years and months scroll horizontally within independent rows.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="ax">
+          <div class="phone">
+            <div class="screen ax">
+              <canvas class="map" aria-hidden="true" data-period="month"></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">November 2026 <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">12 days</span></a><span class="cell" aria-label="Previous period"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                  <span class="cell off" aria-label="Next period unavailable"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Show speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            <b>Largest accessibility text.</b> The title and count take the full width. Previous, Next and Status keep separate targets on the second row.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="speed">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-period="year" data-mode="speed"></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <span class="cell" aria-label="Previous period"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span><a class="cell period-label" aria-label="Open time strip" href="map.html#strip">
+                  <span class="t-mapPill">2026 <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span><span class="t-mapPillDetail c-secondary">214 days</span></a>
+                  <span class="cell off" aria-label="Next period unavailable"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span><i class="divide"></i>
+                  <a class="cell status-end issue t-caption" aria-label="Status, saved history, 12 points waiting" href="status.html#problem"><svg aria-hidden="true" class="i c-pending"><use href="#i-wifi-slash"/></svg>Saved copy · 12</a>
+                </div>
+              </div>
+              <div class="legend floating">
+                <div class="t-stripLabel c-secondary">
+                  Speed, km/h
+                </div>
+                <div class="ramp">
+                </div>
+                <div class="ticks t-stripLabel">
+                  <span style="left:19.6%">5</span><span style="left:39.3%">20</span><span style="left:62.1%">50</span><span style="left:87.8%">100</span>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#healthy" aria-label="Turn speed colours off" class="roundbtn floating on"><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            <b>Speed on, saved copy.</b> The veil sits below the route. Saved copy opens Status. The legend clears Maps attribution.
+          </figcaption>
+        </figure>
+      </div>
+    </main>
+  </body>
 </html>

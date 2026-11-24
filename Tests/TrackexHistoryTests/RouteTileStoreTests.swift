@@ -277,13 +277,18 @@ private actor GatedTileHub: HubTileFetching {
         #expect(tiles.cachedTile(keyA) == nil)
     }
 
-    @Test func anAreaDeletionDropsTheCacheButDoesNotHoldTilesBack() async throws {
+    @Test func anAreaDeletionDropsTheCacheAndHoldsTilesBackUntilConfirmed() async throws {
         let rig = try Rig()
         let before = try await rig.store.routeTileDeletionState()
-        _ = try await rig.store.deleteLocally(.area(deletedCircle))
+        let ticket = try await rig.store.deleteLocally(.area(deletedCircle))
         let after = try await rig.store.routeTileDeletionState()
         #expect(after.fingerprint != before.fingerprint)
-        #expect(!after.hasUnconfirmed)
+        #expect(after.hasUnconfirmed)
+        try await rig.store.markInFlight(ticket.id.rawValue)
+        try await rig.store.acknowledgeDelete(ticket.id.rawValue, hubDeleted: 3)
+        let confirmed = try await rig.store.routeTileDeletionState()
+        #expect(confirmed.fingerprint != after.fingerprint)
+        #expect(!confirmed.hasUnconfirmed)
     }
 
     @Test func anImportUndoHoldsTilesBackUntilTheHubConfirmsIt() async throws {

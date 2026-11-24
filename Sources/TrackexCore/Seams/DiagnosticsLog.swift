@@ -10,6 +10,8 @@ public enum DiagnosticsKind: String, Sendable, Hashable, CaseIterable, Codable {
 public enum DiagnosticsValue: Sendable, Hashable {
     case string(String)
     case int(Int)
+    /// A 64-bit integer, such as epoch milliseconds (Int is 32 bits on the watch, arm64_32).
+    case int64(Int64)
     case double(Double)
     case bool(Bool)
 }

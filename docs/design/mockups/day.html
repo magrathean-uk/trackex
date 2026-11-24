@@ -1,116 +1,263 @@
 <!doctype html>
 <html lang="en-GB">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trackex day view</title>
-<link rel="stylesheet" href="tokens.css">
-<script src="mock.js"></script>
-<style>
-  .daypill { top: 59px; }
-  .backbtn { left: 12px; top: 57px; z-index: 21; }
-  .expanded { position: absolute; left: 0; right: 0; bottom: 0; height: 64%; border-radius: 22px 22px 0 0; padding: 8px 16px 40px; z-index: 22; display: flex; flex-direction: column; gap: 14px; }
-  .expanded .chartcard { background: var(--surfaceRaised); border-radius: var(--radiusCard); padding: 12px 12px 8px; }
-  .expanded svg.speedchart { width: 100%; height: auto; display: block; margin-top: 6px; }
-  .minilegend { display: flex; align-items: center; gap: 8px; margin-top: 6px; color: var(--textTertiary); }
-  .minilegend .ramp { flex: 1; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--speedRamp0), var(--speedRamp1) 25%, var(--speedRamp2) 50%, var(--speedRamp3) 75%, var(--speedRamp4)); }
-  .delbtn { height: 48px; border-radius: 12px; background: var(--surfaceControl); color: var(--statusError); display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 17px; font-weight: 600; margin-top: auto; }
-  .cached { display: flex; align-items: center; gap: 6px; color: var(--textSecondary); margin-top: 10px; }
-</style>
-</head>
-<body>
-<div class="page">
-  <header>
-    <h1>Day view</h1>
-    <p>Opened by tapping a route on the map. The whole screen is the day's route on the dark map, coloured by speed; a floating strip holds the figures and expands to the speed chart and delete. Zones and deleted areas are clipped here too: the drive starts at the edge of the home zone, not at the door.</p>
-  </header>
-  <nav class="top"><a href="index.html">Overview and tokens</a><a href="map.html">Map</a><a class="here" href="day.html">Day view</a><a href="zones.html">Zones</a><a href="sync.html">Sync sheet</a><a href="screens.html">Import, Settings, onboarding</a><a href="watch.html">Watch</a></nav>
-
-  <div class="row">
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-view="day" data-bottom-pad="200"></canvas>
-        <div class="roundbtn floating backbtn"><svg class="i lg"><use href="#i-chev-l"/></svg></div>
-        <div class="pill floating daypill"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">Sat 7 Nov 2026</span></div><span class="chev"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="daystrip floating">
-          <div class="grabber"></div>
-          <div class="figs3">
-            <div class="fig"><span class="t-caption">Distance</span><span class="t-metricSecondaryValue">42.7 km</span></div>
-            <div class="fig"><span class="t-caption">Duration</span><span class="t-metricSecondaryValue">6 h 05 m</span></div>
-            <div class="fig"><span class="t-caption">Max speed</span><span class="t-metricSecondaryValue">118 km/h</span></div>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Trackex | Day view</title>
+    <link rel="stylesheet" href="tokens.css">
+    <script src="mock.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header>
+        <h1>Day view</h1><p>Three readings travel with the date. The lower map stays clear until Day details opens.</p>
+      </header>
+      <nav class="top">
+        <a href="index.html">Overview and tokens</a><a href="tabs.html#map">Map</a><a href="tabs.html#days">Days</a><a class="here" aria-current="page" href="day.html">Day</a><a href="tabs.html#settings">Settings</a>
+        <a href="zones.html">Zones</a><a href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a>
+      </nav>
+      <div class="row">
+        <figure class="shot" id="collapsed">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-view="day" data-top-pad="180" data-bottom-pad="90"></canvas>
+              <div class="compact-top">
+                <div class="rail day-rail">
+                  <div class="day-nav">
+                    <a class="cell" aria-label="Back to Map" href="tabs.html#map"><svg aria-hidden="true" class="i"><use href="#i-back"/></svg></a><span class="cell" aria-label="Previous day"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                    <span class="date t-mapPill">Tue 10 Nov 2026</span><span class="cell" aria-label="Next day"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span>
+                  </div>
+                  <p class="day-summary t-caption">42.7 km · 1 h 15 min · Max 118 km/h</p>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="#details" aria-label="Day details" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-chart"/></svg></a>
+              </div>
+            </div>
           </div>
-        </div>
-      </div></div>
-      <figcaption><b>Collapsed.</b> Back button, a day pill that steps to the previous and next day with history, and three figures. Motorway in pale yellow, the walk in violet, town driving in rose and orange.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-view="day" data-bottom-pad="560"></canvas>
-        <div class="roundbtn floating backbtn"><svg class="i lg"><use href="#i-chev-l"/></svg></div>
-        <div class="pill floating daypill"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">Sat 7 Nov 2026</span></div><span class="chev"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="expanded floating" style="background:rgba(14,15,18,.9)">
-          <div class="grabber" style="margin-bottom:0"></div>
-          <div class="figs4">
-            <div class="fig"><span class="t-caption c-secondary">Distance</span><div class="t-metricValue">42.7 km</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Duration</span><div class="t-metricValue">6 h 05 m</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Max speed</span><div class="t-metricValue">118 km/h</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Mean speed</span><div class="t-metricValue">18 km/h</div></div>
+          <figcaption>
+            <b>Collapsed.</b> Back and both day steps share the date row. The chart button opens details.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="details">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-view="day" data-top-pad="180" data-bottom-pad="440"></canvas>
+              <div class="compact-top">
+                <div class="rail day-rail">
+                  <div class="day-nav">
+                    <a class="cell" aria-label="Back to Map" href="tabs.html#map"><svg aria-hidden="true" class="i"><use href="#i-back"/></svg></a><span class="cell" aria-label="Previous day"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                    <span class="date t-mapPill">Tue 10 Nov 2026</span><span class="cell" aria-label="Next day"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span>
+                  </div>
+                  <p class="day-summary t-caption">42.7 km · 1 h 15 min · Max 118 km/h</p>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="#details" aria-label="Day details" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-chart"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet medium">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Day details</span><a class="cell t-label" aria-label="Done" href="#collapsed">Done</a>
+                </header>
+                <div class="metrics day-metrics">
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">42.7 km</span><span class="t-caption">Distance</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">1 h 15 min</span><span class="t-caption">Duration</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">118 km/h</span><span class="t-caption">Max speed</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">34 km/h</span><span class="t-caption">Mean speed</span>
+                  </div>
+                </div>
+                <section class="sheet-block">
+                  <h3 class="t-cardTitle">Speed over time</h3>
+                  <div class="chart-readout t-stripLabel c-secondary">
+                    <span>Speed, km/h</span><span>Drag across the chart to read it</span>
+                  </div>
+                  <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
+                  <div class="chart-scale t-stripLabel c-secondary">
+                    Slow<i></i>Fast
+                  </div>
+                </section>
+                <div class="link-group">
+                  <div class="list-link action t-rowTitle">
+                    <svg aria-hidden="true" class="i"><use href="#i-share"/></svg>Export GPX
+                  </div>
+                  <a href="#delete" class="list-link action t-rowTitle"><svg aria-hidden="true" class="i"><use href="#i-trash"/></svg>Delete this day</a>
+                </div>
+              </section>
+            </div>
           </div>
-          <div class="chartcard">
-            <div class="t-cardTitle">Speed over time</div>
-            <svg class="speedchart"></svg>
-            <div class="minilegend t-stripLabel"><span>Slow</span><span class="ramp"></span><span>Fast</span></div>
+          <figcaption>
+            <b>Day details.</b> Scroll at medium height or expand to large for the chart, GPX export and deletion.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="details-large">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-view="day" data-top-pad="180" data-bottom-pad="440"></canvas>
+              <div class="compact-top">
+                <div class="rail day-rail">
+                  <div class="day-nav">
+                    <a class="cell" aria-label="Back to Map" href="tabs.html#map"><svg aria-hidden="true" class="i"><use href="#i-back"/></svg></a><span class="cell" aria-label="Previous day"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                    <span class="date t-mapPill">Tue 10 Nov 2026</span><span class="cell" aria-label="Next day"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span>
+                  </div>
+                  <p class="day-summary t-caption">42.7 km · 1 h 15 min · Max 118 km/h</p>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="#details" aria-label="Day details" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-chart"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Day details</span><a class="cell t-label" aria-label="Done" href="#collapsed">Done</a>
+                </header>
+                <div class="metrics day-metrics">
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">42.7 km</span><span class="t-caption">Distance</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">1 h 15 min</span><span class="t-caption">Duration</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">118 km/h</span><span class="t-caption">Max speed</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">34 km/h</span><span class="t-caption">Mean speed</span>
+                  </div>
+                </div>
+                <section class="sheet-block">
+                  <h3 class="t-cardTitle">Speed over time</h3>
+                  <div class="chart-readout t-stripLabel c-secondary">
+                    <span>Speed, km/h</span><span>Drag across the chart to read it</span>
+                  </div>
+                  <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
+                  <div class="chart-scale t-stripLabel c-secondary">
+                    Slow<i></i>Fast
+                  </div>
+                </section>
+                <div class="link-group">
+                  <div class="list-link action t-rowTitle">
+                    <svg aria-hidden="true" class="i"><use href="#i-share"/></svg>Export GPX
+                  </div>
+                  <a href="#delete" class="list-link action t-rowTitle"><svg aria-hidden="true" class="i"><use href="#i-trash"/></svg>Delete this day</a>
+                </div>
+              </section>
+            </div>
           </div>
-          <div class="delbtn"><svg class="i"><use href="#i-trash"/></svg>Delete this day</div>
-        </div>
-      </div></div>
-      <figcaption><b>Expanded.</b> Drag or tap the strip: four figures, the speed chart (the line takes the speed colours along its height, so it matches the route), and Delete this day at the bottom, away from the thumb's resting place.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-view="day" data-bottom-pad="230"></canvas>
-        <div class="roundbtn floating backbtn"><svg class="i lg"><use href="#i-chev-l"/></svg></div>
-        <div class="pill floating daypill"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">Sat 7 Nov 2026</span></div><span class="chev"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="daystrip floating">
-          <div class="grabber"></div>
-          <div class="figs3">
-            <div class="fig"><span class="t-caption">Distance</span><span class="t-metricSecondaryValue">42.7 km</span></div>
-            <div class="fig"><span class="t-caption">Duration</span><span class="t-metricSecondaryValue">6 h 05 m</span></div>
-            <div class="fig"><span class="t-caption">Max speed</span><span class="t-metricSecondaryValue">118 km/h</span></div>
+          <figcaption>
+            <b>Details at the large detent.</b> All four readings, the speed chart, export and deletion share one scroll surface.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="cache">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-view="day" data-top-pad="180" data-bottom-pad="90"></canvas>
+              <div class="compact-top">
+                <div class="rail day-rail">
+                  <div class="day-nav">
+                    <a class="cell" aria-label="Back to Map" href="tabs.html#map"><svg aria-hidden="true" class="i"><use href="#i-back"/></svg></a><span class="cell" aria-label="Previous day"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                    <span class="date t-mapPill">Tue 10 Nov 2026</span><span class="cell" aria-label="Next day"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span>
+                  </div>
+                  <p class="day-summary t-caption">42.7 km · 1 h 15 min · Max 118 km/h</p><p class="cache-line t-caption"><svg aria-hidden="true" class="i sm c-pending"><use href="#i-wifi-slash"/></svg>Saved copy, hub unreachable</p>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="#details" aria-label="Day details" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-chart"/></svg></a>
+              </div>
+            </div>
           </div>
-          <div class="cached t-caption"><svg class="i sm"><use href="#i-wifi-slash"/></svg>Saved copy, hub unreachable</div>
-        </div>
-      </div></div>
-      <figcaption><b>From the cache.</b> The hub is unreachable, so the strip says the day is the saved copy. Everything else works offline.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <canvas class="map" data-view="day" data-bottom-pad="560"></canvas>
-        <div class="roundbtn floating backbtn"><svg class="i lg"><use href="#i-chev-l"/></svg></div>
-        <div class="pill floating daypill"><span class="chev"><svg class="i"><use href="#i-chev-l"/></svg></span><div class="title"><span class="t-mapPill">Sat 7 Nov 2026</span></div><span class="chev"><svg class="i"><use href="#i-chev-r"/></svg></span></div>
-        <div class="expanded floating" style="background:rgba(14,15,18,.9)">
-          <div class="grabber" style="margin-bottom:0"></div>
-          <div class="figs4">
-            <div class="fig"><span class="t-caption c-secondary">Distance</span><div class="t-metricValue">42.7 km</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Duration</span><div class="t-metricValue">6 h 05 m</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Max speed</span><div class="t-metricValue">118 km/h</div></div>
-            <div class="fig"><span class="t-caption c-secondary">Mean speed</span><div class="t-metricValue">18 km/h</div></div>
+          <figcaption>
+            <b>Saved copy.</b> The cache cause appears directly under the figures.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="delete">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" data-view="day" data-top-pad="180" data-bottom-pad="440"></canvas>
+              <div class="compact-top">
+                <div class="rail day-rail">
+                  <div class="day-nav">
+                    <a class="cell" aria-label="Back to Map" href="tabs.html#map"><svg aria-hidden="true" class="i"><use href="#i-back"/></svg></a><span class="cell" aria-label="Previous day"><svg aria-hidden="true" class="i"><use href="#i-chev-l"/></svg></span>
+                    <span class="date t-mapPill">Tue 10 Nov 2026</span><span class="cell" aria-label="Next day"><svg aria-hidden="true" class="i"><use href="#i-chev-r"/></svg></span>
+                  </div>
+                  <p class="day-summary t-caption">42.7 km · 1 h 15 min · Max 118 km/h</p>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="#details" aria-label="Day details" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-chart"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet medium">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Day details</span><a class="cell t-label" aria-label="Done" href="#collapsed">Done</a>
+                </header>
+                <div class="metrics day-metrics">
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">42.7 km</span><span class="t-caption">Distance</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">1 h 15 min</span><span class="t-caption">Duration</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">118 km/h</span><span class="t-caption">Max speed</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">34 km/h</span><span class="t-caption">Mean speed</span>
+                  </div>
+                </div>
+                <section class="sheet-block">
+                  <h3 class="t-cardTitle">Speed over time</h3>
+                  <div class="chart-readout t-stripLabel c-secondary">
+                    <span>Speed, km/h</span><span>Drag across the chart to read it</span>
+                  </div>
+                  <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
+                  <div class="chart-scale t-stripLabel c-secondary">
+                    Slow<i></i>Fast
+                  </div>
+                </section>
+                <div class="link-group">
+                  <div class="list-link action t-rowTitle">
+                    <svg aria-hidden="true" class="i"><use href="#i-share"/></svg>Export GPX
+                  </div>
+                  <a href="#delete" class="list-link action t-rowTitle"><svg aria-hidden="true" class="i"><use href="#i-trash"/></svg>Delete this day</a>
+                </div>
+              </section>
+              <div class="alert">
+                <div class="body">
+                  <b>Delete this day?</b><p>Every point of this day is removed from this phone and from the hub.</p>
+                </div>
+                <div class="acts">
+                  <a class="cell" href="#details">Cancel</a><span class="cell destr">Delete</span>
+                </div>
+              </div>
+            </div>
           </div>
-          <div class="chartcard"><div class="t-cardTitle">Speed over time</div><svg class="speedchart"></svg></div>
-          <div class="delbtn"><svg class="i"><use href="#i-trash"/></svg>Delete this day</div>
-        </div>
-        <div class="scrim"></div>
-        <div class="alert">
-          <div class="body"><b>Delete this day?</b><p>Every point of this day is removed from this phone and from the hub.</p></div>
-          <div class="acts"><span>Cancel</span><span class="destr">Delete</span></div>
-        </div>
-      </div></div>
-      <figcaption><b>Delete.</b> One confirmation, wording as now. On Delete the view returns to the map without the day; the amber status dot shows the deletion as pending until the hub confirms.</figcaption>
-    </figure>
-  </div>
-</div>
-</body>
+          <figcaption>
+            <b>Delete confirmation.</b> Cancelling returns to details. The deletion status is retained until the hub answers.
+          </figcaption>
+        </figure>
+      </div>
+    </main>
+  </body>
 </html>

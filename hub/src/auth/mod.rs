@@ -3,6 +3,8 @@
 
 pub mod token;
 
+use std::fmt;
+
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -21,12 +23,22 @@ pub const PAIR_BODY_LIMIT: usize = 4096;
 pub const INVITATION_LIFETIME_MS: i64 = 3_600_000;
 
 /// The device behind a request that passed [`require_bearer`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Device {
     pub device_id: String,
     pub kind: BearerKind,
     /// The presented bearer; rotation at the maximum lifetime returns it unchanged.
     token: String,
+}
+
+impl fmt::Debug for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Device")
+            .field("device_id", &self.device_id)
+            .field("kind", &self.kind)
+            .field("token", &"[redacted]")
+            .finish()
+    }
 }
 
 /// True for paths that need no bearer: `/v1/pair` and everything outside `/v1/`.
@@ -77,21 +89,41 @@ pub async fn require_bearer(
 }
 
 /// `POST /v1/pair` body.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PairRequest {
     code: String,
     device_name: String,
 }
 
+impl fmt::Debug for PairRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairRequest")
+            .field("code", &"[redacted]")
+            .field("device_name", &self.device_name)
+            .finish()
+    }
+}
+
 /// `POST /v1/pair` and `POST /v1/device/rotate` reply.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 struct Credential {
     device_id: String,
     token: String,
     expires_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
+}
+
+impl fmt::Debug for Credential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Credential")
+            .field("device_id", &self.device_id)
+            .field("token", &"[redacted]")
+            .field("expires_at", &self.expires_at)
+            .field("reason", &self.reason)
+            .finish()
+    }
 }
 
 fn valid_device_name(name: &str) -> bool {
@@ -109,6 +141,16 @@ pub async fn pair(State(state): State<ApiState>, body: Body) -> Result<Response,
                 format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
             )
         })?;
+    if bytes
+        .iter()
+        .copied()
+        .find(|byte| !matches!(byte, b' ' | b'\n' | b'\r' | b'\t'))
+        != Some(b'{')
+    {
+        return Err(ApiError::invalid_body(
+            "pairing request must be a JSON object",
+        ));
+    }
     let Json(request) = Json::<PairRequest>::from_bytes(&bytes)
         .map_err(|e| ApiError::invalid_body(format!("invalid pairing request: {e}")))?;
     if !token::is_code_shaped(&request.code) {
@@ -161,7 +203,12 @@ fn derive_successor(secret: &[u8], device_id: &str, replaced_hash: &[u8]) -> (St
 pub async fn rotate(
     State(state): State<ApiState>,
     axum::Extension(device): axum::Extension<Device>,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<Response, ApiError> {
+    if !body_is_empty(&headers, body).await {
+        return Err(ApiError::invalid_body("rotate takes no body"));
+    }
     let hash = token::sha256(device.token.as_bytes());
     let before = match device.kind {
         BearerKind::Current { expires_ms } => Some(expires_ms),
@@ -207,16 +254,7 @@ pub async fn revoke(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
-    let empty = declared.unwrap_or(0) == 0
-        && axum::body::to_bytes(body, PAIR_BODY_LIMIT)
-            .await
-            .as_ref()
-            .is_ok_and(Bytes::is_empty);
-    if !empty {
+    if !body_is_empty(&headers, body).await {
         return Err(ApiError::invalid_body("revoke takes no body"));
     }
     let now = state.now_ms();
@@ -229,6 +267,18 @@ pub async fn revoke(
     } else {
         Err(ApiError::unauthorized())
     }
+}
+
+async fn body_is_empty(headers: &HeaderMap, body: Body) -> bool {
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    declared.unwrap_or(0) == 0
+        && axum::body::to_bytes(body, PAIR_BODY_LIMIT)
+            .await
+            .as_ref()
+            .is_ok_and(Bytes::is_empty)
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, or with `.mmm` when the milliseconds are not zero, for UTC `ms`.
@@ -283,5 +333,39 @@ mod tests {
         assert!(!valid_device_name(""));
         assert!(!valid_device_name(&"x".repeat(129)));
         assert!(!valid_device_name("a\u{7}b"));
+    }
+
+    #[test]
+    fn credential_debug_formatting_redacts_secrets() {
+        let secret = "credential-secret-not-for-debug";
+        let device = Device {
+            device_id: "phone-1".to_owned(),
+            kind: BearerKind::Grace,
+            token: secret.to_owned(),
+        };
+        let request = PairRequest {
+            code: secret.to_owned(),
+            device_name: "G iPhone".to_owned(),
+        };
+        let credential = Credential {
+            device_id: "phone-1".to_owned(),
+            token: secret.to_owned(),
+            expires_at: "2026-12-11T11:00:00Z".to_owned(),
+            reason: None,
+        };
+        let rotation = Rotation::Successor {
+            token: secret.to_owned(),
+            expires_ms: 1,
+        };
+
+        for debug in [
+            format!("{device:?}"),
+            format!("{request:?}"),
+            format!("{credential:?}"),
+            format!("{rotation:?}"),
+        ] {
+            assert!(debug.contains("[redacted]"), "{debug}");
+            assert!(!debug.contains(secret), "{debug}");
+        }
     }
 }

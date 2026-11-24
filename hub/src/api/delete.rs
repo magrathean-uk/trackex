@@ -26,8 +26,7 @@ use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
 use crate::geo::{KEEP_MARGIN_M, edge_circle_gap, parse_date};
-use crate::store::StoreError;
-use crate::store::{geometry, tiles};
+use crate::store::{StoreError, geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
@@ -218,12 +217,20 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
         rebuild_day(&tx, day)?;
         tiles::retake_bounds(&tx, day)?;
     }
-    // A tombstone also splits a stored pair of any other local day it falls inside.
-    let mut keys: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
+    // A day none of whose rows changed can still hold remaining points of a source on both sides
+    // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
+    // and summary are rebuilt too.
+    let mut keys: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for (_, _, ts_ms, source) in &plan.deleted {
-        keys.entry(source.clone()).or_default().insert(*ts_ms);
+        keys.entry(source.as_str()).or_default().push(*ts_ms);
     }
-    geometry::clear_split_days(&tx, &keys, &plan.days)?;
+    for (source, mut ts) in keys {
+        ts.sort_unstable();
+        for day in geometry::days_spanning(&tx, source, &ts)?.difference(&plan.days) {
+            rebuild_day(&tx, day)?;
+            geometry::bump_generation(&tx, day)?;
+        }
+    }
     tx.commit()?;
     Ok(plan.deleted.len())
 }

@@ -192,14 +192,19 @@ public struct TrackingPipeline: Sendable {
 
     private mutating func handleSample(_ sample: LocationSample, zones: ZoneSet) -> TrackingStep {
         var step = TrackingStep(diagnostics: fixDiagnostics(sample))
-        let speed = speed(of: sample)
         let usable = Self.isUsable(sample)
-        if usable { references.note(sample) }
         var point = Self.point(from: sample)
+        let inside = usable && zones.contains(point)
+        if let open = stay,
+           sample.timestamp < open.arrivedAt || (inside && sample.timestamp == open.arrivedAt) {
+            return step
+        }
+        let speed = speed(of: sample)
+        if usable { references.note(sample) }
         point.speed = speed ?? 0
 
-        if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: zones.contains(point)) }
-        if usable, zones.contains(point) {
+        if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside) }
+        if inside {
             step.points = enterZone(point)
             step.sleepZones = zones.circles.filter { ZoneSet(circles: [$0]).contains(point) }
         } else if usable, isStationary, let arrival = pendingArrival {
@@ -246,7 +251,7 @@ public struct TrackingPipeline: Sendable {
             stayLastSeen = max(stayLastSeen ?? point.timestamp, point.timestamp)
             return []
         }
-        guard !isStationary else { return [] }
+        guard !isStationary, point.timestamp > open.arrivedAt else { return [] }
         let seen = [open.movingSince, stayLastSeen].compactMap { $0 }.max() ?? point.timestamp
         var leftTime = min(seen, point.timestamp - Self.timestampStep)
         if hasSpeed {

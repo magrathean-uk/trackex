@@ -7,7 +7,8 @@ import Foundation
 /// re-entry one with `breakBefore`); `keep` is set on every point that, or whose raw edge to a
 /// neighbour, lies within `Contract.keepMarginMetres` of a zone. The last outside point waits in
 /// `ZoneFilterState.held` until its successor's raw edge is known. `finish` releases it and starts a
-/// fresh stream: no raw edge is drawn from before a `finish` to after it.
+/// fresh stream: no raw edge is drawn from before a `finish` to after it, nor across a point with
+/// `breakBefore` or a gap over `Contract.segmentGapSeconds`.
 public struct ZoneFilter: ZoneFiltering {
     public init() {}
 
@@ -15,6 +16,14 @@ public struct ZoneFilter: ZoneFiltering {
         let circles = ZoneSet(circles: zones).circles
         var out: [Point] = []
         for p in points {
+            if let prev = state.previousRaw,
+               p.breakBefore || p.timestamp.timeIntervalSince(prev.timestamp) > Contract.segmentGapSeconds {
+                // A segment break or a sampling gap: no raw edge joins the two, so no rim point or line
+                // crosses it (#12). The held point is released under the current zones and this point starts
+                // a fresh stream; a break on a point that is then hidden passes to the next one emitted.
+                if let h = state.held, !Self.isInside(h, circles) { out.append(h) }
+                state = ZoneFilterState()
+            }
             let inside = circles.contains { Self.gap(of: p.coordinate, to: $0) < 0 }
             let pointNear = circles.contains { Self.gap(of: p.coordinate, to: $0) <= Contract.keepMarginMetres }
             var candidate = p
@@ -146,7 +155,7 @@ public struct ZoneFilter: ZoneFiltering {
         var p = entry ? to : from
         p.latitude = c.latitude
         p.longitude = c.longitude
-        p.timestamp = Date(epochMilliseconds: t0 + Int((Double(t1 - t0) * u).rounded()))
+        p.timestamp = Date(epochMilliseconds: t0 + Int64((Double(t1 - t0) * u).rounded()))
         p.event = nil
         p.synthetic = true
         p.breakBefore = entry

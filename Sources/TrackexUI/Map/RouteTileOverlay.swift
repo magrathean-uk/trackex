@@ -134,14 +134,14 @@ public final class RouteTileOverlay: NSObject, MKOverlay {
     public var boundingMapRect: MKMapRect { .world }
 }
 
-/// Draws the cached route tiles under each MapKit draw tile, clipped by the same zone and deleted-area
-/// circles as the glow lines (`GlowRenderCore.clipOut`), and asks the tile source for what is missing
-/// or not yet revalidated; a tile that arrives redraws its area.
+/// Draws the cached route tiles under each MapKit draw tile in speed colour (build 13; a v1 tile without
+/// bands in the glow colour), clipped by the same zone circles as the glow lines (`GlowRenderCore.clipOut`;
+/// tiles are held back while a day or area deletion is unconfirmed, `MapModel.drawsFromTiles`), and asks
+/// the tile source for what is missing or not yet revalidated; a tile that arrives redraws its area.
 public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     private struct Content {
         var enabled = false
         var clipCircles: [ZoneCircle] = []
-        var colourBySpeed = false
         var revision = -1
     }
 
@@ -157,11 +157,9 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     public var revision: Int { content.withLock { $0.revision } }
 
-    /// Turns tile drawing on or off and replaces the clip circles and the colouring; redraws everything.
-    public func show(enabled: Bool, clipCircles: [ZoneCircle], colourBySpeed: Bool = false, revision: Int) {
-        content.withLock {
-            $0 = Content(enabled: enabled, clipCircles: clipCircles, colourBySpeed: colourBySpeed, revision: revision)
-        }
+    /// Turns tile drawing on or off and replaces the clip circles; redraws everything.
+    public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int) {
+        content.withLock { $0 = Content(enabled: enabled, clipCircles: clipCircles, revision: revision) }
         setNeedsDisplay()
     }
 
@@ -187,7 +185,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 1)
         for tile in drawable {
             let paths = RouteTileGeometry.paths(
-                of: tile, within: mapRect, padding: reach, origin: origin, byBand: content.colourBySpeed)
+                of: tile, within: mapRect, padding: reach, origin: origin, byBand: true)
             for (band, path) in paths where !path.isEmpty {
                 let colour = RouteTileGeometry.colour(band: band)
                 stroke(path, colour, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)

@@ -12,22 +12,32 @@
   const ICONS = {
     "chev-l": '<path d="M15 5l-7 7 7 7"/>',
     "chev-r": '<path d="M9 5l7 7-7 7"/>',
+    "chev-up": '<path d="m6 15 6-6 6 6"/>',
+    "chev-down": '<path d="m6 9 6 6 6-6"/>',
+    "back": '<path d="M20 12H4m7-7-7 7 7 7"/>',
+    "chart": '<path d="M3 4v16h18M6 15l4-6 4 4 6-9"/>',
+    "share": '<path d="M6 10H4v11h16V10h-2M12 15V3m-4 4 4-4 4 4"/>',
     "speed": '<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4.5-5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/>',
     "ellipsis": '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
     "loc-fill": '<path d="M20 4L4 11l7 2 2 7z" fill="currentColor"/>',
     "loc": '<path d="M20 4L4 11l7 2 2 7z"/>',
     "loc-slash": '<path d="M20 4L4 11l7 2 2 7z"/><path d="M3 3l18 18"/>',
     "moon": '<path d="M19 14.5A8 8 0 0 1 9.5 5a8 8 0 1 0 9.5 9.5z" fill="currentColor"/>',
-    "excl-circle": '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M12 7v6" stroke="#000"/><circle cx="12" cy="16.5" r="1.2" fill="#000" stroke="none"/>',
+    "excl-circle": '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M12 7v6" stroke="var(--onFill)"/><circle cx="12" cy="16.5" r="1.2" fill="var(--onFill)" stroke="none"/>',
     "wifi-slash": '<path d="M2 8.5a15 15 0 0 1 20 0M5 12a10 10 0 0 1 14 0M8.5 15.5a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/><path d="M3 3l18 18"/>',
-    "check-circle": '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M7.5 12.5l3 3 6-6.5" stroke="#000"/>',
+    "check-circle": '<circle cx="12" cy="12" r="10" fill="currentColor" stroke="none"/><path d="M7.5 12.5l3 3 6-6.5" stroke="var(--onFill)"/>',
     "up-circle": '<circle cx="12" cy="12" r="9.5"/><path d="M12 16.5v-9M8 11l4-4 4 4"/>',
-    "warn": '<path d="M12 3L2 20h20z" fill="currentColor" stroke="none"/><path d="M12 9v5" stroke="#000"/><circle cx="12" cy="17" r="1.1" fill="#000" stroke="none"/>',
+    "warn": '<path d="M12 3L2 20h20z" fill="currentColor" stroke="none"/><path d="M12 9v5" stroke="var(--onFill)"/><circle cx="12" cy="17" r="1.1" fill="var(--onFill)" stroke="none"/>',
     "trash": '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
     "map": '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
     "zones": '<circle cx="12" cy="12" r="8" stroke-dasharray="3 3"/>',
     "import": '<path d="M12 3v12M7 10l5 5 5-5M4 19h16"/>',
-    "gear": '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>',
+    "calendar": '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4M8 14h2M14 14h2M8 17h2"/>',
+    "watch": '<rect x="6" y="6" width="12" height="12" rx="4"/><path d="M8 6l1-4h6l1 4M8 18l1 4h6l1-4M12 9v3l2 1"/>',
+    "clock": '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+    "number": '<path d="M10 3L7 21M17 3l-3 18M4 9h17M3 15h17"/>',
+    "ruler": '<path d="m3 15 12-12 6 6L9 21zM7 11l2 2M10 8l2 2M13 5l2 2"/>',
+    "gear": '<circle cx="12" cy="12" r="3"/><path d="M10 2h4l.6 2.4 2 .9 2.3-.9 2 3.4-1.8 1.8.2 2.3 1.9 1.6-1.5 3.7-2.4-.1-1.7 1.6-.5 2.4h-4l-.6-2.4-2-.9-2.3.9-2-3.4 1.8-1.8-.2-2.3-1.9-1.6 1.5-3.7 2.4.1 1.7-1.6z"/>',
     "sync": '<path d="M20 11a8 8 0 0 0-14-5l-2 2M4 13a8 8 0 0 0 14 5l2-2"/><path d="M4 4v4h4M20 20v-4h-4"/>',
     "bell": '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/>',
     "bell-slash": '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4M3 3l18 18"/>',
@@ -204,18 +214,18 @@
 
   function drawBase(ctx, T, w, h, zoomed) {
     const sw = (px) => px * (zoomed ? 1.8 : 1);
-    ctx.fillStyle = "#0B0D10"; ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = css("--mapBackdrop"); ctx.fillRect(0, 0, w, h);
     // Park
-    ctx.fillStyle = "#0D1310";
+    ctx.fillStyle = css("--fixturePark");
     ctx.beginPath(); ctx.ellipse(PARK.x * T.s + T.ox, PARK.y * T.s + T.oy, PARK.rx * T.s, PARK.ry * T.s, 0, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.ellipse(980 * T.s + T.ox, 1560 * T.s + T.oy, 80 * T.s, 60 * T.s, 0.4, 0, Math.PI * 2); ctx.fill();
     // River
-    ctx.strokeStyle = "#0A121B"; ctx.lineWidth = 30 * T.s; ctx.lineCap = "round";
+    ctx.strokeStyle = css("--fixtureWater"); ctx.lineWidth = 30 * T.s; ctx.lineCap = "round";
     ctx.beginPath();
     for (let x = -60; x <= 1260; x += 10) { const X = x * T.s + T.ox, Y = riverY(x) * T.s + T.oy; x === -60 ? ctx.moveTo(X, Y) : ctx.lineTo(X, Y); }
     ctx.stroke();
     // Roads
-    const styles = { path: ["#141a16", sw(0.8)], minor: ["#16191d", sw(1.1)], major: ["#20252b", sw(2.2)], motorway: ["#2a3038", sw(3.4)] };
+    const styles = { path: [css("--fixturePath"), sw(0.8)], minor: [css("--fixtureStreet"), sw(1.1)], major: [css("--fixtureRoad"), sw(2.2)], motorway: [css("--fixtureMotorway"), sw(3.4)] };
     for (const type of ["path", "minor", "major", "motorway"]) {
       ctx.strokeStyle = styles[type][0]; ctx.lineWidth = styles[type][1];
       if (type === "path") ctx.setLineDash([3, 3]); else ctx.setLineDash([]);
@@ -227,8 +237,13 @@
       ctx.stroke();
     }
     ctx.setLineDash([]);
-    // Labels
-    ctx.fillStyle = "#4A4F57"; ctx.font = `600 ${zoomed ? 11 : 9}px -apple-system, sans-serif`; ctx.textAlign = "center";
+    // The cartography veil is below labels, routes, user dots and zone rings.
+    ctx.save();
+    ctx.fillStyle = css("--surfaceRaised");
+    ctx.globalAlpha = Number(css("--mapVeil"));
+    ctx.fillRect(0, 0, w, h);
+    ctx.restore();
+    ctx.fillStyle = css("--fixtureMapLabel"); ctx.font = `600 ${zoomed ? 11 : 9}px ${css("--font")}`; ctx.textAlign = "center";
     const label = (t, x, y) => { ctx.save(); ctx.letterSpacing = "1.5px"; ctx.fillText(t, x * T.s + T.ox, y * T.s + T.oy); ctx.restore(); };
     label("NORTH PARK", PARK.x, PARK.y + 4); label("OLD TOWN", 640, 860); label("RIVERSIDE", 300, 1180);
     label("THE DOCKS", 900, 1260); label("HILLCREST", 820, 300); label("SOUTHGATE", 520, 1640);
@@ -293,18 +308,35 @@
       const s = Math.min((w - pad * 2) / bw, (h - top - bottom) / bh);
       var T = { s, ox: pad + (w - pad * 2 - bw * s) / 2 - bx * s, oy: top + (h - top - bottom - bh * s) / 2 - by * s };
     } else if (view === "zones") {
-      const c = CITY.nodes[PLACES.home];
+      const centreNode = o.draft ? CITY.id(8, 10) : PLACES.home;
+      const c = CITY.nodes[centreNode];
       bounds = { x: c.x - 170, y: c.y - 200, w: 340, h: 400 };
       var T = fit(bounds, w, h, "cover");
+      const screen = canvas.closest(".screen");
+      if (screen) {
+        const top = screen.querySelector(".compact-top");
+        const panel = screen.querySelector(".zone-panel");
+        const centreY = (top.offsetTop + top.offsetHeight + panel.getBoundingClientRect().top - screen.getBoundingClientRect().top) / 2;
+        T.oy = centreY - c.y * T.s;
+        const cross = screen.querySelector(".zone-cross");
+        if (cross) {
+          cross.style.top = centreY + "px";
+          T.ox -= 48;
+          T.oy -= 32;
+        }
+      }
     } else {
       var T = fit(bounds, w, h, "cover");
     }
     drawBase(ctx, T, w, h, view !== "city");
-    if (view === "zones") return drawZones(ctx, T, o);
+    if (view === "zones") {
+      if (!o.empty) drawZones(ctx, T, o, canvas.closest(".screen"));
+      return;
+    }
 
     ctx.save();
     clipOut(ctx, T, w, h, [...zones(), ...deleted()]);
-    ctx.globalCompositeOperation = "lighter";
+    ctx.globalCompositeOperation = "screen";
     ctx.lineCap = "round"; ctx.lineJoin = "round";
     const speed = o.mode === "speed";
     const glow = css("--routeGlow");
@@ -321,12 +353,13 @@
     ctx.restore();
   }
 
-  function drawZones(ctx, T, o) {
+  function drawZones(ctx, T, o, screen) {
     const accent = css("--trackexAccent");
     const sel = o.selected ? Number(o.selected) : -1;
-    const list = zones().concat(o.draft ? [] : []);
+    const radiusMetres = Number(screen?.querySelector(".zone-slider")?.value || 150);
+    const list = zones();
     list.forEach((z, k) => {
-      const X = z.x * T.s + T.ox, Y = z.y * T.s + T.oy, R = z.r * T.s;
+      const X = z.x * T.s + T.ox, Y = z.y * T.s + T.oy, R = z.r * T.s * (k === sel ? radiusMetres / 150 : 1);
       ctx.beginPath(); ctx.arc(X, Y, R, 0, Math.PI * 2);
       ctx.fillStyle = accent; ctx.globalAlpha = k === sel ? 0.18 : 0.12; ctx.fill();
       ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = k === sel ? 3 : 1.5; ctx.stroke();
@@ -334,16 +367,22 @@
     });
     if (o.draft) {
       const c = CITY.nodes[CITY.id(8, 10)];
-      const X = c.x * T.s + T.ox, Y = c.y * T.s + T.oy, R = 34 * T.s;
+      const X = c.x * T.s + T.ox, Y = c.y * T.s + T.oy, R = 44 * T.s * radiusMetres / 150;
       ctx.beginPath(); ctx.arc(X, Y, R, 0, Math.PI * 2);
       ctx.fillStyle = accent; ctx.globalAlpha = 0.18; ctx.fill();
       ctx.globalAlpha = 1; ctx.strokeStyle = accent; ctx.lineWidth = 3; ctx.stroke();
       ctx.beginPath(); ctx.arc(X, Y, 3, 0, Math.PI * 2); ctx.fillStyle = accent; ctx.fill();
     }
+    // A fictional last fix. Keep it distinct from the placement cross.
+    const fix = CITY.nodes[CITY.id(6, 9)];
+    ctx.beginPath();
+    ctx.arc(fix.x * T.s + T.ox, fix.y * T.s + T.oy, 4, 0, Math.PI * 2);
+    ctx.fillStyle = css("--textPrimary");
+    ctx.fill();
   }
 
   // ---------- Day speed chart ----------
-  function speedChart(svg) {
+  function speedChart(svg, index) {
     const legs = dayRoute();
     const samples = [];
     let t = 0;
@@ -364,14 +403,14 @@
       return `<stop offset="${(1 - (Y(v) - top) / (H - B - top)).toFixed(3)}" stop-color="${css(`--speedRamp${k}`)}"/>`;
     }).join("");
     const d = samples.map(([s, v], k) => `${k ? "L" : "M"}${X(s).toFixed(1)},${Y(v).toFixed(1)}`).join("");
-    const grid = kmh.map((k) => `<line x1="${L}" x2="${W - 4}" y1="${Y(k / 3.6)}" y2="${Y(k / 3.6)}" stroke="rgba(161,165,173,.18)" stroke-dasharray="4 5" stroke-width="0.7"/><text x="${L - 6}" y="${Y(k / 3.6) + 3.5}" text-anchor="end">${k}</text>`).join("");
+    const grid = kmh.map((k) => `<line x1="${L}" x2="${W - 4}" y1="${Y(k / 3.6)}" y2="${Y(k / 3.6)}" stroke="${css("--hairline")}" stroke-dasharray="4 5" stroke-width="0.7"/><text x="${L - 6}" y="${Y(k / 3.6) + 3.5}" text-anchor="end">${k}</text>`).join("");
     const hours = Math.floor(tMax / 3600);
     const hx = Array.from({ length: hours + 1 }, (_, k) => `<text x="${X(k * 3600)}" y="${H - 5}" text-anchor="middle">${k} h</text>`).join("");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    svg.innerHTML = `<defs><linearGradient id="sg" gradientUnits="userSpaceOnUse" x1="0" y1="${H - B}" x2="0" y2="${top}">${grads}</linearGradient></defs>
-      <g fill="${css("--textTertiary")}" font-size="10" font-weight="600" font-family="-apple-system,sans-serif" style="font-variant-numeric:tabular-nums">${grid}${hx}</g>
+    svg.innerHTML = `<defs><linearGradient id="chart-ramp-${index}" gradientUnits="userSpaceOnUse" x1="0" y1="${H - B}" x2="0" y2="${top}">${grads}</linearGradient></defs>
+      <g fill="${css("--textTertiary")}" font-size="10" font-weight="600" style="font-family:var(--font);font-variant-numeric:tabular-nums">${grid}${hx}</g>
       <path d="${d}L${X(tMax)},${Y(0)}L${X(0)},${Y(0)}Z" fill="${css("--trackexAccent")}" fill-opacity="0.08"/>
-      <path d="${d}" fill="none" stroke="url(#sg)" stroke-width="2" stroke-linejoin="round"/>`;
+      <path d="${d}" fill="none" stroke="url(#chart-ramp-${index})" stroke-width="2" stroke-linejoin="round"/>`;
   }
 
   // Status bar, Dynamic Island and home indicator for every phone screen.
@@ -390,6 +429,18 @@
     document.querySelectorAll("svg.speedchart").forEach(speedChart);
   }
   window.Trackex = { renderAll, speedColour };
-  document.addEventListener("DOMContentLoaded", () => { injectSprite(); decorate(); renderAll(); });
+  document.addEventListener("DOMContentLoaded", () => { injectSprite(); decorate(); renderAll();
+    document.querySelectorAll(".zone-slider").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const value = slider.value + " m";
+        slider.previousElementSibling.lastElementChild.textContent = value;
+        slider.setAttribute("aria-valuetext", value);
+        draw(slider.closest(".screen").querySelector("canvas.map"));
+      });
+    });
+    document.querySelectorAll(".month-chips").forEach((rail) => {
+      const selected = rail.querySelector(".sel");
+      if (selected) rail.scrollLeft = selected.offsetLeft - rail.clientWidth / 2;
+    }); });
   window.addEventListener("resize", renderAll);
 })();

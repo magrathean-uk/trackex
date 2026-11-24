@@ -159,6 +159,9 @@ actor ScriptedHub: HubAPI {
     /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
     func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
 
+    /// Stops parking new replies; those already parked wait for `release()`.
+    func pass() { holding = false }
+
     func waitUntilParked(_ count: Int) async {
         if parked.count >= count { return }
         await withCheckedContinuation { parkWaiters.append((count, $0)) }

@@ -64,4 +64,28 @@ import TrackexCore
         throttle.retryRan()
         #expect(throttle.retryAfterFailure(seq: nil, now: start) == nil, "not a batch")
     }
+
+    /// Issue 50: the phone shows Armed, the watch's Stopped context is refused by WatchConnectivity, and the next
+    /// phone context's ack is caught up. The refused context is still due then; once accepted, an unchanged context
+    /// follows the usual rules again.
+    @Test func aRefusedContextStaysDueAfterTheNextHeartbeat() {
+        var throttle = WatchSyncThrottle()
+        let armed = WatchContext(installID: id, state: .dormant, lastSeq: 3, ackedSeq: 3)
+        #expect(throttle.publish(armed, afterPhoneContext: false, phoneAck: nil, now: start) { _ in true })
+        let stopped = WatchContext(installID: id, state: .stopped, lastSeq: 3, ackedSeq: 3)
+        #expect(!throttle.publish(stopped, afterPhoneContext: false, phoneAck: nil, now: start.addingTimeInterval(1)) { _ in false })
+        let caughtUp = WatchAck(installID: id, ackedSeq: 3)
+        var submitted: [WatchContext] = []
+        let accepted = throttle.publish(stopped, afterPhoneContext: true, phoneAck: caughtUp, now: start.addingTimeInterval(2)) {
+            submitted.append($0)
+            return true
+        }
+        #expect(accepted && submitted == [stopped])
+        #expect(!throttle.publish(stopped, afterPhoneContext: true, phoneAck: caughtUp, now: start.addingTimeInterval(500)) { _ in
+            Issue.record("an accepted, unchanged context is not sent again while the phone is caught up")
+            return true
+        })
+        // Without a phone context (activation, a state change) it always goes out.
+        #expect(throttle.publish(stopped, afterPhoneContext: false, phoneAck: nil, now: start.addingTimeInterval(501)) { _ in true })
+    }
 }

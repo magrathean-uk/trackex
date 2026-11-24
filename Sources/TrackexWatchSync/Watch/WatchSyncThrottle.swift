@@ -41,6 +41,19 @@ public struct WatchSyncThrottle: Sendable {
         return lastPublishedAt.map { now.timeIntervalSince($0) >= interval } ?? true
     }
 
+    /// Publishes `context` through `submit`, after a phone context (`afterPhoneContext`, with its `phoneAck`) only
+    /// when `shouldPublish` allows, and records it only when `submit` reports that WatchConnectivity accepted it: a
+    /// refused context stays due for the next heartbeat. Returns whether it was accepted.
+    @discardableResult
+    public mutating func publish(
+        _ context: WatchContext, afterPhoneContext: Bool, phoneAck: WatchAck?, now: Date, submit: (WatchContext) -> Bool
+    ) -> Bool {
+        if afterPhoneContext, !shouldPublish(context, phoneAck: phoneAck, now: now) { return false }
+        guard submit(context) else { return false }
+        notePublished(context, now: now)
+        return true
+    }
+
     /// Records a context that went out for any reason.
     public mutating func notePublished(_ context: WatchContext, now: Date) {
         lastPublished = context

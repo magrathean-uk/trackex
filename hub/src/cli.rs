@@ -6,9 +6,12 @@
 
 use std::ffi::OsString;
 use std::fmt;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::ErrorKind;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -35,7 +38,8 @@ commands:
   invite                print a single-use pairing invitation
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
-  migrate               apply pending schema migrations
+  migrate               apply pending schema migrations (needs the configured
+                        address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
 
 The configuration defaults to /etc/trackex-hub/config.toml.";
@@ -200,7 +204,114 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
     Ok(conn)
 }
 
+/// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
+/// migrates, so a hub never changes the schema under another hub (an advisory `flock` on
+/// `<database>.lock` beside the resolved database path, released when the process exits however
+/// it ends).
+#[derive(Debug)]
+pub struct DatabaseLock {
+    _file: File,
+}
+
+/// Takes [`DatabaseLock`] for `database`, failing at once when another process holds it.
+///
+/// The path is resolved first (symlinks and relative parts), so every alias of one database
+/// shares one lock. The sidecar is opened read-only, which is enough for `flock`, so a sidecar
+/// another user created (`migrate` run as root before the service starts) never stops the
+/// service; when it is missing it is created and, where permitted, given the database's owner.
+pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
+    let mut path = resolved_database(database)?.into_os_string();
+    path.push(".lock");
+    let path = PathBuf::from(path);
+    let file = open_lock_file(&path, database)
+        .map_err(|e| CliError(format!("cannot open {}: {e}", path.display())))?;
+    match file.try_lock() {
+        Ok(()) => Ok(DatabaseLock { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(CliError(format!(
+            "{} is in use by another trackex-hub process",
+            database.display()
+        ))),
+        Err(TryLockError::Error(e)) => {
+            Err(CliError(format!("cannot lock {}: {e}", path.display())))
+        }
+    }
+}
+
+/// `database` with symlinks resolved; a database not created yet resolves its directory.
+fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
+    let failed =
+        |e: std::io::Error| CliError(format!("cannot resolve {}: {e}", database.display()));
+    match database.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let name = database.file_name().ok_or_else(|| failed(e))?;
+            let dir = match database.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                _ => Path::new("."),
+            };
+            Ok(dir.canonicalize().map_err(failed)?.join(name))
+        }
+        Err(e) => Err(failed(e)),
+    }
+}
+
+/// Opens the lock sidecar read-only, creating it first when it is missing.
+fn open_lock_file(path: &Path, database: &Path) -> std::io::Result<File> {
+    loop {
+        match File::open(path) {
+            Ok(file) => return Ok(file),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let mut create = OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut create, 0o644);
+        match create.open(path) {
+            Ok(file) => {
+                give_to_database_owner(&file, database);
+                return Ok(file);
+            }
+            // Another process created it between the two opens: open theirs.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Best effort: a sidecar created by root (an offline `migrate`) goes to the owner of the
+/// database, or of its directory before the database exists. Without privilege this is a no-op.
+fn give_to_database_owner(file: &File, database: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let owner = std::fs::metadata(database)
+            .or_else(|_| std::fs::metadata(database.parent().unwrap_or(Path::new("."))));
+        if let (Ok(owner), Ok(mine)) = (owner, file.metadata())
+            && (owner.uid(), owner.gid()) != (mine.uid(), mine.gid())
+        {
+            let _ = std::os::unix::fs::fchown(file, Some(owner.uid()), Some(owner.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, database);
+}
+
+/// Reserves the configured listener for `migrate`. In the deploy shape (one unit, one port) the
+/// port is the guard against a running hub from before [`DatabaseLock`], which takes no lock but
+/// holds its address, so `migrate` refuses unless it can hold that address itself.
+fn reserve_listener(bind: SocketAddr) -> Result<TcpListener, CliError> {
+    TcpListener::bind(bind).map_err(|e| {
+        CliError(format!(
+            "cannot reserve {bind} ({e}); migrate needs the hub's configured address: \
+             stop the running hub and make sure the address is present before migrating"
+        ))
+    })
+}
+
 fn migrate(config: &Config) -> Result<(), CliError> {
+    let _lock = lock_database(&config.database)?;
+    let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
     } else {
@@ -296,13 +407,44 @@ fn invite(config: &Config) -> Result<(), CliError> {
     Ok(())
 }
 
+/// How long `serve` waits between attempts to bind an address that is not present yet.
+pub const BIND_RETRY: Duration = Duration::from_secs(2);
+
+/// Binds `addr` with `bind`, retrying every `retry` while the address is not present on the host
+/// (the WireGuard address can appear after the service starts); any other error is returned.
+pub fn bind_when_available(
+    addr: SocketAddr,
+    retry: Duration,
+    mut bind: impl FnMut(SocketAddr) -> std::io::Result<TcpListener>,
+) -> Result<TcpListener, CliError> {
+    let mut logged = false;
+    loop {
+        match bind(addr) {
+            Ok(listener) => return Ok(listener),
+            Err(e) if e.kind() == ErrorKind::AddrNotAvailable => {
+                if !logged {
+                    eprintln!(
+                        "trackex-hub: {addr} is not available yet ({e}); retrying every {} s",
+                        retry.as_secs()
+                    );
+                    logged = true;
+                }
+                std::thread::sleep(retry);
+            }
+            Err(e) => return Err(CliError(format!("cannot bind {addr}: {e}"))),
+        }
+    }
+}
+
+/// Takes the database, reserves the listener and checks TLS before the store is opened (and
+/// migrated), so a failed start never changes the schema under a running hub.
 fn serve(config: &Config) -> Result<(), CliError> {
-    drop(Store::open(&config.database)?);
+    let _lock = lock_database(&config.database)?;
+    let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, config.bind.ip())?;
     let tls_config = identity.server_config()?;
-    let listener = std::net::TcpListener::bind(config.bind)
-        .map_err(|e| CliError(format!("cannot bind {}: {e}", config.bind)))?;
+    drop(Store::open(&config.database)?);
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         eprintln!(
@@ -387,18 +529,24 @@ async fn readyz(State(database): State<Arc<PathBuf>>) -> Response {
     let checked = tokio::task::spawn_blocking(move || database_ready(&database)).await;
     match checked {
         Ok(Ok(())) => Json(Ready { status: "ready" }).into_response(),
-        Ok(Err(message)) => not_ready(message),
-        Err(_) => not_ready("readiness check failed".to_owned()),
+        Ok(Err(error)) => {
+            eprintln!("trackex-hub: readiness check failed: {error}");
+            not_ready()
+        }
+        Err(error) => {
+            eprintln!("trackex-hub: readiness task failed: {error}");
+            not_ready()
+        }
     }
 }
 
-fn not_ready(message: String) -> Response {
+fn not_ready() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(ErrorBody {
             error: ErrorDetail {
                 code: "not_ready",
-                message,
+                message: "database not ready".to_owned(),
             },
         }),
     )
@@ -412,15 +560,21 @@ pub fn database_ready(database: &Path) -> Result<(), String> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("database unavailable: {e}"))?;
-    let version = migrations::version(&conn).map_err(|e| format!("database unreadable: {e}"))?;
+    connection_ready(&conn)
+}
+
+/// The schema check of [`database_ready`] on an open connection, plus a bounded read of the
+/// points table (at most one row, so a probe costs the same at any history size).
+pub fn connection_ready(conn: &Connection) -> Result<(), String> {
+    let version = migrations::version(conn).map_err(|e| format!("database unreadable: {e}"))?;
     if version != migrations::LATEST {
         return Err(format!(
             "database schema version {version}, this hub needs {}",
             migrations::LATEST
         ));
     }
-    conn.query_row("SELECT count(*) FROM points", [], |row| {
-        row.get::<_, i64>(0)
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM points LIMIT 1)", [], |row| {
+        row.get::<_, bool>(0)
     })
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())

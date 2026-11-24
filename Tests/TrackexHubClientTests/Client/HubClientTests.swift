@@ -219,7 +219,8 @@ struct HubClientPairingTests {
         let stub = try await pairingStub(certificate) { _ in .json(401, #"{"error":{"code":"unauthorized","message":"x"}}"#) }
         let log = TransferLog()
         let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5, diagnostics: log)
-        _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        let invite = invitation(stub, pin: certificate.pin)
+        _ = try await client.pair(invite, deviceName: "G iPhone")
         await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
         await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
         try await client.forgetPairing(source: "settings")
@@ -229,6 +230,7 @@ struct HubClientPairingTests {
         #expect(log.events.allSatisfy { $0.kind == .session })
         let text = String(describing: log.events)
         #expect(!text.contains(certificate.pin) && !text.contains("127.0.0.1"))
+        #expect(!text.contains(invite.code) && !text.contains("trkx_fixturetokenNOTREAL_000000000000000"))
     }
 
     @Test func aRefusedPairingWritesPairFailedWithTheStatus() async throws {

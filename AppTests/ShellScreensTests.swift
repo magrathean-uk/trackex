@@ -8,28 +8,28 @@ import TrackexUI
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-@Suite struct SyncHeadlineTests {
+@Suite struct StatusHeadlineTests {
     @Test func stoppedTrackingComesBeforeEverythingElse() {
         let quiet = OutboxStatus()
-        let stopped = SyncHeadline(quiet, history: hubFresh, stopped: .locationOff)
+        let stopped = StatusHeadline(quiet, history: hubFresh, stopped: .locationOff)
         #expect(stopped.title == "Tracking stopped" && stopped.tone == .error)
         let withTrouble = OutboxStatus(pendingPoints: 5, quarantinedPoints: 3)
-        #expect(SyncHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
-        #expect(SyncHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
+        #expect(StatusHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
+        #expect(StatusHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
     }
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(SyncHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
-        #expect(SyncHeadline(quiet, history: hubFresh).tone == .ok)
-        let unknown = SyncHeadline(quiet, history: nil)
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
+        let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
     }
 
     @Test func heldBackPointsUsePlainWords() {
-        let held = SyncHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
+        let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
         #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(SyncHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
         #expect(note.contains("Send again"))
@@ -116,6 +116,48 @@ private final class FakeZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
+/// A zone store whose save waits until the test releases it, and says when a save has started.
+private final class HeldZones: ZoneStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Zone]
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+    let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+
+    init(_ zones: [Zone] = []) {
+        stored = zones
+        (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func zones() async throws -> [Zone] { lock.withLock { stored } }
+    func save(_ zone: Zone) async throws {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if released { return true }
+                held = continuation
+                return false
+            }
+            enteredContinuation.yield()
+            if resumeNow { continuation.resume() }
+        }
+        lock.withLock {
+            stored.removeAll { $0.id == zone.id }
+            stored.append(zone)
+        }
+    }
+    func release() {
+        let continuation = lock.withLock {
+            released = true
+            defer { held = nil }
+            return held
+        }
+        continuation?.resume()
+    }
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
+}
+
 private struct NoDeletions: DeletionCoordinator {
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
     func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
@@ -149,6 +191,38 @@ private struct NoDeletions: DeletionCoordinator {
         #expect(model.draft?.circle.centre == Coordinate(latitude: 11, longitude: 21))
     }
 
+    @Test func aLateSaveLeavesANewerDraftAloneAndOffersNoPurgeForAnExistingZone() async throws {
+        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
+        let store = HeldZones([zone])
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginEdit(zone)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        let newer = model.draft
+        store.release()
+        await save.value
+        #expect(model.draft == newer && newer != nil)
+        #expect(model.offer == nil)
+    }
+
+    @Test func aLateSaveOfANewZoneStillOffersItsPurge() async throws {
+        let store = HeldZones()
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginNew(at: here)
+        let saved = try #require(model.draft)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
+        model.beginEdit(existing)
+        store.release()
+        await save.value
+        #expect(model.draft == existing)
+        #expect(model.offer?.id == saved.id && model.offer?.outcome == .offered)
+    }
+
     @Test func aZoneIsRemovedOnlyAfterConfirming() async {
         let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
         let store = FakeZones([zone])
@@ -162,4 +236,80 @@ private struct NoDeletions: DeletionCoordinator {
         await model.confirmDelete()
         #expect(store.removed == [zone.id] && model.pendingDelete == nil)
     }
+}
+
+/// Build 13: Day figures, the day chart and the speed key follow the Distance units picker, as Days does,
+/// through the shell's locale override.
+@Suite struct DistanceUnitsFollowTests {
+    private let metric = Locale(identifier: "de_DE")
+    private let us = Locale(identifier: "en_US")
+
+    @Test func milesOverrideAMetricRegion() {
+        let locale = DistanceUnits.miles.locale(metric)
+        let figures = DayFigure.all(DayStats(points: []), includeMean: true, locale: locale)
+        #expect(figures.first { $0.title == "Distance" }?.value == DayFormat.distance(0, locale: locale))
+        #expect(DayFormat.distance(0, locale: locale) != DayFormat.distance(0, locale: metric))
+        #expect(DayFormat.speed(10, locale: locale).hasSuffix("mph"))
+        #expect(DayFormat.distance(16_093.44, locale: locale).hasSuffix(" mi"), "decimal separator follows the region")
+        #expect(DayFormat.speedUnit(locale: locale) == "mph")
+        #expect(DaysText.speed(10, units: .miles).hasSuffix("mph"))
+    }
+
+    @Test func kilometresOverrideAMilesRegion() {
+        let locale = DistanceUnits.kilometres.locale(us)
+        #expect(DayFormat.speed(10, locale: locale) == "36 km/h")
+        #expect(DayFormat.distance(12_345, locale: locale).hasSuffix("km"))
+        #expect(DayFormat.speedUnit(locale: locale) == "km/h")
+        #expect(DaysText.speed(10, units: .kilometres) == "36 km/h")
+    }
+
+    @Test func systemKeepsTheRegion() {
+        #expect(DistanceUnits.system.locale(us).measurementSystem == us.measurementSystem)
+        #expect(DistanceUnits.system.usesMiles(us) == DayFormat.usesMiles(DistanceUnits.system.locale(us)))
+        #expect(DistanceUnits.system.usesMiles(metric) == DayFormat.usesMiles(DistanceUnits.system.locale(metric)))
+    }
+}
+
+/// Build 13 Days states: "Offline" only on a known disconnection, "Hub unreachable" otherwise.
+@Suite struct DaysStateTextTests {
+    @Test func unavailableWithoutSavedDays() {
+        let offline = DaysStateText.unavailable(offline: true)
+        #expect(offline.title == "Offline" && offline.detail == "No saved days on this iPhone.")
+        let unreachable = DaysStateText.unavailable(offline: false)
+        #expect(unreachable.title == "Hub unreachable" && unreachable.detail == "Days could not be loaded.")
+    }
+
+    @Test func savedNoticeCause() {
+        #expect(DaysStateText.savedReason(.unreachable, offline: true) == "Offline")
+        #expect(DaysStateText.savedReason(.unreachable, offline: false) == "Hub unreachable")
+        #expect(DaysStateText.savedReason(.slow, offline: true) == "Hub catching up")
+        #expect(DaysStateText.savedReason(.notPaired, offline: true).hasPrefix("Pairing needed"))
+    }
+
+    @MainActor @Test func modelRecordsTheConnectionWhenTheResultArrives() async {
+        var offline = true
+        let model = DaysModel(
+            history: DaysUITestHistory(base: NoHistory(), mode: .unreachable), zones: nil, isOffline: { offline })
+        await model.load()
+        #expect(model.phase == .failed && model.offline)
+        offline = false
+        await model.load()
+        #expect(model.phase == .failed && !model.offline)
+    }
+
+    @MainActor @Test func emptySuccessIsNotAnError() async {
+        let model = DaysModel(history: DaysUITestHistory(base: NoHistory(), mode: .empty), zones: nil, isOffline: { false })
+        await model.load()
+        #expect(model.phase == .ready && model.days.isEmpty && !model.isSaved)
+    }
+}
+
+/// A history that is never read: the UI-test stand-ins answer before reaching it.
+private struct NoHistory: HistoryReading {
+    struct Unused: Error {}
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> { throw Unused() }
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> { throw Unused() }
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw Unused() }
+    func clipCircles() async throws -> [ZoneCircle] { [] }
+    func invalidate(after target: DeletionTarget) async {}
 }

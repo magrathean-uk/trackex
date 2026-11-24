@@ -15,6 +15,8 @@ public enum StoreError: Error, Sendable, Equatable {
     case operationNotAvailable(Int64)
     /// The import run was undone; nothing more is stored under it.
     case importUndone
+    /// The zones or deletions changed since the import preview the commit was bound to; nothing was written.
+    case rulesChanged
 }
 
 /// Points in each write transaction where a test can abort it (see `CrashSafetyTests`).

@@ -74,13 +74,20 @@ public struct DaySummary: Sendable, Hashable {
     /// Nil when no displayed point has a known speed.
     public var maxSpeed: Double?
     public var pointCount: Int
+    /// Set by the phone, never sent by the hub: an area deletion the hub had not confirmed when this summary
+    /// was requested may cover some of its points, so its figures may still count removed points.
+    public var figuresPending: Bool
 
-    public init(date: LocalDay, distanceMetres: Double, durationSeconds: Int, maxSpeed: Double?, pointCount: Int) {
+    public init(
+        date: LocalDay, distanceMetres: Double, durationSeconds: Int, maxSpeed: Double?, pointCount: Int,
+        figuresPending: Bool = false
+    ) {
         self.date = date
         self.distanceMetres = distanceMetres
         self.durationSeconds = durationSeconds
         self.maxSpeed = maxSpeed
         self.pointCount = pointCount
+        self.figuresPending = figuresPending
     }
 }
 

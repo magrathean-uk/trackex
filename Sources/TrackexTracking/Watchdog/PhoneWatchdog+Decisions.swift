@@ -243,7 +243,7 @@ extension PhoneWatchdog {
     /// Opens the stopped episode for `generation` and queues its alert. The queued step re-validates the
     /// episode token and the recording before and after the notification centre call.
     func postAlert(for generation: Int) -> Task<Void, Never> {
-        episode.setStoppedEpisodeOpen(true)
+        setStoppedEpisode(true)
         // A later episode is not the explicitly stopped recording's: the next launch keeps it.
         episode.setStopPending(false)
         episodeOwner = generation
@@ -254,13 +254,19 @@ extension PhoneWatchdog {
         return enqueueNotification { [weak self] in
             guard let self, self.ownsEpisode(owner) else { return }
             guard self.isCurrentRecording(generation) else { return self.retireEpisode() }
-            await centre.schedule(WatchdogNotification(
+            let result = await centre.scheduleReporting(WatchdogNotification(
                 identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
                 title: "Tracking has stopped", body: "You are on the move but trackex is not recording. Tap to resume.",
                 trigger: .immediate))
+            self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.
             // A changed token means a later queued operation owns the alert now.
-            guard self.ownsEpisode(owner), !self.isCurrentRecording(generation) else { return }
+            guard self.ownsEpisode(owner) else { return }
+            if self.isCurrentRecording(generation) {
+                // Not added: the episode closes, so a later exit for this recording can alert again.
+                if case .scheduled = result { return }
+                return self.retireEpisode()
+            }
             self.retireEpisode()
             await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
         }
@@ -275,7 +281,7 @@ extension PhoneWatchdog {
 
     /// The recording that failed is gone: its episode closes too, so a later failure alerts again.
     func retireEpisode() {
-        episode.setStoppedEpisodeOpen(false)
+        setStoppedEpisode(false)
         episodeOwner = nil
         episodeToken += 1
         record("alert_retired", [:])

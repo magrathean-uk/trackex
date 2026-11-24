@@ -71,7 +71,7 @@ private struct Tile {
 struct MapOverlayTests {
     private func renderer(_ days: [DayTrack], clip: [ZoneCircle]) -> GlowOverlayRenderer {
         let renderer = GlowOverlayRenderer(overlay: GlowOverlay(), renderer: GlowRenderCore())
-        renderer.show(GlowOverlayContent(days: days, clipCircles: clip, colourBySpeed: true, revision: 1))
+        renderer.show(GlowOverlayContent(days: days, clipCircles: clip, revision: 1))
         return renderer
     }
 

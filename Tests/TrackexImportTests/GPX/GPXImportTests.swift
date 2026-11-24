@@ -50,6 +50,20 @@ func gpxFixture(_ name: String) throws -> Data {
         #expect(throws: GPXImportError.noTrackPoints) { try GPXImporter.parse(empty) }
     }
 
+    @Test func truncatedGPXIsRefusedBeforeImportingAnyPoints() async throws {
+        let fixture = try gpxFixture("two-segments-1.1.gpx")
+        let text = try #require(String(bytes: fixture, encoding: .utf8))
+        let documentEnd = try #require(text.range(of: "</gpx>", options: .backwards))
+        let truncated = Data(text[..<documentEnd.lowerBound].utf8)
+        let store = try PhoneStore.inMemory()
+
+        #expect(throws: GPXImportError.notGPX) { try GPXImporter.parse(truncated) }
+        await #expect(throws: GPXImportError.notGPX) {
+            try await GPXImporter(sink: store.pointSink).importFile(truncated, fileID: "truncated")
+        }
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
     @Test func importStoresSourceGPX() async throws {
         let store = try PhoneStore.inMemory()
         let summary = try await GPXImporter(sink: store.pointSink)

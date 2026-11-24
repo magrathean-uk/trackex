@@ -25,12 +25,23 @@ import TrackexCore
         objects.compactMap { ($0["fields"] as? [String: Any])?["i"] as? Int }
     }
 
+    /// R1-ALERTS round 3: Stop and exit's flush is bounded even when the writer is stalled on disk I/O.
+    @Test func aBoundedFlushReturnsWhileTheWriterIsStalled() throws {
+        let dir = try makeDirectory()
+        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
+        DiagnosticsFileWriter.shared(for: dir.standardizedFileURL).enqueue { _ in Thread.sleep(forTimeInterval: 1.5) }
+        let start = Date()
+        #expect(log.flush(within: .milliseconds(200)) == false)
+        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(log.flush(within: .seconds(10)))
+    }
+
     @Test func writesOneLineWithTheInterfaceKeys() throws {
         let dir = try makeDirectory()
         let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
         let time = Date(timeIntervalSince1970: 1_781_420_400.25)
         log.record(DiagnosticsEvent(time: time, kind: .fix, fields: [
-            "lat": .double(50.5), "speed": .double(.nan), "kept": .bool(true), "ts": .int(1_781_420_400_250),
+            "lat": .double(50.5), "speed": .double(.nan), "kept": .bool(true), "ts": .int64(1_781_420_400_250),
             "source": .string("gps \"quoted\"\n")
         ]))
         log.flush()
@@ -129,5 +140,23 @@ import TrackexCore
         #expect(exported.lastPathComponent == "trackex-diagnostics-watch-42-abc1234.jsonl")
         #expect(ids(try lines(exported)) == Array(0..<12))
         #expect(log.logFiles().count > 1)
+    }
+
+    @Test func recoversAnInterruptedFinalRecord() throws {
+        let dir = try makeDirectory()
+        let current = dir.appendingPathComponent(JSONLinesDiagnosticsLog.currentFileName)
+        let previous = DiagnosticsEvent(kind: .launch, fields: ["i": .int(1)])
+        let partial = Data(("{\"fields\":{\"partial\":\"" + String(repeating: "x", count: 8192)).utf8)
+        try (DiagnosticsLine.encode(previous, identity: identity) + partial).write(to: current)
+
+        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
+        let share = dir.appendingPathComponent("share")
+        let firstExport = try log.exportFile(into: share)
+        #expect((try? ids(lines(firstExport))) == [1])
+
+        log.record(DiagnosticsEvent(kind: .launch, fields: ["i": .int(2)]))
+        let secondExport = try log.exportFile(into: share)
+        #expect((try? ids(lines(secondExport))) == [1, 2])
+        #expect((try? ids(lines(current))) == [1, 2])
     }
 }

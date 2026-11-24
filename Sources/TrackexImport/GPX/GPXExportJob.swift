@@ -11,9 +11,12 @@ public struct GPXTempFile: Identifiable, Sendable {
 
     /// The day's GPX written to a temporary file, built off the calling actor; nil when there is nothing
     /// to export or the write fails.
-    public static func make(day: LocalDay, points: [Point], clipCircles: [ZoneCircle]) async -> GPXTempFile? {
+    public static func make(
+        day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []
+    ) async -> GPXTempFile? {
         await Task.detached(priority: .userInitiated) {
-            guard let data = GPXExporter.data(for: day, points: points, clipCircles: clipCircles) else { return nil }
+            guard let data = GPXExporter.data(for: day, points: points, clipCircles: clipCircles, purgedAreas: purgedAreas)
+            else { return nil }
             let base = FileManager.default.temporaryDirectory
             guard let url = try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base) else {
                 return nil
@@ -33,7 +36,7 @@ public struct GPXTempFile: Identifiable, Sendable {
 /// false (a deletion started) is deleted on arrival and never shown.
 @MainActor @Observable
 public final class GPXExportJob {
-    public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle]) async -> GPXTempFile?
+    public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> GPXTempFile?
 
     public private(set) var busy = false
     public var file: GPXTempFile?
@@ -42,12 +45,13 @@ public final class GPXExportJob {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let maker: Maker
 
-    public init(maker: @escaping Maker = { await GPXTempFile.make(day: $0, points: $1, clipCircles: $2) }) {
+    public init(maker: @escaping Maker = { await GPXTempFile.make(day: $0, points: $1, clipCircles: $2, purgedAreas: $3) }) {
         self.maker = maker
     }
 
     public func start(
-        day: LocalDay, points: [Point], clipCircles: [ZoneCircle], allowed: @escaping @MainActor () -> Bool
+        day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = [],
+        allowed: @escaping @MainActor () -> Bool
     ) {
         guard allowed(), !busy else { return }
         busy = true
@@ -55,7 +59,7 @@ public final class GPXExportJob {
         let mine = generation
         let maker = maker
         task = Task {
-            let made = await maker(day, points, clipCircles)
+            let made = await maker(day, points, clipCircles, purgedAreas)
             guard generation == mine else {
                 made?.remove()
                 return

@@ -23,7 +23,14 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
     }
 
     public func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
-        let ticket = try await store.deleteLocally(target)
+        let ticket: DeletionTicket
+        do {
+            ticket = try await store.deleteLocally(target)
+        } catch {
+            outbox.recordDeletion("deletion_failed", target: target, error: error)
+            throw error
+        }
+        outbox.recordDeletion("deletion_queued", target: target, ticket: ticket)
         outbox.storeChanged()
         if flushOnDelete {
             let outbox = outbox

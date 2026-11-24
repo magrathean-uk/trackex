@@ -20,8 +20,8 @@ import TrackexStore
 /// every cached view at once.
 public actor HistoryStore: HistoryReading {
     private let hub: any HubAPI
-    private let store: PhoneStore
-    private let cache: HistoryDiskCache
+    let store: PhoneStore
+    let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
 
@@ -52,8 +52,9 @@ public actor HistoryStore: HistoryReading {
             }
         }
         let (entry, served) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
+        let summaries = try await summariesMarkedForAreas(entry)
         return HistoryValue(
-            value: entry.items.map(\.value), origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
+            value: summaries, origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
             deletionSequence: served.deletionSequence)
     }
 
@@ -65,15 +66,45 @@ public actor HistoryStore: HistoryReading {
             case let .fresh(page, etag): .fresh(Fetched(items: page.points, next: page.cursor), etag: etag)
             }
         }
-        let (entry, served) = try await read(.day(date), undoneOn: date, scrubAll: { $0.detail($1) }, fetch: fetch)
+        // Read before the request too: a batch the hub acknowledges while this read is out can be missing from a
+        // reply built before its ingest and has left the outbox by the time the request ends.
+        let early = try await store.pendingPoints(on: date)
+        let items: [Point]
+        let served: Served
+        let fetchedAt: Date
+        var offline: HubError?
+        do {
+            let (entry, hubServed) = try await read(.day(date), undoneOn: date, scrubAll: { $0.detail($1) }, fetch: fetch)
+            (items, served, fetchedAt) = (entry.items, hubServed, entry.fetchedAt)
+        } catch let error as HubError where Self.isServedFromCache(error) {
+            // No cached reply and no hub: the phone's own points still show, marked partial.
+            (items, served, fetchedAt, offline) = ([], Served(origin: .cache, cause: Self.cacheCause(error)), clock(), error)
+            lastCacheCause = served.cause
+        }
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
-        let pending = scrub.pending(try await store.pendingPoints(on: date))
+        let late = try await store.pendingPoints(on: date)
         let undone = try await store.historyUndoneKeys(on: date)
-        let points = Self.dayPoints(hub: entry.items, pending: pending, undone: undone)
+        let pending = scrub.pending(Self.pendingUnion(early: early, late: late, undone: undone))
+        let points = Self.dayPoints(hub: items, pending: pending, undone: undone)
+        // With nothing of its own to show either, the day stays the hub's error.
+        if let offline, points.isEmpty { throw offline }
         return HistoryValue(
             value: DayDetail(date: date, points: points),
-            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
+            origin: served.origin, fetchedAt: fetchedAt, cacheCause: served.cause, partial: offline != nil,
             deletionSequence: served.deletionSequence)
+    }
+
+    /// The points pending after the read, plus those pending before it that have left the outbox since (uploaded
+    /// during the read), except any an import undo removed meanwhile. Each key once.
+    static func pendingUnion(early: [Point], late: [Point], undone: [HistoryUndoneKey]) -> [Point] {
+        struct Key: Hashable { let ms: Int64; let source: PointSource }
+        let lateKeys = Set(late.map { Key(ms: $0.milliseconds, source: $0.source) })
+        let undoneKeys = Set(undone.map { Key(ms: $0.milliseconds, source: $0.source) })
+        let gone = early.filter { point in
+            let key = Key(ms: point.milliseconds, source: point.source)
+            return !lateKeys.contains(key) && !undoneKeys.contains(key)
+        }
+        return gone + late
     }
 
     public func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
@@ -92,24 +123,20 @@ public actor HistoryStore: HistoryReading {
             deletionSequence: served.deletionSequence)
     }
 
-    /// The stored zones, then every area tombstone's circle.
+    /// The stored zones. Area tombstones are not among them: every history value already has them applied up to
+    /// their `deleted_at` (`TombstoneScrub`), views apply them to values kept from before (`purgedAreas`), and a
+    /// route recorded later through a deleted area whose zone was removed is drawn and exported (#75).
     public func clipCircles() async throws -> [ZoneCircle] {
-        let zones = try await store.zoneStore.zones().map(\.circle)
-        let areas = try await store.historyTombstones().compactMap { tombstone -> ZoneCircle? in
-            if case let .area(circle) = tombstone.target { return circle }
-            return nil
-        }
-        return zones + areas
+        try await store.zoneStore.zones().map(\.circle)
     }
 
-    /// Every day tombstone's day with its latest sequence (store order, not `deleted_at`).
-    public func dayDeletions() async throws -> [LocalDay: Int64] {
-        var result: [LocalDay: Int64] = [:]
-        for tombstone in try await store.historyTombstones() {
-            guard case let .day(day) = tombstone.target else { continue }
-            result[day] = max(result[day] ?? tombstone.sequence, tombstone.sequence)
+    /// Every area tombstone with its `deleted_at` and the hub's confirmation time, for views that keep a value
+    /// read before it (the map's loaded levels, a day's points, an export).
+    public func purgedAreas() async throws -> [PurgedArea] {
+        try await store.historyTombstones().compactMap { tombstone in
+            guard case let .area(circle) = tombstone.target else { return nil }
+            return PurgedArea(circle: circle, deletedAt: tombstone.deletedAt, confirmedAt: tombstone.confirmedAt)
         }
-        return result
     }
 
     /// Clears the `ETag` of every cached query the deletion can have changed, so the next read
@@ -188,6 +215,9 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
+        // A fallback is whatever is cached now, not the copy loaded before the request: an overlapping read of
+        // the same query may have saved a newer reply meanwhile. No suspension between this load and the save.
+        if origin == .cache, let current: CacheEntry<Item> = cache.load(key) { entry = current }
         entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones), entry.pages)
         cache.save(entry)
         // Undone import keys (DEC-060) are applied to what is served, not to the cache: once the hub has

@@ -94,7 +94,7 @@ extension PairingLoss {
         }
     }
 
-    /// The Sync sheet's headline while the pairing is lost.
+    /// The Status headline while the pairing is lost.
     var headline: String {
         switch self {
         case .notPaired: "Not paired"

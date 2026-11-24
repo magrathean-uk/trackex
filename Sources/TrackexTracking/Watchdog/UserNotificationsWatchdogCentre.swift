@@ -15,7 +15,35 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
     public init(center: UNUserNotificationCenter = .current()) { self.center = center }
 
     public func schedule(_ notification: WatchdogNotification) async {
-        try? await center.add(Self.request(for: notification))
+        _ = await scheduleReporting(notification)
+    }
+
+    public func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        await scheduleReporting(notification, stillWanted: { true })
+    }
+
+    /// `stillWanted` is asked after the (possibly slow) settings read, right before the add.
+    public func scheduleReporting(
+        _ notification: WatchdogNotification, stillWanted: @escaping @Sendable () async -> Bool
+    ) async -> WatchdogScheduleResult {
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .denied: return .notAuthorised("denied")
+        case .notDetermined: return .notAuthorised("not_determined")
+        default: break
+        }
+        guard await stillWanted() else { return .withdrawn }
+        do {
+            try await center.add(Self.request(for: notification))
+        } catch {
+            let error = error as NSError
+            return .failed("\(error.domain) \(error.code)")
+        }
+        return .scheduled(alertSetting: settings.alertSetting == .enabled ? "enabled" : "disabled")
+    }
+
+    public func isDelivered(_ identifier: String) async -> Bool? {
+        await center.deliveredNotifications().contains { $0.request.identifier == identifier }
     }
 
     public func remove(identifiers: [String]) async {
@@ -36,6 +64,8 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
         switch trigger {
         case .immediate:
             return nil
+        case .after(let seconds):
+            return UNTimeIntervalNotificationTrigger(timeInterval: max(1, seconds), repeats: false)
         }
     }
 }

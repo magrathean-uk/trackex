@@ -38,7 +38,7 @@ private actor Hold {
         let hold = Hold()
         let url = try GPXExporter.writeFile(
             Data("x".utf8), named: "t.gpx", in: FileManager.default.temporaryDirectory)
-        let job = GPXExportJob { _, _, _ in
+        let job = GPXExportJob { _, _, _, _ in
             await hold.park(url)
             return GPXTempFile(url: url)
         }

@@ -219,6 +219,74 @@ final class UploadCounter: @unchecked Sendable {
         })
     }
 
+    /// R1-ALERTS: a Health delivery can be the only wake a running app gets; the shell checks Location on it.
+    @Test func aBackgroundDeliveryWakesTheShellOnceAndOtherTriggersDoNot() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let wakes = WakeCount()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), center: NotificationCenter(),
+            wake: { wakes.add() })
+        await coordinator.launch()
+        await coordinator.run(.manual)
+        #expect(wakes.value == 0)
+        let handler = try #require(health.deliveryHandler)
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            handler { done.resume() }
+        }
+        #expect(wakes.value == 1)
+    }
+
+    /// R1-ALERTS round 4: a Health-only wake with a fast import and a slow Location check reports
+    /// completion only after the check, so iOS cannot suspend the app before it finishes.
+    @Test func aBackgroundDeliveryReportsCompletionOnlyAfterTheLocationCheck() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let check = SlowCheck()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), center: NotificationCenter(),
+            wake: { await check.run() })
+        await coordinator.launch()
+        let handler = try #require(health.deliveryHandler)
+        let finished = SlowCheck.Flag()
+        handler { finished.set() }
+        try await waitUntil { check.started }
+        // The import is done long before this; completion still waits for the check.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!finished.isSet)
+        check.finish()
+        try await waitUntil { finished.isSet }
+    }
+
+    /// A Location check that never returns does not hold the delivery past `wakeLimit`.
+    @Test func aStuckLocationCheckDoesNotHoldTheDeliveryPastItsLimit() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let check = SlowCheck()
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: makeImporter(health, store), center: NotificationCenter(),
+            wake: { await check.run() }, wakeLimit: .milliseconds(100))
+        await coordinator.launch()
+        let handler = try #require(health.deliveryHandler)
+        let finished = SlowCheck.Flag()
+        handler { finished.set() }
+        try await waitUntil { finished.isSet }
+        #expect(!check.done)
+        check.finish()
+    }
+
+    /// Polls `condition` by time (at most 10 s), not by yield count.
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("condition never held")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
     @Test func aManualTriggerDuringARunGetsTheResultOfTheRerun() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()
@@ -239,6 +307,13 @@ final class UploadCounter: @unchecked Sendable {
         }
         #expect(try await store.pendingPoints().count == 6)
     }
+}
+
+final class WakeCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func add() { lock.withLock { count += 1 } }
 }
 
 /// A source whose first route read waits until `open()` is called.
@@ -268,5 +343,45 @@ final class GatedSource: HealthRouteSource, @unchecked Sendable {
         onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
     ) async throws {
         try await inner.startBackgroundDelivery(onChange: onChange)
+    }
+}
+
+/// A Location check that runs until `finish()`.
+final class SlowCheck: @unchecked Sendable {
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var isStarted = false
+    private var finished = false
+    private var completed = false
+    var started: Bool { lock.withLock { isStarted } }
+    var done: Bool { lock.withLock { completed } }
+
+    func run() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow = lock.withLock { () -> Bool in
+                isStarted = true
+                if finished { return true }
+                waiter = continuation
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+        lock.withLock { completed = true }
+    }
+
+    func finish() {
+        let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            finished = true
+            defer { waiter = nil }
+            return waiter
+        }
+        waiting?.resume()
     }
 }

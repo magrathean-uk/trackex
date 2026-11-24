@@ -37,10 +37,10 @@ struct V11PhoneBenchTests {
         let decoded = try decode(settings, meter, into: &row)
         let set = TrackSet(period: .all, level: settings.level, days: decoded)
         let model = try await loadModel(set, settings, meter, into: &row)
-        let extent = BenchExtent(model.visibleDays)
+        let extent = BenchExtent(model.allDays)
         row["lines"] = Double(extent.lines)
         row["vertices"] = Double(extent.vertices)
-        let input = DrawInput(days: model.visibleDays, extent: extent, circles: model.clipCircles)
+        let input = DrawInput(days: model.allDays, extent: extent, circles: model.clipCircles)
         for view in [BenchView.all, BenchView.city] {
             prepare(input, view, meter, into: &row)
         }
@@ -91,8 +91,8 @@ struct V11PhoneBenchTests {
         started = clock.now
         await model.reload()
         row["model_reload_same_secs"] = (clock.now - started).seconds
-        row["visible_days_secs"] = clock.measure { _ = model.visibleDays }.seconds
-        let centre = BenchExtent(model.visibleDays).centre
+        row["visible_days_secs"] = clock.measure { _ = model.allDays }.seconds
+        let centre = BenchExtent(model.allDays).centre
         row["tap_secs"] = clock.measure { _ = model.open(at: centre, toleranceMetres: 20) }.seconds
         return model
     }
@@ -122,7 +122,7 @@ struct V11PhoneBenchTests {
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return }
         meter.restartPeak()
-        let style = GlowStyle(lineWidth: 3, baseAlpha: 0.35, colourBySpeed: false)
+        let style = GlowStyle(lineWidth: 3, baseAlpha: 0.35)
         row["draw_\(name)_secs"] = clock.measure {
             GlowRenderCore().draw(input.days, in: context, projection: projection, clipCircles: input.circles, style: style)
         }.seconds

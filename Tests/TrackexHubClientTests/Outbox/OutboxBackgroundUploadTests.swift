@@ -82,8 +82,10 @@ struct OutboxBackgroundUploadTests {
         #expect(requests.count == 2, "the completion of the first upload flushed the second batch")
         #expect(requests.allSatisfy { $0.method == "POST" && $0.path == "/v1/ingest/overland" })
         #expect(requests.allSatisfy { $0.header("Authorization") == "Bearer \(stubBearer)" })
-        let first = Array(points.prefix(Contract.maxOverlandFeatures))
-        #expect(requests.first?.body == (try OverlandCodec.encodeUpload(first, install: outboxDeviceID)))
+        let head = Array(points.prefix(Contract.maxOverlandFeatures))
+        let tail = Array(points.dropFirst(Contract.maxOverlandFeatures))
+        let expectedBodies = try [head, tail].map { try OverlandCodec.encodeUpload($0, install: outboxDeviceID) }
+        #expect(requests.map(\.body) == expectedBodies)
         #expect(await rig.hub.calls.isEmpty, "batches go through the uploader, not HubAPI.ingest")
         #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
         try await eventually("request bodies removed") { rig.leftoverBodies.isEmpty }

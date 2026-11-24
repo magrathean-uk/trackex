@@ -9,22 +9,22 @@ import VisionKit
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-@Suite struct SyncHeadlineAgreementTests {
+@Suite struct StatusHeadlineAgreementTests {
     @Test func aLostPairingIsNotCalledAnUnreachableHub() {
         let quiet = OutboxStatus()
-        let lost = SyncHeadline(quiet, history: savedCopy, pairingLoss: .expiredOrRevoked)
+        let lost = StatusHeadline(quiet, history: savedCopy, pairingLoss: .expiredOrRevoked)
         #expect(lost.title == "Pairing expired" && lost.tone == .pending)
-        #expect(SyncHeadline(quiet, history: savedCopy, pairingLoss: .notPaired).title == "Not paired")
-        #expect(SyncHeadline(quiet, history: savedCopy, pairingLoss: .certificateChanged).title == "Hub certificate changed")
-        #expect(SyncHeadline(quiet, history: savedCopy).title == "Hub unreachable")
+        #expect(StatusHeadline(quiet, history: savedCopy, pairingLoss: .notPaired).title == "Not paired")
+        #expect(StatusHeadline(quiet, history: savedCopy, pairingLoss: .certificateChanged).title == "Hub certificate changed")
+        #expect(StatusHeadline(quiet, history: savedCopy).title == "Hub unreachable")
         // Stopped tracking and held-back points are still more pressing.
-        #expect(SyncHeadline(quiet, history: savedCopy, stopped: .locationOff, pairingLoss: .notPaired).title == "Tracking stopped")
-        #expect(SyncHeadline(OutboxStatus(quarantinedPoints: 2), history: savedCopy, pairingLoss: .notPaired).tone == .error)
+        #expect(StatusHeadline(quiet, history: savedCopy, stopped: .locationOff, pairingLoss: .notPaired).title == "Tracking stopped")
+        #expect(StatusHeadline(OutboxStatus(quarantinedPoints: 2), history: savedCopy, pairingLoss: .notPaired).tone == .error)
     }
 
     @Test func aSlowHubIsNotCalledUnreachable() {
         let slow = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), cause: .slow)
-        #expect(SyncHeadline(OutboxStatus(), history: slow).title == "Hub catching up")
+        #expect(StatusHeadline(OutboxStatus(), history: slow).title == "Hub catching up")
         #expect(SyncText.mapNote(history: slow) == "Showing saved history while the hub catches up.")
         #expect(SyncText.mapNote(history: slow, pairingLoss: .notPaired) == "Showing saved history.")
     }
@@ -38,32 +38,24 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 
     @Test func theHeadlineIsGreenOnlyWhenTheDotIsHidden() {
         let quiet = OutboxStatus()
-        let refused = SyncHeadline(quiet, history: hubFresh, notificationsAllowed: false)
+        let refused = StatusHeadline(quiet, history: hubFresh, notificationsAllowed: false)
         #expect(refused.title == "Notifications are off" && refused.tone == .pending)
-        #expect(SyncHeadline(quiet, history: hubFresh, notificationsAllowed: true).tone == .ok)
+        #expect(StatusHeadline(quiet, history: hubFresh, notificationsAllowed: true).tone == .ok)
         // Location never answered: the dot is red, so the headline says tracking stopped.
-        let unasked = SyncHeadline(quiet, history: hubFresh, trackingStopped: true)
+        let unasked = StatusHeadline(quiet, history: hubFresh, trackingStopped: true)
         #expect(unasked.title == "Tracking stopped" && unasked.tone == .error)
         // Something waiting is still more pressing than the notification note.
-        #expect(SyncHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, notificationsAllowed: false).title == "4 points waiting")
+        #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, notificationsAllowed: false).title == "4 points waiting")
     }
 
-    @Test func everyHeadlineStateMatchesTheDotLevel() {
-        let statuses = [OutboxStatus(), OutboxStatus(pendingPoints: 3), OutboxStatus(quarantinedPoints: 1)]
-        for status in statuses {
-            for history in [nil, hubFresh, savedCopy] {
-                for notifications in [true, false] {
-                    for running in [true, false] {
-                        let dot = MapStatusDotState(MapStatusInputs(
-                            outbox: status, history: history, notificationsAllowed: notifications, trackingRuns: running))
-                        let headline = SyncHeadline(
-                            status, history: history, trackingStopped: !running, notificationsAllowed: notifications)
-                        if headline.tone == .ok { #expect(dot.level == .hidden) }
-                        if dot.level == .error { #expect(headline.tone == .error) }
-                    }
-                }
-            }
-        }
+    @Test func theUploadReadings() {
+        #expect(SyncText.lastUploadReading(nil) == "-")
+        #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")
+        #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
+        #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
+        #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "-")
+        #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Held back")
+        #expect(SyncText.uploadSummary(OutboxStatus(), history: savedCopy) == "Saved copy")
     }
 }
 

@@ -17,6 +17,18 @@ import TrackexCore
         steps.flatMap(\.diagnostics).filter { $0.fields["state"] == .string("stay_closed_early") }
     }
 
+    @Test func aDelayedFixCannotMoveTheNextArrival() {
+        let recent = Fix.sample(at: 10, north: 0)
+        let (steps, _) = run([
+            (10, .sample(recent)),
+            (11, Fix.event(at: 5, north: 200)),
+            (12, .stationary(true))
+        ])
+        let points = steps.flatMap(\.points)
+        #expect(points.map(\.event) == [nil, .arrived])
+        #expect(points.last?.latitude == recent.latitude)
+    }
+
     @Test func aFixMillisecondsAfterItsReferenceGetsNoDerivedSpeed() {
         let (steps, _) = run([
             (0, Fix.event(at: 0, north: 0)),                         // kept
@@ -129,6 +141,43 @@ import TrackexCore
         #expect(steps.flatMap(\.points).map(\.event) == [nil, nil, .arrived])
         #expect(pipeline.stay != nil)
         #expect(earlyCloses(steps).isEmpty)
+    }
+
+    @Test func aDelayedFixFromBeforeAStayCannotCloseIt() {
+        let (steps, pipeline) = run([
+            (10, .visit(.arrived, Fix.sample(at: 10, north: 0))),
+            (11, Fix.event(at: 5, north: 200))
+        ])
+        #expect(steps.flatMap(\.points).map(\.event) == [.arrived])
+        #expect(pipeline.stay?.arrivedAt == Fix.time(10))
+        #expect(earlyCloses(steps).isEmpty)
+    }
+
+    @Test func aDelayedInsideFixFromBeforeAStayCannotCloseItOrStartSleep() {
+        var pipeline = TrackingPipeline()
+        let zones = ZoneSet(circles: [Fix.zone(north: 200, radius: 50)])
+        let arrival = Fix.sample(at: 10, north: 0)
+        _ = pipeline.handle(.visit(.arrived, arrival), now: Fix.time(10), zones: zones)
+
+        let delayed = pipeline.handle(Fix.event(at: 5, north: 200), now: Fix.time(11), zones: zones)
+        #expect(delayed.points.isEmpty)
+        #expect(delayed.sleepZones.isEmpty)
+        #expect(pipeline.stay?.arrivedAt == Fix.time(10))
+
+        let current = pipeline.handle(Fix.event(at: 12, north: 200), now: Fix.time(12), zones: zones)
+        #expect(current.points.map(\.event) == [.left, nil])
+        #expect(current.sleepZones == zones.circles)
+    }
+
+    @Test func anEqualTimeSightingStillAnchorsTheDeparture() {
+        let (steps, _) = run([
+            (10, .visit(.arrived, Fix.sample(at: 10, north: 0))),
+            (11, Fix.event(at: 10, north: 0)),
+            (1000, Fix.event(at: 1000, north: 200, speed: -1))
+        ])
+        let departure = steps.flatMap(\.points).last
+        #expect(departure?.event == .left)
+        #expect((departure?.timestamp ?? .distantFuture) < Fix.time(11))
     }
 
     @Test func aStayClosedWithinAMinuteOfOpeningIsLogged() throws {

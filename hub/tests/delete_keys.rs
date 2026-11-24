@@ -542,6 +542,106 @@ async fn tombstone_refreshes_the_day_of_the_previous_point_across_midnight() {
     assert!(summary.days[0].distance_m < joined);
 }
 
+/// Issue #7 scene around 2026-06-15T00:00:00Z with mixed UTC offsets: local 2026-06-14 holds
+/// gpx points at -60 s (UTC+0) and +20 s (UTC-1), local 2026-06-15 holds -30 s and +10 s (UTC+1).
+/// A key between -30 s and +10 s has both UTC neighbours on 2026-06-15, yet it splits the
+/// 2026-06-14 pair. The pair runs about 220 m north of the others, so no raw edge between them
+/// comes near a 10 m circle around the -30 s point. Returns (2026-06-14 pair, the -30 s point,
+/// the +10 s point).
+fn split_scene() -> ([Point; 2], Point, Point) {
+    const MIDNIGHT: i64 = 1_781_481_600_000;
+    let at = |dt: i64, offset: i32| {
+        let mut p = track("gpx", MIDNIGHT + dt, 1).remove(0);
+        p.utc_offset_min = offset;
+        p.lon = 10.0 + (dt + 60_000) as f64 / 10_000.0 * 0.0005;
+        p
+    };
+    let north = |mut p: Point| {
+        p.lat += 0.002;
+        p
+    };
+    (
+        [north(at(-60_000, 0)), north(at(20_000, -60))],
+        at(-30_000, 60),
+        at(10_000, 60),
+    )
+}
+
+const SPLIT_DAYS: [&str; 2] = ["2026-06-14", "2026-06-15"];
+
+/// The level-0 track and `GET /v1/days` replies of both scene days, building and storing their
+/// caches on the way.
+async fn day_replies(hub: &Hub) -> Vec<String> {
+    let mut out = Vec::new();
+    for day in SPLIT_DAYS {
+        out.push(
+            hub.get(&format!("/v1/tracks?period=day&at={day}&level=0"))
+                .await
+                .body,
+        );
+        out.push(hub.get(&format!("/v1/days?from={day}&to={day}")).await.body);
+    }
+    out
+}
+
+/// After a deletion with warmed caches, the replies equal a fresh computation from the points.
+async fn assert_matches_fresh(hub: &Hub) {
+    let warmed = day_replies(hub).await;
+    let conn = hub.db();
+    conn.execute_batch("DELETE FROM day_geometry; DELETE FROM day_summary;")
+        .unwrap();
+    assert_eq!(warmed, day_replies(hub).await);
+    // The 2026-06-14 pair is split: no line left on that day.
+    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 0);
+}
+
+#[tokio::test]
+async fn tombstone_alone_refreshes_a_day_apart_from_its_neighbours() {
+    let hub = Hub::start("delete-keys-apart-absent").await;
+    let (pair, before, after) = split_scene();
+    let mut all = pair.to_vec();
+    all.extend([before, after]);
+    hub.ingest(&run_features(&all, RUN_B)).await;
+    assert_eq!(gpx_lines_on(&hub.db(), "2026-06-14"), 1);
+    day_replies(&hub).await;
+    // Never stored: between the two 2026-06-15 points in UTC order.
+    let mut absent = split_scene().1;
+    absent.timestamp = format_utc_ms(ts_ms(&absent) + 20_000);
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &[absent]).await, (0, 0));
+    assert_matches_fresh(&hub).await;
+}
+
+#[tokio::test]
+async fn removed_import_row_refreshes_a_day_apart_from_its_neighbours() {
+    let hub = Hub::start("delete-keys-apart-removed").await;
+    let (pair, undone, after) = split_scene();
+    let mut kept = pair.to_vec();
+    kept.push(after);
+    hub.ingest(&run_features(&kept, RUN_B)).await;
+    hub.ingest(&run_features(std::slice::from_ref(&undone), RUN_A))
+        .await;
+    day_replies(&hub).await;
+    assert_eq!(undo_run(&hub, "gpx", RUN_A, &[undone]).await, (1, 0));
+    assert_matches_fresh(&hub).await;
+}
+
+#[tokio::test]
+async fn delete_area_refreshes_a_day_apart_from_its_neighbours() {
+    let hub = Hub::start("delete-area-apart").await;
+    let (pair, inside, after) = split_scene();
+    let mut all = pair.to_vec();
+    all.extend([inside.clone(), after]);
+    hub.ingest(&run_features(&all, RUN_B)).await;
+    day_replies(&hub).await;
+    let body = format!(
+        r#"{{"lat":{},"lon":{},"radius_m":10}}"#,
+        inside.lat, inside.lon
+    );
+    let (status, reply) = post(&hub, "/v1/points/delete-area", &body, true).await;
+    assert_eq!((status, reply.as_str()), (200, r#"{"deleted":1}"#));
+    assert_matches_fresh(&hub).await;
+}
+
 /// Two devices' points of one source share a timestamp across the 5000-point page boundary, after
 /// a tombstone: only the first of them is split from the point before; the second, first on page
 /// two, keeps its edge to the tied point that ends page one.

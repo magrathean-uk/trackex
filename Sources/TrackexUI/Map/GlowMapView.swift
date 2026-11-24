@@ -6,21 +6,24 @@ import SwiftUI
 import TrackexCore
 import UIKit
 
-/// The all-time map: a muted dark `MKMapView` with one `GlowOverlay`, drawn by `GlowOverlayRenderer`
-/// from the model's visible days and clip circles. Zoom changes pick the simplification level; a
+/// The all-time map: a muted dark `MKMapView` under the neutral `MapVeilOverlay`, with one `GlowOverlay`,
+/// drawn by `GlowOverlayRenderer` from the model's visible days and clip circles. Zoom changes pick the simplification level; a
 /// tap opens the day of the line under it.
 public struct GlowMapView: UIViewRepresentable {
     let model: MapModel
     let renderer: any GlowRendering
     /// The model's `contentRevision`, read here so SwiftUI updates the view when it changes.
     let revision: Int
+    /// What VoiceOver reads after "map.view": loading, failed, empty, saved history or the day count.
+    let spokenState: String?
 
     /// Finger-sized hit radius, in points.
     static let tapTolerancePoints = CGFloat(RouteTileHitTest.tolerancePoints)
 
-    public init(model: MapModel, renderer: any GlowRendering) {
+    public init(model: MapModel, renderer: any GlowRendering, spokenState: String? = nil) {
         self.model = model
         self.renderer = renderer
+        self.spokenState = spokenState
         revision = model.contentRevision
     }
 
@@ -38,6 +41,8 @@ public struct GlowMapView: UIViewRepresentable {
 
     public func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.model = model
+        context.coordinator.spokenState = spokenState
+        context.coordinator.updateAccessibilityValue(on: mapView)
         context.coordinator.refresh(mapView)
     }
 
@@ -72,7 +77,17 @@ public struct GlowMapView: UIViewRepresentable {
         private let tileRenderer: RouteTileOverlayRenderer?
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
-        private var seenFitRequest = 0
+        /// What VoiceOver reads; a UI-test launch adds the camera scale after it (`updateAccessibilityValue`).
+        var spokenState: String?
+        /// Launch argument the UI tests already pass (`LocationSetting.uiTestArgument`); it only exists in
+        /// debug builds that a test launched, so the camera scale is never exposed to a user.
+        private static let exposesCameraScale: Bool = {
+            #if DEBUG
+            ProcessInfo.processInfo.arguments.contains("-trackexUITestLocation")
+            #else
+            false
+            #endif
+        }()
         /// Space the map's own controls cover, so a fitted route is not hidden under them.
         private static let fitPadding = UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32)
 
@@ -90,6 +105,7 @@ public struct GlowMapView: UIViewRepresentable {
             // The renderer delegate must be in place before the overlay is added, or MapKit caches
             // an empty renderer.
             mapView.delegate = self
+            MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             if tileRenderer != nil { mapView.addOverlay(tileOverlay, level: .aboveRoads) }
             mapView.addOverlay(overlay, level: .aboveRoads)
 
@@ -112,57 +128,20 @@ public struct GlowMapView: UIViewRepresentable {
                 let tiled = model.drawsFromTiles
                 let content = GlowOverlayContent(
                     days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: model.clipCircles,
-                    colourBySpeed: model.colourBySpeed, revision: model.contentRevision)
-                glowRenderer.show(content)
-                tileRenderer?.show(
-                    enabled: tiled, clipCircles: model.clipCircles, colourBySpeed: model.colourBySpeed,
                     revision: model.contentRevision)
-                routeBounds = tiled ? GlowOverlayContent(
-                    days: model.visibleDays + model.visiblePending, clipCircles: [], colourBySpeed: false,
-                    revision: 0).bounds : content.bounds
+                glowRenderer.show(content)
+                tileRenderer?.show(enabled: tiled, clipCircles: model.clipCircles, revision: model.contentRevision)
+                routeBounds = tiled
+                    ? GlowOverlayContent(days: model.allDays + model.visiblePending, clipCircles: [], revision: 0).bounds
+                    : content.bounds
             }
             fitRoutesOnce(on: mapView)
-            fitForFilterChange(on: mapView)
-        }
-
-        /// After the period filter changed, moves the camera to the chosen routes, but only when they are
-        /// not already inside the visible map, so a zoom and pan the owner chose is not fought.
-        private func fitForFilterChange(on mapView: MKMapView) {
-            guard model.fitRequest != seenFitRequest else { return }
-            // Until the first fit has happened the first fit shows the routes.
-            guard didFitRoutes else {
-                seenFitRequest = model.fitRequest
-                return
-            }
-            seenFitRequest = model.fitRequest
-            guard !routeBounds.isNull, mapView.bounds.width > 0, !isInsideVisibleArea(routeBounds, of: mapView) else {
-                return
-            }
-            fit(routeBounds, on: mapView, animated: true)
-        }
-
-        /// True when `rect` lies inside the visible map, less the margins the controls cover. The corners
-        /// are tested in screen points, so a rotated map (whose `visibleMapRect` is the larger bounding
-        /// rectangle of the turned view) does not count an off-screen corner as visible.
-        private func isInsideVisibleArea(_ rect: MKMapRect, of mapView: MKMapView) -> Bool {
-            let padding = Self.fitPadding
-            let size = mapView.bounds.size
-            var inner = mapView.bounds
-            if size.width > padding.left + padding.right, size.height > padding.top + padding.bottom {
-                inner = mapView.bounds.inset(by: padding)
-            }
-            let corners = [
-                MKMapPoint(x: rect.minX, y: rect.minY), MKMapPoint(x: rect.maxX, y: rect.minY),
-                MKMapPoint(x: rect.maxX, y: rect.maxY), MKMapPoint(x: rect.minX, y: rect.maxY)
-            ]
-            return corners.allSatisfy { inner.contains(mapView.convert($0.coordinate, toPointTo: mapView)) }
         }
 
         /// The first time there are routes and the view has a size, shows all of them.
         private func fitRoutesOnce(on mapView: MKMapView) {
             guard !didFitRoutes, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
             didFitRoutes = true
-            seenFitRequest = model.fitRequest
             fit(routeBounds, on: mapView, animated: false)
         }
 
@@ -183,6 +162,17 @@ public struct GlowMapView: UIViewRepresentable {
             return metres / Double(mapView.bounds.width)
         }
 
+        /// The spoken state, then `; zoom <metres per point>` in UI-test launches so a test can tell the camera
+        /// zoomed in or out. VoiceOver-visible text is unchanged otherwise; invisible on screen either way.
+        func updateAccessibilityValue(on mapView: MKMapView) {
+            guard let spokenState else { return }
+            if Self.exposesCameraScale {
+                mapView.accessibilityValue = spokenState + "; zoom " + String(format: "%.3f", metresPerPoint(mapView))
+            } else {
+                mapView.accessibilityValue = spokenState
+            }
+        }
+
         @objc private func tapped(_ recogniser: UITapGestureRecognizer) {
             guard recogniser.state == .ended, let mapView = recogniser.view as? MKMapView else { return }
             let coordinate = mapView.convert(recogniser.location(in: mapView), toCoordinateFrom: mapView)
@@ -199,11 +189,13 @@ public struct GlowMapView: UIViewRepresentable {
         public func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay === self.overlay { return glowRenderer }
             if overlay === tileOverlay, let tileRenderer { return tileRenderer }
+            if overlay is MapVeilOverlay { return MapVeilRenderer(overlay: overlay) }
             return MKOverlayRenderer(overlay: overlay)
         }
 
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             fitRoutesOnce(on: mapView)
+            updateAccessibilityValue(on: mapView)
             let metresPerPoint = metresPerPoint(mapView)
             let model = model
             Task { await model.zoomChanged(metresPerPoint: metresPerPoint) }

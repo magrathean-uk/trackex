@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 public enum HealthImportTrigger: String, Sendable {
@@ -89,6 +90,7 @@ public actor HealthImportCoordinator {
     /// is a plain run, so they share one fresh query that starts once the runs before it have ended,
     /// cancelled or not; behind a confirmed preview's run it queues a run of its own.
     private var queued: [Slot] = []
+    /// True while enablement is in flight or after it has succeeded.
     private var registered = false
     private var slots = 0
     /// First-time setup (registering background delivery) is running, and whether Cancel was tapped.
@@ -102,13 +104,22 @@ public actor HealthImportCoordinator {
     /// The zone gate (DEC-055): while it is shut every run defers without reading Health, so the anchor does
     /// not move and nothing is lost. Nil runs ungated.
     private let zonesSettled: (@Sendable () async -> Bool)?
+    /// Told of every Health background delivery as it arrives, before anything else runs: such a delivery
+    /// can be the only wake a running app gets, so the shell runs its Location check on it (R1-ALERTS). The
+    /// delivery reports completion only once the check has returned or `wakeLimit` has passed, so iOS does
+    /// not suspend the app with the check half done (R1-ALERTS round 4).
+    private let wake: (@Sendable () async -> Void)?
+    private let wakeLimit: Duration
 
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
         center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName,
-        zonesSettled: (@Sendable () async -> Bool)? = nil
+        zonesSettled: (@Sendable () async -> Bool)? = nil, wake: (@Sendable () async -> Void)? = nil,
+        wakeLimit: Duration = .seconds(5)
     ) {
         self.zonesSettled = zonesSettled
+        self.wake = wake
+        self.wakeLimit = wakeLimit
         self.source = source
         self.importer = importer
         self.diagnostics = diagnostics
@@ -147,18 +158,42 @@ public actor HealthImportCoordinator {
     public func registerBackgroundDelivery() async {
         guard !registered else { return }
         registered = true
-        observer = center.addObserver(forName: protectedDataName, object: nil, queue: nil) { [weak self] _ in
-            Task { await self?.run(.protectedDataAvailable) }
+        if observer == nil {
+            observer = center.addObserver(forName: protectedDataName, object: nil, queue: nil) { [weak self] _ in
+                Task { await self?.run(.protectedDataAvailable) }
+            }
         }
         do {
             try await source.startBackgroundDelivery { [weak self] finished in
                 Task {
+                    // The Location check runs beside the import; completion waits for both (the check bounded).
+                    let woke = Task { await self?.wakeShell() }
                     await self?.run(.backgroundDelivery)
+                    await woke.value
                     finished()
                 }
             }
         } catch {
+            registered = false
             log(.wake, .launch, ["error": .string(String(describing: error)), "stage": .string("register")])
+        }
+    }
+
+    /// Runs the shell's wake (its Location check) and returns when it has, or after `wakeLimit`.
+    private func wakeShell() async {
+        guard let wake else { return }
+        let limit = wakeLimit
+        let once = WakeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.set(continuation)
+            Task {
+                await wake()
+                once.resume()
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                once.resume()
+            }
         }
     }
 
@@ -232,9 +267,10 @@ public actor HealthImportCoordinator {
     private func execute(
         _ id: Int, _ trigger: HealthImportTrigger, plan: HealthImportPlan?, onStart: (@Sendable () -> Void)?
     ) async -> HealthImportOutcome {
-        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing.
+        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing; a
+        // preview whose zones or deletions changed since confirms nothing either (the run then imports nothing).
         let zonesOpen = await zonesSettled?() ?? true
-        if zonesOpen { onStart?() }
+        if zonesOpen, await plan?.rulesUnchanged() ?? true { onStart?() }
         let outcome = await runOnce(trigger, plan: plan, zonesOpen: zonesOpen)
         if current?.id == id {
             current = nil
@@ -311,4 +347,13 @@ public actor HealthImportCoordinator {
         fields["feature"] = .string("health-import")
         diagnostics?.record(DiagnosticsEvent(kind: kind, fields: fields))
     }
+}
+
+/// Resumes a continuation once, from whichever of two tasks gets there first.
+private final class WakeOnce: Sendable {
+    private let state = Mutex<CheckedContinuation<Void, Never>?>(nil)
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) { state.withLock { $0 = continuation } }
+
+    func resume() { state.withLock { $0.take() }?.resume() }
 }

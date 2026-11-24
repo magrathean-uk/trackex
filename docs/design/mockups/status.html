@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Trackex | Status</title>
+    <link rel="stylesheet" href="tokens.css">
+    <script src="mock.js" defer></script>
+  </head>
+  <body>
+    <main class="page">
+      <header>
+        <h1>Build 12 · Status</h1><p>Historical compact layout. <a href="tabs.html#settings">Open the current iPhone tabs</a>.</p><p>One sheet for tracking, uploads and device settings. Each reading has a unit or label, and each disclosure leads to a different task.</p>
+      </header>
+      <nav class="top">
+        <a href="index.html">Overview and tokens</a><a href="map.html">Map</a><a href="day.html">Day</a><a class="here" aria-current="page" href="status.html">Status</a>
+        <a href="zones.html">Zones</a><a href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a>
+      </nav>
+      <div class="row">
+        <figure class="shot" id="healthy">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet medium">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Status</span><a class="cell t-label" aria-label="Done" href="map.html#healthy">Done</a>
+                </header>
+                <div class="headline">
+                  <svg aria-hidden="true" class="i lg c-ok"><use href="#i-check-circle"/></svg>
+                  <div class="txt">
+                    <span class="t-bannerTitle">Everything is on the hub</span>
+                  </div>
+                </div>
+                <div class="metrics">
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">0</span><span class="t-caption">Waiting</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">0</span><span class="t-caption">Held back</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">0</span><span class="t-caption">Deletions</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">10:42</span><span class="t-caption">Last upload</span>
+                  </div>
+                </div>
+                <div class="link-group">
+                  <a href="#upload-healthy" class="list-link t-rowTitle">Upload details<span class="value t-caption">History updated 10:42</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="#watch" class="list-link t-rowTitle">Watch<span class="value t-caption">Armed · 10:39</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="zones.html" class="list-link t-rowTitle">Zones<span class="value t-caption"></span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="screens.html" class="list-link t-rowTitle">Import<span class="value t-caption"></span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="#hub" class="list-link t-rowTitle">Hub<span class="value t-caption">Paired until 20 Dec</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                </div>
+                <div class="build-line t-footnote c-tertiary">
+                  build 12
+                </div>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Healthy.</b> The four readings occupy one shared surface. Scroll to reach Hub and the build number.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="problem">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#problem"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+                <div class="stop-row">
+                  <svg aria-hidden="true" class="i c-error"><use href="#i-loc-slash"/></svg>
+                  <div class="stop-copy">
+                    <span class="t-bannerTitle">Tracking stopped</span> <span class="t-bannerBody c-secondary">· Location is off</span>
+                  </div>
+                  <span class="cell t-bannerTitle" aria-label="Fix, opens iOS Settings"><span class="fix">Fix</span></span>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Status</span><a class="cell t-label" aria-label="Done" href="map.html#healthy">Done</a>
+                </header>
+                <div class="headline">
+                  <svg aria-hidden="true" class="i lg c-error"><use href="#i-loc-slash"/></svg>
+                  <div class="txt">
+                    <span class="t-bannerTitle">Tracking stopped</span><p class="t-bannerBody c-secondary">Location is off</p>
+                  </div>
+                  <span class="cell t-label" aria-label="Open location settings">Open Settings</span>
+                </div>
+                <div class="metrics">
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue c-pending">12</span><span class="t-caption">Waiting</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue c-error">3</span><span class="t-caption">Held back</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue c-pending">1</span><span class="t-caption">Deletions</span>
+                  </div>
+                  <div class="metric">
+                    <span class="t-metricSecondaryValue ">10:42</span><span class="t-caption">Last upload</span>
+                  </div>
+                </div>
+                <div class="note">
+                  <svg aria-hidden="true" class="i c-pending"><use href="#i-bell-slash"/></svg>
+                  <div>
+                    <span class="t-bannerTitle">Notifications are off</span><p class="t-bannerBody c-secondary">Trackex cannot tell you when tracking has stopped. Turn notifications on in Settings.</p>
+                    <span class="cell t-label" aria-label="Open notification settings">Open Settings</span>
+                  </div>
+                </div>
+                <div class="link-group">
+                  <a href="#upload" class="list-link t-rowTitle">Upload details<span class="value t-caption"><svg class="i sm c-error" aria-hidden="true"><use href="#i-warn"/></svg> Held back</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="#watch" class="list-link t-rowTitle">Watch<span class="value t-caption">Armed · 10:39</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="zones.html" class="list-link t-rowTitle">Zones<span class="value t-caption"></span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="screens.html" class="list-link t-rowTitle">Import<span class="value t-caption"></span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                  <a href="#hub" class="list-link t-rowTitle">Hub<span class="value t-caption">Paired until 20 Dec</span><svg aria-hidden="true" class="i sm"><use href="#i-chev-r"/></svg></a>
+                </div>
+                <div class="build-line t-footnote c-tertiary">
+                  build 12
+                </div>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Multiple issues.</b> The location fix comes first. The notification setting and held-back uploads remain reachable.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="upload">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Upload details</span><a class="cell t-label" aria-label="Back to Status" href="#problem">Back to Status</a>
+                </header>
+                <div class="link-group">
+                  <div class="reading">
+                    <span class="t-label">Queue</span><span class="t-caption">2 items, 12 points</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">Last upload</span><span class="t-caption">10 Nov 2026 at 10:42</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">History</span><span class="t-caption">Saved copy</span>
+                  </div>
+                </div>
+                <p class="t-footnote c-secondary">Showing saved history, hub unreachable.</p><p class="t-footnote c-secondary">Points stay on this phone until the hub confirms them.</p><p class="t-footnote c-secondary">A deletion shows as pending until the hub confirms it.</p>
+                <section class="sheet-block">
+                  <h3 class="t-cardTitle">Held back</h3>
+                  <div class="link-group">
+                    <div class="reading">
+                      <span class="t-label">Hub reason</span><span class="t-caption">fixture_reason</span>
+                    </div>
+                  </div>
+                  <p class="t-footnote c-secondary">The hub did not accept some of what this phone sent. It stays on this phone. Send again tries the points once more. Held back deletions are not sent again.</p>
+                  <span class="cell t-label c-accent" aria-label="Send 3 held back points again">Send again</span>
+                </section>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Upload details with held-back points.</b> Show the supplied hub reason and the action for retryable points. Held-back deletions stay listed.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="upload-healthy">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Upload details</span><a class="cell t-label" aria-label="Back to Status" href="#healthy">Back to Status</a>
+                </header>
+                <div class="link-group">
+                  <div class="reading">
+                    <span class="t-label">Queue</span><span class="t-caption">0 items, 0 points</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">Last upload</span><span class="t-caption">10 Nov 2026 at 10:42</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">History</span><span class="t-caption">Updated 10:42</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Upload details with an empty queue.</b> The full timestamp and item/point counts remain available.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="watch">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Watch</span><a class="cell t-label" aria-label="Back to Status" href="#healthy">Back to Status</a>
+                </header>
+                <div class="link-group">
+                  <div class="reading">
+                    <span class="t-label">State</span><span class="t-caption">Armed</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">Last contact</span><span class="t-caption">10:39</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">Sent, not yet saved</span><span class="t-caption">None known</span>
+                  </div>
+                </div>
+                <p class="t-footnote c-secondary">Recent points may still be on the watch.</p>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Watch detail.</b> The phone reports the last state it received.
+          </figcaption>
+        </figure>
+        <figure class="shot" id="hub">
+          <div class="phone">
+            <div class="screen">
+              <canvas class="map" aria-hidden="true" ></canvas>
+              <div class="compact-top">
+                <div class="rail">
+                  <a class="cell period-label" aria-label="Open time strip" href="map.html#strip"><span class="t-mapPill">All time <svg aria-hidden="true" class="i sm c-secondary"><use href="#i-chev-down"/></svg></span>
+                  <span class="t-mapPillDetail c-secondary">1,284 days</span></a><i class="divide"></i><a class="cell status-end" aria-label="Status" href="status.html#healthy"><svg aria-hidden="true" class="i"><use href="#i-ellipsis"/></svg></a>
+                </div>
+              </div>
+              <span class="attribution t-stripLabel">Maps</span>
+              <div class="mapbtns">
+                <a href="map.html#speed" aria-label="Speed colours" class="roundbtn floating "><svg aria-hidden="true" class="i lg"><use href="#i-speed"/></svg></a>
+              </div>
+              <div class="scrim">
+              </div>
+              <section class="sheet compact-sheet large">
+                <div class="grabber">
+                </div>
+                <header class="sheet-heading">
+                  <span class="t-section">Hub</span><a class="cell t-label" aria-label="Back to Status" href="#healthy">Back to Status</a>
+                </header>
+                <div class="link-group">
+                  <div class="reading">
+                    <span class="t-label">Address</span><span class="t-caption">https://hub.example.invalid</span>
+                  </div>
+                  <div class="reading">
+                    <span class="t-label">Pairing</span><span class="t-caption">Paired until 20 Dec 2026</span>
+                  </div>
+                </div>
+                <span class="cell t-label c-accent" aria-label="Pair again">Pair again</span>
+              </section>
+            </div>
+          </div>
+          <figcaption>
+            <b>Hub detail.</b> Pair again keeps its confirmation when the current pairing is valid.
+          </figcaption>
+        </figure>
+      </div>
+    </main>
+  </body>
+</html>

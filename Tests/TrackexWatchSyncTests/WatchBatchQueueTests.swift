@@ -58,6 +58,120 @@ import TrackexCore
         #expect(await queue.floor == 4)
     }
 
+    /// Issue 80: the second fix releases the first and becomes the held tail. The queue commits the released prefix
+    /// with that filter state in one save; a restart before the tracker's own state file is written recovers the
+    /// held fix from the queue and hands the prefix over once.
+    @Test func aRestartBetweenTheQueueAndTrackerWritesKeepsTheHeldFix() async throws {
+        let persistence = MemoryPersistence()
+        let filter = ZoneFilter()
+        let (a, b, c) = (watchPoint(0), watchPoint(10), watchPoint(20))
+        let first = try WatchBatchQueue(persistence: persistence)
+        var state = ZoneFilterState()
+        #expect(filter.filterLater([a], zones: [], state: &state).isEmpty)
+        try await first.append([], filterState: state)
+        let trackerCheckpoint = state // the tracker's own state file holds A now
+        let released = filter.filterLater([b], zones: [], state: &state)
+        #expect(released.map(\.timestamp) == [a.timestamp] && state.held?.timestamp == b.timestamp)
+        try await first.append(released, filterState: state)
+        // The process ends here: the tracker's state file still holds the checkpoint from before B.
+
+        let reopened = try WatchBatchQueue(persistence: persistence)
+        #expect(reopened.openedFilterState?.held?.timestamp == b.timestamp)
+        var resumed = await reopened.filterState(orStored: trackerCheckpoint)
+        #expect(resumed.held?.timestamp == b.timestamp)
+        try await reopened.append(filter.filterLater([c], zones: [], state: &resumed), filterState: resumed)
+        try await reopened.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
+        let sealed = try await reopened.seal()
+        #expect(sealed.flatMap(\.points).map(\.timestamp) == [a, b, c].map(\.timestamp))
+        let reopenedID = await reopened.installID
+        #expect(try await reopened.acknowledge(WatchAck(installID: reopenedID, ackedSeq: 1)) == 1)
+        #expect(await reopened.unacknowledgedPointCount == 0)
+    }
+
+    /// Issue 80: a queue file from before the filter checkpoint moved into it still opens, keeps its points and
+    /// batches, and leaves the tracker's own filter state in charge until the first combined write.
+    @Test func aQueueFileWithoutAFilterCheckpointStillOpens() async throws {
+        let persistence = MemoryPersistence()
+        let installID = UUID()
+        let old = try WatchBatchQueue(persistence: persistence, newInstallID: { installID })
+        try await old.append([watchPoint(0)])
+        try await old.seal()
+        try await old.append([watchPoint(5)])
+        let data = try #require(try persistence.load())
+        #expect(String(bytes: data, encoding: .utf8)?.contains("\"filter\"") == false, "the file has the old layout")
+
+        let upgraded = try WatchBatchQueue(persistence: persistence)
+        #expect(upgraded.openedFilterState == nil)
+        #expect(await upgraded.installID == installID)
+        #expect(await upgraded.unacknowledgedSeqs == [1])
+        #expect(await upgraded.pendingPointCount == 1)
+        let stored = ZoneFilterState(previousRaw: watchPoint(5), previousRawInside: false, held: watchPoint(5))
+        #expect(await upgraded.filterState(orStored: stored) == stored)
+        try await upgraded.append([], filterState: ZoneFilterState(previousRaw: watchPoint(7), held: watchPoint(7)))
+        #expect(try await upgraded.seal().map(\.seq) == [2])
+        #expect(try await upgraded.acknowledge(WatchAck(installID: installID, ackedSeq: 2)) == 2)
+        #expect(await upgraded.filterState(orStored: stored).held?.timestamp == watchPoint(7).timestamp)
+    }
+
+    /// Rollback blocker: with a drained queue whose checkpoint is empty, build 12 holds one outside fix in the
+    /// tracker's own state and leaves the queue file untouched (it released nothing). After the re-upgrade that held
+    /// fix is newer than the queue's checkpoint and must survive, at launch and at the next write.
+    @Test func aHeldFixAnOlderBuildSavedAfterARollbackWinsOverAStaleCheckpoint() async throws {
+        let persistence = MemoryPersistence()
+        let filter = ZoneFilter()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        var state = ZoneFilterState()
+        try await queue.append(filter.filterLater([watchPoint(0), watchPoint(10)], zones: [], state: &state), filterState: state)
+        try await queue.append(filter.finish(zones: [], state: &state), filterState: state)
+        let installID = await queue.installID
+        let sealed = try await queue.seal()
+        #expect(try await queue.acknowledge(WatchAck(installID: installID, ackedSeq: sealed.last?.seq ?? 0)) == 1)
+        #expect(await queue.unacknowledgedPointCount == 0 && state == ZoneFilterState())
+
+        var build12 = state
+        #expect(filter.filterLater([watchPoint(20)], zones: [], state: &build12).isEmpty)
+        #expect(build12.held?.timestamp == watchPoint(20).timestamp)
+
+        let upgraded = try WatchBatchQueue(persistence: persistence)
+        #expect(upgraded.openedFilterState(orStored: build12) == build12) // new-api
+        var resumed = await upgraded.filterState(orStored: build12)
+        #expect(resumed.held?.timestamp == watchPoint(20).timestamp)
+        try await upgraded.append(filter.filterLater([watchPoint(30)], zones: [], state: &resumed), filterState: resumed)
+        try await upgraded.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
+        let handed = try await upgraded.seal().flatMap(\.points).map(\.timestamp)
+        #expect(handed == [watchPoint(20), watchPoint(30)].map(\.timestamp))
+    }
+
+    /// The same check in a fresh install: the queue's checkpoint was empty from the start, so any held fix the
+    /// tracker kept is newer.
+    @Test func aNeverUsedCheckpointLeavesTheTrackersHeldFix() async throws {
+        let persistence = MemoryPersistence()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        try await queue.append([], filterState: ZoneFilterState())
+        let held = ZoneFilterState(previousRaw: watchPoint(5), previousRawInside: false, held: watchPoint(5))
+        let reopened = try WatchBatchQueue(persistence: persistence)
+        #expect(await reopened.filterState(orStored: held) == held)
+    }
+
+    /// Issue 80 still holds after a finish: the queue's empty checkpoint (the held fix released into it) wins over
+    /// the tracker's copy from a write before, so the fix is not handed over twice.
+    @Test func aFinishWrittenOnlyToTheQueueIsNotUndoneByTheTrackersOlderCopy() async throws {
+        let persistence = MemoryPersistence()
+        let filter = ZoneFilter()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        var state = ZoneFilterState()
+        try await queue.append(filter.filterLater([watchPoint(0)], zones: [], state: &state), filterState: state)
+        let trackerCopy = state
+        try await queue.append(filter.finish(zones: [], state: &state), filterState: state)
+
+        let reopened = try WatchBatchQueue(persistence: persistence)
+        #expect(reopened.openedFilterState(orStored: trackerCopy) == ZoneFilterState()) // new-api
+        var resumed = await reopened.filterState(orStored: trackerCopy)
+        #expect(resumed == ZoneFilterState())
+        try await reopened.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
+        #expect(try await reopened.seal().flatMap(\.points).map(\.timestamp) == [watchPoint(0).timestamp])
+    }
+
     @Test func failedSaveChangesNothing() async throws {
         let persistence = MemoryPersistence()
         let queue = try WatchBatchQueue(persistence: persistence)

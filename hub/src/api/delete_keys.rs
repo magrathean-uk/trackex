@@ -5,15 +5,16 @@
 //! ever reach imported points. In one transaction, per key: a stored row whose `import_run` equals
 //! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
 //! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
-//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). Every new tombstone,
-//! with a stored row or without, clears the geometry and raises the generation of every local day
-//! holding stored points of the source on both sides of it, whatever their UTC offsets, since the
-//! line is broken across it when drawn (`geo::gaps`). It then sets `break_before` on every
+//! token or none is left alone, with no tombstone, and counted as kept (DEC-060). Every new
+//! tombstone clears the geometry and summary of each local day holding a point of the source on
+//! both sides of it (`geometry::days_spanning`; with mixed UTC offsets near midnight that day can
+//! lie apart from the key's neighbours), since the line is broken across it when drawn
+//! (`geo::gaps`). It then sets `break_before` on every
 //! remaining point that followed a removed point in its source sequence (the neighbour relation of
 //! `delete.rs`) and clears the cached geometry of every day that changed, taken from the stored
 //! rows. `day_index` follows through its triggers.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashSet};
 
 use axum::Json;
 use axum::body::Body;
@@ -148,8 +149,8 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     let mut removed: HashSet<i64> = HashSet::new();
     let mut days: BTreeSet<String> = BTreeSet::new();
     let mut kept = 0;
-    // Every new tombstone: it can split a stored pair of any local day it falls inside.
-    let mut tombstones: BTreeSet<i64> = BTreeSet::new();
+    // Keys tombstoned now: a day with points on both sides of one is split when drawn.
+    let mut tombstoned: Vec<i64> = Vec::new();
     {
         let mut find = tx.prepare(
             "SELECT id, day, import_run FROM points
@@ -170,12 +171,12 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
                     key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
                     removed.insert(id);
                     days.insert(day);
-                    tombstones.insert(*ts);
+                    tombstoned.push(*ts);
                 }
                 Some(_) => kept += 1,
                 None => {
                     if key.execute(params![IMPORT_DEVICE_ID, ts, source])? > 0 {
-                        tombstones.insert(*ts);
+                        tombstoned.push(*ts);
                     }
                 }
             }
@@ -197,8 +198,13 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
         geometry::clear_day(&tx, day)?;
         tiles::retake_bounds(&tx, day)?;
     }
-    let keys = BTreeMap::from([(source.to_owned(), tombstones)]);
-    geometry::clear_split_days(&tx, &keys, &days)?;
+    // `wanted` is ascending, so `tombstoned` is too. Read after the removal: only the remaining
+    // points of a day are drawn.
+    let touched = geometry::days_spanning(&tx, source, &tombstoned)?;
+    for day in touched.difference(&days) {
+        geometry::clear_day(&tx, day)?;
+        geometry::bump_generation(&tx, day)?;
+    }
     tx.commit()?;
     Ok((removed.len(), kept))
 }

@@ -1,68 +1,73 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
-/// The day strip's figures: three in a row when collapsed, a 2x2 grid with Mean speed when expanded.
-struct DayFigureGrid: View {
-    struct Figure {
-        let title: String
-        let value: String
-        /// What VoiceOver reads as the value.
-        let spoken: String
+/// One of the day's readings: its title, the value shown and the value VoiceOver reads.
+struct DayFigure: Identifiable {
+    let title: String
+    let value: String
+    /// What VoiceOver reads as the value: full units, and "not available" for a missing speed.
+    let spoken: String
 
-        init(title: String, value: String, spoken: String) {
-            self.title = title
-            self.value = value
-            self.spoken = spoken
+    var id: String { title }
+
+    /// The three readings under the date and the four of Day details (with Mean speed), in `locale`'s units
+    /// (the shell's locale follows the Distance units picker).
+    static func all(_ stats: DayStats, includeMean: Bool, locale: Locale = .autoupdatingCurrent) -> [DayFigure] {
+        var items = [
+            DayFigure(
+                title: "Distance", value: DayFormat.distance(stats.distanceMetres, locale: locale),
+                spoken: DayFormat.distanceSpoken(stats.distanceMetres, locale: locale)),
+            DayFigure(
+                title: "Duration", value: DayFormat.duration(stats.durationSeconds),
+                spoken: DayFormat.durationSpoken(stats.durationSeconds)),
+            DayFigure(
+                title: "Max speed", value: DayFormat.speed(stats.maxSpeed, locale: locale),
+                spoken: DayFormat.speedSpoken(stats.maxSpeed, locale: locale))
+        ]
+        if includeMean {
+            items.append(DayFigure(
+                title: "Mean speed", value: DayFormat.speed(stats.meanSpeed, locale: locale),
+                spoken: DayFormat.speedSpoken(stats.meanSpeed, locale: locale)))
         }
-
-        /// A speed: a dash when unavailable, which VoiceOver reads as "not available".
-        init(title: String, speed: Double?) {
-            self.init(title: title, value: DayFormat.speed(speed), spoken: DayFormat.speedSpoken(speed))
-        }
-
-        /// A figure VoiceOver reads as it is shown.
-        init(title: String, text: String) { self.init(title: title, value: text, spoken: text) }
+        return items
     }
+}
 
+/// Day details' four readings: 2 x 2, one column when a label or value needs the width.
+struct DayFigureGrid: View {
     let stats: DayStats
-    let expanded: Bool
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        var items = [
-            Figure(title: "Distance", text: DayFormat.distance(stats.distanceMetres)),
-            Figure(title: "Duration", text: DayFormat.duration(stats.durationSeconds)),
-            Figure(title: "Max speed", speed: stats.maxSpeed)
-        ]
-        if expanded {
-            items.append(Figure(title: "Mean speed", speed: stats.meanSpeed))
+        let items = DayFigure.all(stats, includeMean: true, locale: locale)
+        ViewThatFits(in: .horizontal) {
+            grid(items, columns: 2)
+            grid(items, columns: 1)
         }
-        let rows = DayFigureLayout.rows(items, expanded: expanded)
-        let padding = DayFigureLayout.columns(expanded: expanded)
-        return VStack(spacing: TTSpace.m) {
-            ForEach(rows.indices, id: \.self) { row in
-                HStack(alignment: .top) {
-                    ForEach(rows[row].indices, id: \.self) { column in
-                        figure(rows[row][column])
-                    }
-                    // A short last row keeps its figures the same width as the rows above.
-                    ForEach(0..<(padding - rows[row].count), id: \.self) { _ in
-                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+    }
+
+    private func grid(_ items: [DayFigure], columns: Int) -> some View {
+        VStack(spacing: TTSpace.m) {
+            ForEach(Array(DayFigureLayout.rows(items, columns: columns).enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .top, spacing: TTSpace.m) {
+                    ForEach(row) { item in
+                        figure(item)
+                            .fixedSize(horizontal: columns > 1, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
         }
     }
 
-    private func figure(_ item: Figure) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
+    private func figure(_ item: DayFigure) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.value).font(TTType.metricSecondaryValue).foregroundStyle(Color.textPrimary)
             Text(item.title).font(TTType.caption).foregroundStyle(Color.textSecondary)
-            Text(item.value).font(expanded ? TTType.metricValue : TTType.metricSecondaryValue)
-                .minimumScaleFactor(0.7).lineLimit(2)  // two lines at the largest text size, never cut off
-                .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)
-        .accessibilityValue(item.spoken)  // an unavailable speed reads "not available", not a dash
+        .accessibilityValue(item.spoken)
     }
 }

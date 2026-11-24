@@ -124,7 +124,8 @@ extension PhoneStore {
                 try db.execute(
                     sql: """
                         INSERT INTO undone_key (t_ms, source, import_id, operation_id) VALUES (?, ?, ?, ?)
-                        ON CONFLICT (t_ms, source) DO NOTHING
+                        ON CONFLICT (t_ms, source) DO UPDATE SET
+                            import_id = excluded.import_id, operation_id = excluded.operation_id
                         """,
                     arguments: [t, source, id, operation])
             }
@@ -142,15 +143,27 @@ extension PhoneStore {
     }
 
     /// The keys an undo's hub delete names, with the token of the run that stored them; nil when the
-    /// operation names none.
+    /// operation names none. They come from the run's own key history, which never changes once it is undone:
+    /// the run's delete operations were queued together, each for the next `local_deleted` keys in time order.
+    /// So a key two runs stored is named by both undos, whichever undo the local tombstone (`undone_key`) is
+    /// linked to.
     public func undoKeys(operation: Int64) async throws -> UndoKeys? {
         try await writer.read { db in
-            let rows = try Row.fetchAll(db, sql: """
-                SELECT k.t_ms, k.source, r.token FROM undone_key k JOIN import_run r ON r.id = k.import_id
-                WHERE k.operation_id = ? ORDER BY k.t_ms
-                """, arguments: [operation])
-            guard let first = rows.first, let source = PointSource(rawValue: first["source"]) else { return nil }
-            return UndoKeys(source: source, run: first["token"], timestamps: rows.map { Date(storeMilliseconds: $0["t_ms"]) })
+            guard let op = try Row.fetchOne(db, sql: """
+                SELECT r.id, r.source, r.token, o.local_deleted,
+                       (SELECT COALESCE(SUM(p.local_deleted), 0) FROM outbox_operation p
+                        WHERE p.delete_import = o.delete_import AND p.id < o.id) AS skip
+                FROM outbox_operation o JOIN import_run r ON r.id = o.delete_import
+                WHERE o.id = ?
+                """, arguments: [operation]),
+                let source = PointSource(rawValue: op["source"]) else { return nil }
+            let count: Int64 = op["local_deleted"] ?? 0
+            let skip: Int64 = op["skip"]
+            let keys = try Int64.fetchAll(
+                db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ? ORDER BY t_ms LIMIT ? OFFSET ?",
+                arguments: [op["id"] as Int64, count, skip])
+            guard !keys.isEmpty else { return nil }
+            return UndoKeys(source: source, run: op["token"], timestamps: keys.map(Date.init(storeMilliseconds:)))
         }
     }
 

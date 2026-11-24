@@ -5,9 +5,10 @@ import TrackexCore
 extension PhoneStore {
     /// The deletion state the route tile cache follows (`RouteTileDeletionState`). The fingerprint counts
     /// tombstones, undone keys and acknowledged delete operations, so it moves when a day or area is
-    /// deleted, an import is undone, or the hub confirms either. Unconfirmed means a day tombstone or an
-    /// undone key whose operation is not acknowledged (queued, in flight, quarantined or gone missing);
-    /// area deletions do not count, because the map clips their circles out of tiles too.
+    /// deleted, an import is undone, or the hub confirms either. Unconfirmed means a day or area tombstone
+    /// or an undone key whose operation is not acknowledged (queued, in flight, quarantined or gone missing).
+    /// An area counts too: tiles carry no times, so the map cannot cut out only what was recorded before the
+    /// deletion (`PurgedArea`, #75); it draws from the loaded tracks until the hub has removed the points.
     public func routeTileDeletionState() async throws -> RouteTileDeletionState {
         try await writer.read { db in
             let row = try Row.fetchOne(db, sql: """
@@ -19,7 +20,7 @@ extension PhoneStore {
                     (SELECT COUNT(*) FROM outbox_operation WHERE kind = 'delete' AND state = 'acknowledged') AS acked,
                     EXISTS (
                         SELECT 1 FROM tombstone t LEFT JOIN outbox_operation o ON o.id = t.operation_id
-                        WHERE t.kind = 'day' AND (o.state IS NULL OR o.state != 'acknowledged')
+                        WHERE o.state IS NULL OR o.state != 'acknowledged'
                     ) OR EXISTS (
                         SELECT 1 FROM undone_key k LEFT JOIN outbox_operation o ON o.id = k.operation_id
                         WHERE o.state IS NULL OR o.state != 'acknowledged'

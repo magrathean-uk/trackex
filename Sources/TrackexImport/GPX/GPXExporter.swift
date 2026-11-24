@@ -4,8 +4,9 @@ import TrackexCore
 /// Writes one local day as a GPX 1.1 file: one track, one segment per continuous run.
 ///
 /// Speed goes in a `trackex:speed` extension (metres per second), because GPX 1.1 has no `<speed>`
-/// element on a track point; `GPXImporter` reads it back. Elevation and speed are written only where
-/// the stored point has them. Times are UTC ISO 8601 with fractional seconds.
+/// element on a track point, and the capture offset in `trackex:offset` (minutes east of UTC), so each
+/// point keeps its local day; `GPXImporter` reads both back and other readers ignore them. Elevation and
+/// speed are written only where the stored point has them. Times are UTC ISO 8601 with fractional seconds.
 public enum GPXExporter {
     public static let extensionNamespace = "https://trackex.app/gpx/1"
 
@@ -16,10 +17,13 @@ public enum GPXExporter {
     ///
     /// Points hidden by a higher-priority source are left out, as on the map. Segments split where the
     /// map splits (breaks, arrivals, gaps over ten minutes, source switches) and wherever a clip circle
-    /// (zones and deleted areas) removes a point or lies across the edge between two, so no line is
-    /// implied through one.
-    public static func data(for day: LocalDay, points: [Point], clipCircles: [ZoneCircle]) -> Data? {
-        let segments = segments(of: points, clipCircles: clipCircles)
+    /// removes a point or lies across the edge between two, so no line is implied through one. The clip
+    /// circles are the zones, plus each deleted area for the points recorded before it (`PurgedArea`), so its
+    /// rounding guard holds for old points and a later route through a removed zone is exported (#75).
+    public static func data(
+        for day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []
+    ) -> Data? {
+        let segments = segments(of: points, clipCircles: clipCircles, purgedAreas: purgedAreas)
         guard !segments.isEmpty else { return nil }
         var xml = """
             <?xml version="1.0" encoding="UTF-8"?>
@@ -62,20 +66,25 @@ public enum GPXExporter {
     /// by a reader that wraps longitude the short way, against each circle and its copies 360 degrees
     /// either side. A written edge that jumps across the antimeridian where the stored one does not
     /// (longitude 180 written as -180) also ends the segment.
-    static func segments(of points: [Point], clipCircles: [ZoneCircle]) -> [[Point]] {
-        let circles = ZoneSet(circles: clipCircles).circles
-        let zones = ZoneSet(circles: circles)
+    static func segments(of points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []) -> [[Point]] {
+        // An area clips a point recorded before it, and an edge whose later end was (`PurgedArea.scrub`).
+        func circles(for point: Point) -> [ZoneCircle] {
+            ZoneSet(circles: PurgedArea.circles(for: point, zones: clipCircles, areas: purgedAreas)).circles
+        }
         var result: [[Point]] = []
-        for segment in RouteSegments.split(DisplayedPoints.displayed(points)) {
+        for segment in RouteSegments.split(DisplayedPoints.displayed(PurgedArea.scrub(points, areas: purgedAreas))) {
             var current: [Point] = []
             for stored in segment {
                 let written = writtenForm(of: stored)
+                let pointCircles = circles(for: stored)
+                let zones = ZoneSet(circles: pointCircles)
                 if isInside(stored, zones) || isInside(written, zones) {
                     if !current.isEmpty { result.append(current) }
                     current = []
                     continue
                 }
-                if let last = current.last, endsSegment(from: last, to: stored, circles: circles) {
+                if let last = current.last,
+                   endsSegment(from: last, to: stored, circles: last.timestamp > stored.timestamp ? circles(for: last) : pointCircles) {
                     result.append(current)
                     current = []
                 }
@@ -143,9 +152,10 @@ public enum GPXExporter {
         var s = "<trkpt lat=\"\(number(p.latitude))\" lon=\"\(number(p.longitude))\">\n"
         if let altitude = p.altitude, altitude.isFinite { s += "<ele>\(number(altitude))</ele>\n" }
         s += "<time>\(time(p.timestamp))</time>\n"
-        if p.speed.isFinite, p.speed >= 0 {
-            s += "<extensions><trackex:speed>\(number(p.speed))</trackex:speed></extensions>\n"
-        }
+        // The capture offset keeps each point on its own local day when Trackex imports the file again.
+        s += "<extensions>"
+        if p.speed.isFinite, p.speed >= 0 { s += "<trackex:speed>\(number(p.speed))</trackex:speed>" }
+        s += "<trackex:offset>\(p.utcOffsetMinutes)</trackex:offset></extensions>\n"
         return s + "</trkpt>\n"
     }
 

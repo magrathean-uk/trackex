@@ -1,11 +1,11 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::StoreError;
-use super::points::{Event, NewPoint, Source, day_key};
+use super::points::{Event, NewPoint, Source};
 
 /// Replaces the geometry of `day` at `level`.
 pub fn put(
@@ -87,65 +87,6 @@ pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
 }
 
-/// Most hours a point's local day can start before its UTC time (offset +14:00) and end after
-/// it (24 h plus offset -14:00): a day holding points on both sides of a key starts within this
-/// window around the key.
-const DAY_REACH_BEFORE_MS: i64 = 38 * 3_600_000;
-const DAY_REACH_AFTER_MS: i64 = 14 * 3_600_000;
-
-/// The local days whose drawn line new tombstones can split: a day holding a stored point of the
-/// key's source before the key and one after it, whatever their UTC offsets (the break is derived
-/// when the geometry is drawn, `geo::gaps`, so a key splits a pair of any day it falls inside).
-/// `keys` maps a source name to its new tombstoned timestamps.
-pub fn days_split_by(
-    conn: &Connection,
-    keys: &BTreeMap<String, BTreeSet<i64>>,
-) -> Result<BTreeSet<String>, StoreError> {
-    let mut span = conn.prepare_cached(
-        "SELECT min(ts_ms), max(ts_ms) FROM points WHERE day = ?1 AND source = ?2",
-    )?;
-    let mut out = BTreeSet::new();
-    for (source, times) in keys {
-        let mut candidates = BTreeSet::new();
-        for &t in times {
-            // Stepped in milliseconds, not by comparing day keys: as text "10000-01-01" sorts
-            // before "9999-12-31".
-            let end = t.saturating_add(DAY_REACH_AFTER_MS);
-            let mut at = t.saturating_sub(DAY_REACH_BEFORE_MS);
-            while at < end {
-                candidates.insert(day_key(at, 0));
-                at = at.saturating_add(86_400_000);
-            }
-            candidates.insert(day_key(end, 0));
-        }
-        for day in candidates {
-            let (first, last): (Option<i64>, Option<i64>) =
-                span.query_row(params![day, source], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            if let (Some(first), Some(last)) = (first, last)
-                && last - first >= 2
-                && times.range(first + 1..last).next().is_some()
-            {
-                out.insert(day);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Clears the geometry and raises the generation (so the summary and every tile validator move
-/// on) of each day `keys` split that is not in `changed`, whose rows changed already.
-pub fn clear_split_days(
-    conn: &Connection,
-    keys: &BTreeMap<String, BTreeSet<i64>>,
-    changed: &BTreeSet<String>,
-) -> Result<(), StoreError> {
-    for day in days_split_by(conn, keys)?.difference(changed) {
-        clear_day(conn, day)?;
-        bump_generation(conn, day)?;
-    }
-    Ok(())
-}
-
 /// Raises the generation of `day`, so its stored summary is recomputed although none of its rows
 /// changed (a tombstone between two of its points, DEC-060).
 pub fn bump_generation(conn: &Connection, day: &str) -> Result<usize, StoreError> {
@@ -153,6 +94,51 @@ pub fn bump_generation(conn: &Connection, day: &str) -> Result<usize, StoreError
         "UPDATE day_index SET generation = generation + 1 WHERE day = ?1",
         params![day],
     )?)
+}
+
+/// Wider than the UTC span of any local day (24 h plus the widest offset difference, 28 h).
+const DAY_SPAN_MS: i64 = 3 * 86_400_000;
+
+/// The local days holding a point of `source` before and a point after one of `keys`
+/// (ascending, UTC ms). A tombstone there splits a pair of that day's points when its lines and
+/// summary are drawn (DEC-060), although none of its rows changes. With mixed UTC offsets near
+/// midnight such a day can lie apart from the points next to the key in UTC order. One
+/// index-backed scan of the source between the keys, widened by [`DAY_SPAN_MS`] on each side.
+pub fn days_spanning(
+    conn: &Connection,
+    source: &str,
+    keys: &[i64],
+) -> Result<BTreeSet<String>, StoreError> {
+    let (Some(&first), Some(&last)) = (keys.first(), keys.last()) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT day, min(ts_ms), max(ts_ms) FROM points
+         WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3 GROUP BY day",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            source,
+            first.saturating_sub(DAY_SPAN_MS),
+            last.saturating_add(DAY_SPAN_MS)
+        ],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
+    let mut days = BTreeSet::new();
+    for row in rows {
+        let (day, min, max) = row?;
+        let i = keys.partition_point(|&k| k <= min);
+        if keys.get(i).is_some_and(|&k| k < max) {
+            days.insert(day);
+        }
+    }
+    Ok(days)
 }
 
 /// The interface 3 rule 2 order: timestamp, source priority, device, then source name.
