@@ -9,7 +9,11 @@ struct DaysContent: View {
     /// Points still on the phone, for the empty state's wording.
     let pendingPoints: Int
     let open: (LocalDay) -> Void
+    /// Opens Settings > Hub, from the saved notice when pairing is needed.
+    var openHub: (() -> Void)?
     @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
+    /// A retry or refresh asked for; the next finished read is announced once.
+    @State private var announceNext = false
 
     var body: some View {
         ScrollView {
@@ -21,7 +25,7 @@ struct DaysContent: View {
                     let message = DaysStateText.unavailable(offline: days.offline)
                     DaysMessage(
                         identifier: "days.unavailable", symbol: message.symbol, title: message.title,
-                        detail: message.detail, retry: { Task { await days.load() } })
+                        detail: message.detail, retry: { retry() })
                 case .ready:
                     ready
                 }
@@ -32,21 +36,31 @@ struct DaysContent: View {
         }
         .background(Color.surfaceBase)
         .refreshable {
+            announceNext = true
             await days.load()
-            HistoryChanges.post()
+            HistoryChanges.post(sender: days)
         }
-        .accessibilityAction(named: "Refresh") {
-            Task { await days.load() }
-            HistoryChanges.post()
+        .accessibilityAction(named: "Refresh") { retry() }
+        .onChange(of: days.revision) {
+            guard announceNext else { return }
+            announceNext = false
+            let text = days.phase == .failed ? DaysStateText.unavailable(offline: days.offline).title : "Days updated"
+            AccessibilityNotification.Announcement(text).post()
         }
         .accessibilityIdentifier("days.list")
+    }
+
+    private func retry() {
+        announceNext = true
+        Task { await days.load() }
+        HistoryChanges.post(sender: days)
     }
 
     @ViewBuilder private var ready: some View {
         if days.isSaved {
             DaysSavedNotice(
                 cause: days.cacheCause ?? .unreachable, offline: days.offline, fetchedAt: days.fetchedAt,
-                empty: days.days.isEmpty)
+                empty: days.days.isEmpty, openHub: openHub)
         }
         if days.days.isEmpty {
             if !days.isSaved {
@@ -63,10 +77,11 @@ struct DaysContent: View {
                         .font(TTType.cardTitle)
                         .foregroundStyle(Color.textPrimary)
                         .accessibilityAddTraits(.isHeader)
-                    VStack(spacing: 0) {
+                    // Lazy, so a long month builds only the rows on screen; thumbnails come prebuilt.
+                    LazyVStack(spacing: 0) {
                         ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
                             if index > 0 { DaysDivider() }
-                            DayRow(day: day, track: days.tracks[day.date], clipCircles: days.clipCircles) { open(day.date) }
+                            DayRow(day: day, fragments: days.thumbnails[day.date] ?? []) { open(day.date) }
                         }
                     }
                     .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
@@ -79,8 +94,8 @@ struct DaysContent: View {
 /// One date: thumbnail, date, distance, duration and Max speed, and a disclosure. Read as one button.
 struct DayRow: View {
     let day: DaySummary
-    let track: DayTrack?
-    let clipCircles: [ZoneCircle]
+    /// The day's clipped route; empty leaves the tile blank (no geometry, or a clip source unreadable).
+    let fragments: [ThumbnailFragment]
     let action: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -88,15 +103,15 @@ struct DayRow: View {
         Button(action: action) {
             HStack(spacing: TTSpace.m) {
                 if !dynamicTypeSize.isAccessibilitySize {
-                    DayThumbnail(track: track, clipCircles: clipCircles)
+                    DayThumbnail(fragments: fragments)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(DaysText.rowDate(day.date))
                         .font(TTType.cardTitle)
                         .foregroundStyle(Color.textPrimary)
                     if dynamicTypeSize.isAccessibilitySize {
-                        reading(DaysText.distance(day.distanceMetres))
-                        reading(DaysText.duration(day.durationSeconds))
+                        reading("Distance \(DaysText.distance(day.distanceMetres))")
+                        reading("Duration \(DaysText.duration(day.durationSeconds))")
                         reading("Max \(DaysText.speed(day.maxSpeed))")
                     } else {
                         reading(
@@ -187,15 +202,24 @@ struct DaysSummaryCard: View {
     }
 
     private func record(_ title: String, value: String?, spoken: String?, date: LocalDay?) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
-                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                Spacer(minLength: TTSpace.s)
-                recordValue(value, date: date)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                recordValue(value, date: date)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                    recordValue(value, date: date)
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
+                        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                        Spacer(minLength: TTSpace.s)
+                        recordValue(value, date: date)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                        recordValue(value, date: date)
+                    }
+                }
             }
         }
         .accessibilityElement(children: .ignore)
@@ -203,11 +227,19 @@ struct DaysSummaryCard: View {
         .accessibilityValue([spoken ?? "Not available", date.map(DaysText.fullDate)].compactMap { $0 }.joined(separator: ", "))
     }
 
-    private func recordValue(_ value: String?, date: LocalDay?) -> some View {
-        HStack(spacing: TTSpace.s) {
-            Text(value ?? "-").font(TTType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
-            if let date {
-                Text(DaysText.shortDate(date)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+    @ViewBuilder private func recordValue(_ value: String?, date: LocalDay?) -> some View {
+        let valueText = Text(value ?? "-").font(TTType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
+        let dateText = date.map { Text(DaysText.shortDate($0)).font(TTType.caption).foregroundStyle(Color.textSecondary) }
+        if dynamicTypeSize.isAccessibilitySize {
+            // At accessibility sizes the value and its date take a line each.
+            VStack(alignment: .leading, spacing: 2) {
+                valueText
+                dateText
+            }
+        } else {
+            HStack(spacing: TTSpace.s) {
+                valueText
+                dateText
             }
         }
     }
@@ -254,26 +286,37 @@ struct DaysSavedNotice: View {
     let offline: Bool
     let fetchedAt: Date?
     let empty: Bool
+    var openHub: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .top, spacing: TTSpace.m) {
-            Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
-                .foregroundStyle(Color.statusPending)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(empty ? "No saved days" : "Showing saved days")
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textPrimary)
-                Text(causeText)
-                    .font(TTType.footnote)
-                    .foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: TTSpace.s) {
+            HStack(alignment: .top, spacing: TTSpace.m) {
+                Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
+                    .foregroundStyle(Color.statusPending)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(empty ? "No saved days" : "Showing saved days")
+                        .font(TTType.rowTitle)
+                        .foregroundStyle(Color.textPrimary)
+                    Text(causeText)
+                        .font(TTType.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .accessibilityElement(children: .combine)
+            if DaysStateText.needsPairing(cause), let openHub {
+                Button("Open Settings > Hub", action: openHub)
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.trackexAccent)
+                    .frame(minHeight: TTLayout.minimumTapTarget)
+                    .accessibilityIdentifier("days.openHub")
+            }
         }
         .padding(TTSpace.m)
         .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.saved")
     }
 

@@ -205,7 +205,8 @@ struct AppServices {
         tracking.engine = engine
         let environment = AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
-            outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
+            outbox: outbox, deletions: BroadcastingDeletions(base: OutboxDeletionCoordinator(store: store, outbox: outbox)),
+            hub: hub, history: history,
             watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,

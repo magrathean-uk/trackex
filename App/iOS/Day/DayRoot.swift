@@ -215,6 +215,7 @@ struct DayBar: View {
     let step: (LocalDay) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
+    @Environment(\.dayOrigin) private var origin
 
     var body: some View {
         VStack(spacing: 0) {
@@ -301,7 +302,7 @@ struct DayBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Back to map")
+        .accessibilityLabel(origin.backTitle)  // Map, Days or the Settings date chooser
         .accessibilityIdentifier("day.back")
     }
 

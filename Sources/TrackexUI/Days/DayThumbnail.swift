@@ -4,12 +4,19 @@ import TrackexCore
 
 /// A Days row's route thumbnail: the day's simplified track with zones and deleted areas clipped out, segment
 /// breaks kept, fitted with an 8 pt inset and drawn in its speed colours on `mapBackdrop`, with no tiles,
-/// labels or rings. Without geometry it stays a blank tile. Decorative: the row reads the day's words.
+/// labels or rings. Without geometry it stays a blank tile. Decorative: the row reads the day's words. The
+/// clipping is done once per change, off the main thread (`ThumbnailFragment.build`), not in the view.
 public struct DayThumbnail: View {
     let fragments: [ThumbnailFragment]
 
-    public init(track: DayTrack?, clipCircles: [ZoneCircle]) {
-        fragments = ThumbnailFragment.fragments(track, clipCircles: clipCircles)
+    /// Already clipped fragments; empty draws a blank tile.
+    public init(fragments: [ThumbnailFragment]) {
+        self.fragments = fragments
+    }
+
+    /// Clips `track` here. Nil `clipCircles` (a clip source could not be read) draws a blank tile.
+    public init(track: DayTrack?, clipCircles: [ZoneCircle]?) {
+        fragments = clipCircles.map { ThumbnailFragment.fragments(track, clipCircles: $0) } ?? []
     }
 
     public var body: some View {
@@ -35,18 +42,29 @@ public struct DayThumbnail: View {
     }
 }
 
-/// One visible piece of a line, with its speed colour (amber when the speed is unknown).
-struct ThumbnailFragment {
-    let points: [Coordinate]
-    let colour: CGColor
+/// One visible piece of a line, with its mean speed (amber when the speed is unknown).
+public struct ThumbnailFragment: Sendable, Hashable {
+    public let points: [Coordinate]
+    let meanSpeed: Double?
+
+    var colour: CGColor { meanSpeed.flatMap { $0 >= 0 ? TTRoute.speedColour($0) : nil } ?? TTRoute.glow }
 
     static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
         guard let track else { return [] }
         return track.lines.flatMap { line -> [ThumbnailFragment] in
-            let colour = line.meanSpeed.flatMap { $0 >= 0 ? TTRoute.speedColour($0) : nil } ?? TTRoute.glow
-            return CircleClip.outside(line.coordinates, circles: clipCircles)
-                .map { ThumbnailFragment(points: $0, colour: colour) }
+            CircleClip.outside(line.coordinates, circles: clipCircles)
+                .map { ThumbnailFragment(points: $0, meanSpeed: line.meanSpeed) }
         }
+    }
+
+    /// Every day's clipped fragments, for building off the main thread; days with nothing visible are left out.
+    public static func build(_ tracks: [LocalDay: DayTrack], clipCircles: [ZoneCircle]) -> [LocalDay: [ThumbnailFragment]] {
+        var result: [LocalDay: [ThumbnailFragment]] = [:]
+        for (date, track) in tracks {
+            let pieces = fragments(track, clipCircles: clipCircles)
+            if !pieces.isEmpty { result[date] = pieces }
+        }
+        return result
     }
 }
 

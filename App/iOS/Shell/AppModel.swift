@@ -136,6 +136,10 @@ final class AppModel {
     var runtimeStopped = false
     /// A stop notification tap: the tabs show Settings at the tracking card, ahead of restored navigation.
     var settingsFocusPending = false
+    /// A Settings page another tab asked for (Days: Settings > Hub when pairing is needed).
+    var settingsPagePending: SettingsPage?
+    /// The engine's healthy zone sleep, followed through its activity; the tracking card reads it.
+    var zoneSleeping = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
@@ -183,6 +187,13 @@ final class AppModel {
                 kill(getpid(), SIGKILL)
             })
         services.watchdog.onStoppedEpisodeChange = { [weak self] _ in self?.refreshRuntimeStop() }
+        // The engine's state, not only stored points: a zone sleep starting (or ending) updates the card and
+        // the badge at once. The watchdog keeps its own handler first.
+        let engineActivity = services.engine.onActivity
+        services.engine.onActivity = { [weak self] activity in
+            engineActivity?(activity)
+            self?.refreshRuntimeStop()
+        }
         refreshRuntimeStop()
     }
 
@@ -262,18 +273,6 @@ final class AppModel {
     func checkLocationAccessNow(trigger: String) async {
         guard router.onboardingFinished else { return }
         await services.watchdog.checkLocationAccess(environment.location.authorization(), trigger: trigger)
-    }
-
-    /// A watchdog notification tap: re-arms tracking or opens the Location settings.
-    func handleNotificationTap(reason raw: String?) async {
-        guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
-        settingsFocusPending = true  // Settings at the tracking card; a persisting stop shows its cause there
-        switch await services.watchdog.handleTap(reason) {
-        // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
-        case .rearmTracking: if permissions.locationAnswer() != .notAsked { services.engine.restart(.tap) }
-        case .openLocationSettings: PermissionRequester.openSystemSettings()
-        }
-        refreshRuntimeStop()
     }
 
     /// `handleEventsForBackgroundURLSession`. Calls `completion` itself when the identifier is not the

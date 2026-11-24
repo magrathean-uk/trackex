@@ -20,8 +20,8 @@ import TrackexStore
 /// every cached view at once.
 public actor HistoryStore: HistoryReading {
     private let hub: any HubAPI
-    private let store: PhoneStore
-    private let cache: HistoryDiskCache
+    let store: PhoneStore
+    let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
 
@@ -52,7 +52,9 @@ public actor HistoryStore: HistoryReading {
             }
         }
         let (entry, served) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
-        return HistoryValue(value: entry.items.map(\.value), origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
+        let summaries = try await summariesScrubbedOfAreas(entry)
+        lastCacheCause = served.cause  // a day summed again read its detail; the cause is this read's
+        return HistoryValue(value: summaries, origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
     }
 
     public func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {

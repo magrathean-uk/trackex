@@ -1,4 +1,5 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
 /// One of the day's readings: its title, the value shown and the value VoiceOver reads.

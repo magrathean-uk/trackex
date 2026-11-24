@@ -1,16 +1,52 @@
 import Foundation
 import TrackexCore
+import TrackexTracking
 
 extension AppModel {
     /// Reads the confirmed runtime stop again (episode change, foreground, Fix).
     func refreshRuntimeStop() {
         let forced = UITestArguments.value(of: UITestArguments.tracking) == "paused"
-        runtimeStopped = forced || (services.watchdog.isStoppedEpisodeOpen && !isZoneSleeping)
+        let sleeping = isZoneSleeping
+        if zoneSleeping != sleeping { zoneSleeping = sleeping }
+        runtimeStopped = forced || (services.watchdog.isStoppedEpisodeOpen && !sleeping)
+    }
+
+    /// Foreground and Settings: a "Tracking is off" alert that fired while the engine is idle and not in a
+    /// zone sleep opens a stopped episode first, so Settings shows Stopped with Fix.
+    func refreshRuntimeStopChecked() async {
+        await services.watchdog.reconcileFiredSilentAlert()
+        refreshRuntimeStop()
     }
 
     /// The engine's healthy zone sleep (or the UI tests' stand-in for it).
     var isZoneSleeping: Bool {
         services.engine.isZoneSleeping || UITestArguments.value(of: UITestArguments.tracking) == "zoneSleep"
+    }
+
+    /// A watchdog notification tap: re-arms tracking or opens the Location settings.
+    /// A re-arm that restarted the engine with Location fine leaves the remembered tab and stack in place;
+    /// anything else shows Settings at the tracking card, where the persisting cause and Fix are.
+    func handleNotificationTap(reason raw: String?) async {
+        guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
+        switch await services.watchdog.handleTap(reason) {
+        // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
+        case .rearmTracking:
+            let outcome = permissions.locationAnswer() != .notAsked ? services.engine.restart(.tap) : nil
+            let permissionCause = MapStopCause.current(
+                location: PermissionRequester.currentLocationSetting(), runtimeStopped: false)
+            let restarted = outcome.map { $0 != .blocked } ?? false
+            if !Self.rearmSucceeded(restarted: restarted, permissionCause: permissionCause) { settingsFocusPending = true }
+        case .openLocationSettings:
+            settingsFocusPending = true
+            PermissionRequester.openSystemSettings()
+        }
+        refreshRuntimeStop()
+    }
+
+    /// The engine took the restart (it ran and was not blocked by an explicit stop) and no permission stands
+    /// in the way.
+    nonisolated static func rearmSucceeded(restarted: Bool, permissionCause: MapStopCause?) -> Bool {
+        restarted && permissionCause == nil
     }
 
     /// Hands the pending notification focus to the tabs once.

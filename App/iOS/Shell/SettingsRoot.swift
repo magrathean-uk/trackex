@@ -32,7 +32,6 @@ struct SettingsRoot: View {
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var zoneCount: Int?
-    @State private var zoneSleeping = false
     @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
     @Environment(\.scenePhase) private var scenePhase
 
@@ -85,8 +84,8 @@ struct SettingsRoot: View {
 
     private func refresh() {
         watchSummary = StatusWatchSummary.load()
-        zoneSleeping = model.isZoneSleeping
         model.refreshRuntimeStop()
+        Task { await model.refreshRuntimeStopChecked() }
     }
 
     private func readZoneCount() async {
@@ -287,7 +286,7 @@ extension SettingsRoot {
         if let stopCause { return .stopped(stopCause) }
         if !model.zonesSettled { return .restoring }
         if location == nil { return .checking }
-        if zoneSleeping { return .sleeping }
+        if model.zoneSleeping { return .sleeping }
         return .recording
     }
 

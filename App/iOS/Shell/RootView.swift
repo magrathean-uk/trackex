@@ -103,6 +103,13 @@ private struct MainTabs: View {
             storedTab = AppTab.settings.rawValue
             showTrackingCard()
         }
+        // Another tab asked for a Settings page (Days: Settings > Hub).
+        .onChange(of: model.settingsPagePending) { _, page in
+            guard let page else { return }
+            model.settingsPagePending = nil
+            storedTab = AppTab.settings.rawValue
+            settingsPath = [page]
+        }
     }
 
     /// Tracking runs only with Location set to Always and precise, and stops at a confirmed runtime stop; the
@@ -110,5 +117,6 @@ private struct MainTabs: View {
     private func readLocation() {
         location = PermissionRequester.currentLocationSetting()
         model.refreshRuntimeStop()
+        Task { await model.refreshRuntimeStopChecked() }
     }
 }

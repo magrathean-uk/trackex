@@ -13,14 +13,14 @@ struct DaysRoot: View {
 
     init(model: AppModel) {
         self.model = model
-        _days = State(initialValue: DaysModel(history: DaysUITest.history(model.environment.history), zones: model.environment.zones))
+        _days = State(initialValue: DaysModel(model: model))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
-            DaysContent(days: days, showSummary: true, pendingPoints: model.outboxStatus?.pendingPoints ?? 0) {
-                path.append($0)
-            }
+            DaysContent(
+                days: days, showSummary: true, pendingPoints: model.outboxStatus?.pendingPoints ?? 0,
+                open: { path.append($0) }, openHub: { model.settingsPagePending = .hub })
             .navigationTitle("Days")
             .navigationBarTitleDisplayMode(.large)
             .navigationDestination(for: LocalDay.self) { date in
@@ -31,12 +31,16 @@ struct DaysRoot: View {
             }
         }
         .task { await days.load() }
+        .task { await days.followZones() }
+        .onReceive(NotificationCenter.default.publisher(for: HistoryChanges.didChange)) { note in
+            // A deletion anywhere (Map, Days, Settings, Zones) or a refresh on another tab, while mounted.
+            guard HistoryChanges.concerns(note, reader: days) else { return }
+            let target = HistoryChanges.deletion(in: note)
+            Task { await days.historyChanged(deletion: target) }
+        }
         .onChange(of: path) { previous, current in
-            // Back from a Day, which may have been deleted: read again here and on the map.
-            if current.count < previous.count {
-                Task { await days.load() }
-                HistoryChanges.post()
-            }
+            // Back from a Day, which may have been deleted: every reader, this one included, reads again.
+            if current.count < previous.count { HistoryChanges.post() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await days.load() } }
@@ -60,7 +64,7 @@ struct ChooseDayScreen: View {
         self.model = model
         self.purpose = purpose
         self.open = open
-        _days = State(initialValue: DaysModel(history: DaysUITest.history(model.environment.history), zones: model.environment.zones))
+        _days = State(initialValue: DaysModel(model: model))
     }
 
     var body: some View {
@@ -69,7 +73,21 @@ struct ChooseDayScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
             .task { await days.load() }
+            .task { await days.followZones() }
             .onAppear { Task { await days.load() } }
+            .onReceive(NotificationCenter.default.publisher(for: HistoryChanges.didChange)) { note in
+                guard HistoryChanges.concerns(note, reader: days) else { return }
+                let target = HistoryChanges.deletion(in: note)
+                Task { await days.historyChanged(deletion: target) }
+            }
             .accessibilityIdentifier(purpose == .export ? "settings.chooseDay.export" : "settings.chooseDay.delete")
+    }
+}
+
+extension DaysModel {
+    /// The app's Days data: its history (or the UI tests' stand-in), zones and deletions.
+    convenience init(model: AppModel) {
+        let environment = model.environment
+        self.init(history: DaysUITest.history(environment.history), zones: environment.zones, deletions: environment.deletions)
     }
 }

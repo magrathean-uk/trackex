@@ -32,9 +32,10 @@ struct MapRoot: View {
                     .toolbar(.hidden, for: .tabBar)
             }
             .onChange(of: model.openedDay) { previous, current in
-                // A day may have been deleted there: read again at once. One reload runs at a time, so this
-                // and the foreground refresh below never double the requests.
-                if previous != nil, current == nil { Task { await model.reloadIfStale(maxAge: 0) } }
+                // A day may have been deleted there: every mounted reader (this map and Days) reads again at
+                // once through `HistoryChanges`. One reload runs at a time, so this and the foreground
+                // refresh below never double the requests.
+                if previous != nil, current == nil { HistoryChanges.post() }
             }
             .task { await model.load() }
             .task { await model.followZones() }
@@ -78,10 +79,42 @@ struct MapRoot: View {
     }
 }
 
-/// Posted when a view changed or retried the history (Days refresh, a deletion from Days or Settings), so
-/// every mounted reader of the history reads it again.
+/// Posted when a view changed or retried the history (Days refresh, back from a Day) and after every local
+/// deletion (`BroadcastingDeletions`, with its target), so every mounted reader of the history reads it again
+/// and a deleted day leaves at once, offline included.
 enum HistoryChanges {
     static let didChange = Notification.Name("trackex.historyDidChange")
+    static let deletionKey = "deletion"
 
-    @MainActor static func post() { NotificationCenter.default.post(name: didChange, object: nil) }
+    /// `sender` is the reader that already read again itself; it skips its own notice.
+    @MainActor static func post(deletion: DeletionTarget? = nil, sender: AnyObject? = nil) {
+        NotificationCenter.default.post(
+            name: didChange, object: sender, userInfo: deletion.map { [deletionKey: $0] })
+    }
+
+    /// Whether `reader` should read again for this notice: always, unless it sent it itself.
+    static func concerns(_ notification: Notification, reader: AnyObject) -> Bool {
+        (notification.object as AnyObject?) !== reader
+    }
+
+    /// The local deletion a notification reports, if any.
+    static func deletion(in notification: Notification) -> DeletionTarget? {
+        notification.userInfo?[deletionKey] as? DeletionTarget
+    }
+}
+
+/// The app's `DeletionCoordinator`: every local deletion the store accepted is announced through
+/// `HistoryChanges`, whichever screen made it, so Map and Days drop the day or area at once.
+struct BroadcastingDeletions: DeletionCoordinator {
+    let base: any DeletionCoordinator
+
+    func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
+        let ticket = try await base.delete(target)
+        await MainActor.run { HistoryChanges.post(deletion: target) }
+        return ticket
+    }
+
+    func state(of id: DeletionID) async throws -> DeletionState { try await base.state(of: id) }
+    func updates(for id: DeletionID) -> AsyncStream<DeletionState> { base.updates(for: id) }
+    func pending() async throws -> [DeletionTicket] { try await base.pending() }
 }

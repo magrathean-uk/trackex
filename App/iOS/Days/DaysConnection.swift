@@ -50,7 +50,15 @@ enum DaysStateText {
         switch cause {
         case .slow: "Hub catching up"
         case .unreachable: offline ? "Offline" : "Hub unreachable"
-        case .notPaired, .unauthorized, .pinMismatch: "Pairing needed: open Settings > Hub"
+        case .notPaired, .unauthorized, .pinMismatch: "Pairing needed"
+        }
+    }
+
+    /// The saved copy is shown because the pairing is gone: the notice offers Settings > Hub.
+    static func needsPairing(_ cause: HistoryCacheCause) -> Bool {
+        switch cause {
+        case .notPaired, .unauthorized, .pinMismatch: true
+        case .slow, .unreachable: false
         }
     }
 
