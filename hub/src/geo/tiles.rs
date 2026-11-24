@@ -189,6 +189,32 @@ pub fn normalised(lat: f64, lon: f64) -> Option<(f64, f64)> {
     valid_coordinate(lat, lon).then(|| ((lon + 180.0) / 360.0, mercator_y(lat)))
 }
 
+/// `[min lon, min lat, max lon, max lat]` of the valid vertices of a line; `None` without one.
+pub fn line_box(coordinates: &[[f64; 2]]) -> Option<[f64; 4]> {
+    let mut valid = coordinates
+        .iter()
+        .filter(|[lon, lat]| valid_coordinate(*lat, *lon));
+    let &[lon, lat] = valid.next()?;
+    Some(valid.fold([lon, lat, lon, lat], |b, &[lon, lat]| {
+        [b[0].min(lon), b[1].min(lat), b[2].max(lon), b[3].max(lat)]
+    }))
+}
+
+/// Whether a line inside box `b` (from [`line_box`]) can draw a segment in tile `z/x/y`: the box
+/// projected as [`add_lines`] projects vertices (latitude clamped at the Mercator edge) meets the
+/// tile widened by two pixels, more than the one-pixel rectangle test of a segment. A segment
+/// lies inside the box of its endpoints, so a line whose box misses has no segment there.
+pub fn box_meets_tile(b: [f64; 4], z: u8, x: u32, y: u32) -> bool {
+    let n = f64::from(1_u32 << z);
+    let margin = 2.0 / (n * f64::from(TILE_SIZE));
+    let (west, east) = ((b[0] + 180.0) / 360.0, (b[2] + 180.0) / 360.0);
+    let (north, south) = (mercator_y(b[3]), mercator_y(b[1]));
+    east >= f64::from(x) / n - margin
+        && west <= f64::from(x + 1) / n + margin
+        && south >= f64::from(y) / n - margin
+        && north <= f64::from(y + 1) / n + margin
+}
+
 /// The phone's speed band of a mean speed: the nearest stop of its ramp, whose position is the
 /// square root of the speed over [`SPEED_SCALE_TOP`], clamped to 0..1 (`TTRoute.speedPosition`,
 /// `DayStats.speedBand`); [`NO_BAND`] when unknown or negative.
@@ -948,6 +974,71 @@ mod tests {
         let mut bad_band = payload.clone();
         bad_band[first + 10] = 5;
         assert!(decode_v2(&bad_band).is_none());
+    }
+
+    #[test]
+    fn tiles_line_boxes_skip_only_lines_that_cannot_reach_the_tile() {
+        // Pseudo-random short lines around one z13 tile, the poles and the antimeridian: the lines
+        // a box lets through draw exactly the segments of all the lines.
+        let mut seed: u64 = 0x5eed;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let tiles = [
+            (13, 4096, 4096),
+            (13, 4323, 1),
+            (13, 0, 8191),
+            (6, 63, 0),
+            (2, 1, 1),
+        ];
+        for &(z, x, y) in &tiles {
+            let n = f64::from(1_u32 << z);
+            let lon0 = f64::from(x) / n * 360.0 - 180.0;
+            let lat0 = (std::f64::consts::PI * (1.0 - 2.0 * f64::from(y) / n))
+                .sinh()
+                .atan()
+                .to_degrees();
+            let span = 360.0 / n;
+            let lines: Vec<Line> = (0..400)
+                .map(|_| {
+                    let (lon, lat) = (
+                        lon0 + (next() * 3.0 - 1.0) * span,
+                        lat0 - (next() * 3.0 - 1.0) * span * 0.5,
+                    );
+                    let points = 2 + (next() * 4.0) as usize;
+                    line(
+                        (0..points)
+                            .map(|i| {
+                                let d = i as f64 * span * 0.05;
+                                [
+                                    (lon + d).clamp(-180.0, 180.0),
+                                    (lat - d * 0.7).clamp(-90.0, 90.0),
+                                ]
+                            })
+                            .collect(),
+                    )
+                })
+                .collect();
+            let near: Vec<Line> = lines
+                .iter()
+                .filter(|l| line_box(&l.coordinates).is_some_and(|b| box_meets_tile(b, z, x, y)))
+                .cloned()
+                .collect();
+            assert!(
+                near.len() < lines.len(),
+                "{z}/{x}/{y}: some lines are skipped"
+            );
+            let (mut all, mut kept) = (TileSegments::new(), TileSegments::new());
+            add_lines(&mut all, &lines, z, x, y);
+            add_lines(&mut kept, &near, z, x, y);
+            assert_eq!(all.weights(), kept.weights(), "{z}/{x}/{y}");
+        }
+        assert_eq!(line_box(&[[f64::NAN, 1.0]]), None);
+        assert_eq!(
+            line_box(&[[1.0, 2.0], [-3.0, 4.0], [500.0, 0.0]]),
+            Some([-3.0, 2.0, 1.0, 4.0])
+        );
     }
 
     #[test]

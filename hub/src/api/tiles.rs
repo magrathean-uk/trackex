@@ -29,7 +29,7 @@ use rusqlite::Connection;
 use super::history::etag_matches;
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::warm_lines;
+use crate::geo::day::warm_lines_in_tile;
 use crate::geo::tiles::{
     FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
     encode_v2, level_for_zoom, v1_from_v2,
@@ -189,7 +189,7 @@ fn payload(
     let mut unreadable = Vec::new();
     for (day, _) in days.iter().rev() {
         segments.begin_day(day);
-        let Some(lines) = warm_lines(conn, day, level)? else {
+        let Some(lines) = warm_lines_in_tile(conn, day, level, (z, x, y))? else {
             cold = true;
             if geometry::get(conn, day, level)?.is_some() {
                 unreadable.push(day.clone());
