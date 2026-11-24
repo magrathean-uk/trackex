@@ -261,7 +261,12 @@ extension PhoneWatchdog {
             self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.
             // A changed token means a later queued operation owns the alert now.
-            guard self.ownsEpisode(owner), !self.isCurrentRecording(generation) else { return }
+            guard self.ownsEpisode(owner) else { return }
+            if self.isCurrentRecording(generation) {
+                // Not added: the episode closes, so a later exit for this recording can alert again.
+                if case .scheduled = result { return }
+                return self.retireEpisode()
+            }
             self.retireEpisode()
             await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
         }

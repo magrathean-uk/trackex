@@ -68,7 +68,7 @@ struct WatchStatusView: View {
     private var caption: some View {
         VStack(spacing: 0) {
             Text(model.phoneLine).fixedSize(horizontal: false, vertical: true)
-            Text(WatchCaption.handover(waiting: model.waitingPoints, last: model.lastHandover))
+            Text(WatchCaption.handover(waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover))
                 .fixedSize(horizontal: false, vertical: true)
         }
         .font(TTType.watchCaption)

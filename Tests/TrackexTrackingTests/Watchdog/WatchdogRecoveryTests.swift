@@ -256,3 +256,69 @@ import TrackexCore
         #expect(PhoneWatchdog.classify(fix(500, accuracy: -1), against: [circle], now: now) == .unknown)
     }
 }
+
+/// Issue #39: retries after a failed stopped-alert add (kept apart for the suite body length).
+extension WatchdogRecoveryTests {
+    /// Issue #39: a failed add closes the episode, so the next qualifying exit for the same recording gets a
+    /// new deadline and alert; a delivered alert stays deduplicated.
+    @Test func aFailedStoppedAlertAddIsRetriedOnTheNextExit() async {
+        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), date = now, log = RecordingLog()
+        let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()
+        let dog = PhoneWatchdog(
+            centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-121) },
+            restart: { restarts.restart($0) }, log: log, clock: { clock.now }, wait: { try await clock.wait($0) })
+        centre.failNextAdds(1)
+        dog.regionDidExit(exit)
+        await settle("timer") { clock.installed == 1 }
+        clock.advance(61)
+        await settle("failed add retired") { log.names.contains("alert_retired") }
+        await dog.notificationsSettled()
+        #expect(centre.delivered.isEmpty)
+        #expect(!store.isStoppedEpisodeOpen())
+        dog.regionDidExit(exit)
+        await settle("second timer") { clock.installed == 2 }
+        clock.advance(61)
+        await settle("alert") { centre.delivered.count == 1 }
+        await dog.notificationsSettled()
+        #expect(store.isStoppedEpisodeOpen())
+        dog.regionDidExit(exit)
+        await drainTasks()
+        await dog.notificationsSettled()
+        #expect(clock.installed == 2, "a delivered alert's episode retries without a timer")
+        #expect(centre.scheduledIdentifiers == [WatchdogIdentifiers.stoppedAlert])
+        #expect(restarts.count == 3)
+    }
+
+    /// The engine's recording generation as a test sets it.
+    @MainActor
+    private final class Generation {
+        var value = 0
+    }
+
+    /// Issue #39: a failed add that returns after a newer recording's episode opened leaves that episode open.
+    @Test func aLateFailedAddCannotCloseANewerRecordingsEpisode() async {
+        let centre = GatedWatchdogCentre(), clock = VirtualClock(now), date = now
+        let store = InMemoryWatchdogEpisodeStore(), generation = Generation()
+        let dog = PhoneWatchdog(
+            centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-121) },
+            engineState: { WatchdogEngineState(phase: .awake, generation: generation.value) },
+            restart: { _ in .reopening }, clock: { clock.now }, wait: { try await clock.wait($0) })
+        centre.base.failNextAdds(1)
+        centre.holdAfterAdd()
+        dog.regionDidExit(exit)
+        await settle("timer") { clock.installed == 1 }
+        clock.advance(61)
+        await settle("failed add held") { centre.isHeld }
+        centre.stopHolding()
+        generation.value = 1
+        dog.regionDidExit(exit)
+        await settle("second timer") { clock.installed == 2 }
+        clock.advance(61)
+        await settle("newer episode opened") { dog.episodeOwner == 1 }
+        centre.release()
+        await dog.notificationsSettled()
+        #expect(store.isStoppedEpisodeOpen())
+        #expect(dog.episodeOwner == 1)
+        #expect(centre.delivered.map(\.identifier) == [WatchdogIdentifiers.stoppedAlert])
+    }
+}

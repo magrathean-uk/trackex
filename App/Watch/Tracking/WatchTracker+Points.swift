@@ -29,13 +29,11 @@ extension WatchTracker {
         let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
         if transition != nil { snapshot.zoneSleep = zoneSleep }
         // Leaving the zone a takeover waited in takes over at this fix, which then starts the outing.
-        let exitFirst = FixAdmission.appliesFirst(transition, policy: policy)
-        if exitFirst, let transition { apply(transition) }
-        let exitTakeover = exitFirst && policy.state == .full
+        let decision = FixAdmission.decide(
+            transition, takenUnder: takenUnder, accuracy: fix.horizontalAccuracy, policy: { policy }, apply: { apply($0) })
+        let exitTakeover = decision.exitTakeover
         var keep: PointSpacing.Keep?
-        if FixAdmission.admits(
-            takenUnder: takenUnder, exitTakeover: exitTakeover, policy: policy, transition: transition,
-            accuracy: fix.horizontalAccuracy) {
+        if decision.admitted {
             let point = fix.point()
             // A held point (a stop) keeps the route without gaps but is not movement for the stillness rule. A fix
             // replayed after a relaunch is not kept, so every fix logged as kept reaches the queue.
@@ -59,7 +57,7 @@ extension WatchTracker {
             accuracy: fix.horizontalAccuracy, fromPhone: fix.fromAccessory, fullAccuracy: takenUnder == .full, kept: kept,
             insideZone: wasInside)
         noteFix(sample, demand: takenUnder.name, at: now)
-        if let transition, !exitFirst { apply(transition) }
+        if let later = decision.later { apply(later) }
     }
 
     /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.
@@ -130,19 +128,20 @@ extension WatchTracker {
             notPersisted(error: "queue_unavailable")
             return
         }
-        var state = snapshot.filterState.state
+        // The queue's own checkpoint is the one saved with its points; the tracker's copy may be a write behind it.
+        var state = await queue.filterState(orStored: snapshot.filterState.state)
         let released = unpersisted.replay(through: filter, zones: snapshot.zones.circles, state: &state)
         do {
-            try await queue.append(released)
+            try await queue.append(released, filterState: state)
         } catch {
             notPersisted(error: "\(error)")
             return
         }
         if persistFailing {
             record(.session, ["event": .string("points_persisted_after_retry"), "inputs": .int(unpersisted.count)])
+            persistFailing = false
         }
         unpersisted.removeAll()
-        persistFailing = false
         snapshot.filterState = StoredFilterState(state)
         save()
         pendingPoints = await queue.pendingPointCount
@@ -165,11 +164,10 @@ extension WatchTracker {
 
     /// Logs the first failure of an outage; later ones only grow `unpersisted`.
     private func notPersisted(error: String) {
-        if !persistFailing {
-            record(.alert, [
-                "type": .string("point_not_persisted"), "error": .string(error), "inputs_kept": .int(unpersisted.count)
-            ])
-        }
+        guard !persistFailing else { return }
+        record(.alert, [
+            "type": .string("point_not_persisted"), "error": .string(error), "inputs_kept": .int(unpersisted.count)
+        ])
         persistFailing = true
     }
 

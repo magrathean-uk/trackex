@@ -44,6 +44,26 @@ public actor WatchBatchQueue {
         var lastSeq: Int
         var pending: [Point]
         var unacknowledged: [Batch]
+        /// The zone filter's state after the points in `pending` and the batches, written in the same save as the
+        /// points it released (issue 80). Absent from files written before it existed.
+        var filter: FilterCheckpoint?
+    }
+
+    /// `ZoneFilterState` as stored.
+    private struct FilterCheckpoint: Codable, Equatable {
+        var previousRaw: Point?
+        var previousRawInside: Bool
+        var held: Point?
+
+        init(_ state: ZoneFilterState) {
+            previousRaw = state.previousRaw
+            previousRawInside = state.previousRawInside
+            held = state.held
+        }
+
+        var state: ZoneFilterState {
+            ZoneFilterState(previousRaw: previousRaw, previousRawInside: previousRawInside, held: held)
+        }
     }
 
     private struct Batch: Codable, Equatable {
@@ -53,6 +73,8 @@ public actor WatchBatchQueue {
 
     private let persistence: any WatchSyncPersistence
     private var snapshot: Snapshot
+    /// The zone filter state the queue file held when it was opened; nil for a file without one.
+    public nonisolated let openedFilterState: ZoneFilterState?
 
     /// Loads the persisted state, or creates and saves a new install at first launch.
     public init(persistence: any WatchSyncPersistence, newInstallID: @Sendable () -> UUID = { UUID() }) throws {
@@ -64,6 +86,7 @@ public actor WatchBatchQueue {
             try persistence.save(try JSONEncoder().encode(fresh))
             snapshot = fresh
         }
+        openedFilterState = snapshot.filter?.state
     }
 
     public var installID: UUID { snapshot.installID }
@@ -85,6 +108,24 @@ public actor WatchBatchQueue {
         var next = snapshot
         next.pending += points
         try commit(next)
+    }
+
+    /// Persists the points the zone filter released together with the filter state after them, in one save, so a
+    /// restart can never find the released points without the point the filter now holds, or the other way round.
+    public func append(_ points: [Point], filterState: ZoneFilterState) throws {
+        guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
+        let checkpoint = FilterCheckpoint(filterState)
+        guard !points.isEmpty || snapshot.filter != checkpoint else { return }
+        var next = snapshot
+        next.pending += points
+        next.filter = checkpoint
+        try commit(next)
+    }
+
+    /// The zone filter state saved with the queue's points, or `stored` (the tracker's own copy) when the queue
+    /// has none yet, as in a file from before the checkpoint moved here.
+    public func filterState(orStored stored: ZoneFilterState) -> ZoneFilterState {
+        snapshot.filter?.state ?? stored
     }
 
     /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints`, each

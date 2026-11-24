@@ -101,6 +101,17 @@ import TrackexWatchSync
         #expect(WatchCaption.handover(waiting: 4, last: nil, now: now) == "4 waiting · none handed over")
     }
 
+    /// Issue 83: after a handover the durable queue is empty, then a write fails and recent fixes are only in memory.
+    /// The caption must not say everything was handed over until the retry stored them and the phone acknowledged.
+    @Test func unsavedFixesWithholdTheAllHandedOverCaption() {
+        let last = now.addingTimeInterval(-600)
+        let failed = WatchCaption.handover(waiting: 0, unsaved: true, last: last, now: now)
+        #expect(!failed.hasPrefix("All handed over") && failed == "Recent points not saved yet")
+        #expect(WatchCaption.handover(waiting: 3, unsaved: true, last: last, now: now) == failed)
+        #expect(WatchCaption.handover(waiting: 3, unsaved: false, last: last, now: now).hasPrefix("3 waiting · last "))
+        #expect(WatchCaption.handover(waiting: 0, unsaved: false, last: now, now: now).hasPrefix("All handed over · "))
+    }
+
     // MARK: Complication restart
 
     @Test func theSameBootWithinTheToleranceIsNotARestart() {

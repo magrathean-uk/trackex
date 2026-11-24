@@ -32,7 +32,8 @@ final class WatchTracker {
     /// Filter input not yet in the queue, in order, replayed from the saved filter state by the next point,
     /// stretch end or flush item. No cap: nothing is dropped while the queue cannot be written.
     @ObservationIgnored var unpersisted: [FilterInput] = []
-    @ObservationIgnored var persistFailing = false
+    /// A write failed and `unpersisted` holds accepted inputs only in memory; observed by the status caption.
+    var persistFailing = false
     /// A tick queued a retry of `unpersisted` that has not run yet.
     @ObservationIgnored var persistRetryQueued = false
     @ObservationIgnored var spacing = PointSpacing()
@@ -182,7 +183,13 @@ final class WatchTracker {
     func openedQueue() -> WatchBatchQueue? {
         if let queue { return queue }
         do {
-            queue = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
+            let opened = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
+            queue = opened
+            // A restart between the queue's write and the state file's keeps the queue's filter state (issue 80).
+            if let saved = opened.openedFilterState, StoredFilterState(saved) != snapshot.filterState {
+                snapshot.filterState = StoredFilterState(saved)
+                save()
+            }
             if queueOpenFailing { record(.session, ["event": .string("queue_opened_after_retry")]) }
             queueOpenFailing = false
         } catch {

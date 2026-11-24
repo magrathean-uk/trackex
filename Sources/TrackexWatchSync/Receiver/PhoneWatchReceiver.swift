@@ -106,9 +106,10 @@ public actor PhoneWatchReceiver {
 
     /// Call once per process launch: publishes the launch context, then handles every delivery in
     /// arrival order until `finishInbox`. A failure is recorded and the next delivery is handled.
-    public func run(zones: [ZoneCircle]?) async {
+    /// `zonesAsOf` is as for `launch`.
+    public func run(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async {
         do {
-            try await launch(zones: zones)
+            try await launch(zones: zones, zonesAsOf: zonesAsOf)
         } catch {
             record(.heartbeat, ["direction": .string("sent"), "failed": .bool(true), "op": .string("launch"),
                                 "error": .string("\(error)")])
@@ -135,17 +136,23 @@ public actor PhoneWatchReceiver {
     /// Every launch: publishes the whole context with `zones` (nil keeps the held ones) and the stored
     /// `acked_seq` of the install the phone last received from. When the store cannot be read the
     /// context still goes out, with the acknowledgement held, and the error is thrown afterwards.
+    ///
+    /// `zonesAsOf` is the publisher's `zonesGeneration` read before the `zones` snapshot; nil reads it on
+    /// entry. A zone update published meanwhile (during the acknowledgement read) wins over the snapshot.
     @discardableResult
-    public func launch(zones: [ZoneCircle]?) async throws -> PhoneContext {
-        guard let installID = installs.load() else { return try await publisher.launch(zones: zones) }
+    public func launch(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async throws -> PhoneContext {
+        var asOf = zonesAsOf
+        if asOf == nil { asOf = await publisher.zonesGeneration }
+        guard let installID = installs.load() else { return try await publisher.launch(zones: zones, zonesAsOf: asOf) }
         let acked: Int
         do {
             acked = try await sink.ackedSeq(installID: installID)
         } catch {
-            _ = try? await publisher.launch(zones: zones)
+            _ = try? await publisher.launch(zones: zones, zonesAsOf: asOf)
             throw error
         }
-        return try await publisher.launch(zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked))
+        return try await publisher.launch(
+            zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked), zonesAsOf: asOf)
     }
 
     /// Decodes and receives one `transferUserInfo` body.

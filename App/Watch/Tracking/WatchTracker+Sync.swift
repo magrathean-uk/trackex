@@ -143,10 +143,8 @@ extension WatchTracker {
             state = policy.state
             context = await queue.context(state: state)
         }
-        let now = Date()
-        if let reply, !syncThrottle.shouldPublish(context, phoneAck: reply.ack, now: now) { return }
-        link.publish(context)
-        syncThrottle.notePublished(context, now: now)
+        // Only a context WatchConnectivity accepted counts as published; a refused one goes again next time.
+        syncThrottle.publish(context, afterPhoneContext: reply != nil, phoneAck: reply?.ack, now: Date()) { link.publish($0) }
     }
 
     func refreshQueueCounts() async {

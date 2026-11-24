@@ -15,32 +15,40 @@ private func fix(_ seconds: TimeInterval, north: Double, accuracy: Double = 10) 
           altitude: nil, horizontalAccuracy: accuracy, speed: 10, course: 0, source: .watch)
 }
 
-/// One fix through the order `WatchTracker.received` uses: the transition a held exit makes reaches the policy
-/// first, then the point decision and spacing, then any other transition.
-private struct Run {
+/// One fix through `FixAdmission.decide`, the order `WatchTracker.received` uses (issue 47): the transition a held
+/// exit makes reaches the policy first, then the point decision and spacing, then any other transition. Kept points
+/// go through `ZoneFilter` as the watch persists them.
+private final class Run {
     var policy = WatchTrackingPolicy(staleAfter: 180)
     var spacing = PointSpacing()
     var kept: [Date] = []
+    var keptPoints: [Point] = []
 
-    mutating func receive(_ point: Point, takenUnder: WatchTrackingPolicy.LocationDemand,
-                          _ transition: ZoneSleepTracker.Transition?) {
+    func receive(_ point: Point, takenUnder: WatchTrackingPolicy.LocationDemand,
+                 _ transition: ZoneSleepTracker.Transition?) {
         let now = point.timestamp
-        let exitFirst = FixAdmission.appliesFirst(transition, policy: policy)
-        if exitFirst, let transition { apply(transition, at: now) }
-        let exitTakeover = exitFirst && policy.state == .full
-        if FixAdmission.admits(takenUnder: takenUnder, exitTakeover: exitTakeover, policy: policy,
-                               transition: transition, accuracy: point.horizontalAccuracy),
-           FixAdmission.keep(point, exitTakeover: exitTakeover, spacing: &spacing) != nil {
+        let decision = FixAdmission.decide(
+            transition, takenUnder: takenUnder, accuracy: point.horizontalAccuracy,
+            policy: { self.policy }, apply: { self.apply($0, at: now) })
+        if decision.admitted, FixAdmission.keep(point, exitTakeover: decision.exitTakeover, spacing: &spacing) != nil {
             kept.append(now)
+            keptPoints.append(point)
         }
-        if let transition, !exitFirst { apply(transition, at: now) }
+        if let later = decision.later { apply(later, at: now) }
     }
 
-    mutating func apply(_ transition: ZoneSleepTracker.Transition, at now: Date) {
+    func apply(_ transition: ZoneSleepTracker.Transition, at now: Date) {
         switch transition {
         case .enter: _ = policy.handle(.enteredZone, at: now)
         case .exit: _ = policy.handle(.leftZone, at: now)
         }
+    }
+
+    /// What the queue receives: the kept points through `ZoneFilter`, then the end of the stretch.
+    func persisted(zones: [ZoneCircle]) -> [Point] {
+        var state = ZoneFilterState()
+        let filter = ZoneFilter()
+        return filter.filterLater(keptPoints, zones: zones, state: &state) + filter.finish(zones: zones, state: &state)
     }
 }
 
@@ -49,7 +57,7 @@ private struct Run {
     /// under the dormant demand) at 60 s, the next callback back inside at 82 s, then a heartbeat. The outing keeps
     /// the exit fix, and after the wearer leaves again, the fixes outside.
     @Test func theExitFixOfAHeldTakeoverStartsTheOuting() throws {
-        var run = Run()
+        let run = Run()
         _ = run.policy.handle(.launched(bootID: "boot-1"), at: at(-300))
         _ = run.policy.handle(.heartbeat, at: at(-300))
         _ = run.policy.handle(.arm, at: at(-300))
@@ -70,12 +78,13 @@ private struct Run {
         run.receive(fix(105, north: 200), takenUnder: .full, nil)
         run.receive(fix(110, north: 250), takenUnder: .full, nil)
         #expect(run.kept == [at(60), at(105), at(110)])
+        #expect(run.persisted(zones: [zone]).first?.timestamp == at(60), "the exit fix is the outing's first stored point")
     }
 
     /// Review of round 3: the same timeline with a 60 m-accuracy exit fix. Admission takes up to 65 m and spacing
     /// would drop anything over 50 m, but the exit fix is the outing's anchor, so it is kept.
     @Test func aCoarseExitFixOfAHeldTakeoverIsStillTheAnchor() throws {
-        var run = Run()
+        let run = Run()
         _ = run.policy.handle(.launched(bootID: "boot-1"), at: at(-300))
         _ = run.policy.handle(.heartbeat, at: at(-300))
         _ = run.policy.handle(.arm, at: at(-300))
