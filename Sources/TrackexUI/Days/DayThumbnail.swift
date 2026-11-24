@@ -1,0 +1,83 @@
+#if os(iOS) || os(macOS)
+import SwiftUI
+import TrackexCore
+
+/// A Days row's route thumbnail: the day's simplified track with zones and deleted areas clipped out, segment
+/// breaks kept, fitted with an 8 pt inset and drawn in its speed colours on `mapBackdrop`, with no tiles,
+/// labels or rings. Without geometry it stays a blank tile. Decorative: the row reads the day's words.
+public struct DayThumbnail: View {
+    let fragments: [ThumbnailFragment]
+
+    public init(track: DayTrack?, clipCircles: [ZoneCircle]) {
+        fragments = ThumbnailFragment.fragments(track, clipCircles: clipCircles)
+    }
+
+    public var body: some View {
+        Canvas { context, size in
+            let inset = TTSpace.s
+            let all = fragments.flatMap(\.points)
+            guard let projection = ThumbnailProjection(all, size: size, inset: inset) else { return }
+            for fragment in fragments {
+                var path = Path()
+                for (index, point) in fragment.points.enumerated() {
+                    let position = projection.point(point)
+                    if index == 0 { path.move(to: position) } else { path.addLine(to: position) }
+                }
+                context.stroke(
+                    path, with: .color(Color(cgColor: fragment.colour)),
+                    style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+            }
+        }
+        .frame(width: TTLayout.dayThumbnail, height: TTLayout.dayThumbnail)
+        .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+/// One visible piece of a line, with its speed colour (amber when the speed is unknown).
+struct ThumbnailFragment {
+    let points: [Coordinate]
+    let colour: CGColor
+
+    static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
+        guard let track else { return [] }
+        return track.lines.flatMap { line -> [ThumbnailFragment] in
+            let colour = line.meanSpeed.flatMap { $0 >= 0 ? TTRoute.speedColour($0) : nil } ?? TTRoute.glow
+            return CircleClip.outside(line.coordinates, circles: clipCircles)
+                .map { ThumbnailFragment(points: $0, colour: colour) }
+        }
+    }
+}
+
+/// Fits coordinates into a square with an inset, keeping their aspect (equirectangular, scaled by latitude).
+struct ThumbnailProjection {
+    let minX: Double, maxY: Double, scale: Double, offsetX: Double, offsetY: Double, xFactor: Double
+
+    init?(_ points: [Coordinate], size: CGSize, inset: CGFloat) {
+        guard let first = points.first else { return nil }
+        let meanLatitude = points.reduce(0) { $0 + $1.latitude } / Double(points.count)
+        xFactor = cos(meanLatitude * .pi / 180)
+        var minX = first.longitude * xFactor, maxX = minX, minY = first.latitude, maxY = minY
+        for point in points {
+            let x = point.longitude * xFactor
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, point.latitude); maxY = max(maxY, point.latitude)
+        }
+        let width = max(maxX - minX, 1e-9), height = max(maxY - minY, 1e-9)
+        let available = Double(min(size.width, size.height) - inset * 2)
+        guard available > 0 else { return nil }
+        scale = available / max(width, height)
+        self.minX = minX
+        self.maxY = maxY
+        offsetX = Double(inset) + (available - width * scale) / 2 + Double(size.width - min(size.width, size.height)) / 2
+        offsetY = Double(inset) + (available - height * scale) / 2 + Double(size.height - min(size.width, size.height)) / 2
+    }
+
+    func point(_ coordinate: Coordinate) -> CGPoint {
+        CGPoint(
+            x: offsetX + (coordinate.longitude * xFactor - minX) * scale,
+            y: offsetY + (maxY - coordinate.latitude) * scale)
+    }
+}
+#endif

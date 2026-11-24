@@ -1,0 +1,292 @@
+import SwiftUI
+import TrackexCore
+import TrackexUI
+
+/// The scrolling Days column (`days.list`): the data state, the optional summary, then the month groups.
+struct DaysContent: View {
+    let days: DaysModel
+    let showSummary: Bool
+    /// Points still on the phone, for the empty state's wording.
+    let pendingPoints: Int
+    let open: (LocalDay) -> Void
+    @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: TTSpace.l) {
+                switch days.phase {
+                case .loading:
+                    DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
+                case .failed:
+                    DaysMessage(
+                        identifier: "days.unavailable", symbol: "wifi.exclamationmark", title: "Hub unreachable",
+                        detail: "Days could not be loaded.", retry: { Task { await days.load() } })
+                case .ready:
+                    ready
+                }
+            }
+            .padding(.horizontal, TTSpace.l)
+            .padding(.bottom, TTSpace.xl)
+            .id(units)  // a units change reformats every reading at once
+        }
+        .background(Color.surfaceBase)
+        .refreshable {
+            await days.load()
+            HistoryChanges.post()
+        }
+        .accessibilityAction(named: "Refresh") {
+            Task { await days.load() }
+            HistoryChanges.post()
+        }
+        .accessibilityIdentifier("days.list")
+    }
+
+    @ViewBuilder private var ready: some View {
+        if days.isSaved {
+            DaysSavedNotice(cause: days.cacheCause ?? .unreachable, fetchedAt: days.fetchedAt, empty: days.days.isEmpty)
+        }
+        if days.days.isEmpty {
+            if !days.isSaved {
+                DaysMessage(
+                    identifier: "days.empty", symbol: "calendar", title: "No days yet",
+                    detail: pendingPoints > 0 ? "Your first points are waiting to upload." : "Recorded days will appear here.",
+                    retry: nil)
+            }
+        } else {
+            if showSummary { DaysSummaryCard(summary: days.summary()) }
+            ForEach(days.months) { month in
+                VStack(alignment: .leading, spacing: TTSpace.s) {
+                    Text(DaysText.month(month))
+                        .font(TTType.cardTitle)
+                        .foregroundStyle(Color.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    VStack(spacing: 0) {
+                        ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
+                            if index > 0 { DaysDivider() }
+                            DayRow(day: day, track: days.tracks[day.date], clipCircles: days.clipCircles) { open(day.date) }
+                        }
+                    }
+                    .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                }
+            }
+        }
+    }
+}
+
+/// One date: thumbnail, date, distance, duration and Max speed, and a disclosure. Read as one button.
+struct DayRow: View {
+    let day: DaySummary
+    let track: DayTrack?
+    let clipCircles: [ZoneCircle]
+    let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: TTSpace.m) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    DayThumbnail(track: track, clipCircles: clipCircles)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DaysText.rowDate(day.date))
+                        .font(TTType.cardTitle)
+                        .foregroundStyle(Color.textPrimary)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        reading(DaysText.distance(day.distanceMetres))
+                        reading(DaysText.duration(day.durationSeconds))
+                        reading("Max \(DaysText.speed(day.maxSpeed))")
+                    } else {
+                        reading(
+                            "\(DaysText.distance(day.distanceMetres)) \u{00B7} \(DaysText.duration(day.durationSeconds))"
+                                + " \u{00B7} Max \(DaysText.speed(day.maxSpeed))")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(TTType.caption)
+                    .foregroundStyle(Color.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, TTSpace.m)
+            .padding(.vertical, TTSpace.s)
+            .frame(minHeight: TTLayout.minimumTapTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(DaysText.rowLabel(day))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityIdentifier("days.row")
+    }
+
+    private func reading(_ text: String) -> some View {
+        Text(text)
+            .font(TTType.caption)
+            .foregroundStyle(Color.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// This month, this year and the three records (`days.summary`), read-only.
+struct DaysSummaryCard: View {
+    let summary: DaysSummary
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TTSpace.m) {
+            if dynamicTypeSize.isAccessibilitySize {
+                period("This month", summary.thisMonth)
+                period("This year", summary.thisYear)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: TTSpace.l) {
+                        period("This month", summary.thisMonth).frame(maxWidth: .infinity, alignment: .leading)
+                        period("This year", summary.thisYear).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    VStack(alignment: .leading, spacing: TTSpace.m) {
+                        period("This month", summary.thisMonth)
+                        period("This year", summary.thisYear)
+                    }
+                }
+            }
+            Rectangle().fill(Color.hairline).frame(height: 0.5)
+            Text("Records")
+                .font(TTType.cardTitle)
+                .foregroundStyle(Color.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            record(
+                "Longest day", value: summary.longest.map { DaysText.distance($0.distanceMetres) },
+                spoken: summary.longest.map { DaysText.spokenDistance($0.distanceMetres) }, date: summary.longest?.date)
+            record(
+                "Fastest", value: summary.fastest.map { DaysText.speed($0.maxSpeed) },
+                spoken: summary.fastest.map { DaysText.spokenSpeed($0.maxSpeed) }, date: summary.fastest?.date)
+            record(
+                "Most days in a row", value: summary.streak.map { DaysText.dayCount($0.length) },
+                spoken: summary.streak.map { DaysText.dayCount($0.length) }, date: nil)
+        }
+        .padding(TTSpace.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("days.summary")
+    }
+
+    private func period(_ title: String, _ period: DaysSummary.Period) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(TTType.caption).foregroundStyle(Color.textSecondary)
+            Text(DaysText.distance(period.metres)).font(TTType.metricValue).foregroundStyle(Color.textPrimary)
+            Text(DaysText.dayCount(period.days)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(DaysText.spokenDistance(period.metres)), \(DaysText.dayCount(period.days))")
+    }
+
+    private func record(_ title: String, value: String?, spoken: String?, date: LocalDay?) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
+                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Spacer(minLength: TTSpace.s)
+                recordValue(value, date: date)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                recordValue(value, date: date)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue([spoken ?? "Not available", date.map(DaysText.fullDate)].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private func recordValue(_ value: String?, date: LocalDay?) -> some View {
+        HStack(spacing: TTSpace.s) {
+            Text(value ?? "-").font(TTType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
+            if let date {
+                Text(DaysText.shortDate(date)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+            }
+        }
+    }
+}
+
+/// Loading, empty or unavailable: symbol, title, explanation and, when it helps, Try again.
+struct DaysMessage: View {
+    let identifier: String
+    let symbol: String?
+    let title: String
+    let detail: String?
+    let retry: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: TTSpace.m) {
+            if let symbol {
+                Image(systemName: symbol).font(TTType.heroSymbol).foregroundStyle(Color.textSecondary)
+                    .accessibilityHidden(true)
+            } else {
+                ProgressView()
+            }
+            Text(title).font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
+            if let detail {
+                Text(detail).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let retry {
+                Button("Try again", action: retry)
+                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                    .accessibilityIdentifier("days.retry")
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, TTSpace.xl * 2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// Above the summary while the rows come from the saved copy: the cause and when it was last fetched.
+struct DaysSavedNotice: View {
+    let cause: HistoryCacheCause
+    let fetchedAt: Date?
+    let empty: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: TTSpace.m) {
+            Image(systemName: cause.symbolName)
+                .foregroundStyle(Color.statusPending)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(empty ? "No saved days" : "Showing saved days")
+                    .font(TTType.rowTitle)
+                    .foregroundStyle(Color.textPrimary)
+                Text(causeText)
+                    .font(TTType.footnote)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(TTSpace.m)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("days.saved")
+    }
+
+    private var causeText: String {
+        let reason: String = switch cause {
+        case .slow: "Hub catching up"
+        case .unreachable: "Hub unreachable"
+        case .notPaired, .unauthorized, .pinMismatch: "Pairing needed: open Settings > Hub"
+        }
+        guard let fetchedAt else { return reason }
+        return "\(reason) \u{00B7} saved \(fetchedAt.formatted(date: .abbreviated, time: .shortened))"
+    }
+}
+
+struct DaysDivider: View {
+    var body: some View {
+        Rectangle().fill(Color.hairline).frame(height: 0.5)
+            .padding(.leading, TTSpace.m + TTLayout.dayThumbnail + TTSpace.m)
+    }
+}

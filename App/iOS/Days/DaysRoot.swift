@@ -1,0 +1,75 @@
+import SwiftUI
+import TrackexCore
+import TrackexUI
+
+/// The Days tab (docs/design/DESIGN.md, "Days"): its own `NavigationStack`, the summary, then every recorded
+/// date newest first, grouped by month. A row pushes the same Day the map opens; coming back reads the
+/// history again, so a deleted day is gone here and on the map.
+struct DaysRoot: View {
+    let model: AppModel
+    @State private var days: DaysModel
+    @State private var path: [LocalDay] = []
+    @Environment(\.scenePhase) private var scenePhase
+
+    init(model: AppModel) {
+        self.model = model
+        _days = State(initialValue: DaysModel(history: model.environment.history, zones: model.environment.zones))
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            DaysContent(days: days, showSummary: true, pendingPoints: model.outboxStatus?.pendingPoints ?? 0) {
+                path.append($0)
+            }
+            .navigationTitle("Days")
+            .navigationBarTitleDisplayMode(.large)
+            .navigationDestination(for: LocalDay.self) { date in
+                FeatureHost.entry(DayFeature.self, model.environment)
+                    .environment(\.openedDay, date)
+                    .environment(\.dayOrigin, .days)
+                    .toolbar(.hidden, for: .tabBar)
+            }
+        }
+        .task { await days.load() }
+        .onChange(of: path) { previous, current in
+            // Back from a Day, which may have been deleted: read again here and on the map.
+            if current.count < previous.count {
+                Task { await days.load() }
+                HistoryChanges.post()
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await days.load() } }
+        }
+        .onChange(of: model.outboxStatus?.lastUploadAt) { Task { await days.load() } }
+        .onChange(of: ImportRuntime.shared(for: model.environment).model.finishedRuns) {
+            Task { await days.load() }
+        }
+    }
+}
+
+/// Settings > Export GPX or Delete a day: the same rows and states as Days, without the summary. Choosing a
+/// date opens that Day; only its own details start an export or a deletion.
+struct ChooseDayScreen: View {
+    let model: AppModel
+    let purpose: ChooseDayPurpose
+    let open: (LocalDay) -> Void
+    @State private var days: DaysModel
+
+    init(model: AppModel, purpose: ChooseDayPurpose, open: @escaping (LocalDay) -> Void) {
+        self.model = model
+        self.purpose = purpose
+        self.open = open
+        _days = State(initialValue: DaysModel(history: model.environment.history, zones: model.environment.zones))
+    }
+
+    var body: some View {
+        DaysContent(days: days, showSummary: false, pendingPoints: model.outboxStatus?.pendingPoints ?? 0, open: open)
+            .navigationTitle("Choose a day")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
+            .task { await days.load() }
+            .onAppear { Task { await days.load() } }
+            .accessibilityIdentifier(purpose == .export ? "settings.chooseDay.export" : "settings.chooseDay.delete")
+    }
+}
