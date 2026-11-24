@@ -44,6 +44,42 @@ public actor WatchBatchQueue {
         var lastSeq: Int
         var pending: [Point]
         var unacknowledged: [Batch]
+        /// The zone filter's state after the points in `pending` and the batches, written in the same save as the
+        /// points it released (issue 80). Absent from files written before it existed.
+        var filter: FilterCheckpoint?
+    }
+
+    /// `ZoneFilterState` as stored, with the latest raw fix time it has taken in.
+    private struct FilterCheckpoint: Codable, Equatable {
+        var previousRaw: Point?
+        var previousRawInside: Bool
+        var held: Point?
+        /// Epoch milliseconds of the latest raw fix this checkpoint has taken in; it survives `finish`, which
+        /// empties the state. Int64 so it fits a 32-bit watch. Absent from checkpoints written before it existed.
+        var consumedThrough: Int64?
+
+        init(_ state: ZoneFilterState, consumedThrough: Int64?) {
+            previousRaw = state.previousRaw
+            previousRawInside = state.previousRawInside
+            held = state.held
+            self.consumedThrough = consumedThrough
+        }
+
+        var state: ZoneFilterState {
+            ZoneFilterState(previousRaw: previousRaw, previousRawInside: previousRawInside, held: held)
+        }
+
+        /// The tracker's own copy (`stored`) or this checkpoint, whichever is newer. The queue's checkpoint is
+        /// written first, so normally the tracker's copy is equal or a write behind it. An older build (build 12)
+        /// keeps its filter state only in the tracker's file and leaves this checkpoint untouched when it releases
+        /// nothing: a stored raw fix later than every fix this checkpoint took in means that build ran since, and
+        /// its state (with the fix it holds) wins.
+        func newer(than stored: ZoneFilterState) -> ZoneFilterState {
+            guard let storedRaw = stored.previousRaw?.timestamp.epochMilliseconds else { return state }
+            let through = consumedThrough ?? previousRaw?.timestamp.epochMilliseconds
+            guard let through else { return stored }
+            return storedRaw > through ? stored : state
+        }
     }
 
     private struct Batch: Codable, Equatable {
@@ -53,6 +89,11 @@ public actor WatchBatchQueue {
 
     private let persistence: any WatchSyncPersistence
     private var snapshot: Snapshot
+    /// The zone filter checkpoint the queue file held when it was opened; nil for a file without one.
+    private nonisolated let openedCheckpoint: FilterCheckpoint?
+    /// The latest raw fix time of a tracker state that won over this queue's checkpoint (`filterState(orStored:)`);
+    /// the next checkpoint records it, so a `finish` straight after cannot look older than that state.
+    private var adoptedThrough: Int64?
 
     /// Loads the persisted state, or creates and saves a new install at first launch.
     public init(persistence: any WatchSyncPersistence, newInstallID: @Sendable () -> UUID = { UUID() }) throws {
@@ -64,6 +105,16 @@ public actor WatchBatchQueue {
             try persistence.save(try JSONEncoder().encode(fresh))
             snapshot = fresh
         }
+        openedCheckpoint = snapshot.filter
+    }
+
+    /// The zone filter state the queue file held when it was opened; nil for a file without one.
+    public nonisolated var openedFilterState: ZoneFilterState? { openedCheckpoint?.state }
+
+    /// As `filterState(orStored:)` for the checkpoint the file held when it was opened: the state the tracker
+    /// should hold at launch.
+    public nonisolated func openedFilterState(orStored stored: ZoneFilterState) -> ZoneFilterState {
+        openedCheckpoint?.newer(than: stored) ?? stored
     }
 
     public var installID: UUID { snapshot.installID }
@@ -85,6 +136,32 @@ public actor WatchBatchQueue {
         var next = snapshot
         next.pending += points
         try commit(next)
+    }
+
+    /// Persists the points the zone filter released together with the filter state after them, in one save, so a
+    /// restart can never find the released points without the point the filter now holds, or the other way round.
+    public func append(_ points: [Point], filterState: ZoneFilterState) throws {
+        guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
+        let through = [snapshot.filter?.consumedThrough, adoptedThrough, filterState.previousRaw?.timestamp.epochMilliseconds]
+            .compactMap { $0 }.max()
+        let checkpoint = FilterCheckpoint(filterState, consumedThrough: through)
+        guard !points.isEmpty || snapshot.filter != checkpoint else { return }
+        var next = snapshot
+        next.pending += points
+        next.filter = checkpoint
+        try commit(next)
+    }
+
+    /// The zone filter state saved with the queue's points, or `stored` (the tracker's own copy) when the queue
+    /// has none yet, as in a file from before the checkpoint moved here, or when `stored` holds a later raw fix
+    /// than the checkpoint took in (an older build ran after a rollback and kept its held fix only there).
+    public func filterState(orStored stored: ZoneFilterState) -> ZoneFilterState {
+        guard let filter = snapshot.filter else { return stored }
+        let chosen = filter.newer(than: stored)
+        if chosen != filter.state, let raw = stored.previousRaw?.timestamp.epochMilliseconds {
+            adoptedThrough = max(adoptedThrough ?? raw, raw)
+        }
+        return chosen
     }
 
     /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints`, each

@@ -171,13 +171,15 @@ struct WatchRuntime {
         // The last watch context (its floor) is applied after the launch context and before newer deliveries.
         receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)
-        let zones = environment.zones
+        let zones = environment.zones, publisher = context.publisher
+        // Each snapshot carries the zone generation read before it, so a zone edit published meanwhile wins.
         // A context sent before activation fails; once activated, the launch context goes out again.
         link.setOnActivated {
             Task {
                 await ZoneRestore.settled()
+                let asOf = await publisher.zonesGeneration
                 let stored = try? await zones.zones().map(\.circle)
-                _ = try? await receiver.launch(zones: stored)
+                _ = try? await receiver.launch(zones: stored, zonesAsOf: asOf)
             }
         }
         link.activate()
@@ -185,8 +187,9 @@ struct WatchRuntime {
         // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
         let run = Task {
             await ZoneRestore.settled()
+            let asOf = await publisher.zonesGeneration
             let stored = try? await zones.zones().map(\.circle)
-            await receiver.run(zones: stored)
+            await receiver.run(zones: stored, zonesAsOf: asOf)
         }
         context.launch(ack: nil)
         return WatchRuntime(link: link, context: context, receiver: receiver, run: run)

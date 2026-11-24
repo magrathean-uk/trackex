@@ -89,11 +89,11 @@ public final class PhoneTrackingEngine {
         var consumer: Task<Void, Never>?
         /// The stream delivered at least one usable fix.
         var deliveredUsable = false
+        /// The unheard fix that started this recording from idle: its consumer handles it once, first.
+        var recoverySample: LocationSample?
 
         init(number: Int, subscription: LocationSubscription, openedAt: Date) {
-            self.number = number
-            self.subscription = subscription
-            self.openedAt = openedAt
+            (self.number, self.subscription, self.openedAt) = (number, subscription, openedAt)
         }
     }
 
