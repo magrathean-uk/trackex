@@ -309,11 +309,20 @@ class SwiftConstantsTests(unittest.TestCase):
         import re
 
         self.assertEqual(self.values["importDeviceID"], json.dumps(ref.IMPORT_DEVICE_ID))
-        self.assertEqual(self.number("maxWatchSeq"), ref.MAX_WATCH_SEQ)
         with open(os.path.join(ROOT, "hub", "src", "store", "points.rs"), encoding="utf-8") as f:
             rust = re.search(r'pub const IMPORT_DEVICE_ID: &str = "([^"]*)";', f.read())
         self.assertIsNotNone(rust)
         self.assertEqual(rust.group(1), ref.IMPORT_DEVICE_ID)
+
+    def test_watch_sequence_cap_matches_reference_and_leaves_headroom(self):
+        import re
+
+        cap = re.fullmatch(
+            r"Int\(clamping:\s*min\(Int64\(([0-9_]+)\),\s*Int64\(Int\.max\)\s*-\s*1\)\)",
+            self.values["maxWatchSeq"],
+        )
+        self.assertIsNotNone(cap, "Swift must cap the sequence below the platform Int limit")
+        self.assertEqual(int(cap.group(1).replace("_", "")), ref.MAX_WATCH_SEQ)
 
 
 class ImportIdentityTests(unittest.TestCase):
