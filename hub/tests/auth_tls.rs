@@ -1,15 +1,19 @@
 //! Interface 6 transport: the self-signed certificate made on first start, its SHA-256 pin,
 //! `trackex-hub invite`, and pairing over HTTPS through the real binary.
 
+use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use hub::auth::token;
+use hub::store::Store;
 use hub::tls;
+use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, ring};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -132,16 +136,128 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
 }
 
 #[test]
+fn auth_tls_concurrent_initialisers_wait_and_share_one_identity() {
+    let dir = scratch("concurrent-identity");
+    let (cert, key) = tls::paths_for(&dir.join("hub.sqlite"));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(dir.join(tls::IDENTITY_LOCK_FILE))
+        .unwrap();
+    lock.lock().unwrap();
+
+    let (started_tx, started_rx) = mpsc::channel();
+    let (finished_tx, finished_rx) = mpsc::channel();
+    let mut threads = Vec::new();
+    for _ in 0..8 {
+        let cert = cert.clone();
+        let key = key.clone();
+        let started = started_tx.clone();
+        let finished = finished_tx.clone();
+        threads.push(thread::spawn(move || {
+            started.send(()).unwrap();
+            let identity =
+                tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+            finished.send(identity.pin()).unwrap();
+        }));
+    }
+    drop(started_tx);
+    drop(finished_tx);
+    for _ in 0..8 {
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+    assert!(
+        finished_rx
+            .recv_timeout(Duration::from_millis(250))
+            .is_err(),
+        "an initialiser ignored the identity lock"
+    );
+    lock.unlock().unwrap();
+
+    let pins: Vec<String> = (0..8)
+        .map(|_| finished_rx.recv_timeout(Duration::from_secs(5)).unwrap())
+        .collect();
+    for handle in threads {
+        handle.join().unwrap();
+    }
+    assert!(
+        pins.iter().all(|pin| pin == &pins[0]),
+        "initialisers saw different pins"
+    );
+    let loaded = tls::load(&cert, &key).unwrap();
+    assert_eq!(loaded.pin(), pins[0]);
+    loaded.server_config().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn auth_tls_existing_private_key_permissions_are_enforced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = scratch("key-permissions");
+    let (cert, key) = tls::paths_for(&dir.join("hub.sqlite"));
+    tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let error = tls::load(&cert, &key).unwrap_err().to_string();
+    assert!(error.contains("permissions 0640"), "{error}");
+    assert!(error.contains("group or other access"), "{error}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn auth_tls_corrupt_identity_is_refused() {
     let dir = scratch("corrupt");
     let (cert, key) = tls::paths_for(&dir.join("hub.sqlite"));
     std::fs::write(&cert, "not a certificate").unwrap();
     std::fs::write(&key, "not a key").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let err = tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST))
         .unwrap_err()
         .to_string();
     assert!(err.contains("invalid PEM"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn auth_tls_invite_refuses_a_mismatched_key_before_writing_an_invitation() {
+    let dir = scratch("invite-mismatch");
+    let other = scratch("invite-mismatch-other");
+    let db = dir.join("hub.sqlite");
+    drop(Store::open(&db).unwrap());
+    let (cert, key) = tls::paths_for(&db);
+    let (other_cert, other_key) = tls::paths_for(&other.join("hub.sqlite"));
+    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    tls::load_or_create(&cert, &key, ip).unwrap();
+    tls::load_or_create(&other_cert, &other_key, ip).unwrap();
+    std::fs::copy(&other_key, &key).unwrap();
+    std::fs::write(
+        dir.join("hub.toml"),
+        format!("bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n", db.display()),
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .arg("--config")
+        .arg(dir.join("hub.toml"))
+        .arg("invite")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("invalid TLS identity"), "{error}");
+    let invitations: i64 = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT count(*) FROM invitations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(invitations, 0, "a mismatched identity spent an invitation");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
 }
 
 struct Served {

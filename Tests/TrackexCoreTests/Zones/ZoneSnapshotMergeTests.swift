@@ -60,5 +60,13 @@ import Testing
         bad.radiusM = 1
         let damaged = try ZoneSnapshot(records: [bad]).encoded()
         #expect(throws: ZoneSnapshotError.unreadable) { try ZoneSnapshot.decode(damaged) }
+        let deletedWithLocation = Data(
+            #"""
+            {"format":2,"zones":[{
+              "deleted":true,"id":"00000000-0000-0000-0000-00000000000A","lat":10,"lon":20,
+              "modified_ms":3,"name":"old","radius_m":100,"version":2
+            }]}
+            """#.utf8)
+        #expect(throws: ZoneSnapshotError.unreadable) { try ZoneSnapshot.decode(deletedWithLocation) }
     }
 }

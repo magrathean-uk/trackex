@@ -110,7 +110,7 @@ public struct ZoneRecord: Sendable, Hashable, Codable {
 
     var isValid: Bool {
         guard version >= 1 else { return false }
-        if deleted { return true }
+        if deleted { return name == nil && lat == nil && lon == nil && radiusM == nil }
         guard let lat, let lon, let radiusM, name != nil else { return false }
         return lat.isFinite && lon.isFinite && (-90...90).contains(lat) && (-180...180).contains(lon)
             && Contract.circleRadiusRange.contains(radiusM)

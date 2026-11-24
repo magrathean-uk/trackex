@@ -379,18 +379,24 @@ async fn readyz(State(database): State<Arc<PathBuf>>) -> Response {
     let checked = tokio::task::spawn_blocking(move || database_ready(&database)).await;
     match checked {
         Ok(Ok(())) => Json(Ready { status: "ready" }).into_response(),
-        Ok(Err(message)) => not_ready(message),
-        Err(_) => not_ready("readiness check failed".to_owned()),
+        Ok(Err(error)) => {
+            eprintln!("trackex-hub: readiness check failed: {error}");
+            not_ready()
+        }
+        Err(error) => {
+            eprintln!("trackex-hub: readiness task failed: {error}");
+            not_ready()
+        }
     }
 }
 
-fn not_ready(message: String) -> Response {
+fn not_ready() -> Response {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(ErrorBody {
             error: ErrorDetail {
                 code: "not_ready",
-                message,
+                message: "database not ready".to_owned(),
             },
         }),
     )

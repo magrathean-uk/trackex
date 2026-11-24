@@ -241,6 +241,14 @@ async fn cli_readyz_reports_database_readiness() {
     let missing = get(addr, "/readyz").await;
     assert!(missing.starts_with("HTTP/1.1 503"), "{missing}");
     assert!(missing.contains(r#""code":"not_ready""#), "{missing}");
+    assert!(
+        missing.contains(r#""message":"database not ready""#),
+        "{missing}"
+    );
+    assert!(
+        !missing.contains(&db.to_string_lossy().to_string()),
+        "{missing}"
+    );
     assert!(get(addr, "/healthz").await.starts_with("HTTP/1.1 200"));
 
     assert!(!db.exists());
@@ -256,7 +264,11 @@ async fn cli_readyz_reports_database_readiness() {
         .unwrap();
     let newer = get(addr, "/readyz").await;
     assert!(newer.starts_with("HTTP/1.1 503"), "{newer}");
-    assert!(newer.contains("schema version 99"), "{newer}");
+    assert!(
+        newer.contains(r#""message":"database not ready""#),
+        "{newer}"
+    );
+    assert!(!newer.contains("schema version 99"), "{newer}");
 
     server.abort();
 }
