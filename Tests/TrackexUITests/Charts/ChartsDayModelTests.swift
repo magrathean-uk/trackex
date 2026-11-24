@@ -123,6 +123,18 @@ struct ChartsDayModelTests {
         #expect(!model.fromCache)
     }
 
+    @Test("The chart follows the units locale, before and after loading")
+    func chartFollowsUnitsLocale() async {
+        let model = make().model
+        model.unitsLocale = Locale(identifier: "de_DE")
+        await model.load()
+        #expect(model.chart?.accessibilitySummary.contains("kilometres per hour") == true)
+        model.unitsLocale = Locale(identifier: "en_GB")
+        #expect(model.chart?.accessibilitySummary.contains("miles per hour") == true)
+        model.unitsLocale = Locale(identifier: "de_DE")
+        #expect(model.chart?.accessibilitySummary.contains("kilometres per hour") == true)
+    }
+
     @Test("A failed clip-circle read fails the load and shows no route")
     func clipFailureFailsClosed() async {
         let rig = make()
