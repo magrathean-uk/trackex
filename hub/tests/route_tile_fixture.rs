@@ -1,11 +1,14 @@
-//! The phone's route tile decoder test reads `Tests/Fixtures/route-tile-v1.bin`; this keeps that file
-//! equal to what the hub's builder makes. Synthetic open-ocean lines only, no real coordinates.
-//! `TRACKEX_WRITE_TILE_FIXTURE=1 cargo test --test route_tile_fixture` writes the file again.
+//! The phone's route tile decoder tests read `Tests/Fixtures/route-tile-v1.bin` and
+//! `route-tile-v2.bin`; this keeps both equal to what the hub's builder makes. Synthetic open-ocean
+//! lines only, no real coordinates. `TRACKEX_WRITE_TILE_FIXTURE=1 cargo test --test
+//! route_tile_fixture` writes them again.
 
 use std::path::PathBuf;
 
 use hub::geo::day::Line;
-use hub::geo::tiles::{SegmentWeights, add_lines, decode, encode, normalised};
+use hub::geo::tiles::{
+    TileSegments, add_lines, decode, decode_v2, encode, encode_v2, normalised, v1_from_v2,
+};
 
 const Z: u8 = 10;
 /// The base point of the phone tests: 10 N, 30 W, open Atlantic.
@@ -18,42 +21,80 @@ fn offset(north_m: f64, east_m: f64) -> [f64; 2] {
     [lon, lat]
 }
 
-fn line(points: &[(f64, f64)]) -> Line {
+fn line(points: &[(f64, f64)], speed: Option<f64>) -> Line {
     Line {
         source: "phone".into(),
-        mean_speed_mps: Some(1.5),
+        mean_speed_mps: speed,
         coordinates: points.iter().map(|&(n, e)| offset(n, e)).collect(),
     }
 }
 
-fn fixture() -> (u32, u32, Vec<u8>) {
+/// Tile `(x, y)` with payload v1 and v2. Newest day first, as the hub reads them: on 2026-06-14 a
+/// walk north (1.4 m/s, band 1); on 2026-06-13 a drive east with a bend (20 m/s, band 3) and the
+/// walk again (drawn twice, stored once, keeps 2026-06-14); on 2026-06-12 a line west of unknown
+/// speed.
+fn drive_again() -> Line {
+    line(
+        &[(0.0, 0.0), (0.0, 1500.0), (800.0, 3000.0), (800.0, 4500.0)],
+        Some(20.0),
+    )
+}
+
+fn fixture() -> (u32, u32, Vec<u8>, Vec<u8>) {
     let (nx, ny) = normalised(BASE.0, BASE.1).expect("valid base");
     let n = f64::from(1u32 << Z);
     let (x, y) = ((nx * n) as u32, (ny * n) as u32);
-    // A walk north, a drive east with a bend, and the walk again (drawn twice, stored once).
-    let walk = line(&[(0.0, 0.0), (300.0, 0.0), (600.0, 0.0), (900.0, 0.0)]);
-    let drive = line(&[(0.0, 0.0), (0.0, 1500.0), (800.0, 3000.0), (800.0, 4500.0)]);
-    let mut weights = SegmentWeights::new();
-    add_lines(&mut weights, &[walk.clone(), drive, walk], Z, x, y);
-    (x, y, encode(Z, x, y, weights))
+    let walk = line(
+        &[(0.0, 0.0), (300.0, 0.0), (600.0, 0.0), (900.0, 0.0)],
+        Some(1.4),
+    );
+    let drive = drive_again();
+    let west = line(&[(-500.0, 0.0), (-500.0, -2000.0)], None);
+    let mut segments = TileSegments::new();
+    segments.begin_day("2026-06-14");
+    add_lines(&mut segments, std::slice::from_ref(&walk), Z, x, y);
+    segments.begin_day("2026-06-13");
+    add_lines(&mut segments, &[drive, walk.clone()], Z, x, y);
+    segments.begin_day("2026-06-12");
+    add_lines(&mut segments, &[west], Z, x, y);
+    let v2 = encode_v2(Z, x, y, &segments);
+    // v1 as it always was: the walk, the drive and the walk again.
+    let mut v1 = TileSegments::new();
+    add_lines(&mut v1, &[walk.clone(), drive_again(), walk], Z, x, y);
+    (x, y, encode(Z, x, y, v1.into_weights()), v2)
+}
+
+fn check(name: &str, payload: &[u8]) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../Tests/Fixtures")
+        .join(name);
+    if std::env::var_os("TRACKEX_WRITE_TILE_FIXTURE").is_some() {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("fixture folder");
+        std::fs::write(&path, payload).expect("fixture written");
+        eprintln!("{name}: {} bytes", payload.len());
+    }
+    let committed = std::fs::read(&path).expect("fixture committed");
+    assert_eq!(committed, payload, "Tests/Fixtures/{name} is stale");
 }
 
 #[test]
 fn route_tile_fixture_matches_the_builder() {
-    let (x, y, payload) = fixture();
+    let (x, y, v1, v2) = fixture();
     assert_eq!((x, y), (426, 483), "the phone test names this tile");
-    let segments = decode(&payload).expect("decodes");
+    let segments = decode(&v1).expect("decodes");
     assert!(segments.len() >= 4, "{} segments", segments.len());
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../Tests/Fixtures/route-tile-v1.bin");
-    if std::env::var_os("TRACKEX_WRITE_TILE_FIXTURE").is_some() {
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("fixture folder");
-        std::fs::write(&path, &payload).expect("fixture written");
-        eprintln!("{} bytes, segments {segments:?}", payload.len());
+    let decoded = decode_v2(&v2).expect("decodes v2");
+    assert_eq!(decoded.days, ["2026-06-14", "2026-06-13", "2026-06-12"]);
+    let bands: Vec<(u16, u8)> = decoded
+        .segments
+        .iter()
+        .map(|(_, m)| (m.day, m.band))
+        .collect();
+    for want in [(0, 1), (1, 3), (2, 255)] {
+        assert!(bands.contains(&want), "{want:?} in {bands:?}");
     }
-    let committed = std::fs::read(&path).expect("fixture committed");
-    assert_eq!(
-        committed, payload,
-        "Tests/Fixtures/route-tile-v1.bin is stale"
-    );
+    let v1_of_v2 = decode(&v1_from_v2(&v2).expect("v1 of v2")).expect("decodes");
+    assert!(segments.iter().all(|s| v1_of_v2.contains(s)));
+    check("route-tile-v1.bin", &v1);
+    check("route-tile-v2.bin", &v2);
 }

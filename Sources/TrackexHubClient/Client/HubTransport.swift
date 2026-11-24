@@ -11,6 +11,8 @@ struct HubTransportResponse: Sendable {
     let status: Int
     let body: Data
     let etag: String?
+    /// True when `Cache-Control` says `no-store`: the reply must not be kept as final.
+    var noStore = false
 }
 
 /// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).
@@ -45,7 +47,10 @@ struct HubTransport: Sendable {
         do {
             let (data, response) = try await session.data(for: request)
             guard delegate.pinVerified, let http = response as? HTTPURLResponse else { throw HubError.pinMismatch }
-            return HubTransportResponse(status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"))
+            let cacheControl = http.value(forHTTPHeaderField: "Cache-Control")?.lowercased() ?? ""
+            return HubTransportResponse(
+                status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"),
+                noStore: cacheControl.contains("no-store"))
         } catch let error as HubError {
             throw error
         } catch {

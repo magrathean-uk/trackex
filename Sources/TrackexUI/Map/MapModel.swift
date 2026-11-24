@@ -301,8 +301,7 @@ public final class MapModel {
             isStripOpen = false
             return nil
         }
-        let day = MapHitTest.day(
-            at: coordinate, toleranceMetres: toleranceMetres, in: visibleDays + visiblePending, clipCircles: clipCircles)
+        let day = tappedDay(at: coordinate, toleranceMetres: toleranceMetres)
         if let day { openedDay = day }
         return day
     }

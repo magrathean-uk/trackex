@@ -11,7 +11,11 @@ import TrackexStore
 /// on-disk cache under Caches keyed by z/x/y with each tile's `ETag`, and the hub behind both.
 ///
 /// A tile in memory is drawn at once. After each `refresh` (every map reload) a tile is revalidated
-/// once with `If-None-Match`; a 304 keeps it, a 200 replaces it on disk and in memory. No request is
+/// once with `If-None-Match`; a 304 keeps it, a 200 replaces it on disk and in memory. A partial tile (the
+/// hub still warming a day: no `ETag`, `Cache-Control: no-store`) is drawn from memory only, never written
+/// to disk, and asked for again on the next view after `partialRetry`. The disk cache holds at most
+/// `diskLimit` bytes; past it the least recently used files (by modification date, touched on every disk
+/// read and 304) go first. No request is
 /// sent while the hub is unreachable (for `backoff` after a failed request) or not paired; then only
 /// cached tiles are served. The cache is dropped whenever the phone's deletions change (a day, an area,
 /// an import undo, or the hub confirming one), and tiles are not allowed while a day deletion or undo is
@@ -42,15 +46,17 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
     }
 
-    private struct Entry {
+    struct Entry {
         var tile: RouteTile
         var etag: String?
         /// The refresh generation in which the hub last confirmed this tile.
         var checked: Int
         var lastUse: UInt64
+        /// Set for a partial tile: it is asked for again from this time, even within its generation.
+        var retryAt: Date?
     }
 
-    private struct State {
+    struct State {
         var memory: [RouteTileKey: Entry] = [:]
         var bytes = 0
         var tick: UInt64 = 0
@@ -61,6 +67,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var inFlight: Set<RouteTileKey> = []
         var quietUntil: Date?
         var fingerprint: String?
+        /// Bytes of tile files on disk; nil until first counted.
+        var diskBytes: Int?
+        var trimmingDisk = false
     }
 
     /// A key a load took over, with the epoch and generation it started in.
@@ -70,12 +79,14 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var generation: Int
     }
 
-    private let state = Mutex(State())
+    let state = Mutex(State())
     private let hub: any HubTileFetching
-    private let directory: URL
+    let directory: URL
     private let limits: Limits
+    let diskLimit: Int
+    private let partialRetry: TimeInterval
     private let backoff: TimeInterval
-    private let clock: @Sendable () -> Date
+    let clock: @Sendable () -> Date
     private let deletionState: @Sendable () async throws -> RouteTileDeletionState
     private let pendingPoints: @Sendable () async throws -> [Point]
     private let isPaired: @Sendable () async -> Bool
@@ -99,7 +110,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     }
 
     init(
-        hub: any HubTileFetching, directory: URL, limits: Limits, backoff: TimeInterval = 60,
+        hub: any HubTileFetching, directory: URL, limits: Limits, diskLimit: Int = RouteTileStore.defaultDiskLimit,
+        partialRetry: TimeInterval = 5, backoff: TimeInterval = 60,
         clock: @escaping @Sendable () -> Date = { Date() },
         deletionState: @escaping @Sendable () async throws -> RouteTileDeletionState,
         pendingPoints: @escaping @Sendable () async throws -> [Point] = { [] },
@@ -108,6 +120,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         self.hub = hub
         self.directory = directory
         self.limits = limits
+        self.diskLimit = diskLimit
+        self.partialRetry = partialRetry
         self.backoff = backoff
         self.clock = clock
         self.deletionState = deletionState
@@ -115,6 +129,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         self.isPaired = isPaired
         Self.excludeFromBackup(directory)
     }
+
+    /// The disk cache's default size cap, 200 MB.
+    public static let defaultDiskLimit = 200 * 1_048_576
 
     /// The app's tile folder: `Library/Caches/route-tiles`, which the system never backs up.
     public static func defaultDirectory() -> URL {
@@ -138,8 +155,10 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     public func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
         let claimed: [Claim] = state.withLock { state in
             var claimed: [Claim] = []
+            let now = clock()
             for key in Set(keys).sorted() where !state.inFlight.contains(key) {
-                if let entry = state.memory[key], entry.checked == state.generation { continue }
+                if let entry = state.memory[key], entry.checked == state.generation,
+                   entry.retryAt.map({ now < $0 }) ?? true { continue }
                 state.inFlight.insert(key)
                 claimed.append(Claim(key: key, epoch: state.epoch, generation: state.generation))
             }
@@ -179,7 +198,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         let pending = (try? await pendingPoints()).map(PendingTracks.days(from:)) ?? []
         let paired = await isPaired()
-        return RouteTileRefresh(tilesAllowed: paired && !deletions.hasUnconfirmed, pending: pending)
+        let diskBytes = countedDiskBytes()
+        let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
+        return RouteTileRefresh(tilesAllowed: paired && !deletions.hasUnconfirmed, pending: pending, hasCache: hasCache)
     }
 
     public func trimMemory() {
@@ -195,6 +216,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             state.epoch += 1
             state.memory.removeAll()
             state.bytes = 0
+            state.diskBytes = 0
         }
         if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             for file in files where file.pathExtension == "tile" { try? FileManager.default.removeItem(at: file) }
@@ -203,6 +225,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     /// Bytes and entries in memory, for tests.
     var memoryUsage: (bytes: Int, entries: Int) { state.withLock { ($0.bytes, $0.memory.count) } }
+
+    /// Bytes of tile files on disk as the store counts them, for tests.
+    var diskUsage: Int { countedDiskBytes() }
 
     // MARK: Loading
 
@@ -226,10 +251,16 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
                         state.memory[key] = entry
                     }
                 }
-            case let .fresh(payload, tag):
+                touch(key)
+            case let .fresh(payload, tag?):
                 let tile = try RouteTilePayload.decode(payload, for: key)
                 writeDisk(key, payload: payload, etag: tag, epoch: epoch)
                 changed = insert(tile, etag: tag, checked: generation, epoch: epoch) || changed
+            case let .fresh(payload, nil):
+                // Partial: drawn, never kept as final; the next view after `partialRetry` asks again.
+                let tile = try RouteTilePayload.decode(payload, for: key)
+                let retryAt = clock().addingTimeInterval(partialRetry)
+                changed = insert(tile, etag: nil, checked: generation, epoch: epoch, retryAt: retryAt) || changed
             }
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
             // Unreachable, unpaired or refused: serve the cache and stop asking until the next reload or
@@ -244,13 +275,13 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     /// Puts `tile` in memory unless a clear happened since the load began; evicts the least recently
     /// used tiles past the limits. True when it was stored and differs from what was there.
-    private func insert(_ tile: RouteTile, etag: String?, checked: Int, epoch: Int) -> Bool {
+    private func insert(_ tile: RouteTile, etag: String?, checked: Int, epoch: Int, retryAt: Date? = nil) -> Bool {
         state.withLock { state in
             guard state.epoch == epoch else { return false }
             let previous = state.memory[tile.key]
             state.tick &+= 1
             state.bytes += tile.cost - (previous?.tile.cost ?? 0)
-            state.memory[tile.key] = Entry(tile: tile, etag: etag, checked: checked, lastUse: state.tick)
+            state.memory[tile.key] = Entry(tile: tile, etag: etag, checked: checked, lastUse: state.tick, retryAt: retryAt)
             Self.evict(&state, limits: limits, keeping: tile.key)
             return previous?.tile != tile
         }
@@ -264,38 +295,6 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             state.memory[victim] = nil
             state.bytes -= entry.tile.cost
         }
-    }
-
-    // MARK: Disk
-
-    /// One file per tile, `z-x-y.tile`: a `u16` ETag length, the ETag, then the payload as the hub sent it.
-    private func file(_ key: RouteTileKey) -> URL {
-        directory.appendingPathComponent("\(key.z)-\(key.x)-\(key.y).tile")
-    }
-
-    private func readDisk(_ key: RouteTileKey) -> (RouteTile, String?)? {
-        guard let data = try? Data(contentsOf: file(key)), data.count >= 2 else { return nil }
-        let length = Int(data[data.startIndex]) | Int(data[data.startIndex + 1]) << 8
-        guard data.count >= 2 + length else { return nil }
-        let tagBytes = data.subdata(in: (data.startIndex + 2)..<(data.startIndex + 2 + length))
-        let payload = data.subdata(in: (data.startIndex + 2 + length)..<data.endIndex)
-        guard let tile = try? RouteTilePayload.decode(payload, for: key) else {
-            try? FileManager.default.removeItem(at: file(key))
-            return nil
-        }
-        return (tile, length == 0 ? nil : String(data: tagBytes, encoding: .utf8))
-    }
-
-    private func writeDisk(_ key: RouteTileKey, payload: Data, etag: String?, epoch: Int) {
-        let tag = Data((etag ?? "").utf8.prefix(Int(UInt16.max)))
-        var data = Data([UInt8(tag.count & 0xFF), UInt8(tag.count >> 8)])
-        data.append(tag)
-        data.append(payload)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = file(key)
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
-        // A clear that ran while this was written removed the folder's files before this one landed.
-        if state.withLock({ $0.epoch != epoch }) { try? FileManager.default.removeItem(at: url) }
     }
 
     private var fingerprintFile: URL { directory.appendingPathComponent("deletions.txt") }

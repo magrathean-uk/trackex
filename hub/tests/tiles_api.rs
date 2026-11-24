@@ -7,7 +7,8 @@ mod synth;
 
 use hub::geo::format_utc_ms;
 use hub::geo::tiles::{
-    CLIP_MARGIN, SegmentKey, decode, empty_payload, level_for_zoom, normalised, tile_pixel,
+    CLIP_MARGIN, NO_BAND, SegmentKey, decode, decode_v2, empty_payload, empty_payload_version,
+    level_for_zoom, normalised, speed_band, tile_pixel,
 };
 use synth::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -242,7 +243,8 @@ async fn tiles_build_from_day_geometry_revalidate_without_rebuilding_and_follow_
 
     // A 304 and a current tile are answered from the validator and the stored row: a payload
     // planted in the store comes back unchanged, so nothing was rebuilt.
-    let planted: Vec<u8> = [1u8, 0, 0, 0, 0, 0, 0, 0].to_vec();
+    // The store holds payload v2; a v1 reply is its segments alone.
+    let planted: Vec<u8> = [2u8, 0, 0, 0, 0, 0, 0, 0].to_vec();
     hub.db()
         .execute(
             "UPDATE tiles SET payload = ?1 WHERE z = ?2",
@@ -255,7 +257,7 @@ async fn tiles_build_from_day_geometry_revalidate_without_rebuilding_and_follow_
     let r = tile(&hub, z, x, y).await;
     assert_eq!(
         (r.body.clone(), r.etag.clone()),
-        (planted, Some(tag.clone()))
+        (empty_payload(), Some(tag.clone()))
     );
 
     // Another day far away touches neither the tag nor the stored tile.
@@ -722,4 +724,107 @@ async fn tiles_polar_boxes_do_not_span_every_longitude() {
     let (x, y) = tile_of(85.2, 50.0005, 13);
     assert_eq!(y, 0);
     assert_eq!(tile(&hub, 13, x, y).await.body, empty_payload());
+}
+
+/// `n` points every `step_s` seconds from 08:00 UTC `days_before` days before `DAY`, 0.001 degrees
+/// of longitude apart going east from `(lat, LON)`.
+fn paced_track(lat: f64, n: i64, step_s: i64, days_before: i64) -> Vec<Point> {
+    let start = T0 - 3 * 3_600_000 - days_before * 86_400_000;
+    (0..n)
+        .map(|i| phone_point(start + i * step_s * 1_000, lat, LON + i as f64 * 0.001))
+        .collect()
+}
+
+#[tokio::test]
+async fn tiles_v2_carries_the_newest_day_and_speed_band_per_segment_and_v1_stays() {
+    let hub = Hub::start("tiles-v2").await;
+    // `DAY` fast (75 m in 4 s) on the south line, the day before slow (75 m in 20 s) on a line
+    // 0.002 degrees north, and the day before that again on the south line, slower still: the
+    // south segments carry `DAY`, the newest day that drew them.
+    hub.ingest(&features(&paced_track(LAT, 20, 4, 0), None))
+        .await;
+    hub.ingest(&features(&paced_track(LAT + 0.002, 20, 20, 1), None))
+        .await;
+    hub.ingest(&features(&paced_track(LAT, 20, 60, 2), None))
+        .await;
+    hub.warm();
+    let z = 14;
+    let (x, y) = tile_of(LAT, LON + 0.005, z);
+    let path = format!("/v1/tiles/{z}/{x}/{y}");
+    let v2 = send(&hub, "GET", &format!("{path}?v=2"), true, &[]).await;
+    assert_eq!(v2.status, 200);
+    let decoded = decode_v2(&v2.body).expect("payload v2");
+    assert_eq!(decoded.days, vec![DAY.to_owned(), "2026-06-13".to_owned()]);
+    let (nx, south) = normalised(LAT, LON + 0.005).unwrap();
+    let south_row = tile_pixel(nx, south, z, x, y).1;
+    let metres = 0.001 * 111_320.0 * LAT.to_radians().cos();
+    for (key, meta) in &decoded.segments {
+        let on_south = (i32::from(key.y1) - south_row).abs() <= 1;
+        let (day, speed) = if on_south {
+            (0, metres / 4.0)
+        } else {
+            (1, metres / 20.0)
+        };
+        assert_eq!(meta.day, day, "{key:?}");
+        assert_eq!(meta.band, speed_band(Some(speed)), "{key:?}");
+        assert_ne!(meta.band, NO_BAND);
+    }
+    assert!(decoded.segments.iter().any(|(_, m)| m.day == 1));
+    assert_ne!(
+        speed_band(Some(metres / 4.0)),
+        speed_band(Some(metres / 20.0))
+    );
+
+    // v1 is the same segments alone, with its own tag; each tag revalidates only its version.
+    let v1 = send(&hub, "GET", &path, true, &[]).await;
+    let v1_explicit = send(&hub, "GET", &format!("{path}?v=1"), true, &[]).await;
+    assert_eq!(v1.body, v1_explicit.body);
+    assert_eq!(v1.etag, v1_explicit.etag);
+    let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
+    assert_eq!(decode(&v1.body).unwrap(), keys);
+    let (t1, t2) = (v1.etag.clone().unwrap(), v2.etag.clone().unwrap());
+    assert_ne!(t1, t2);
+    let r = send(
+        &hub,
+        "GET",
+        &format!("{path}?v=2"),
+        true,
+        &[("If-None-Match", &t2)],
+    )
+    .await;
+    assert_eq!(r.status, 304);
+    let r = send(
+        &hub,
+        "GET",
+        &format!("{path}?v=2"),
+        true,
+        &[("If-None-Match", &t1)],
+    )
+    .await;
+    assert_eq!((r.status, r.body.clone()), (200, v2.body.clone()));
+    let r = send(&hub, "GET", &path, true, &[("If-None-Match", &t2)]).await;
+    assert_eq!((r.status, r.body.clone()), (200, v1.body.clone()));
+    assert_eq!(
+        count(&hub, "SELECT count(*) FROM tiles"),
+        1,
+        "one stored row serves both"
+    );
+
+    // An empty tile in v2, and a version the hub does not know.
+    let r = send(&hub, "GET", "/v1/tiles/2/0/0?v=2", true, &[]).await;
+    assert_eq!(r.body, empty_payload_version(2));
+    for q in ["v=3", "v=2&x=1", "format=2"] {
+        let r = send(&hub, "GET", &format!("{path}?{q}"), true, &[]).await;
+        assert_eq!(r.status, 400, "{q}");
+    }
+
+    // A cold day and no stored tile: v2 is partial too, untagged and no-store.
+    hub.db()
+        .execute_batch("DELETE FROM day_geometry; DELETE FROM tiles;")
+        .unwrap();
+    let r = send(&hub, "GET", &format!("{path}?v=2"), true, &[]).await;
+    assert_eq!(r.status, 200);
+    assert!(r.etag.is_none());
+    assert_eq!(r.cache_control.as_deref(), Some("no-store"));
+    assert!(decode_v2(&r.body).is_some());
 }

@@ -36,21 +36,36 @@ public struct RouteTileKey: Sendable, Hashable, Comparable, CustomStringConverti
     }
 }
 
-/// A decoded tile: its segments as the payload carries them, four little-endian `i16` each
-/// (x1, y1, x2, y2) in pixels of the tile, kept as bytes so drawing reads them without a copy.
+/// A decoded tile: its segments as the payload carries them, kept as bytes so drawing reads them without
+/// a copy. Payload v1 holds four little-endian `i16` per segment (x1, y1, x2, y2) in pixels of the tile;
+/// payload v2 adds a `u16` index into `days` and a `u8` speed band, 12 bytes a segment.
 public struct RouteTile: Sendable, Hashable {
     public let key: RouteTileKey
     public let segments: Data
+    /// The local days the segments refer to (payload v2), newest first; empty for v1.
+    public let days: [LocalDay]
+    /// Bytes per segment: 8 (v1) or 12 (v2).
+    public let stride: Int
 
+    /// A payload v1 tile.
     public init(key: RouteTileKey, segments: Data) {
-        self.key = key
-        self.segments = segments
+        self.init(key: key, segments: segments, days: [], stride: RouteTilePayload.segmentBytes)
     }
 
-    public var segmentCount: Int { segments.count / RouteTilePayload.segmentBytes }
+    public init(key: RouteTileKey, segments: Data, days: [LocalDay], stride: Int) {
+        self.key = key
+        self.segments = segments
+        self.days = days
+        self.stride = stride
+    }
+
+    /// True when the segments carry a day and a speed band (payload v2).
+    public var hasDetail: Bool { stride == RouteTilePayload.segmentBytesV2 }
+
+    public var segmentCount: Int { segments.count / stride }
 
     /// Bytes the tile holds in memory, the cache's cost.
-    public var cost: Int { segments.count + 64 }
+    public var cost: Int { segments.count + days.count * 16 + 64 }
 
     /// True when the hub kept only its heaviest segments (the per-tile budget was reached), so lighter
     /// routes may be missing from this tile; the map draws a coarser tile there instead.
@@ -59,11 +74,26 @@ public struct RouteTile: Sendable, Hashable {
     /// Segment `index` in tile pixels.
     public func segment(_ index: Int) -> RouteTileSegment {
         segments.withUnsafeBytes { raw in
-            let offset = index * RouteTilePayload.segmentBytes
+            let offset = index * stride
             return RouteTileSegment(
                 x1: RouteTilePayload.int16(raw, offset), y1: RouteTilePayload.int16(raw, offset + 2),
                 x2: RouteTilePayload.int16(raw, offset + 4), y2: RouteTilePayload.int16(raw, offset + 6))
         }
+    }
+
+    /// The speed band of segment `index` (0 slow to 4 fast, the speed ramp's stops), nil when unknown or v1.
+    public func band(_ index: Int) -> Int? {
+        guard hasDetail else { return nil }
+        let band = segments[segments.startIndex + index * stride + 10]
+        return band == RouteTilePayload.noBand ? nil : Int(band)
+    }
+
+    /// The local day of segment `index` (the newest day that drew it), nil when unknown or v1.
+    public func day(_ index: Int) -> LocalDay? {
+        guard hasDetail else { return nil }
+        let offset = segments.startIndex + index * stride + 8
+        let value = Int(segments[offset]) | Int(segments[offset + 1]) << 8
+        return value < days.count ? days[value] : nil
     }
 }
 
@@ -97,16 +127,27 @@ public enum RouteTilePayloadError: Error, Sendable, Hashable {
     case wrongTile
 }
 
-/// Payload v1 of `GET /v1/tiles` (docs/api/hub-v1.md): `u32` format version (1), `u32` tile count (0 or
-/// 1), then per tile `u32` z, x, y, `u32` blob length and the blob of segments. All little-endian.
+/// Payloads of `GET /v1/tiles` (docs/api/hub-v1.md), all little-endian. v1: `u32` format version (1),
+/// `u32` tile count (0 or 1), then `u32` z, x, y, `u32` blob length and the blob of 8-byte segments. v2
+/// (`?v=2`): version 2, tile count, z, x, y, `u32` day count and the days as 10 ASCII bytes
+/// (`YYYY-MM-DD`), `u32` segment count and 12-byte segments (v1's four `i16`, a `u16` day index with
+/// `FFFF` for none, a `u8` band with `FF` for none, a zero byte).
 public enum RouteTilePayload {
     public static let formatVersion: UInt32 = 1
+    /// The version the phone asks for; it still reads v1 from an older hub.
+    public static let detailVersion: UInt32 = 2
     public static let tilePixels: Double = 512
     /// The hub's `MAX_SEGMENTS_PER_TILE`.
     public static let segmentBudget = 200_000
     static let segmentBytes = 8
+    static let segmentBytesV2 = 12
     static let headerBytes = 8
     static let directoryBytes = 16
+    static let dayBytes = 10
+    static let noDay: UInt16 = 0xFFFF
+    static let noBand: UInt8 = 0xFF
+    /// Bands are 0 to `bandCount - 1`, the speed ramp's stops.
+    public static let bandCount = 5
 
     /// The tile `key` from `payload`; an empty tile (count 0) has no segments. A payload for another
     /// tile, a later format, a blob that is not whole segments or bytes past the end are refused.
@@ -114,6 +155,7 @@ public enum RouteTilePayload {
         try payload.withUnsafeBytes { raw in
             guard raw.count >= headerBytes else { throw RouteTilePayloadError.truncated }
             let version = uint32(raw, 0)
+            if version == detailVersion { return try decodeV2(raw, for: key) }
             guard version == formatVersion else { throw RouteTilePayloadError.unsupportedVersion(version) }
             let count = uint32(raw, 4)
             if count == 0 {
@@ -128,6 +170,42 @@ public enum RouteTilePayload {
             guard length % segmentBytes == 0, raw.count - start == length else { throw RouteTilePayloadError.truncated }
             return RouteTile(key: key, segments: Data(UnsafeRawBufferPointer(rebasing: raw[start...])))
         }
+    }
+
+    /// Payload v2: a day index past the list (other than `FFFF`), a band past the ramp (other than
+    /// `FF`), a non-zero pad byte or a day that is not a date are refused like a short payload.
+    private static func decodeV2(_ raw: UnsafeRawBufferPointer, for key: RouteTileKey) throws -> RouteTile {
+        let count = uint32(raw, 4)
+        if count == 0 {
+            guard raw.count == headerBytes else { throw RouteTilePayloadError.truncated }
+            return RouteTile(key: key, segments: Data(), days: [], stride: segmentBytesV2)
+        }
+        guard count == 1, raw.count >= headerBytes + 16 else { throw RouteTilePayloadError.truncated }
+        guard uint32(raw, 8) == UInt32(key.z), uint32(raw, 12) == UInt32(key.x), uint32(raw, 16) == UInt32(key.y)
+        else { throw RouteTilePayloadError.wrongTile }
+        let dayCount = Int(uint32(raw, 20))
+        guard dayCount < Int(noDay), raw.count >= 24 + dayCount * dayBytes + 4 else { throw RouteTilePayloadError.truncated }
+        var days: [LocalDay] = []
+        days.reserveCapacity(dayCount)
+        var offset = 24
+        for _ in 0..<dayCount {
+            guard let text = String(bytes: UnsafeRawBufferPointer(rebasing: raw[offset..<(offset + dayBytes)]), encoding: .ascii),
+                  let day = LocalDay(text) else { throw RouteTilePayloadError.truncated }
+            days.append(day)
+            offset += dayBytes
+        }
+        let segmentCount = Int(uint32(raw, offset))
+        offset += 4
+        guard raw.count - offset == segmentCount * segmentBytesV2 else { throw RouteTilePayloadError.truncated }
+        for index in 0..<segmentCount {
+            let at = offset + index * segmentBytesV2
+            let day = UInt16(raw[at + 8]) | UInt16(raw[at + 9]) << 8
+            let band = raw[at + 10]
+            guard day == noDay || Int(day) < dayCount, band == noBand || Int(band) < bandCount, raw[at + 11] == 0
+            else { throw RouteTilePayloadError.truncated }
+        }
+        return RouteTile(
+            key: key, segments: Data(UnsafeRawBufferPointer(rebasing: raw[offset...])), days: days, stride: segmentBytesV2)
     }
 
     static func uint32(_ raw: UnsafeRawBufferPointer, _ offset: Int) -> UInt32 {

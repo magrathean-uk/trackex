@@ -14,9 +14,13 @@
 //! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
 //! carries the warm days only, without an `ETag` and with `Cache-Control: no-store`, so no client
 //! or cache keeps it as final; it is not stored, and the warmer is nudged.
+//!
+//! The payload format is chosen by the query: none or `v=1` is payload v1 (segments only), `v=2`
+//! payload v2 (each segment with its newest day and speed band). The hub builds and stores v2 and
+//! serves v1 as its segments alone; the `ETag` covers the version, so the two never share a tag.
 
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, RawQuery, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -27,7 +31,8 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::warm_lines;
 use crate::geo::tiles::{
-    FORMAT_VERSION, TileSegments, add_lines, empty_payload, encode, level_for_zoom,
+    FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
+    encode_v2, level_for_zoom, v1_from_v2,
 };
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
 use crate::store::{StoreError, geometry};
@@ -36,6 +41,7 @@ use crate::store::{StoreError, geometry};
 pub async fn tile(
     State(state): State<ApiState>,
     path: Result<Path<(String, String, String)>, PathRejection>,
+    RawQuery(query): RawQuery,
     headers: HeaderMap,
 ) -> Response {
     let Some((z, x, y)) = path.ok().and_then(|Path((z, x, y))| parse_key(&z, &x, &y)) else {
@@ -46,16 +52,25 @@ pub async fn tile(
         )
         .into_response();
     };
+    let Some(version) = parse_version(query.as_deref()) else {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the only query is v=1 or v=2",
+        )
+        .into_response();
+    };
     let reply = state
         .with_store(move |store| {
             let conn = store.conn();
             let days = tiles::touching(conn, z, x, y)?;
-            let tag = validator(z, x, y, &days);
+            let tag = validator(version, z, x, y, &days);
             if etag_matches(&headers, &tag) {
                 return Ok((tag, None));
             }
-            let built = payload(conn, z, x, y, &days, &tag)?;
-            Ok((tag, Some(built)))
+            let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+            let built = payload(conn, z, x, y, &days, &stored_tag)?;
+            Ok((tag, Some(built.into_version(version))))
         })
         .await;
     let (tag, built) = match reply {
@@ -94,6 +109,32 @@ enum Built {
     },
 }
 
+impl Built {
+    /// The payload in format `version`: v2 as built, v1 its segments alone.
+    fn into_version(self, version: u32) -> Self {
+        if version == FORMAT_VERSION_V2 {
+            return self;
+        }
+        let v1 = |body: Vec<u8>| v1_from_v2(&body).expect("the hub's own v2 payload decodes");
+        match self {
+            Built::Final(body) => Built::Final(v1(body)),
+            Built::Partial { body, unreadable } => Built::Partial {
+                body: v1(body),
+                unreadable,
+            },
+        }
+    }
+}
+
+/// The payload version the query asks for: none or `v=1` is 1, `v=2` is 2; anything else none.
+fn parse_version(query: Option<&str>) -> Option<u32> {
+    match query {
+        None | Some("") | Some("v=1") => Some(FORMAT_VERSION),
+        Some("v=2") => Some(FORMAT_VERSION_V2),
+        _ => None,
+    }
+}
+
 /// `z/x/y` in plain decimal (at most 5 digits each) within the served range.
 fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
     let num = |s: &str| -> Option<u32> {
@@ -110,16 +151,17 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
     (x < n && y < n).then_some((z, x, y))
 }
 
-/// The strong validator of tile `z/x/y` over the (day, generation) pairs that touch it.
-fn validator(z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
-    let mut s = format!("tile|{FORMAT_VERSION}|{z}|{x}|{y}");
+/// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
+/// pairs that touch it.
+fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
+    let mut s = format!("tile|{version}|{z}|{x}|{y}");
     for (day, generation) in days {
         s.push_str(&format!("|{day}:{generation}"));
     }
     format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32])
 }
 
-/// The payload of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
+/// The payload v2 of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
 /// otherwise drawn from the days' built geometry at the zoom's level, newest day first until the
 /// tile is full. Never builds a day: a cold day is skipped and makes the payload partial. Only a
 /// final payload is stored; a failed store is logged and the next read draws the tile again.
@@ -132,10 +174,12 @@ fn payload(
     tag: &str,
 ) -> Result<Built, StoreError> {
     if days.is_empty() {
-        return Ok(Built::Final(empty_payload()));
+        return Ok(Built::Final(empty_payload_version(FORMAT_VERSION_V2)));
     }
+    // A stored row that is not a well-formed payload v2 is built again.
     if let Some((stored, payload)) = tiles::get(conn, z, x, y)?
         && stored == tag
+        && decode_v2(&payload).is_some()
     {
         return Ok(Built::Final(payload));
     }
@@ -144,6 +188,7 @@ fn payload(
     let mut cold = false;
     let mut unreadable = Vec::new();
     for (day, _) in days.iter().rev() {
+        segments.begin_day(day);
         let Some(lines) = warm_lines(conn, day, level)? else {
             cold = true;
             if geometry::get(conn, day, level)?.is_some() {
@@ -155,7 +200,7 @@ fn payload(
             break;
         }
     }
-    let payload = encode(z, x, y, segments.into_weights());
+    let payload = encode_v2(z, x, y, &segments);
     if cold {
         return Ok(Built::Partial {
             body: payload,
@@ -192,12 +237,24 @@ mod tests {
     }
 
     #[test]
+    fn tiles_version_comes_from_the_query() {
+        assert_eq!(parse_version(None), Some(1));
+        assert_eq!(parse_version(Some("")), Some(1));
+        assert_eq!(parse_version(Some("v=1")), Some(1));
+        assert_eq!(parse_version(Some("v=2")), Some(2));
+        for q in ["v=3", "v=02", "V=2", "v=2&v=1", "x=1", "v="] {
+            assert_eq!(parse_version(Some(q)), None, "{q}");
+        }
+    }
+
+    #[test]
     fn tiles_validator_follows_days_and_generations() {
-        let a = validator(5, 1, 2, &[("2026-01-01".into(), 3)]);
-        assert_eq!(a, validator(5, 1, 2, &[("2026-01-01".into(), 3)]));
-        assert_ne!(a, validator(5, 1, 2, &[("2026-01-01".into(), 4)]));
-        assert_ne!(a, validator(5, 1, 3, &[("2026-01-01".into(), 3)]));
-        assert_ne!(a, validator(5, 1, 2, &[]));
+        let a = validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]);
+        assert_eq!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]));
+        assert_ne!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 4)]));
+        assert_ne!(a, validator(1, 5, 1, 3, &[("2026-01-01".into(), 3)]));
+        assert_ne!(a, validator(1, 5, 1, 2, &[]));
+        assert_ne!(a, validator(2, 5, 1, 2, &[("2026-01-01".into(), 3)]));
         assert_eq!(a.len(), 34);
     }
 }

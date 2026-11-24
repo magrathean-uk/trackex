@@ -16,6 +16,13 @@ struct HubClientTileTests {
         let stub = try await TLSStub(certificate: certificate) { request in
             if request.path == "/v1/pair" { return .json(200, tilePairReply) }
             if request.header("If-None-Match") == "\"t1\"" { return StubResponse(status: 304, body: Data()) }
+            if request.target.hasPrefix("/v1/tiles/13/4101/") {
+                // A partial tile: the hub is still warming a day.
+                return StubResponse(status: 200, body: payload, headers: ["Cache-Control": "no-store"])
+            }
+            if request.target.hasPrefix("/v1/tiles/13/4102/") {
+                return StubResponse(status: 200, body: payload, headers: ["ETag": "\"t2\"", "Cache-Control": "no-store"])
+            }
             return StubResponse(status: 200, body: payload, headers: ["ETag": "\"t1\""])
         }
         let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
@@ -28,9 +35,15 @@ struct HubClientTileTests {
         #expect(try await client.tile(key, ifNoneMatch: nil) == .fresh(payload, etag: "\"t1\""))
         let request = try #require(stub.requests.last)
         #expect(request.method == "GET")
-        #expect(request.target == "/v1/tiles/13/4100/2730")
+        #expect(request.target == "/v1/tiles/13/4100/2730?v=2")
         #expect(request.header("Authorization")?.hasPrefix("Bearer ") == true)
 
         #expect(try await client.tile(key, ifNoneMatch: "\"t1\"") == .notModified)
+
+        // Untagged, or tagged but no-store: never a final tag.
+        let partial = try #require(RouteTileKey(z: 13, x: 4_101, y: 2_730))
+        #expect(try await client.tile(partial, ifNoneMatch: nil) == .fresh(payload, etag: nil))
+        let noStore = try #require(RouteTileKey(z: 13, x: 4_102, y: 2_730))
+        #expect(try await client.tile(noStore, ifNoneMatch: nil) == .fresh(payload, etag: nil))
     }
 }

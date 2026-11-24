@@ -11,6 +11,13 @@
 
 //! Route tiles: Web Mercator 512-pixel tiles of segments drawn from the per-day geometry.
 //!
+//! Payload v2 (little-endian, `?v=2`): `u32` format version (2), `u32` tile count (0 or 1), then
+//! `u32` z, x, y, `u32` day count and that many days as 10 ASCII bytes (`YYYY-MM-DD`), newest
+//! first, then `u32` segment count and per segment 12 bytes: four `i16` (x1, y1, x2, y2) as in v1,
+//! `u16` index into the day list ([`NO_DAY`] when unknown), `u8` speed band ([`speed_band`],
+//! [`NO_BAND`] when unknown) and one zero byte. The segments are v1's, in the same order; a
+//! segment drawn by several days carries the newest day that drew it and that day's band.
+//!
 //! Payload v1 (little-endian): `u32` format version (1), `u32` tile count (0 or 1), then per tile
 //! `u32` z, `u32` x, `u32` y, `u32` blob length and the blob: segments of four `i16` (x1, y1, x2,
 //! y2) in pixels of that tile, sorted, without duplicates. Endpoints may lie outside 0..512 when a
@@ -24,8 +31,20 @@ use std::collections::BTreeMap;
 
 use super::day::Line;
 
-/// Payload format version.
+/// Payload format version 1: segments only.
 pub const FORMAT_VERSION: u32 = 1;
+/// Payload format version 2: segments with a day and a speed band.
+pub const FORMAT_VERSION_V2: u32 = 2;
+/// The day index of a segment whose day is not in the list.
+pub const NO_DAY: u16 = u16::MAX;
+/// The speed band of a segment whose line has no mean speed.
+pub const NO_BAND: u8 = u8::MAX;
+/// The speed (m/s) at the top of the phone's speed ramp (`TTRoute.speedScaleTop`).
+pub const SPEED_SCALE_TOP: f64 = 36.0;
+/// Stops on the phone's speed ramp (`TTRoute.speedStops`); bands are 0 to `SPEED_STOPS - 1`.
+pub const SPEED_STOPS: u8 = 5;
+const DAY_BYTES: usize = 10;
+const SEGMENT_V2_BYTES: usize = 12;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
 /// Most segment draws accumulated for one tile, a repeat of a known segment included: the build
@@ -64,17 +83,77 @@ pub struct SegmentKey {
 /// Segment weights of one tile: how many times each segment was drawn.
 pub type SegmentWeights = BTreeMap<SegmentKey, u32>;
 
+/// The day and speed band of a segment (payload v2): those of the first, newest, line that drew it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentMeta {
+    pub day: u16,
+    pub band: u8,
+}
+
 /// The segments of one tile being built and the draws it took (repeats included), which the cap
-/// bounds.
-#[derive(Debug, Default)]
+/// bounds, with the day list and each segment's day and band for payload v2.
+#[derive(Debug)]
 pub struct TileSegments {
     weights: SegmentWeights,
+    meta: BTreeMap<SegmentKey, SegmentMeta>,
+    days: Vec<String>,
+    /// The day the next lines belong to, and its index once one of its segments was drawn.
+    current_day: Option<(String, Option<u16>)>,
+    current_band: u8,
     drawn: usize,
+}
+
+impl Default for TileSegments {
+    fn default() -> Self {
+        Self {
+            weights: SegmentWeights::new(),
+            meta: BTreeMap::new(),
+            days: Vec::new(),
+            current_day: None,
+            current_band: NO_BAND,
+            drawn: 0,
+        }
+    }
 }
 
 impl TileSegments {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The lines added next belong to `day` (`YYYY-MM-DD`); it joins the day list when one of its
+    /// segments is the first draw of a segment. The caller feeds the newest day first.
+    pub fn begin_day(&mut self, day: &str) {
+        self.current_day = Some((day.to_owned(), None));
+    }
+
+    /// The days referenced by segments, in the order they were first used.
+    pub fn days(&self) -> &[String] {
+        &self.days
+    }
+
+    /// The day and band of each distinct segment.
+    pub fn meta(&self) -> &BTreeMap<SegmentKey, SegmentMeta> {
+        &self.meta
+    }
+
+    /// The day index of the current day, adding it to the list on first use.
+    fn current_day_index(&mut self) -> u16 {
+        let Some((day, index)) = &mut self.current_day else {
+            return NO_DAY;
+        };
+        if let Some(i) = index {
+            return *i;
+        }
+        let i = if day.len() == DAY_BYTES && day.is_ascii() && self.days.len() < usize::from(NO_DAY)
+        {
+            self.days.push(day.clone());
+            u16::try_from(self.days.len() - 1).expect("below NO_DAY")
+        } else {
+            NO_DAY
+        };
+        *index = Some(i);
+        i
     }
 
     /// The distinct segments and their weights.
@@ -110,11 +189,29 @@ pub fn normalised(lat: f64, lon: f64) -> Option<(f64, f64)> {
     valid_coordinate(lat, lon).then(|| ((lon + 180.0) / 360.0, mercator_y(lat)))
 }
 
+/// The phone's speed band of a mean speed: the nearest stop of its ramp, whose position is the
+/// square root of the speed over [`SPEED_SCALE_TOP`], clamped to 0..1 (`TTRoute.speedPosition`,
+/// `DayStats.speedBand`); [`NO_BAND`] when unknown or negative.
+pub fn speed_band(metres_per_second: Option<f64>) -> u8 {
+    match metres_per_second {
+        Some(v) if v >= 0.0 => {
+            let position = if v.is_finite() {
+                (v / SPEED_SCALE_TOP).clamp(0.0, 1.0).sqrt()
+            } else {
+                0.0
+            };
+            (position * f64::from(SPEED_STOPS - 1)).round() as u8
+        }
+        _ => NO_BAND,
+    }
+}
+
 /// Adds every segment of `lines` that crosses tile `z/x/y` to `segments`, and returns false as
 /// soon as the tile is full ([`MAX_SEGMENTS_PER_TILE`] draws), without reading further.
 pub fn add_lines(segments: &mut TileSegments, lines: &[Line], z: u8, x: u32, y: u32) -> bool {
     let scale = f64::from(1_u32 << z) * f64::from(TILE_SIZE);
     for line in lines {
+        segments.current_band = speed_band(line.mean_speed_mps);
         let mut previous: Option<ProjectedPoint> = None;
         for &[lon, lat] in &line.coordinates {
             let Some((nx, ny)) = normalised(lat, lon) else {
@@ -167,10 +264,150 @@ pub fn encode(z: u8, x: u32, y: u32, weights: SegmentWeights) -> Vec<u8> {
 
 /// The payload of a tile with no segment: header only, tile count 0.
 pub fn empty_payload() -> Vec<u8> {
+    empty_payload_version(FORMAT_VERSION)
+}
+
+/// The empty payload of format `version`.
+pub fn empty_payload_version(version: u32) -> Vec<u8> {
     let mut out = Vec::with_capacity(TILE_HEADER_BYTES);
-    push_u32(&mut out, FORMAT_VERSION);
+    push_u32(&mut out, version);
     push_u32(&mut out, 0);
     out
+}
+
+/// The payload v2 of tile `z/x/y` with its segments, days and bands; the empty v2 payload when
+/// there are none. Only the days a segment refers to are listed.
+pub fn encode_v2(z: u8, x: u32, y: u32, segments: &TileSegments) -> Vec<u8> {
+    let keys: Vec<SegmentKey> = segments
+        .weights
+        .keys()
+        .copied()
+        .take(MAX_SEGMENTS_PER_TILE)
+        .collect();
+    if keys.is_empty() {
+        return empty_payload_version(FORMAT_VERSION_V2);
+    }
+    let mut out = Vec::with_capacity(
+        TILE_HEADER_BYTES + 20 + segments.days.len() * DAY_BYTES + keys.len() * SEGMENT_V2_BYTES,
+    );
+    push_u32(&mut out, FORMAT_VERSION_V2);
+    push_u32(&mut out, 1);
+    push_u32(&mut out, u32::from(z));
+    push_u32(&mut out, x);
+    push_u32(&mut out, y);
+    push_u32(
+        &mut out,
+        u32::try_from(segments.days.len()).expect("below NO_DAY"),
+    );
+    for day in &segments.days {
+        out.extend_from_slice(day.as_bytes());
+    }
+    push_u32(
+        &mut out,
+        u32::try_from(keys.len()).expect("at most 200 000 segments"),
+    );
+    for key in keys {
+        let meta = segments.meta.get(&key).copied().unwrap_or(SegmentMeta {
+            day: NO_DAY,
+            band: NO_BAND,
+        });
+        for v in [key.x1, key.y1, key.x2, key.y2] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&meta.day.to_le_bytes());
+        out.push(meta.band);
+        out.push(0);
+    }
+    out
+}
+
+/// A decoded payload v2: the day list and each segment with its day index and band.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecodedV2 {
+    pub days: Vec<String>,
+    pub segments: Vec<(SegmentKey, SegmentMeta)>,
+}
+
+/// Decodes a payload v2; `None` when malformed (a day index past the list other than
+/// [`NO_DAY`], a band above the ramp other than [`NO_BAND`], a non-zero pad byte or trailing
+/// bytes included).
+pub fn decode_v2(payload: &[u8]) -> Option<DecodedV2> {
+    let u32_at = |i: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(payload.get(i..i + 4)?.try_into().ok()?))
+    };
+    if u32_at(0)? != FORMAT_VERSION_V2 {
+        return None;
+    }
+    match u32_at(4)? {
+        0 => (payload.len() == TILE_HEADER_BYTES).then(|| DecodedV2 {
+            days: Vec::new(),
+            segments: Vec::new(),
+        }),
+        1 => {
+            let day_count = usize::try_from(u32_at(20)?).ok()?;
+            let mut at = 24usize;
+            let mut days = Vec::with_capacity(day_count.min(usize::from(NO_DAY)));
+            for _ in 0..day_count {
+                let bytes = payload.get(at..at + DAY_BYTES)?;
+                days.push(std::str::from_utf8(bytes).ok()?.to_owned());
+                at += DAY_BYTES;
+            }
+            let count = usize::try_from(u32_at(at)?).ok()?;
+            at += 4;
+            let blob = payload.get(at..)?;
+            if blob.len() != count.checked_mul(SEGMENT_V2_BYTES)? {
+                return None;
+            }
+            let i16_at = |c: &[u8], i: usize| i16::from_le_bytes([c[i], c[i + 1]]);
+            let mut segments = Vec::with_capacity(count);
+            for c in blob.as_chunks::<SEGMENT_V2_BYTES>().0 {
+                let day = u16::from_le_bytes([c[8], c[9]]);
+                let band = c[10];
+                if (day != NO_DAY && usize::from(day) >= days.len())
+                    || (band != NO_BAND && band >= SPEED_STOPS)
+                    || c[11] != 0
+                {
+                    return None;
+                }
+                segments.push((
+                    SegmentKey {
+                        x1: i16_at(c, 0),
+                        y1: i16_at(c, 2),
+                        x2: i16_at(c, 4),
+                        y2: i16_at(c, 6),
+                    },
+                    SegmentMeta { day, band },
+                ));
+            }
+            Some(DecodedV2 { days, segments })
+        }
+        _ => None,
+    }
+}
+
+/// The payload v1 of the same tile as payload v2 `payload` (the segments alone, in the same
+/// order); `None` when `payload` is malformed. The hub stores v2 and serves v1 from it.
+pub fn v1_from_v2(payload: &[u8]) -> Option<Vec<u8>> {
+    let decoded = decode_v2(payload)?;
+    if decoded.segments.is_empty() {
+        return Some(empty_payload());
+    }
+    let u32_at = |i: usize| u32::from_le_bytes(payload[i..i + 4].try_into().expect("checked"));
+    let (z, x, y) = (u32_at(8), u32_at(12), u32_at(16));
+    let blob_len = decoded.segments.len() * SEGMENT_BYTES;
+    let mut out = Vec::with_capacity(TILE_HEADER_BYTES + TILE_DIRECTORY_BYTES + blob_len);
+    push_u32(&mut out, FORMAT_VERSION);
+    push_u32(&mut out, 1);
+    push_u32(&mut out, z);
+    push_u32(&mut out, x);
+    push_u32(&mut out, y);
+    push_u32(&mut out, u32::try_from(blob_len).ok()?);
+    for (s, _) in decoded.segments {
+        for v in [s.x1, s.y1, s.x2, s.y2] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    Some(out)
 }
 
 /// Decodes a payload into its segments (for tests and tools); `None` when malformed.
@@ -269,6 +506,11 @@ fn add_world_segment(
     let key = SegmentKey { x1, y1, x2, y2 };
     let w = output.weights.entry(key).or_insert(0);
     *w = w.saturating_add(1);
+    if *w == 1 {
+        let band = output.current_band;
+        let day = output.current_day_index();
+        output.meta.insert(key, SegmentMeta { day, band });
+    }
     output.drawn += 1;
     !output.is_full()
 }
@@ -620,6 +862,92 @@ mod tests {
         assert_eq!(w.weights().len(), 1, "the line after the cap was not drawn");
         assert!(!add_lines(&mut w, &[other], 13, 4_096, 4_096));
         assert_eq!(w.weights().len(), 1);
+    }
+
+    #[test]
+    fn tiles_speed_band_is_the_phones_nearest_ramp_stop() {
+        // Position sqrt(v / 36) on five stops; band k from ((k - 0.5) / 4)^2 * 36 m/s: 0.5625,
+        // 5.0625, 14.0625 and 27.5625.
+        assert_eq!(speed_band(None), NO_BAND);
+        assert_eq!(speed_band(Some(-1.0)), NO_BAND);
+        assert_eq!(speed_band(Some(f64::NAN)), NO_BAND);
+        assert_eq!(speed_band(Some(f64::INFINITY)), 0);
+        for (v, band) in [
+            (0.0, 0),
+            (0.56, 0),
+            (0.57, 1),
+            (5.06, 1),
+            (5.07, 2),
+            (14.06, 2),
+            (14.07, 3),
+            (27.56, 3),
+            (27.57, 4),
+            (36.0, 4),
+            (100.0, 4),
+        ] {
+            assert_eq!(speed_band(Some(v)), band, "{v} m/s");
+        }
+    }
+
+    #[test]
+    fn tiles_v2_carries_the_first_days_and_bands_and_v1_is_its_segments() {
+        let walk = Line {
+            source: "phone".into(),
+            mean_speed_mps: Some(1.4),
+            coordinates: vec![[10.0, 50.0], [10.0014, 50.0], [10.0028, 50.0]],
+        };
+        let drive = Line {
+            mean_speed_mps: Some(20.0),
+            coordinates: vec![[10.0, 50.001], [10.0028, 50.001]],
+            ..walk.clone()
+        };
+        let unknown = Line {
+            mean_speed_mps: None,
+            coordinates: vec![[10.0, 50.002], [10.0028, 50.002]],
+            ..walk.clone()
+        };
+        let z = 14;
+        let (x, y) = tile_of(50.0, 10.0014, z);
+        let mut w = TileSegments::new();
+        w.begin_day("2026-06-14");
+        add_lines(&mut w, &[walk.clone(), unknown], z, x, y);
+        // A day that draws nothing new is not listed; the walk keeps the newer day.
+        w.begin_day("2026-06-13");
+        add_lines(&mut w, std::slice::from_ref(&walk), z, x, y);
+        w.begin_day("2026-06-12");
+        add_lines(&mut w, &[drive, walk], z, x, y);
+        assert_eq!(w.days(), ["2026-06-14", "2026-06-12"]);
+        let payload = encode_v2(z, x, y, &w);
+        assert_eq!(&payload[..8], &[2, 0, 0, 0, 1, 0, 0, 0]);
+        let decoded = decode_v2(&payload).unwrap();
+        assert_eq!(decoded.days, w.days());
+        let bands: BTreeMap<u8, u16> = decoded
+            .segments
+            .iter()
+            .map(|(_, m)| (m.band, m.day))
+            .collect();
+        assert_eq!(
+            bands,
+            BTreeMap::from([(1, 0), (3, 1), (NO_BAND, 0)]),
+            "walk and unknown on the first day, the drive on the third"
+        );
+        let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
+        assert_eq!(keys, w.weights().keys().copied().collect::<Vec<_>>());
+        let v1 = v1_from_v2(&payload).unwrap();
+        assert_eq!(v1, encode(z, x, y, w.into_weights()));
+        // Empty, malformed and out-of-range payloads.
+        let empty = TileSegments::new();
+        assert_eq!(encode_v2(z, x, y, &empty), empty_payload_version(2));
+        assert_eq!(v1_from_v2(&empty_payload_version(2)), Some(empty_payload()));
+        assert!(decode_v2(&payload[..payload.len() - 1]).is_none());
+        assert!(decode_v2(&empty_payload()).is_none());
+        let mut bad_day = payload.clone();
+        let first = payload.len() - keys.len() * 12;
+        bad_day[first + 8..first + 10].copy_from_slice(&7u16.to_le_bytes());
+        assert!(decode_v2(&bad_day).is_none());
+        let mut bad_band = payload.clone();
+        bad_band[first + 10] = 5;
+        assert!(decode_v2(&bad_band).is_none());
     }
 
     #[test]

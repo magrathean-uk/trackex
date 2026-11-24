@@ -13,10 +13,10 @@ enum RouteTileGeometry {
     /// Above this zoom a tile the hub filled to its segment budget is drawn from its ancestor here
     /// (level 1 geometry): near home a thousand days of one commute fill a z13 tile, and the budget
     /// then leaves lighter routes out, while the z12 tile still holds every segment.
-    static let saturatedFallbackZoom: Int32 = 12
+    static let saturatedFallbackZoom = RouteTileHitTest.saturatedFallbackZoom
     /// Zooms up a missing tile looks for a cached ancestor to show meanwhile; further up the pixel
     /// rounding shows as steps.
-    static let placeholderLevels: Int32 = 2
+    static let placeholderLevels = RouteTileHitTest.placeholderLevels
     /// Most tiles one draw call asks for.
     static let maxTilesPerDraw = 64
 
@@ -87,9 +87,17 @@ enum RouteTileGeometry {
     /// points relative to `origin`. Culling happens in tile pixels, so a z12 tile drawn at z16 walks
     /// its segments once per draw tile without building points it does not need.
     static func path(of tile: RouteTile, within mapRect: MKMapRect, padding: Double, origin: MKMapPoint) -> CGMutablePath {
-        let path = CGMutablePath()
+        paths(of: tile, within: mapRect, padding: padding, origin: origin, byBand: false)[nil] ?? CGMutablePath()
+    }
+
+    /// As `path`, split by speed band when `byBand` (key nil: no band, drawn in the glow colour).
+    static func paths(
+        of tile: RouteTile, within mapRect: MKMapRect, padding: Double, origin: MKMapPoint, byBand: Bool
+    ) -> [Int?: CGMutablePath] {
+        var paths: [Int?: CGMutablePath] = [:]
         let count = tile.segmentCount
-        guard count > 0 else { return path }
+        guard count > 0 else { return paths }
+        let split = byBand && tile.hasDetail
         let span = tileSpan(zoom: tile.key.z)
         let perPixel = span / tilePixels
         let tileX = Double(tile.key.x) * span
@@ -104,10 +112,19 @@ enum RouteTileGeometry {
             let s = tile.segment(index)
             let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
             if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
+            let band = split ? tile.band(index) : nil
+            let path = paths[band] ?? CGMutablePath()
+            paths[band] = path
             path.move(to: CGPoint(x: offsetX + x1 * perPixel, y: offsetY + y1 * perPixel))
             path.addLine(to: CGPoint(x: offsetX + x2 * perPixel, y: offsetY + y2 * perPixel))
         }
-        return path
+        return paths
+    }
+
+    /// The colour of a speed band: its stop on the speed ramp, or the glow colour without one.
+    static func colour(band: Int?) -> CGColor {
+        guard let band, TTRoute.speedStops.indices.contains(band) else { return TTRoute.glow }
+        return TTRoute.speedStops[band]
     }
 }
 
@@ -124,6 +141,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private struct Content {
         var enabled = false
         var clipCircles: [ZoneCircle] = []
+        var colourBySpeed = false
         var revision = -1
     }
 
@@ -137,9 +155,11 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     public var revision: Int { content.withLock { $0.revision } }
 
-    /// Turns tile drawing on or off and replaces the clip circles; redraws everything.
-    public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int) {
-        content.withLock { $0 = Content(enabled: enabled, clipCircles: clipCircles, revision: revision) }
+    /// Turns tile drawing on or off and replaces the clip circles and the colouring; redraws everything.
+    public func show(enabled: Bool, clipCircles: [ZoneCircle], colourBySpeed: Bool = false, revision: Int) {
+        content.withLock {
+            $0 = Content(enabled: enabled, clipCircles: clipCircles, colourBySpeed: colourBySpeed, revision: revision)
+        }
         setNeedsDisplay()
     }
 
@@ -164,16 +184,19 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.setLineJoin(.round)
         let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 1)
         for tile in drawable {
-            let path = RouteTileGeometry.path(of: tile, within: mapRect, padding: reach, origin: origin)
-            guard !path.isEmpty else { continue }
-            stroke(path, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)
-            stroke(path, width: lineWidth, alpha: alpha, in: context)
+            let paths = RouteTileGeometry.paths(
+                of: tile, within: mapRect, padding: reach, origin: origin, byBand: content.colourBySpeed)
+            for (band, path) in paths where !path.isEmpty {
+                let colour = RouteTileGeometry.colour(band: band)
+                stroke(path, colour, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)
+                stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
+            }
         }
     }
 
-    private func stroke(_ path: CGPath, width: CGFloat, alpha: CGFloat, in context: CGContext) {
+    private func stroke(_ path: CGPath, _ colour: CGColor, width: CGFloat, alpha: CGFloat, in context: CGContext) {
         context.setLineWidth(width)
-        context.setStrokeColor(TTRoute.glow.copy(alpha: alpha) ?? TTRoute.glow)
+        context.setStrokeColor(colour.copy(alpha: alpha) ?? colour)
         context.addPath(path)
         context.strokePath()
     }

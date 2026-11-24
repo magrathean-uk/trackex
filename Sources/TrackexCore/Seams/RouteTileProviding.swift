@@ -27,10 +27,14 @@ public struct RouteTileRefresh: Sendable, Hashable {
     /// The phone's points not uploaded yet, as one track per day, tombstones applied. Drawn on top of
     /// the tiles so nothing recorded is missing before its upload.
     public var pending: [DayTrack]
+    /// True when the tile source holds tiles in memory or on disk, so the map can draw them while the hub
+    /// cannot be reached.
+    public var hasCache: Bool
 
-    public init(tilesAllowed: Bool, pending: [DayTrack]) {
+    public init(tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false) {
         self.tilesAllowed = tilesAllowed
         self.pending = pending
+        self.hasCache = hasCache
     }
 
     public static let none = RouteTileRefresh(tilesAllowed: false, pending: [])

@@ -38,11 +38,14 @@ extension MapModel {
     }
 
     /// True when the routes are drawn from hub tiles: a tile source that allows them (paired, no
-    /// unconfirmed day deletion or undo), the hub's answer on screen (the saved copy, read while the
-    /// hub is unreachable, is drawn locally with every deletion applied), the all-time period, glow
-    /// colour (the tile payload carries no speed), and a history large enough to need it.
+    /// unconfirmed day deletion or undo), the hub's answer on screen or, while the hub cannot be reached,
+    /// tiles in the cache (dropped whenever the deletions change, so they hold no deleted day; with
+    /// nothing cached the saved copy is drawn locally), the all-time period, and a history large enough to
+    /// need it. Speed colour and tap-to-day come from the tiles (payload v2; a v1 tile from an older hub
+    /// draws in the glow colour).
     public var drawsFromTiles: Bool {
-        guard routeTiles != nil, tileRefresh.tilesAllowed, !isStale, filter.period == .allTime, !colourBySpeed
+        guard routeTiles != nil, tileRefresh.tilesAllowed, !isStale || tileRefresh.hasCache,
+              filter.period == .allTime
         else { return false }
         return MapTileMode.isLarge(visibleDays)
     }
@@ -53,5 +56,19 @@ extension MapModel {
     public func locallyDrawnDays(today: LocalDay?) -> [DayTrack] {
         guard drawsFromTiles else { return visibleDays + visiblePending }
         return visibleDays.filter { $0.date == today } + visiblePending
+    }
+
+    /// The day under a tap: with tiles on, what the glow overlay strokes itself (today and pending) first,
+    /// then the tiles under it (`RouteTileHitTest`, payload v2); otherwise the loaded and pending tracks.
+    func tappedDay(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
+        guard drawsFromTiles, let routeTiles else {
+            return MapHitTest.day(
+                at: coordinate, toleranceMetres: toleranceMetres, in: visibleDays + visiblePending, clipCircles: clipCircles)
+        }
+        return MapHitTest.day(
+            at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: MapTileMode.today()),
+            clipCircles: clipCircles)
+            ?? RouteTileHitTest.day(
+                at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
     }
 }

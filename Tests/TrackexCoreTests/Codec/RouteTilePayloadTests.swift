@@ -7,10 +7,10 @@ import Testing
 @Suite struct RouteTilePayloadTests {
     static let fixtureKey = RouteTileKey(z: 10, x: 426, y: 483)!
 
-    static func fixture() throws -> Data {
+    static func fixture(_ name: String = "route-tile-v1.bin") throws -> Data {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Fixtures/route-tile-v1.bin")
+            .appendingPathComponent("Fixtures/\(name)")
         return try Data(contentsOf: url)
     }
 
@@ -72,8 +72,8 @@ import Testing
             try RouteTilePayload.decode(data, for: RouteTileKey(z: 10, x: 427, y: 483)!)
         }
         var later = data
-        later[0] = 2
-        #expect(throws: RouteTilePayloadError.unsupportedVersion(2)) {
+        later[0] = 3
+        #expect(throws: RouteTilePayloadError.unsupportedVersion(3)) {
             try RouteTilePayload.decode(later, for: Self.fixtureKey)
         }
         #expect(throws: RouteTilePayloadError.truncated) {
@@ -91,6 +91,59 @@ import Testing
             repeating: RouteTileSegment(x1: 1, y1: 2, x2: 3, y2: 4), count: RouteTilePayload.segmentBudget)
         #expect(try RouteTilePayload.decode(Self.payload(key, full), for: key).isSaturated)
         #expect(try !RouteTilePayload.decode(Self.payload(key, Array(full.dropLast())), for: key).isSaturated)
+    }
+
+    @Test func payloadV2FromTheHubsBuilderCarriesDaysAndSpeedBands() throws {
+        // hub/tests/route_tile_fixture.rs: 2026-06-14 a walk at 1.4 m/s (band 1); 2026-06-13 a drive at
+        // 20 m/s (band 3) and the walk again (kept on 2026-06-14); 2026-06-12 a line of unknown speed.
+        let data = try Self.fixture("route-tile-v2.bin")
+        let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
+        #expect(tile.hasDetail)
+        #expect(tile.days == ["2026-06-14", "2026-06-13", "2026-06-12"].compactMap(LocalDay.init))
+        let v1 = try RouteTilePayload.decode(try Self.fixture(), for: Self.fixtureKey)
+        let walk: Set<[Int16]> = [[341, 202, 341, 198], [341, 206, 341, 202], [341, 210, 341, 206]]
+        let drive: Set<[Int16]> = [[341, 210, 361, 210], [361, 210, 381, 199], [381, 199, 401, 199]]
+        var west: [[Int16]] = []
+        for index in 0..<tile.segmentCount {
+            let s = tile.segment(index)
+            let key = [s.x1, s.y1, s.x2, s.y2]
+            if walk.contains(key) {
+                #expect(tile.day(index) == LocalDay("2026-06-14") && tile.band(index) == 1)
+            } else if drive.contains(key) {
+                #expect(tile.day(index) == LocalDay("2026-06-13") && tile.band(index) == 3)
+            } else {
+                #expect(tile.day(index) == LocalDay("2026-06-12") && tile.band(index) == nil)
+                west.append(key)
+            }
+        }
+        #expect(!west.isEmpty)
+        // The v1 segments are all there, in v1's order among the rest.
+        let all = (0..<tile.segmentCount).map { tile.segment($0) }
+        #expect((0..<v1.segmentCount).allSatisfy { all.contains(v1.segment($0)) })
+        // Layout: 24-byte head, three 10-byte days, the u32 count, 12 bytes a segment.
+        #expect(data.count == 24 + 30 + 4 + tile.segmentCount * 12)
+        // A v1 tile has neither days nor bands.
+        #expect(!v1.hasDetail && v1.day(0) == nil && v1.band(0) == nil)
+    }
+
+    @Test func payloadV2IsRefusedWhenCutShortOrOutOfRange() throws {
+        let data = try Self.fixture("route-tile-v2.bin")
+        #expect(try RouteTilePayload.decode(Data([2, 0, 0, 0, 0, 0, 0, 0]), for: Self.fixtureKey).segmentCount == 0)
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(data.dropLast(1), for: Self.fixtureKey) }
+        #expect(throws: RouteTilePayloadError.wrongTile) {
+            try RouteTilePayload.decode(data, for: RouteTileKey(z: 10, x: 427, y: 483)!)
+        }
+        let first = 24 + 30 + 4
+        var badDay = data
+        badDay[first + 8] = 3
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badDay, for: Self.fixtureKey) }
+        var badBand = data
+        badBand[first + 10] = 5
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badBand, for: Self.fixtureKey) }
+        var badDate = data
+        badDate[24 + 5] = UInt8(ascii: "1")
+        badDate[24 + 6] = UInt8(ascii: "3")
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badDate, for: Self.fixtureKey) }
     }
 
     @Test func keysStayInTheHubsRangeAndFindTheirAncestors() {

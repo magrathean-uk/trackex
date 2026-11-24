@@ -16,7 +16,7 @@ public struct GlowMapView: UIViewRepresentable {
     let revision: Int
 
     /// Finger-sized hit radius, in points.
-    static let tapTolerancePoints: CGFloat = 22
+    static let tapTolerancePoints = CGFloat(RouteTileHitTest.tolerancePoints)
 
     public init(model: MapModel, renderer: any GlowRendering) {
         self.model = model
@@ -114,7 +114,9 @@ public struct GlowMapView: UIViewRepresentable {
                     days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: model.clipCircles,
                     colourBySpeed: model.colourBySpeed, revision: model.contentRevision)
                 glowRenderer.show(content)
-                tileRenderer?.show(enabled: tiled, clipCircles: model.clipCircles, revision: model.contentRevision)
+                tileRenderer?.show(
+                    enabled: tiled, clipCircles: model.clipCircles, colourBySpeed: model.colourBySpeed,
+                    revision: model.contentRevision)
                 routeBounds = tiled ? GlowOverlayContent(
                     days: model.visibleDays + model.visiblePending, clipCircles: [], colourBySpeed: false,
                     revision: 0).bounds : content.bounds

@@ -6,13 +6,20 @@ import TrackexStore
 @testable import TrackexHistory
 
 /// A tile hub with one scripted payload and ETag per key; records every request.
-private actor TileHub: HubTileFetching {
+actor TileHub: HubTileFetching {
     var tiles: [RouteTileKey: (payload: Data, etag: String)] = [:]
+    /// Partial tiles (the hub still warming a day): answered without an ETag.
+    var partial: [RouteTileKey: Data] = [:]
     var reachable = true
     private(set) var requests: [(key: RouteTileKey, ifNoneMatch: String?)] = []
 
     func set(_ key: RouteTileKey, segments: Int, etag: String) {
+        partial[key] = nil
         tiles[key] = (tilePayload(key, segments: segments), etag)
+    }
+
+    func setPartial(_ key: RouteTileKey, segments: Int) {
+        partial[key] = tilePayload(key, segments: segments)
     }
 
     func setReachable(_ value: Bool) { reachable = value }
@@ -20,6 +27,7 @@ private actor TileHub: HubTileFetching {
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
         requests.append((key, ifNoneMatch))
         guard reachable else { throw HubError.unreachable }
+        if let payload = partial[key] { return .fresh(payload, etag: nil) }
         guard let tile = tiles[key] else { return .fresh(tilePayload(key, segments: 0), etag: "\"empty\"") }
         if tile.etag == ifNoneMatch { return .notModified }
         return .fresh(tile.payload, etag: tile.etag)
@@ -27,7 +35,7 @@ private actor TileHub: HubTileFetching {
 }
 
 /// Payload v1 for `key` with `segments` short segments.
-private func tilePayload(_ key: RouteTileKey, segments: Int) -> Data {
+func tilePayload(_ key: RouteTileKey, segments: Int) -> Data {
     var data = Data()
     func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
     u32(1)
@@ -40,20 +48,21 @@ private func tilePayload(_ key: RouteTileKey, segments: Int) -> Data {
     return data
 }
 
-private let keyA = RouteTileKey(z: 10, x: 426, y: 483)!
-private let keyB = RouteTileKey(z: 10, x: 427, y: 483)!
-private let keyC = RouteTileKey(z: 10, x: 428, y: 483)!
+let keyA = RouteTileKey(z: 10, x: 426, y: 483)!
+let keyB = RouteTileKey(z: 10, x: 427, y: 483)!
+let keyC = RouteTileKey(z: 10, x: 428, y: 483)!
 
-private final class DeletionBox: Sendable {
+final class DeletionBox: Sendable {
     let state = Mutex(RouteTileDeletionState(fingerprint: "0", hasUnconfirmed: false))
 }
 
-private func makeStore(
+func makeStore(
     _ hub: TileHub, _ directory: TempDirectory, clock: TestClock = TestClock(),
-    limits: RouteTileStore.Limits = .forDevice(), deletions: DeletionBox = DeletionBox()
+    limits: RouteTileStore.Limits = .forDevice(), diskLimit: Int = RouteTileStore.defaultDiskLimit,
+    deletions: DeletionBox = DeletionBox()
 ) -> RouteTileStore {
     RouteTileStore(
-        hub: hub, directory: directory.url, limits: limits, backoff: 60, clock: clock.function,
+        hub: hub, directory: directory.url, limits: limits, diskLimit: diskLimit, backoff: 60, clock: clock.function,
         deletionState: { deletions.state.withLock { $0 } })
 }
 
