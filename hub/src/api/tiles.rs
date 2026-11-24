@@ -9,10 +9,15 @@
 //! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
 //! is not stored. A build reads the touching days newest first and stops at the segment cap,
 //! repeats included.
+//!
+//! A read never builds day geometry: the background warmer (`api::warm`) keeps it built after
+//! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
+//! carries the warm days only, without an `ETag` and with `Cache-Control: no-store`, so no client
+//! or cache keeps it as final; it is not stored, and the warmer is nudged.
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
-use axum::http::header::{CONTENT_TYPE, ETAG};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::Connection;
@@ -20,12 +25,12 @@ use rusqlite::Connection;
 use super::history::etag_matches;
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::cached_lines;
+use crate::geo::day::warm_lines;
 use crate::geo::tiles::{
     FORMAT_VERSION, TileSegments, add_lines, empty_payload, encode, level_for_zoom,
 };
-use crate::store::StoreError;
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
+use crate::store::{StoreError, geometry};
 
 /// `GET /v1/tiles/{z}/{x}/{y}`.
 pub async fn tile(
@@ -49,30 +54,44 @@ pub async fn tile(
             if etag_matches(&headers, &tag) {
                 return Ok((tag, None));
             }
-            let payload = payload(conn, z, x, y, &days, &tag)?;
-            Ok((tag, Some(payload)))
+            let built = payload(conn, z, x, y, &days, &tag)?;
+            Ok((tag, Some(built)))
         })
         .await;
-    let (tag, payload) = match reply {
+    let (tag, built) = match reply {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
     let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
-    match payload {
+    let octets = HeaderValue::from_static("application/octet-stream");
+    match built {
         None => (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response(),
-        Some(body) => (
-            StatusCode::OK,
-            [
-                (
-                    CONTENT_TYPE,
-                    HeaderValue::from_static("application/octet-stream"),
-                ),
-                (ETAG, etag),
-            ],
-            body,
-        )
-            .into_response(),
+        Some(Built::Final(body)) => {
+            (StatusCode::OK, [(CONTENT_TYPE, octets), (ETAG, etag)], body).into_response()
+        }
+        Some(Built::Partial { body, unreadable }) => {
+            state.nudge_warmer(unreadable);
+            let no_store = HeaderValue::from_static("no-store");
+            (
+                StatusCode::OK,
+                [(CONTENT_TYPE, octets), (CACHE_CONTROL, no_store)],
+                body,
+            )
+                .into_response()
+        }
     }
+}
+
+/// A tile payload: final (every day it reached was warm) or partial (some were cold).
+#[derive(Debug, PartialEq)]
+enum Built {
+    Final(Vec<u8>),
+    /// Built from the warm days only; `unreadable` holds the cold days whose rows exist but could
+    /// not be read (the warmer finds missing rows itself).
+    Partial {
+        body: Vec<u8>,
+        unreadable: Vec<String>,
+    },
 }
 
 /// `z/x/y` in plain decimal (at most 5 digits each) within the served range.
@@ -101,9 +120,9 @@ fn validator(z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
 }
 
 /// The payload of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
-/// otherwise built from the days' cached geometry at the zoom's level, newest day first until the
-/// tile is full, and stored. A failed store
-/// is logged; the next read builds the tile again.
+/// otherwise drawn from the days' built geometry at the zoom's level, newest day first until the
+/// tile is full. Never builds a day: a cold day is skipped and makes the payload partial. Only a
+/// final payload is stored; a failed store is logged and the next read draws the tile again.
 fn payload(
     conn: &Connection,
     z: u8,
@@ -111,28 +130,42 @@ fn payload(
     y: u32,
     days: &[(String, i64)],
     tag: &str,
-) -> Result<Vec<u8>, StoreError> {
+) -> Result<Built, StoreError> {
     if days.is_empty() {
-        return Ok(empty_payload());
+        return Ok(Built::Final(empty_payload()));
     }
     if let Some((stored, payload)) = tiles::get(conn, z, x, y)?
         && stored == tag
     {
-        return Ok(payload);
+        return Ok(Built::Final(payload));
     }
     let level = level_for_zoom(z);
     let mut segments = TileSegments::new();
+    let mut cold = false;
+    let mut unreadable = Vec::new();
     for (day, _) in days.iter().rev() {
-        let (lines, _) = cached_lines(conn, day, level)?;
+        let Some(lines) = warm_lines(conn, day, level)? else {
+            cold = true;
+            if geometry::get(conn, day, level)?.is_some() {
+                unreadable.push(day.clone());
+            }
+            continue;
+        };
         if !add_lines(&mut segments, &lines, z, x, y) {
             break;
         }
     }
     let payload = encode(z, x, y, segments.into_weights());
+    if cold {
+        return Ok(Built::Partial {
+            body: payload,
+            unreadable,
+        });
+    }
     if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
         log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
     }
-    Ok(payload)
+    Ok(Built::Final(payload))
 }
 
 #[cfg(test)]

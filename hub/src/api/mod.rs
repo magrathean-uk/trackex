@@ -9,6 +9,7 @@ pub mod delete_keys;
 pub mod history;
 pub mod ingest;
 pub mod tiles;
+pub mod warm;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -60,7 +61,8 @@ pub fn system_clock() -> Clock {
     })
 }
 
-/// State shared by the API handlers: the database, opened on first use, and the clock.
+/// State shared by the API handlers: the database, opened on first use, the clock and the
+/// background day geometry warmer (`warm`), which test states leave off unless asked.
 #[derive(Clone)]
 pub struct ApiState {
     inner: Arc<Inner>,
@@ -71,23 +73,47 @@ struct Inner {
     store: Mutex<Option<Store>>,
     clock: Clock,
     visits: Arc<VisitCache>,
+    warmer: Option<warm::Warmer>,
 }
 
 impl ApiState {
-    /// State for the database at `database` with the system clock.
+    /// State for the database at `database` with the system clock and the background warmer.
     pub fn new(database: PathBuf) -> Self {
-        Self::with_clock(database, system_clock())
+        Self::build(database, system_clock(), true)
     }
 
-    /// State with an explicit clock.
+    /// State with an explicit clock and no background warmer (tests warm explicitly).
     pub fn with_clock(database: PathBuf, clock: Clock) -> Self {
+        Self::build(database, clock, false)
+    }
+
+    /// State with an explicit clock and the background warmer.
+    pub fn with_clock_and_warmer(database: PathBuf, clock: Clock) -> Self {
+        Self::build(database, clock, true)
+    }
+
+    fn build(database: PathBuf, clock: Clock, warmer: bool) -> Self {
         Self {
             inner: Arc::new(Inner {
                 database,
                 store: Mutex::new(None),
                 clock,
                 visits: Arc::default(),
+                warmer: warmer.then(warm::Warmer::default),
             }),
+        }
+    }
+
+    fn warmer(&self) -> Option<&warm::Warmer> {
+        self.inner.warmer.as_ref()
+    }
+
+    /// Asks the background warmer (started on first use, on the current Tokio runtime) for a pass
+    /// over the days without geometry, rebuilding the `unreadable` ones first; nothing without a
+    /// warmer.
+    pub fn nudge_warmer(&self, unreadable: Vec<String>) {
+        if let Some(warmer) = self.warmer() {
+            warm::nudge(self, warmer, unreadable);
         }
     }
 

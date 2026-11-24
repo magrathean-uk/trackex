@@ -35,6 +35,24 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
         .optional()?)
 }
 
+/// Up to `limit` days with points but without built geometry, newest first (by day text), only
+/// days before `before` when given: the background warmer's work list.
+pub fn cold_days(
+    conn: &Connection,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.day FROM day_index d
+         WHERE d.point_count > 0 AND (?1 IS NULL OR d.day < ?1)
+           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
+         ORDER BY d.day DESC LIMIT ?2",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![before, limit], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// Removes every level of `day`; returns the number of rows removed. Every stored tile the day's
 /// bounds touch goes with it (and the bounds), so a changed or deleted day leaves no trace in a
 /// tile; the tiles rebuild on their next read.

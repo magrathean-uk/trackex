@@ -504,10 +504,29 @@ async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, S
     (status, tag, raw[split + 4..].to_vec())
 }
 
-/// Tile reads (v1.1): the first read, the whole history at
+/// Tile reads (v1.1): a cold start (every day's geometry cleared, as a migration leaves it: the
+/// reads answer partial tiles without building, then every day is warmed in one go, the work the
+/// background warmer spreads over its steps), the first read, the whole history at
 /// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
 /// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
 async fn tile_passes(hub: &Hub, reps: usize) -> String {
+    let cleared = hub.db().execute("DELETE FROM day_geometry", []).unwrap();
+    let started = Instant::now();
+    let partial = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
+    let partial_secs = started.elapsed().as_secs_f64();
+    assert_eq!(partial.0, 200);
+    let started = Instant::now();
+    hub.warm();
+    let warm_all_secs = started.elapsed().as_secs_f64();
+    eprintln!(
+        "  tiles cold start: {cleared} geometry rows cleared, partial read {partial_secs:.3} s \
+         (tag {}), warming every day {warm_all_secs:.3} s",
+        if partial.1.is_empty() { "none" } else { "set" }
+    );
+    let cold_start = format!(
+        r#""cold_start":{{"rows_cleared":{cleared},"partial_read_secs":{partial_secs:.3},"partial_tagged":{},"warm_all_secs":{warm_all_secs:.3}}}"#,
+        !partial.1.is_empty()
+    );
     let started = Instant::now();
     let first = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
     assert_eq!(first.0, 200);
@@ -551,7 +570,9 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
     let city: Vec<(u8, u32, u32)> = (0..9)
         .map(|i| (13u8, cx + i % 3 - 1, cy + i / 3 - 1))
         .collect();
-    let mut out = format!(r#"{{"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#);
+    let mut out = format!(
+        r#"{{{cold_start},"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#
+    );
     for (name, set) in [("overview", &overview), ("city_z13_3x3", &city)] {
         let cold = read_tiles(hub, set, None).await;
         let mut warm = f64::MAX;

@@ -69,6 +69,7 @@ pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Keys
     let (deleted, kept) = state
         .with_store(move |store| delete_keys(store.conn_mut(), &set))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: delete keys deleted={deleted} kept={kept}"
     ));

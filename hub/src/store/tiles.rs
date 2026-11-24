@@ -87,9 +87,8 @@ const RETAKE_SQL: &str = "INSERT INTO day_bounds (id, min_lon, max_lon, min_lat,
                  + ((CAST(lat * 8 AS INTEGER) - (lat * 8 < CAST(lat * 8 AS INTEGER))) + 720) * 2881
                  + ((CAST(lon * 8 AS INTEGER) - (lon * 8 < CAST(lon * 8 AS INTEGER))) + 1440) AS id,
              CASE WHEN abs(lat) < 45 THEN 0.07 WHEN abs(lat) < 60 THEN 0.1
-                 WHEN abs(lat) < 70 THEN 0.14 WHEN abs(lat) < 80 THEN 0.27
-                 WHEN abs(lat) < 85 THEN 0.6 ELSE 360.0 END AS d
-         FROM points WHERE day = ?1
+                 WHEN abs(lat) < 70 THEN 0.14 WHEN abs(lat) < 80 THEN 0.27 ELSE 0.6 END AS d
+         FROM points WHERE day = ?1 AND abs(lat) < 85.1
      )
      GROUP BY id";
 

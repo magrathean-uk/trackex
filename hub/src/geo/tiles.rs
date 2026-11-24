@@ -420,13 +420,20 @@ fn visit_crossed_tiles(
     }
 }
 
-/// Whether the segment is drawn: shorter than the render limit and not across the antimeridian.
-/// The longitude difference is taken unwrapped, as the phone's zone filter projects a raw edge, so
-/// a hop across the antimeridian is the long way round and never drawn.
+/// Whether the segment is drawn: shorter than the render limit, not across the antimeridian and
+/// not wholly beyond the map's edge latitude (it would only collapse onto the edge row). The
+/// longitude difference is taken unwrapped, as the phone's zone filter projects a raw edge, so a
+/// hop across the antimeridian is the long way round and never drawn. The point boxes of
+/// `store::tiles` rely on both rules.
 #[inline]
 fn renderable_segment(start: ProjectedPoint, end: ProjectedPoint) -> bool {
     const LAT_M: f64 = 111_320.0;
     if (end.nx - start.nx).abs() > 0.5 {
+        return false;
+    }
+    if start.lat.min(end.lat) > WEB_MERCATOR_MAX_LATITUDE
+        || start.lat.max(end.lat) < -WEB_MERCATOR_MAX_LATITUDE
+    {
         return false;
     }
     let cosine = start.lat.to_radians().cos();
