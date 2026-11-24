@@ -34,8 +34,6 @@ public final class MapModel {
 
     /// True while the time strip under the period pill is open.
     public var isStripOpen = false
-    /// Bumped when VoiceOver's escape closes the strip (`escapeStrip()`); the bar then focuses the period.
-    public internal(set) var periodFocusRequest = 0
 
     public private(set) var phase: Phase = .loading
     /// The level the zoom asks for.
