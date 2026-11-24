@@ -227,11 +227,7 @@ final class ImportModel {
                 report.insert(healthLine(r), at: 0)
                 runtime.defaults.set(true, forKey: DefaultsHealthState.workedKey)
             }
-            if r.routesAlreadyImported > 0 {
-                healthNote = Self.alreadyImportedNote(r)
-            } else if r.routesSeen == 0 {
-                healthNote = "Background import is on. New workout routes are added as Health records them."
-            }
+            healthNote = Self.healthNote(after: r)
         case let .deferred(r):
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
             if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
@@ -239,17 +235,6 @@ final class ImportModel {
             errors.append("Health import failed: \(message)")
             if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
         }
-    }
-
-    /// Previewed routes a background import took first: skipped here, and said so.
-    private static func alreadyImportedNote(_ r: HealthImportReport) -> String {
-        let n = r.routesAlreadyImported
-        if n == r.routesSeen {
-            return n == 1 ? "The previewed route had already been imported in the background."
-                : "All \(n) previewed routes had already been imported in the background."
-        }
-        return "\(n) of the \(r.routesSeen) previewed routes had already been imported in the background, "
-            + "so they were skipped."
     }
 
     private func healthLine(_ r: HealthImportReport) -> ImportReportLine {

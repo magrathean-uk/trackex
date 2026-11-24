@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexImport
+
+/// #59: GPX elements under a namespace prefix read like the default-namespaced file.
+/// #76: a Trackex day export keeps each point's capture offset, so a re-import keeps its local day.
+@Suite struct GPXNamespaceOffsetTests {
+    /// The fixture with its GPX namespace bound to `g:` and every GPX element prefixed; vendor elements
+    /// (`gpxtpx:`) keep their own prefix.
+    private func prefixed(_ name: String, namespace: String) throws -> Data {
+        var text = String(bytes: try gpxFixture(name), encoding: .utf8) ?? ""
+        text = text.replacingOccurrences(of: "xmlns=\"\(namespace)\"", with: "xmlns:g=\"\(namespace)\"")
+        let gpxElements = try Regex(#"<(/?)(gpx|trk|name|trkseg|trkpt|ele|time|extensions|speed|course)([ >])"#)
+        text = text.replacing(gpxElements) { match in
+            "<\(match.output[1].substring ?? "")g:\(match.output[2].substring ?? "")\(match.output[3].substring ?? "")"
+        }
+        #expect(text.contains("<g:trkpt ") && !text.contains("<trkpt "))
+        return Data(text.utf8)
+    }
+
+    @Test func aPrefixedGPX11FileGivesTheSamePointsAsTheDefaultNamespacedOne() throws {
+        let offset: (Date) -> Int = { _ in 60 }
+        let plain = try GPXImporter.parse(gpxFixture("two-segments-1.1.gpx"), utcOffsetMinutes: offset)
+        let qualified = try GPXImporter.parse(
+            prefixed("two-segments-1.1.gpx", namespace: "http://www.topografix.com/GPX/1/1"), utcOffsetMinutes: offset)
+        #expect(qualified == plain)
+        let p = try #require(qualified.first)
+        #expect(p.count == 10)
+        #expect(p.enumerated().filter { $0.element.breakBefore }.map(\.offset) == [0, 5])
+        #expect(p[0].timestamp == Date(timeIntervalSince1970: 1_772_366_400))
+        #expect(p[0..<5].allSatisfy { $0.speed == 2.5 })
+    }
+
+    @Test func aPrefixedGPX10FileKeepsLegacySpeedAndCourse() throws {
+        let plain = try GPXImporter.parse(gpxFixture("legacy-1.0.gpx"), utcOffsetMinutes: { _ in 0 })
+        let qualified = try GPXImporter.parse(
+            prefixed("legacy-1.0.gpx", namespace: "http://www.topografix.com/GPX/1/0"), utcOffsetMinutes: { _ in 0 })
+        #expect(qualified == plain)
+        let p = try #require(qualified.first)
+        #expect(p.count == 4 && p.allSatisfy { $0.speed == 4.0 && $0.course == 0 })
+    }
+
+    /// Fixes either side of local midnight at UTC+1, imported on a phone at UTC-5.
+    private func nearMidnight() -> [Point] {
+        // 2026-03-14 22:50 UTC is 23:50 at UTC+1; the last fixes fall after local midnight.
+        let start = Date(timeIntervalSince1970: 1_773_528_600)
+        return (0..<6).map { i in
+            Point(
+                timestamp: start.addingTimeInterval(Double(i) * 240), utcOffsetMinutes: 60,
+                latitude: 10 + Double(i) * 0.0002, longitude: 20, altitude: nil, horizontalAccuracy: 5,
+                speed: 1, course: -1, source: .phone, breakBefore: i == 0)
+        }
+    }
+
+    @Test func aTrackexExportKeepsEachPointsLocalDayOnReimport() throws {
+        let points = nearMidnight()
+        #expect(Set(points.map(\.day)).count == 2)
+        let data = try #require(GPXExporter.data(for: points[0].day, points: points, clipCircles: []))
+        let back = try #require(GPXImporter.parse(data, utcOffsetMinutes: { _ in -300 }).first)
+        #expect(back.map(\.timestamp) == points.map(\.timestamp))
+        #expect(back.map(\.utcOffsetMinutes) == points.map(\.utcOffsetMinutes))
+        #expect(back.map(\.day) == points.map(\.day))
+    }
+
+    @Test func aGPXWithoutTheOffsetExtensionUsesTheImportersOffset() throws {
+        let points = nearMidnight()
+        let data = try #require(GPXExporter.data(for: points[0].day, points: points, clipCircles: []))
+        let stripped = (String(bytes: data, encoding: .utf8) ?? "")
+            .replacingOccurrences(of: "<trackex:offset>60</trackex:offset>", with: "")
+        #expect(!stripped.contains("offset"))
+        let back = try #require(GPXImporter.parse(Data(stripped.utf8), utcOffsetMinutes: { _ in -300 }).first)
+        #expect(back.allSatisfy { $0.utcOffsetMinutes == -300 })
+    }
+}

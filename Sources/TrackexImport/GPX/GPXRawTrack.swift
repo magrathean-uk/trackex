@@ -6,6 +6,8 @@ struct RawPoint {
     var speed: Double?
     var course: Double?
     var time: String?
+    /// A Trackex export's `trackex:offset` extension: the point's capture offset in minutes.
+    var utcOffsetMinutes: Int?
     /// Whether the point is a GPX `trkpt`; a vendor element of that name keeps CoreGPX's reading.
     var isGPX = true
     /// Whether the point also has a `time` child outside the GPX namespace.
@@ -94,6 +96,13 @@ private final class RawTrackReader: NSObject, XMLParserDelegate {
         defer {
             path.removeLast()
             texts.removeLast()
+        }
+        if path.count == 6, path[1] == "trk", path[2] == "trkseg", path[3] == "trkpt", path[4] == "extensions",
+            pointIsGPX, namespaceURI == GPXExporter.extensionNamespace, name == "offset",
+            let t = tracks.indices.last, let s = tracks[t].segments.indices.last,
+            let p = tracks[t].segments[s].indices.last,
+            let minutes = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)), abs(minutes) <= 18 * 60 {
+            tracks[t].segments[s][p].utcOffsetMinutes = minutes
         }
         guard isPointChild, pointIsGPX, Self.gpxNamespaces.contains(namespaceURI ?? ""), let t = tracks.indices.last,
             let s = tracks[t].segments.indices.last, let p = tracks[t].segments[s].indices.last

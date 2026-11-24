@@ -1,0 +1,64 @@
+import Foundation
+import TrackexCore
+import TrackexStore
+
+public struct HealthImportReport: Sendable, Hashable {
+    public var routesSeen = 0
+    public var routesImported = 0
+    /// Routes whose UUID was already recorded as imported (their points are not read again).
+    public var routesAlreadyImported = 0
+    public var pointsRead = 0
+    public var stored = 0
+    public var droppedInZone = 0
+    public var droppedByTombstone = 0
+    public var duplicates = 0
+    /// Points left out: an impossible position or time, or a known accuracy worse than 100 m.
+    public var skipped = 0
+    public var anchorAdvanced = false
+    /// The run was cancelled: every route counted above is whole and recorded, the rest is left for the
+    /// next run and the anchor is unchanged.
+    public var cancelled = false
+    /// The zones or deletions changed since the confirmed preview: the run stopped before the next route (none
+    /// when the plan was already stale), the anchor is unchanged and the owner previews again.
+    public var rulesChanged = false
+
+    public init() {}
+}
+
+/// A Health preview waiting for Import: what it showed and the routes it covers, from
+/// `HealthRouteImporter.preview`. `HealthRouteImporter.importRoutes(of:)` commits exactly those routes.
+public struct HealthImportPlan: Sendable, Hashable {
+    public var preview: ImportPreview
+    /// The previewed routes: added since `anchor` and not imported then.
+    public var routeIDs: [UUID]
+    /// The stored anchor the preview read from, and the one covering its routes.
+    var anchor: Data?
+    var newAnchor: Data
+    /// The zones and deletions the preview was worked out under; nil checks nothing.
+    var rules: PreviewRules?
+
+    public init(preview: ImportPreview, routeIDs: [UUID], anchor: Data?, newAnchor: Data) {
+        self.preview = preview
+        self.routeIDs = routeIDs
+        self.anchor = anchor
+        self.newAnchor = newAnchor
+    }
+
+    /// Whether the zones and deletions are still the ones the preview showed; a failed read counts as changed.
+    public func rulesUnchanged() async -> Bool {
+        guard let rules else { return true }
+        return (try? await rules.previewer.rulesRevision() == rules.revision) ?? false
+    }
+}
+
+/// A preview's rules revision and the store it was read from; equal when the revisions are.
+struct PreviewRules: Sendable, Hashable {
+    let revision: StoreRulesRevision
+    let previewer: any ImportPreviewing
+
+    static func == (a: Self, b: Self) -> Bool { a.revision == b.revision }
+    func hash(into hasher: inout Hasher) { hasher.combine(revision) }
+}
+
+/// A confirmed run's rules changed before its next route.
+struct HealthRulesChanged: Error {}
