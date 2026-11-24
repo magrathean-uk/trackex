@@ -158,7 +158,9 @@ import TrackexCore
         task.cancel()
         _ = try? await task.value
     }
+}
 
+extension ZoneExitMonitorTests {
     /// The fallback fix wins at once, without waiting for the monitor's registration to finish.
     @Test func aFallbackFixWinsAtOnceWhileTheMonitorsRegistrationIsHeld() async {
         let backend = FakeZoneMonitorBackend()
@@ -181,6 +183,12 @@ import TrackexCore
         await settle("the fallback wins without waiting for the held add") { returned.isSet }
         await backend.releaseAdds()
         await monitor.settled()
+        guard returned.isSet else {
+            race.cancel()
+            sendFix.finish()
+            await backend.send("sleep1-zone0", .unsatisfied)
+            return
+        }
         #expect(await backend.live.isEmpty, "the late add is removed by its own identifier")
         _ = try? await race.value
     }
