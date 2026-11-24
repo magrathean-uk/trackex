@@ -14,13 +14,16 @@ public struct GlowMapView: UIViewRepresentable {
     let renderer: any GlowRendering
     /// The model's `contentRevision`, read here so SwiftUI updates the view when it changes.
     let revision: Int
+    /// What VoiceOver reads after "map.view": loading, failed, empty, saved history or the day count.
+    let spokenState: String?
 
     /// Finger-sized hit radius, in points.
     static let tapTolerancePoints: CGFloat = 22
 
-    public init(model: MapModel, renderer: any GlowRendering) {
+    public init(model: MapModel, renderer: any GlowRendering, spokenState: String? = nil) {
         self.model = model
         self.renderer = renderer
+        self.spokenState = spokenState
         revision = model.contentRevision
     }
 
@@ -38,6 +41,7 @@ public struct GlowMapView: UIViewRepresentable {
 
     public func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.model = model
+        if let spokenState { mapView.accessibilityValue = spokenState }
         context.coordinator.refresh(mapView)
     }
 

@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexImport
 import TrackexUI
 
-/// The day screen the map pushes for a tapped route. It reads the day the map set in the
+/// The day screen the map, Days and Settings > Choose a day push. It reads the day they set in the
 /// environment and shows its route, figures and speed chart, with delete-this-day.
 struct DayRoot: View {
     let environment: AppEnvironment
@@ -47,6 +47,7 @@ struct DayMapScreen: View {
     @State private var settledSheetHeight: CGFloat?
     @State private var settleTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dayOrigin) private var origin
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let step: (LocalDay) -> Void
@@ -186,7 +187,7 @@ struct DayMapScreen: View {
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("day.deletion.status")
             }
-            Button("Back to map") { dismiss() }.buttonStyle(.borderedProminent)
+            Button(origin.backTitle) { dismiss() }.buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, TTSpace.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
