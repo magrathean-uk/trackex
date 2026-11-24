@@ -31,10 +31,13 @@ public enum MapTileMode {
 }
 
 extension MapModel {
-    /// The phone's points not uploaded yet that the period filter selects, one track per day.
+    /// The phone's points not uploaded yet that the period filter selects, one track per day, without a
+    /// day deleted on this phone after they were read (the same filter as `allDays`, so every draw and tap
+    /// path drops it before the next refresh replaces them).
     public var visiblePending: [DayTrack] {
         let filter = filter
-        return tileRefresh.pending.filter { filter.contains($0.date) }
+        return withoutLocalDeletions(tileRefresh.pending, readAt: tileRefresh.deletionSequence)
+            .filter { filter.contains($0.date) }
     }
 
     /// True when the routes are drawn from hub tiles: a tile source that allows them (paired, no

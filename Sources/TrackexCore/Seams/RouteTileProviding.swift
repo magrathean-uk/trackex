@@ -30,8 +30,12 @@ public struct RouteTileRefresh: Sendable, Hashable {
     /// True when the tile source holds tiles in memory or on disk, so the map can draw them while the hub
     /// cannot be reached.
     public var hasCache: Bool
+    /// The newest local deletion (tombstone row id, store order) read before `pending`; 0 when none. A
+    /// day deleted with a higher sequence is left out of `pending` by the map until the next refresh.
+    public var deletionSequence: Int64
 
-    public init(tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false) {
+    public init(tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false, deletionSequence: Int64 = 0) {
+        self.deletionSequence = deletionSequence
         self.tilesAllowed = tilesAllowed
         self.pending = pending
         self.hasCache = hasCache

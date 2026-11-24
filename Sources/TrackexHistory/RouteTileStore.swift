@@ -121,7 +121,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let backoff: TimeInterval
     let clock: @Sendable () -> Date
     let deletionState: @Sendable () async throws -> RouteTileDeletionState
-    private let pendingPoints: @Sendable () async throws -> [Point]
+    /// The pending points with the newest tombstone sequence read before them (`RouteTileRefresh.deletionSequence`).
+    private let pendingPoints: @Sendable () async throws -> (points: [Point], deletionSequence: Int64)
     private let isPaired: @Sendable () async -> Bool
 
     /// Tiles from `tiles`, cached in `directory` (a folder under Caches, never backed up), following the
@@ -134,8 +135,12 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             hub: tiles, directory: directory, limits: limits,
             deletionState: { try await store.routeTileDeletionState() },
             pendingPoints: {
-                let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
-                return scrub.pending(try await store.recentPendingPoints(limit: pendingLimit))
+                // Tombstones first: a deletion committed between the two reads has already removed its
+                // points, and its higher sequence makes the map leave the day out until the next refresh.
+                let tombstones = try await store.historyTombstones()
+                let scrub = TombstoneScrub(tombstones: tombstones)
+                let points = scrub.pending(try await store.recentPendingPoints(limit: pendingLimit))
+                return (points, tombstones.map(\.sequence).max() ?? 0)
             },
             isPaired: {
                 if case .paired = await hub.pairingState() { return true }
@@ -148,7 +153,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         partialRetry: TimeInterval = 5, backoff: TimeInterval = 60,
         clock: @escaping @Sendable () -> Date = { Date() },
         deletionState: @escaping @Sendable () async throws -> RouteTileDeletionState,
-        pendingPoints: @escaping @Sendable () async throws -> [Point] = { [] },
+        pendingPoints: @escaping @Sendable () async throws -> (points: [Point], deletionSequence: Int64) = { ([], 0) },
         isPaired: @escaping @Sendable () async -> Bool = { true }
     ) {
         self.hub = hub
@@ -206,14 +211,16 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             // A reload is when the hub is tried again.
             state.quietUntil = nil
         }
-        let pending = (try? await pendingPoints()).map(PendingTracks.days(from:)) ?? []
+        let read = try? await pendingPoints()
+        let pending = read.map { PendingTracks.days(from: $0.points) } ?? []
         let paired = await isPaired()
         if paired { await probeTileRoute() }
         let unsupported = state.withLock { $0.tilesUnsupported }
         let diskBytes = countedDiskBytes()
         let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
         return RouteTileRefresh(
-            tilesAllowed: paired && !deletions.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache)
+            tilesAllowed: paired && !deletions.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache,
+            deletionSequence: read?.deletionSequence ?? 0)
     }
 
     public func retryDate(for keys: [RouteTileKey]) -> Date? {

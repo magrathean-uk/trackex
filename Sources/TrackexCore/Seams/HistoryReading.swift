@@ -12,9 +12,16 @@ public struct HistoryValue<Value: Sendable>: Sendable {
     public var fetchedAt: Date
     /// Why the value came from the cache; nil when it came from the hub.
     public var cacheCause: HistoryCacheCause?
+    /// The newest local deletion (tombstone row id, store order) applied to the value; 0 when none was.
+    /// A deletion with a higher sequence was made after the value was scrubbed, whatever the clock says.
+    public var deletionSequence: Int64
 
-    public init(value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil) {
+    public init(
+        value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil,
+        deletionSequence: Int64 = 0
+    ) {
         self.cacheCause = cacheCause
+        self.deletionSequence = deletionSequence
         self.value = value
         self.origin = origin
         self.fetchedAt = fetchedAt
@@ -57,11 +64,12 @@ public protocol HistoryReading: Sendable {
     func clipCircles() async throws -> [ZoneCircle]
     /// Drops cache entries a confirmed deletion affected, so the next read refetches them.
     func invalidate(after target: DeletionTarget) async
-    /// Each locally deleted day with its latest `deleted_at`. A value read before that instant still
-    /// holds the day, so the map leaves it out of every drawing made from such a value.
-    func dayDeletions() async throws -> [LocalDay: Date]
+    /// Each locally deleted day with the sequence (store order) of its latest deletion. A value whose
+    /// `deletionSequence` is lower was scrubbed before that deletion and may still hold the day, so the
+    /// map leaves it out of every drawing made from such a value.
+    func dayDeletions() async throws -> [LocalDay: Int64]
 }
 
 extension HistoryReading {
-    public func dayDeletions() async throws -> [LocalDay: Date] { [:] }
+    public func dayDeletions() async throws -> [LocalDay: Int64] { [:] }
 }

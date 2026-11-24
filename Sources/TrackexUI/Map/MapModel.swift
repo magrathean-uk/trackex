@@ -71,8 +71,8 @@ public final class MapModel {
     private var refreshQueued = false
     /// When a background refresh (upload or import) last ran; uploads within a minute of it are skipped.
     private var lastBackgroundRefreshAt: Date?
-    /// Locally deleted days with their latest `deleted_at` (`HistoryReading.dayDeletions`).
-    private var dayDeletions: [LocalDay: Date] = [:]
+    /// Locally deleted days with the sequence of their latest deletion (`HistoryReading.dayDeletions`).
+    private var dayDeletions: [LocalDay: Int64] = [:]
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
 
@@ -98,13 +98,18 @@ public final class MapModel {
     // MARK: What is drawn
 
     /// Every loaded day at the displayed level, oldest first, without a day deleted on this phone after
-    /// the level was read (every drawing, with tiles or without, starts from these).
+    /// the level was scrubbed (every drawing, with tiles or without, starts from these). Compared in store
+    /// order (`deletionSequence`), so a clock set back cannot let an older read through.
     public var allDays: [DayTrack] {
         guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        return withoutLocalDeletions(set.value.days, readAt: set.deletionSequence).sorted { $0.date < $1.date }
+    }
+
+    /// `days` without a day this phone deleted after a read at sequence `readAt`.
+    func withoutLocalDeletions(_ days: [DayTrack], readAt sequence: Int64) -> [DayTrack] {
         let deletions = dayDeletions
-        return set.value.days
-            .filter { day in deletions[day.date].map { $0 <= set.fetchedAt } ?? true }
-            .sorted { $0.date < $1.date }
+        guard !deletions.isEmpty else { return days }
+        return days.filter { day in deletions[day.date].map { $0 <= sequence } ?? true }
     }
 
     /// The days the period filter selects.

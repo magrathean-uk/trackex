@@ -197,6 +197,23 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
         #expect(backup.status == .init(backup: .saved, settled: true, zoneCount: 1))
     }
 
+    /// The review's restore: a pre-update backup holds a 5 km zone centred at 85 N. It is kept (store and item)
+    /// but inactive: no zone list, clip or filter applies it, and Diagnostics counts it.
+    @Test func aRestoredZoneCentredBeyond84DegreesIsKeptButInactive() async throws {
+        let polar = Zone(id: UUID(), name: "Pole", circle: ZoneCircle(
+            centre: Coordinate(latitude: 85, longitude: 0), radiusMetres: 5000))
+        let home = backupZone("Home")
+        let vault = MemoryVault(ZoneSnapshot(records: [
+            ZoneRecord(zone: polar, version: 1, modifiedMs: 1), ZoneRecord(zone: home, version: 1, modifiedMs: 1)
+        ]))
+        let (store, backup) = try phone(vault)
+        #expect(try await store.zoneStore.zones() == [home])
+        #expect(try store.zoneStore.snapshot().record(polar.id)?.zone == polar)
+        #expect(vault.kept?.record(polar.id)?.zone == polar)
+        #expect(backup.status.zoneCount == 2)
+        #expect(backup.status.inactiveZoneCount == 1)
+    }
+
     /// The review's sequence on two phones sharing the item: A deletes X, B edits Y from its stale list twice.
     @Test func twoPhonesNeitherResurrectADeletionNorLoseAnEdit() async throws {
         let vault = MemoryVault()
