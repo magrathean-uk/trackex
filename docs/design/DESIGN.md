@@ -196,13 +196,13 @@ Follow the Tesatlas dashboard structure with a large navigation title “Setting
 
 Use `TTType.rowTitle` for the title, a tabular secondary value and a chevron only for a destination. Read-only rows have a single label/value element. Use a native picker for Distance units. Row hit regions include the tile and value. At accessibility sizes use a leading icon with wrapped title, value underneath and action on its own 44 pt minimum line. If the icon would squeeze text, place the icon above it. Exclude decorative tiles from VoiceOver. Allow the entire page, including header, sections and actions, to scroll clear of the system bar. No text shrinking or fixed row maximum.
 
-**Tracking card** (`settings.header`). Use 16 pt padding with 12 pt between glyph and text. State in `TTType.section`, one line of explanation in `footnote`. Read state and cause together, then the separate Fix button. At AX5 the symbol sits above the full-width state and cause. Fix follows on a full-width row. Use a current phone engine/permission snapshot, refreshed on state change and foreground, independently of queue and watch status.
+**Tracking card** (`settings.header`). Use 16 pt padding with 12 pt between glyph and text. State in `TTType.section`, one line of explanation in `footnote`. Read state and cause together, then the separate Fix control. Fix is a small plain text button (G, 24 Nov 2026: no big Fix button): "Fix" in `TTType.rowTitle` semibold, `trackexAccent`, no fill or capsule, trailing in the card, padded to a 44 pt hit area. At AX5 the symbol sits above the full-width state and cause, and Fix follows as a leading-aligned text button on its own line. Use a current phone engine/permission snapshot, refreshed on state change and foreground, independently of queue and watch status.
 
 | Evidence | Symbol, copy and action |
 |---|---|
 | Phone tracking normally | `location.fill` in `statusOK`, “Recording”, “Location tracking is on.” A normal stationary pause is healthy and need not raise an alert. |
 | Confirmed zone sleep | `moon.fill` in `trackexAccent`, “Sleeping in a zone”, “Recording resumes when you leave.” No name or position. |
-| Known permission or confirmed runtime stop | `location.slash.fill` in `statusError`, “Stopped”, then the exact cause in primary/secondary text. “Fix” (`settings.fix`) uses accent fill and `onFill`. See Stop alert. |
+| Known permission or confirmed runtime stop | `location.slash.fill` in `statusError`, “Stopped”, then the exact cause in primary/secondary text. “Fix” (`settings.fix`) is a plain accent text button, no fill. See Stop alert. |
 | Waiting for restored zones | `circle.dashed`, “Restoring zones”. Surface the existing restore choices under Tracking > Zones with direct access from the card. A permission stop can still lead the card. |
 | Initial or unresolved engine state | Neutral `clock`, “Checking tracking”. Unknown permission, outbox state, stale watch contact, an empty map or missing fixes alone cannot establish a stop or successful recording. |
 

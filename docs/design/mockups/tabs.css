@@ -42,7 +42,7 @@
 .tracking-card h3, .tracking-card p, .saved-note p { margin: 0; }
 .track-copy { flex: 1; }
 .track-copy p { margin-top: 4px; color: var(--textSecondary); }
-.fix-label { min-width: 44px; min-height: 44px; display: grid; place-items: center; border-radius: 22px; padding: 4px 14px; background: var(--trackexAccent); color: var(--onFill); }
+.fix-label { min-width: 44px; min-height: 44px; display: grid; place-items: center; padding: 4px 4px; color: var(--trackexAccent); font-weight: 600; }
 .setting-row { gap: 12px; padding: 8px 16px; min-height: var(--settingsRowMinHeight); }
 .setting-row + .setting-row::before { left: calc(16px + var(--settingsIconColumn) + 12px); }
 .icon-column { width: var(--settingsIconColumn); flex: none; display: grid; place-items: center; }
@@ -75,7 +75,7 @@
 .ax5 .setting-value { font: var(--axValue); margin-left: 0; }
 .ax5 .tracking-card, .ax5 .row-copy { flex-direction: column; align-items: flex-start; }
 .ax5 .setting-row { align-items: flex-start; }
-.ax5 .fix-label { align-self: stretch; }
+.ax5 .fix-label { align-self: start; }
 .ax5 .setting-row > .i { margin-top: 12px; }
 .ax5 .row-copy { display: grid; overflow-wrap: anywhere; }
 @media (prefers-reduced-transparency: reduce) { #tabs { background: var(--surfaceRaised); backdrop-filter: none; -webkit-backdrop-filter: none; } }
