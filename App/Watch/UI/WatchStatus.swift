@@ -128,9 +128,9 @@ struct NotificationAccess: Equatable {
     let authorization: String
     let alert: String
 
-    /// Whether a posted alert can appear: authorised (provisionally too) and the alert setting not disabled.
+    /// Whether a posted alert can appear: authorised (provisionally too) with the alert setting enabled.
     var alertsEnabled: Bool {
-        (authorization == "authorized" || authorization == "provisional") && alert != "disabled"
+        (authorization == "authorized" || authorization == "provisional") && alert == "enabled"
     }
 
     /// The "Notifications off" warning applies while armed or waiting to be re-armed and alerts are off.
