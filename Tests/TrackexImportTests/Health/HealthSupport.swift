@@ -6,6 +6,7 @@ import TrackexStore
 /// A fake Health store: routes saved over time, an anchor that is the count of routes seen, and a lock switch.
 final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     private let lock = NSLock()
+    private let failFirstRegistration: Bool
     private var saved: [(id: UUID, points: [HealthRoutePoint])] = []
     private var locked = false
     private(set) var pointReads: [UUID] = []
@@ -15,6 +16,10 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     private(set) var registrations = 0
     /// When set, registration opens `entered` and waits for `release` (first-time setup still running).
     var registrationHold: (entered: Latch, release: Latch)?
+
+    init(failFirstRegistration: Bool = false) {
+        self.failFirstRegistration = failFirstRegistration
+    }
 
     func save(_ id: UUID, _ points: [HealthRoutePoint]) { lock.withLock { saved.append((id, points)) } }
     func setLocked(_ value: Bool) { lock.withLock { locked = value } }
@@ -40,8 +45,9 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     func startBackgroundDelivery(
         onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
     ) async throws {
-        let hold = lock.withLock { () -> (entered: Latch, release: Latch)? in
+        let hold = try lock.withLock { () -> (entered: Latch, release: Latch)? in
             registrations += 1
+            if failFirstRegistration, registrations == 1 { throw HealthImportError.storeInaccessible }
             deliveryHandler = onChange
             return registrationHold
         }

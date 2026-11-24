@@ -106,6 +106,18 @@ import TrackexStore
         await coordinator.registerBackgroundDelivery()
         #expect(health.registrations == 1)
     }
+
+    @Test func aLaterRegistrationRetriesAnEnableFailureOnce() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth(failFirstRegistration: true)
+        let coordinator = HealthImportCoordinator(source: health, importer: makeImporter(health, store))
+
+        await coordinator.registerBackgroundDelivery()
+        #expect(health.registrations == 1)
+        await coordinator.registerBackgroundDelivery()
+        await coordinator.registerBackgroundDelivery()
+        #expect(health.registrations == 2)
+    }
 }
 
 /// Finding 1: upgrades keep Health background delivery; new installs wait for a confirmation.
