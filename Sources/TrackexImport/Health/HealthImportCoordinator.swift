@@ -90,6 +90,7 @@ public actor HealthImportCoordinator {
     /// is a plain run, so they share one fresh query that starts once the runs before it have ended,
     /// cancelled or not; behind a confirmed preview's run it queues a run of its own.
     private var queued: [Slot] = []
+    /// True while enablement is in flight or after it has succeeded.
     private var registered = false
     private var slots = 0
     /// First-time setup (registering background delivery) is running, and whether Cancel was tapped.
@@ -157,8 +158,10 @@ public actor HealthImportCoordinator {
     public func registerBackgroundDelivery() async {
         guard !registered else { return }
         registered = true
-        observer = center.addObserver(forName: protectedDataName, object: nil, queue: nil) { [weak self] _ in
-            Task { await self?.run(.protectedDataAvailable) }
+        if observer == nil {
+            observer = center.addObserver(forName: protectedDataName, object: nil, queue: nil) { [weak self] _ in
+                Task { await self?.run(.protectedDataAvailable) }
+            }
         }
         do {
             try await source.startBackgroundDelivery { [weak self] finished in
@@ -171,6 +174,7 @@ public actor HealthImportCoordinator {
                 }
             }
         } catch {
+            registered = false
             log(.wake, .launch, ["error": .string(String(describing: error)), "stage": .string("register")])
         }
     }

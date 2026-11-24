@@ -76,8 +76,12 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
             nonisolated(unsafe) let finish = completion
             onChange { finish() }
         }
-        store.execute(query)
-        lock.withLock { observerQuery = query }
+        let needsObserver = lock.withLock {
+            guard observerQuery == nil else { return false }
+            observerQuery = query
+            return true
+        }
+        if needsObserver { store.execute(query) }
         try await store.enableBackgroundDelivery(for: routeType, frequency: .immediate)
     }
 
