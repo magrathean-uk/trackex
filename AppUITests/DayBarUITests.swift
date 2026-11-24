@@ -1,25 +1,7 @@
 import XCTest
 
-/// The compact bars at the largest accessibility text size (replaces the day strip checks).
+/// The day bar, Day details and Zones at the largest accessibility text size.
 extension TrackexAppUITests {
-    /// The map bar gives the period and its count the first row and the steps and Status their own 44 pt
-    /// cells on the second; nothing is truncated.
-    func checkMapBarAtLargestTextSize(_ app: XCUIApplication) {
-        // The period is a button: it opens the time strip.
-        let period = app.descendants(matching: .any)["map.period"].firstMatch
-        let count = app.staticTexts["map.dayCount"]
-        XCTAssertTrue(period.waitForExistence(timeout: 10), "the period shows")
-        XCTAssertFalse(period.label.contains("\u{2026}") || count.label.contains("\u{2026}"), "nothing is truncated")
-        let status = app.buttons["map.menu"]
-        for control in [app.buttons["map.previous"], app.buttons["map.next"], status] {
-            XCTAssertTrue(control.exists, "\(control.identifier) shows")
-            XCTAssertGreaterThanOrEqual(control.frame.width, 44, "\(control.identifier) is at least 44 pt wide")
-            XCTAssertGreaterThanOrEqual(control.frame.height, 44, "\(control.identifier) is at least 44 pt tall")
-        }
-        XCTAssertGreaterThanOrEqual(status.frame.minY, count.frame.maxY - 1, "Status sits on the row under the period")
-        designShot(app, "design-map-large-text")
-    }
-
     /// The day bar wraps the date in full, keeps Back and the day steps in 44 pt cells, and lists the three
     /// readings; Day details opens large and reaches all four readings, Export GPX and Delete this day.
     func checkDayBarAtLargestTextSize(_ app: XCUIApplication, title: String) {
@@ -64,15 +46,9 @@ extension TrackexAppUITests {
     /// Zones at the largest text size: the panel takes at most half the height under the bar, and Add zone
     /// here stays fully between the bar and the panel; the editor's Cancel is reachable inside the panel.
     func checkZonesAtLargestTextSize(_ app: XCUIApplication) {
-        openStatus(app)
-        let row = app.buttons["map.menu.zones"]
-        for _ in 0..<6 where !row.isHittable {
-            app.swipeUp()
-            sleep(1)
-        }
-        row.tap()
+        selectTab(app, "tab.settings", "Settings")
+        openSettingsRow(app, "settings.zones", title: "Zones")
         let bar = app.navigationBars["Zones"]
-        XCTAssertTrue(bar.waitForExistence(timeout: 10), "Status opens Zones at the largest text size")
         let add = app.buttons["zones.addHere"]
         let panel = app.descendants(matching: .any)["zones.panel"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 10) && panel.exists, "Zones shows its panel and Add zone here")
@@ -99,6 +75,6 @@ extension TrackexAppUITests {
         XCTAssertTrue(cancel.isHittable, "the editor's actions scroll into reach inside the panel")
         cancel.tap()
         XCTAssertTrue(bar.waitForExistence(timeout: 10), "Cancel returns to the list")
-        goBackToMap(app, from: "Zones")
+        goBack(app, from: "Zones")
     }
 }

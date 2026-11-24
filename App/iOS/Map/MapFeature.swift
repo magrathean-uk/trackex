@@ -9,56 +9,35 @@ enum MapFeature: FeatureEntry {
 }
 
 extension EnvironmentValues {
-    /// The day the map opened through the `DayFeature` entry. The map sets it on the pushed entry
-    /// view; the day screen reads it with `@Environment(\.openedDay)`.
+    /// The day the map, Days or Settings opened through the `DayFeature` entry. They set it on the pushed
+    /// entry view; the day screen reads it with `@Environment(\.openedDay)`.
     @Entry var openedDay: LocalDay?
+    /// The screen that pushed the day, so its deletion panel names where Back returns to.
+    @Entry var dayOrigin = DayOrigin.map
 }
 
-/// Where the map leads besides a day: Status (the trailing bar cell) and, from Status, Zones and Import.
-/// The shell decides how each one opens.
-enum MapMenuItem: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case zones, importData, status
+/// Where a Day was opened from; Back and a confirmed deletion return there.
+enum DayOrigin: Sendable {
+    case map, days, chooser
 
-    var id: String { rawValue }
-
-    var title: String {
+    var backTitle: String {
         switch self {
-        case .zones: "Zones"
-        case .importData: "Import"
-        case .status: "Status"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .zones: "circle.dashed"
-        case .importData: "square.and.arrow.down"
-        case .status: "ellipsis"
+        case .map: "Back to map"
+        case .days: "Back to Days"
+        case .chooser: "Back to Choose a day"
         }
     }
 }
 
-/// The action the map's Status cell (and Status's own rows) call; the shell sets it on the map entry view.
-struct MapMenuAction: Sendable {
-    let perform: @MainActor @Sendable (MapMenuItem) -> Void
-
-    @MainActor func callAsFunction(_ item: MapMenuItem) { perform(item) }
-}
-
-extension EnvironmentValues {
-    /// Opens a menu item from the map. The default does nothing, so the map works without a shell.
-    @Entry var openMapMenuItem = MapMenuAction { _ in }
-}
-
-/// What the shell knows that the map's Status cell reads: the outbox status, a lost pairing and whether
-/// notifications are allowed.
+/// What the shell knows that the map reads: the outbox status (a new upload refreshes the history), a lost
+/// pairing and whether notifications are allowed.
 struct MapShellStatus: Equatable, Sendable {
     var outbox: OutboxStatus?
     var pairingLoss: PairingLoss?
     var notificationsAllowed = true
 }
 
-/// Tells the shell where the map's history came from, for the Status sheet.
+/// Tells the shell where the map's history came from, for Settings > Upload details.
 struct HistoryFreshnessAction: Sendable {
     let perform: @MainActor @Sendable (HistoryFreshness?) -> Void
 

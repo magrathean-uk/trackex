@@ -11,13 +11,11 @@ public struct GlowStyle: Sendable, Hashable {
     public var lineWidth: CGFloat
     /// Alpha of one visit; brightness grows additively with `visits` and overlaps.
     public var baseAlpha: CGFloat
-    /// Colour by speed on the fixed scale instead of the single glow colour.
-    public var colourBySpeed: Bool
 
-    public init(lineWidth: CGFloat, baseAlpha: CGFloat, colourBySpeed: Bool) {
+    /// Lines are always coloured by speed on the fixed scale; an unknown speed uses the amber glow colour.
+    public init(lineWidth: CGFloat, baseAlpha: CGFloat) {
         self.lineWidth = lineWidth
         self.baseAlpha = baseAlpha
-        self.colourBySpeed = colourBySpeed
     }
 }
 

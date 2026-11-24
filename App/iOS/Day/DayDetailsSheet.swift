@@ -12,6 +12,7 @@ struct DayDetailsSheet: View {
     let gpx: GPXExportJob
     let done: () -> Void
     @State private var scrubX: Double?
+    @Environment(\.locale) private var locale
 
     var body: some View {
         ScrollView {
@@ -101,7 +102,7 @@ struct DayDetailsSheet: View {
     }
 
     private var unitLabel: some View {
-        Text(verbatim: "Speed, " + DayFormat.speedUnit())
+        Text(verbatim: "Speed, " + DayFormat.speedUnit(locale: locale))
     }
 
     private func readout(_ chart: TTSeriesCanvas.Model) -> some View {

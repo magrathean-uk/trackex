@@ -43,6 +43,9 @@
 # exports the run's attachments; each PNG lands in that directory named after its attachment, for example
 # design-map.png, and the script prints `ui-test: shot <file>` for each. A failed export, or a run without a
 # PNG attachment, fails the script. Without TRACKEX_UI_SHOTS nothing changes: no result bundle, no export.
+#
+# App unit tests: TRACKEX_UI_APP_TESTS=1 also builds and runs the hosted TrackexTests bundle (AppTests/) in
+# the same run on the same booted device, so the app's unit tests need no second simulator.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -63,6 +66,8 @@ WARMUP_MIN="${TRACKEX_UI_WARMUP_MIN:-300}"
 GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 SHOTS="${TRACKEX_UI_SHOTS:-}"
+only_testing=(-only-testing:TrackexAppUITests)
+[ "${TRACKEX_UI_APP_TESTS:-0}" = 1 ] && only_testing+=(-only-testing:TrackexTests)
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$WARMUP_MIN" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_WARMUP_MIN must be whole seconds" >&2; exit 2; }
@@ -224,7 +229,7 @@ run_logged "$build_log" xcodebuild build-for-testing \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
   -derivedDataPath "$BUILD/xcode" -clonedSourcePackagesDirPath "$BUILD/xcode-packages" \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-  -only-testing:TrackexAppUITests -quiet \
+  "${only_testing[@]}" -quiet \
   || { tail -n 40 "$build_log" >&2; fail "xcodebuild build-for-testing"; }
 
 # 4. Boot once and wait for it. Erase only on request or for a device created just now; otherwise clear
@@ -417,7 +422,7 @@ shots_args=()
 status=0
 run_logged "$test_log" env TEST_RUNNER_TRACKEX_INVITE="$app_invite" xcodebuild test-without-building \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
-  -derivedDataPath "$BUILD/xcode" -only-testing:TrackexAppUITests ${shots_args[@]+"${shots_args[@]}"} \
+  -derivedDataPath "$BUILD/xcode" "${only_testing[@]}" ${shots_args[@]+"${shots_args[@]}"} \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
   -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
   -maximum-test-execution-time-allowance 300 || status=$?

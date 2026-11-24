@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexImport
 import TrackexUI
 
-/// The day screen the map pushes for a tapped route. It reads the day the map set in the
+/// The day screen the map, Days and Settings > Choose a day push. It reads the day they set in the
 /// environment and shows its route, figures and speed chart, with delete-this-day.
 struct DayRoot: View {
     let environment: AppEnvironment
@@ -38,6 +38,8 @@ struct DayScreen: View {
 struct DayMapScreen: View {
     @State private var model: DayModel
     @State private var showDetails = false
+    /// Settings > Choose a day opens the Day with its details once it has loaded.
+    @State private var openedDetailsForChooser = false
     @State private var detailsDetent: PresentationDetent = .medium
     @State private var gpx = GPXExportJob()
     /// The bar's measured height and the screen's safe areas; the route is fitted clear of them.
@@ -47,8 +49,10 @@ struct DayMapScreen: View {
     @State private var settledSheetHeight: CGFloat?
     @State private var settleTask: Task<Void, Never>?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dayOrigin) private var origin
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.locale) private var locale
     let step: (LocalDay) -> Void
 
     init(day: LocalDay, environment: AppEnvironment, step: @escaping (LocalDay) -> Void) {
@@ -127,6 +131,14 @@ struct DayMapScreen: View {
             await model.load()
             await model.loadNeighbours()
         }
+        // The chart follows the Distance units picker (the shell's locale) at once.
+        .onChange(of: locale, initial: true) { _, current in model.unitsLocale = current }
+        .onChange(of: model.phase) { _, phase in
+            guard origin == .chooser, phase == .ready, !openedDetailsForChooser else { return }
+            openedDetailsForChooser = true
+            detailsDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+            showDetails = true
+        }
         .onChange(of: model.dayIsGone) { _, gone in
             // Close details as soon as the phone has removed the day, so the deletion panel shows.
             if gone { showDetails = false }
@@ -186,7 +198,7 @@ struct DayMapScreen: View {
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("day.deletion.status")
             }
-            Button("Back to map") { dismiss() }.buttonStyle(.borderedProminent)
+            Button(origin.backTitle) { dismiss() }.buttonStyle(.borderedProminent)
         }
         .padding(.horizontal, TTSpace.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,6 +214,8 @@ struct DayBar: View {
     let back: () -> Void
     let step: (LocalDay) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.locale) private var locale
+    @Environment(\.dayOrigin) private var origin
 
     var body: some View {
         VStack(spacing: 0) {
@@ -288,7 +302,7 @@ struct DayBar: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Back to map")
+        .accessibilityLabel(origin.backTitle)  // Map, Days or the Settings date chooser
         .accessibilityIdentifier("day.back")
     }
 
@@ -312,7 +326,7 @@ struct DayBar: View {
     /// "42.7 km · 1 h 15 min · Max 118 km/h" on one line where it fits, else one complete reading per line.
     /// VoiceOver reads each reading on its own with its full units.
     private var summary: some View {
-        let figures = DayFigure.all(model.stats, includeMean: false)
+        let figures = DayFigure.all(model.stats, includeMean: false, locale: locale)
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
                 summaryColumn(figures)

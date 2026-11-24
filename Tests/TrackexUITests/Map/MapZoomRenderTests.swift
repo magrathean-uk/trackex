@@ -137,7 +137,7 @@ struct MapZoomRenderTests {
         for zoom in Self.zooms {
             let days = MapSimplification.level(metresPerPoint: zoom.metresPerPoint) <= 1 ? dense : sparse
             let renderer = GlowOverlayRenderer(overlay: GlowOverlay(), renderer: GlowRenderCore())
-            renderer.show(GlowOverlayContent(days: days, clipCircles: [], colourBySpeed: false, revision: 1))
+            renderer.show(GlowOverlayContent(days: days, clipCircles: [], revision: 1))
             // The fastest of three screens, so other work on the host does not count.
             var slowest = Double.infinity
             var screen = ScreenRender(centre: MapFixture.coordinate(0, 0), metresPerPoint: zoom.metresPerPoint)

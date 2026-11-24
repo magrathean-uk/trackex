@@ -48,38 +48,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, notificationsAllowed: false).title == "4 points waiting")
     }
 
-    /// The map's Status cell reads the same decision: a word only for a leading issue that is not a stop.
-    @Test func theStatusCellFollowsTheHeadline() {
-        let always = LocationSetting(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
-        let off = LocationSetting(authorisation: .denied, accuracy: .fullAccuracy)
-        func label(_ outbox: OutboxStatus?, history: HistoryFreshness? = hubFresh, location: LocationSetting? = always,
-                   loss: PairingLoss? = nil, notifications: Bool = true) -> StatusButtonLabel {
-            StatusButtonLabel(StatusInputs(
-                outbox: outbox, history: history, location: location, pairingLoss: loss, notificationsAllowed: notifications))
-        }
-        #expect(label(OutboxStatus()).word == nil && label(OutboxStatus()).symbol == "ellipsis")
-        #expect(label(OutboxStatus(quarantinedPoints: 3)).word == "Held back")
-        #expect(label(OutboxStatus(quarantinedPoints: 3)).tone == .error)
-        #expect(label(OutboxStatus(), loss: .notPaired).word == "Pair")
-        #expect(label(OutboxStatus(), history: savedCopy).word == "Saved copy")
-        let saved = label(OutboxStatus(pendingPoints: 12, queuedOperations: 1), history: savedCopy)
-        #expect(saved.word == "Saved copy \u{00B7} 12" && saved.isSavedCopy)
-        #expect(saved.accessibilityValue == "Hub unreachable, 12 points waiting")
-        #expect(label(OutboxStatus(pendingPoints: 4)).word == "Waiting")
-        #expect(label(OutboxStatus(pendingDeletions: 1)).word == "Waiting")
-        #expect(label(OutboxStatus(), notifications: false).word == "Alerts off")
-        // A stop has its own row; the cell goes back to the neutral ellipsis.
-        let stopped = label(OutboxStatus(quarantinedPoints: 3), location: off)
-        #expect(stopped.word == nil && stopped.tone == .neutral && stopped.accessibilityValue.isEmpty)
-        // Unknown values stay neutral and never read as a success.
-        #expect(label(nil).word == nil)
-        #expect(StatusHeadline(StatusInputs(outbox: nil, history: hubFresh, location: always)).title == "Checking the outbox")
-        #expect(StatusHeadline(StatusInputs(outbox: OutboxStatus(), history: hubFresh, location: nil)).title == "Checking tracking")
-        // A known lost pairing leads even before the outbox has answered.
-        #expect(StatusHeadline(StatusInputs(outbox: nil, history: savedCopy, location: always, pairingLoss: .notPaired)).title
-            == "Not paired")
-    }
-
     @Test func theUploadReadings() {
         #expect(SyncText.lastUploadReading(nil) == "-")
         #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")

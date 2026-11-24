@@ -39,3 +39,29 @@ import Testing
         #expect(LocationSetting.uiTestOverride(["app"]) == nil)
     }
 }
+
+/// Build 13: a confirmed runtime stop badges Settings as "Recording is paused" and Fix re-arms; a permission
+/// cause still leads and opens the system settings.
+@Suite struct RuntimeStopCauseTests {
+    private let always = LocationSetting(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
+    private let whileUsing = LocationSetting(authorisation: .authorizedWhenInUse, accuracy: .fullAccuracy)
+
+    @Test func runtimeStopWithLocationAllowed() {
+        let cause = MapStopCause.current(location: always, runtimeStopped: true)
+        #expect(cause == .paused)
+        #expect(cause?.message == "Recording is paused")
+        #expect(cause?.fixRearms == true)
+    }
+
+    @Test func permissionCauseLeads() {
+        let cause = MapStopCause.current(location: whileUsing, runtimeStopped: true)
+        #expect(cause == .whileUsing)
+        #expect(cause?.fixRearms == false)
+    }
+
+    @Test func healthyOrUnknown() {
+        #expect(MapStopCause.current(location: always, runtimeStopped: false) == nil)
+        #expect(MapStopCause.current(location: nil, runtimeStopped: false) == nil)
+        #expect(MapStopCause.current(location: nil, runtimeStopped: true) == .paused)
+    }
+}

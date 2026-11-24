@@ -11,6 +11,7 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var scheduledIdentifiers: [String] = []
         var removedIdentifiers: [String] = []
         var failures = 0
+        var fired: Set<String> = []
     }
 
     private let state = Mutex(State())
@@ -51,6 +52,11 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
             }
         }
     }
+
+    /// The system showed the time-triggered notification `id` (it is in Notification Centre).
+    func markFired(_ id: String) { state.withLock { _ = $0.fired.insert(id) } }
+
+    func isDelivered(_ identifier: String) async -> Bool? { state.withLock { $0.fired.contains(identifier) } }
 
     func seedLegacy() {
         let note = WatchdogNotification(

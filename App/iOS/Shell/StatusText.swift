@@ -3,8 +3,8 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-/// Everything the Status decision reads (docs/design/DESIGN.md, "Status"). The map's Status button, its
-/// stop row and the Status sheet all build one of these from the same sources, so they never disagree.
+/// Everything the Settings status rows read. The tracking card, the Upload details row and its page build
+/// these from the same sources, so they never disagree.
 /// A nil value is unknown, never zero or a success.
 struct StatusInputs: Equatable {
     var outbox: OutboxStatus?
@@ -117,43 +117,6 @@ struct StatusHeadline: Equatable {
         case .error: .statusError
         case .neutral: .textSecondary
         }
-    }
-}
-
-/// What the map's trailing Status cell shows: a neutral ellipsis, or the headline's glyph and a short word
-/// while an issue other than a stop leads (the stop row carries a stop).
-struct StatusButtonLabel: Equatable {
-    /// Nil for the neutral ellipsis.
-    let word: String?
-    let symbol: String
-    let tone: StatusHeadline.Tone
-    /// The full cause and count VoiceOver reads after "Status"; empty while healthy.
-    let accessibilityValue: String
-    /// True while the word names the saved copy (`map.stale`).
-    let isSavedCopy: Bool
-
-    init(_ inputs: StatusInputs) {
-        let headline = StatusHeadline(inputs)
-        var word: String?
-        switch headline.cause {
-        case .heldBack: word = "Held back"
-        case .pairingLost: word = "Pair"
-        case .savedHistory:
-            let waiting = inputs.outbox?.pendingPoints ?? 0
-            word = waiting > 0 ? "Saved copy \u{00B7} \(waiting.formatted())" : "Saved copy"
-        case .waiting: word = "Waiting"
-        case .notificationsOff: word = "Alerts off"
-        case .trackingStopped, .unknown, .ok: word = nil
-        }
-        self.word = word
-        symbol = word == nil ? "ellipsis" : headline.symbol
-        tone = word == nil ? .neutral : headline.tone
-        isSavedCopy = headline.cause == .savedHistory
-        var value = word == nil ? "" : headline.title
-        if headline.cause == .savedHistory, let waiting = inputs.outbox?.pendingPoints, waiting > 0 {
-            value += ", \(SyncText.points(waiting)) waiting"
-        }
-        accessibilityValue = value
     }
 }
 

@@ -14,13 +14,16 @@ public struct GlowMapView: UIViewRepresentable {
     let renderer: any GlowRendering
     /// The model's `contentRevision`, read here so SwiftUI updates the view when it changes.
     let revision: Int
+    /// What VoiceOver reads after "map.view": loading, failed, empty, saved history or the day count.
+    let spokenState: String?
 
     /// Finger-sized hit radius, in points.
     static let tapTolerancePoints: CGFloat = 22
 
-    public init(model: MapModel, renderer: any GlowRendering) {
+    public init(model: MapModel, renderer: any GlowRendering, spokenState: String? = nil) {
         self.model = model
         self.renderer = renderer
+        self.spokenState = spokenState
         revision = model.contentRevision
     }
 
@@ -38,6 +41,7 @@ public struct GlowMapView: UIViewRepresentable {
 
     public func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.model = model
+        if let spokenState { mapView.accessibilityValue = spokenState }
         context.coordinator.refresh(mapView)
     }
 
@@ -69,7 +73,6 @@ public struct GlowMapView: UIViewRepresentable {
         private let glowRenderer: GlowOverlayRenderer
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
-        private var seenFitRequest = 0
         /// Space the map's own controls cover, so a fitted route is not hidden under them.
         private static let fitPadding = UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32)
 
@@ -102,53 +105,17 @@ public struct GlowMapView: UIViewRepresentable {
         func refresh(_ mapView: MKMapView) {
             if glowRenderer.revision != model.contentRevision || model.contentRevision == 0 {
                 let content = GlowOverlayContent(
-                    days: model.visibleDays, clipCircles: model.clipCircles,
-                    colourBySpeed: model.colourBySpeed, revision: model.contentRevision)
+                    days: model.allDays, clipCircles: model.clipCircles, revision: model.contentRevision)
                 glowRenderer.show(content)
                 routeBounds = content.bounds
             }
             fitRoutesOnce(on: mapView)
-            fitForFilterChange(on: mapView)
-        }
-
-        /// After the period filter changed, moves the camera to the chosen routes, but only when they are
-        /// not already inside the visible map, so a zoom and pan the owner chose is not fought.
-        private func fitForFilterChange(on mapView: MKMapView) {
-            guard model.fitRequest != seenFitRequest else { return }
-            // Until the first fit has happened the first fit shows the routes.
-            guard didFitRoutes else {
-                seenFitRequest = model.fitRequest
-                return
-            }
-            seenFitRequest = model.fitRequest
-            guard !routeBounds.isNull, mapView.bounds.width > 0, !isInsideVisibleArea(routeBounds, of: mapView) else {
-                return
-            }
-            fit(routeBounds, on: mapView, animated: true)
-        }
-
-        /// True when `rect` lies inside the visible map, less the margins the controls cover. The corners
-        /// are tested in screen points, so a rotated map (whose `visibleMapRect` is the larger bounding
-        /// rectangle of the turned view) does not count an off-screen corner as visible.
-        private func isInsideVisibleArea(_ rect: MKMapRect, of mapView: MKMapView) -> Bool {
-            let padding = Self.fitPadding
-            let size = mapView.bounds.size
-            var inner = mapView.bounds
-            if size.width > padding.left + padding.right, size.height > padding.top + padding.bottom {
-                inner = mapView.bounds.inset(by: padding)
-            }
-            let corners = [
-                MKMapPoint(x: rect.minX, y: rect.minY), MKMapPoint(x: rect.maxX, y: rect.minY),
-                MKMapPoint(x: rect.maxX, y: rect.maxY), MKMapPoint(x: rect.minX, y: rect.maxY)
-            ]
-            return corners.allSatisfy { inner.contains(mapView.convert($0.coordinate, toPointTo: mapView)) }
         }
 
         /// The first time there are routes and the view has a size, shows all of them.
         private func fitRoutesOnce(on mapView: MKMapView) {
             guard !didFitRoutes, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
             didFitRoutes = true
-            seenFitRequest = model.fitRequest
             fit(routeBounds, on: mapView, animated: false)
         }
 

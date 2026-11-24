@@ -32,7 +32,52 @@ extension PhoneWatchdog {
         case .quiet(let reason):
             silent.moving = false
             cancelSilentAlert(reason: reason.rawValue)
+            // A healthy zone sleep rests on a usable inside fix: recording works, so a stopped episode (for
+            // example one a re-arm inside a zone answered) closes and the badge and Fix go, although the
+            // inside fix stored no point.
+            if reason == .zoneSleep, episode.isStoppedEpisodeOpen() { closeStoppedEpisode(reason: "zone_sleep") }
         }
+    }
+
+    /// Closes the stopped episode and takes its alert back.
+    func closeStoppedEpisode(reason: String) {
+        setStoppedEpisode(false)
+        episodeOwner = nil
+        episodeToken += 1
+        record("episode_closed", ["reason": .string(reason)])
+        let centre = centre
+        enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+    }
+
+    /// Foreground and Settings (R1 ten-minute alert): when "Tracking is off" has fired and the engine is idle,
+    /// not in a zone sleep and not explicitly stopped, recording stopped without a region exit to notice it.
+    /// That opens a stopped episode, so the shell shows Stopped with Fix. The engine is read again after the
+    /// notification centre answers, so a recording that resumed meanwhile opens nothing.
+    public func reconcileFiredSilentAlert() async {
+        await reconcileSilentAlert(presented: false)
+    }
+
+    /// The "Tracking is off" alert is being presented in front (`willPresent`): it has fired, though the
+    /// notification centre may not list it as delivered yet, so the same reconciliation runs at once.
+    public func silentAlertPresented() async {
+        await reconcileSilentAlert(presented: true)
+    }
+
+    private func reconcileSilentAlert(presented: Bool) async {
+        guard !episode.isStoppedEpisodeOpen(), isIdleForSilentAlert(engineState()) else { return }
+        if !presented {
+            guard await centre.isDelivered(WatchdogIdentifiers.silentAlert) == true else { return }
+        }
+        let state = engineState()
+        guard !episode.isStoppedEpisodeOpen(), isIdleForSilentAlert(state) else { return }
+        setStoppedEpisode(true)
+        episodeOwner = state.generation
+        episodeToken += 1
+        record("silent_alert", ["action": .string("fired_stopped")])
+    }
+
+    private func isIdleForSilentAlert(_ state: WatchdogEngineState) -> Bool {
+        state.phase == .idle && !state.stopped && state.sleepingCircles.isEmpty && !episode.isStopPending()
     }
 
     /// A stored phone fix of the current recording: pushes the pending alert forward, rate-limited, or
@@ -50,7 +95,19 @@ extension PhoneWatchdog {
     /// Any usable fix the current recording received, stored or not (`PhoneTrackingEngine.onUsableFix`):
     /// pushes the pending alert like a stored fix does.
     public func usableFixReceived() {
+        usableFixes += 1
         silentAlertFix()
+    }
+
+    /// True once a usable fix has arrived since `usableFixes` was `start` (read before the re-arm, so a fix
+    /// that comes at once is not missed), waiting at most `limit` from the call; false at the deadline,
+    /// measured in wall time.
+    public func usableFix(since start: Int, within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while usableFixes == start, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return usableFixes != start
     }
 
     /// The location check found access fine: an alert that may be pending from an earlier recording is

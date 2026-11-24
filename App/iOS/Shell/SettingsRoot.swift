@@ -1,0 +1,352 @@
+import SwiftUI
+import TrackexCore
+import TrackexUI
+import TrackexWatchSync
+
+/// A destination on the Settings stack.
+enum SettingsPage: Hashable {
+    case upload, hub, watch, zones, stopAlerts, diagnostics, licences, aboutMap
+    /// The Import view, scrolled to Apple Health or Files.
+    case importData(ImportFocus)
+    /// "Choose a day" for Export GPX or Delete a day.
+    case chooseDay(ChooseDayPurpose)
+    /// A Day opened from the chooser.
+    case day(LocalDay)
+}
+
+enum ChooseDayPurpose: String, Hashable {
+    case export, delete
+}
+
+/// Settings (docs/design/DESIGN.md, "Settings"): the tracking card, then Tracking, Sync and hub, Data,
+/// Units, Advanced and About on one scrolling page. It holds everything the build 12 Status sheet held:
+/// the upload readings, Upload details, Watch, Hub and Pair, zone restore, imports and Diagnostics.
+struct SettingsRoot: View {
+    let model: AppModel
+    let history: HistoryFreshness?
+    let location: LocationSetting?
+    @Binding var path: [SettingsPage]
+    /// Bumped by the shell when badged Settings is chosen from another tab: scroll to the tracking card.
+    let headerRequest: Int
+    @State private var showPairing = false
+    @State private var taps = 0
+    @State private var watchSummary = StatusWatchSummary.load()
+    @State private var zoneCount: Int?
+    @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var stopCause: MapStopCause? {
+        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: TTSpace.l) {
+                    TrackingCard(state: trackingState, fix: fix)
+                        .id(Self.headerID)
+                    tracking
+                    sync
+                    data
+                    unitsSection
+                    advanced
+                    about
+                }
+                .padding(.horizontal, TTSpace.l)
+                .padding(.bottom, TTSpace.xl)
+            }
+            .onChange(of: headerRequest) { proxy.scrollTo(Self.headerID, anchor: .top) }
+        }
+        .background(Color.surfaceBase)
+        .accessibilityIdentifier("settings.list")
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.large)
+        .navigationDestination(for: SettingsPage.self) { page in destination(page) }
+        .pairingSheet(isPresented: $showPairing, model: model)
+        .task {
+            refresh()
+            await model.refreshNotificationAnswer()
+            await model.router.refresh()
+            await readZoneCount()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            refresh()
+            Task { await model.refreshNotificationAnswer() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
+            watchSummary = StatusWatchSummary.load()
+        }
+        .onAppear { Task { await readZoneCount() } }
+    }
+
+    private static let headerID = "settings.header"
+
+    private func refresh() {
+        watchSummary = StatusWatchSummary.load()
+        model.refreshRuntimeStop()
+        Task { await model.refreshRuntimeStopChecked() }
+    }
+
+    private func readZoneCount() async {
+        zoneCount = try? await model.environment.zones.zones().count
+    }
+
+    // MARK: Sections
+
+    private var tracking: some View {
+        SettingsSection("Tracking") {
+            SettingsRow(symbol: "applewatch", title: "Watch", value: watchSummary) { path.append(.watch) }
+                .accessibilityIdentifier("settings.watch")
+            SettingsDivider()
+            SettingsRow(symbol: "circle.dashed", title: "Zones", value: zonesValue) { path.append(.zones) }
+                .accessibilityIdentifier("settings.zones")
+            if !model.zonesSettled {
+                ZoneRestoreCard(
+                    zones: model.environment.zones, addZones: { path.append(.zones) },
+                    choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
+                    .padding(.horizontal, TTSpace.l)
+                    .padding(.bottom, TTSpace.m)
+            }
+            SettingsDivider()
+            SettingsRow(
+                symbol: model.notificationAnswer == .refused ? "bell.slash" : "bell", title: "Stop alerts",
+                value: StopAlertsText.value(model.notificationAnswer),
+                symbolTint: model.notificationAnswer == .refused ? .statusPending : nil
+            ) { path.append(.stopAlerts) }
+            .accessibilityIdentifier("settings.stopAlerts")
+        }
+    }
+
+    private var zonesValue: String {
+        if !model.zonesSettled { return ZoneRestoreText.title }
+        guard let zoneCount else { return "-" }
+        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
+    }
+
+    private var sync: some View {
+        let status = model.outboxStatus
+        let leading = StatusHeadline(
+            status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss)
+        return SettingsSection("Sync and hub") {
+            SettingsReading(
+                symbol: "arrow.up.circle", title: "Waiting", value: status.map { SyncText.points($0.pendingPoints) },
+                tint: (status?.pendingPoints ?? 0) > 0 ? .statusPending : nil, identifier: "settings.waiting")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "exclamationmark.triangle", title: "Held back",
+                value: status.map { SyncText.points($0.quarantinedPoints) },
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil, identifier: "settings.heldBack")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "trash", title: "Deletions",
+                value: status.map { $0.pendingDeletions == 1 ? "1 deletion" : "\($0.pendingDeletions) deletions" },
+                tint: (status?.pendingDeletions ?? 0) > 0 ? .statusPending : nil, identifier: "settings.deletions")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "clock", title: "Last upload", value: status == nil ? nil : SyncText.lastUploadReading(status),
+                spoken: SyncText.lastUploadSpoken(status), identifier: "settings.lastUpload")
+            SettingsDivider()
+            SettingsRow(
+                symbol: "link", title: "Hub",
+                value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
+                symbolTint: model.router.pairingLoss == nil ? nil : .statusPending
+            ) { path.append(.hub) }
+            .accessibilityIdentifier("settings.hub")
+            if model.router.pairingLoss != nil {
+                Button("Pair") { showPairing = true }
+                    .font(TTType.rowTitle.weight(.semibold))
+                    .foregroundStyle(Color.trackexAccent)
+                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                    .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("sync.pair")
+            }
+            SettingsDivider()
+            SettingsRow(
+                symbol: "arrow.triangle.2.circlepath", title: "Upload details",
+                value: leading.title, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
+                valueTint: leading.tone == .ok ? nil : leading.colour
+            ) { path.append(.upload) }
+            .accessibilityIdentifier("settings.upload")
+        }
+    }
+
+    private var data: some View {
+        SettingsSection("Data") {
+            SettingsRow(symbol: "heart", title: "Import Health", value: nil) {
+                path.append(.importData(.health))
+            }
+                .accessibilityIdentifier("settings.importHealth")
+            SettingsDivider()
+            SettingsRow(symbol: "square.and.arrow.down", title: "Import GPX", value: nil) {
+                path.append(.importData(.files))
+            }
+                .accessibilityIdentifier("settings.importGPX")
+            SettingsDivider()
+            SettingsRow(symbol: "square.and.arrow.up", title: "Export GPX", value: nil) {
+                path.append(.chooseDay(.export))
+            }
+            .accessibilityIdentifier("settings.export")
+            SettingsDivider()
+            SettingsRow(symbol: "trash", title: "Delete a day", value: nil) { path.append(.chooseDay(.delete)) }
+                .accessibilityIdentifier("settings.delete")
+        }
+    }
+
+    private var unitsSection: some View {
+        SettingsSection("Units") {
+            HStack(spacing: TTSpace.m) {
+                SettingsTile(symbol: "ruler")
+                Picker("Distance units", selection: $units) {
+                    ForEach(DistanceUnits.allCases, id: \.rawValue) { choice in
+                        Text(choice.title).tag(choice.rawValue)
+                    }
+                }
+                .font(TTType.rowTitle)
+                .tint(Color.textSecondary)
+            }
+            .padding(.horizontal, TTSpace.m)
+            .padding(.vertical, TTSpace.s)
+            .frame(minHeight: TTLayout.settingsRowMinHeight)
+            .accessibilityIdentifier("settings.units")
+        }
+    }
+
+    private var advanced: some View {
+        SettingsSection("Advanced") {
+            SettingsRow(symbol: "stethoscope", title: "Diagnostics", value: nil) { path.append(.diagnostics) }
+                .accessibilityIdentifier("settings.diagnostics")
+        }
+    }
+
+    private var about: some View {
+        SettingsSection("About") {
+            SettingsReading(
+                symbol: "number", title: "Build", value: model.identity.buildNumber,
+                spoken: "Build \(model.identity.buildNumber)", identifier: "settings.build")
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    taps += 1
+                    if taps >= 5 {
+                        taps = 0
+                        path.append(.diagnostics)
+                    }
+                }
+                .accessibilityAction(named: "Open diagnostics") { path.append(.diagnostics) }
+            SettingsDivider()
+            SettingsRow(symbol: "doc.text", title: "Licences", value: nil) { path.append(.licences) }
+                .accessibilityIdentifier("settings.licences")
+            SettingsDivider()
+            SettingsRow(symbol: "map", title: "About the map", value: nil) { path.append(.aboutMap) }
+                .accessibilityIdentifier("settings.aboutMap")
+        }
+    }
+
+    // MARK: Destinations
+
+    /// The destinations that need nothing from the stack.
+    @ViewBuilder private func plainDestination(_ page: SettingsPage) -> some View {
+        switch page {
+        case .stopAlerts: StopAlertsScreen(model: model)
+        case .diagnostics: DiagnosticsScreen(model: model)
+        case .licences: LicencesScreen()
+        case .aboutMap: AboutMapScreen()
+        case let .importData(focus):
+            FeatureHost.entry(ImportFeature.self, model.environment).environment(\.importFocus, focus)
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func destination(_ page: SettingsPage) -> some View {
+        switch page {
+        case .upload: StatusUploadDetail(model: model, history: history)
+        case .hub: StatusHubDetail(model: model)
+        case .watch: FeatureHost.entry(WatchFeature.self, model.environment)
+        case .zones:
+            FeatureHost.entry(ZonesFeature.self, model.environment)
+                .toolbar(.hidden, for: .tabBar)
+                .onDisappear { Task { await readZoneCount() } }
+        case .stopAlerts, .diagnostics, .licences, .aboutMap, .importData: plainDestination(page)
+        case let .chooseDay(purpose):
+            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0)) }
+        case let .day(date):
+            FeatureHost.entry(DayFeature.self, model.environment)
+                .environment(\.openedDay, date)
+                .environment(\.dayOrigin, .chooser)
+                .toolbar(.hidden, for: .tabBar)
+        }
+    }
+}
+
+extension SettingsRoot {
+    // MARK: Tracking card
+
+    var trackingState: TrackingCard.State {
+        if let stopCause { return .stopped(stopCause) }
+        if !model.zonesSettled { return .restoring }
+        if location == nil { return .checking }
+        if model.zoneSleeping { return .sleeping }
+        return .recording
+    }
+
+    /// A permission cause opens the system settings; a confirmed runtime stop re-arms tracking.
+    var fix: () -> Void {
+        let model = model, rearms = stopCause?.fixRearms == true
+        return {
+            if rearms {
+                Task { await model.rearmTracking() }
+            } else {
+                PermissionRequester.openSystemSettings()
+            }
+        }
+    }
+}
+
+/// The Distance units choice, stored on this iPhone. System follows the region's measurement system.
+enum DistanceUnits: String, CaseIterable, Sendable {
+    case system, kilometres, miles
+
+    static let storageKey = "settings.distanceUnits"
+
+    var title: String {
+        switch self {
+        case .system: "System"
+        case .kilometres: "Kilometres"
+        case .miles: "Miles"
+        }
+    }
+
+    /// True when distances read in miles and speeds in mph.
+    func usesMiles(_ locale: Locale = .current) -> Bool {
+        switch self {
+        case .system: locale.measurementSystem == .us || locale.measurementSystem == .uk
+        case .kilometres: false
+        case .miles: true
+        }
+    }
+
+    /// `locale` with its measurement system following this choice, so formatters that read the
+    /// environment's locale follow it too.
+    func locale(_ base: Locale = .current) -> Locale {
+        guard self != .system else { return base }
+        var components = Locale.Components(locale: base)
+        components.measurementSystem = self == .miles ? .uk : .metric
+        return Locale(components: components)
+    }
+
+    static var current: DistanceUnits {
+        DistanceUnits(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .system
+    }
+}
+
+enum StopAlertsText {
+    static func value(_ answer: PermissionAnswer?) -> String {
+        switch answer {
+        case .granted?, .limited?: "Allowed"
+        case .refused?: "Off"
+        case .notAsked?: "Not requested"
+        case nil: "-"
+        }
+    }
+}

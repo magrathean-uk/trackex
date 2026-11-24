@@ -131,7 +131,7 @@ All three routes: bearer, `GET`, strong `ETag` on every 200 reply, `If-None-Matc
 
 ### `GET /v1/days?from=<date>&to=<date>`
 
-Inclusive range, `from <= to`, at most 3660 days; at most 366 days per page, ascending. Only days with at least one stored point appear. Reply `days.schema.json`:
+Inclusive range, `from <= to`, any span (`0001-01-01` to `9999-12-31` reads the whole history; hubs before B13 allowed at most 3660 days); at most 366 days per page, ascending. Only days with at least one stored point appear. Reply `days.schema.json`:
 
 ```json
 {"days":[{"date":"2026-06-14","distance_m":4215.4,"duration_s":840,"max_speed_mps":5.39,"point_count":51}],"cursor":null}

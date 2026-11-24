@@ -61,7 +61,7 @@ private struct Canvas {
 }
 
 private let testDay = LocalDay(year: 2026, month: 1, day: 1)!
-private let style = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: false)
+private let style = GlowStyle(lineWidth: 6, baseAlpha: 0.5)
 private let projection = TestProjection(scale: 1)  // 1 unit per metre, 1000 m canvas
 
 private func line(_ metres: [(Double, Double)], speed: Double? = nil, visits: Int = 1) -> TrackLine {
@@ -167,17 +167,18 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
 
     @Test func unknownSpeedFallsBackToTheGlowColour() {
         let unknown = line([(0, 0), (10, 0)], speed: nil)
-        let styled = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: true)
-        #expect(GlowRenderCore.colour(for: unknown, style: styled) == TTRoute.glow)
+        #expect(GlowRenderCore.colour(for: unknown) == TTRoute.glow)
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: -1)) == TTRoute.glow)
     }
 
-    @Test func colourBySpeedChangesTheDrawnColour() {
+    /// Build 13: speed colour is the only mode; a known speed never draws in the plain glow colour.
+    @Test func knownSpeedAlwaysDrawsTheSpeedColour() {
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: 36)) == TTRoute.speedColour(36))
         func pixel(speed: Double) -> Int {
             let canvas = Canvas()
-            let styled = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: true)
             GlowRenderCore().draw(
                 [DayTrack(date: testDay, lines: [line([(-300, 0), (300, 0)], speed: speed)])],
-                in: canvas.context, projection: projection, clipCircles: [], style: styled)
+                in: canvas.context, projection: projection, clipCircles: [], style: style)
             let data = canvas.context.data!.assumingMemoryBound(to: UInt8.self)
             let i = (Canvas.size - 1 - 500) * canvas.context.bytesPerRow + 500 * 4
             return Int(data[i]) - Int(data[i + 2])  // red minus blue

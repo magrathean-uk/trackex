@@ -74,6 +74,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             ]))
             return show
         }
+        if identifier == WatchdogIdentifiers.silentAlert, let model = await ShellLauncher.shared.model {
+            // "Tracking is off" fired while in front: Settings shows Stopped with Fix and the badge now.
+            await model.services.watchdog.silentAlertPresented()
+            await model.refreshRuntimeStop()
+        }
         return present ? [.banner, .sound] : []
     }
 }

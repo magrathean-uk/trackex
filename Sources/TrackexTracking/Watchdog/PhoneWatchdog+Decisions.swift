@@ -243,7 +243,7 @@ extension PhoneWatchdog {
     /// Opens the stopped episode for `generation` and queues its alert. The queued step re-validates the
     /// episode token and the recording before and after the notification centre call.
     func postAlert(for generation: Int) -> Task<Void, Never> {
-        episode.setStoppedEpisodeOpen(true)
+        setStoppedEpisode(true)
         // A later episode is not the explicitly stopped recording's: the next launch keeps it.
         episode.setStopPending(false)
         episodeOwner = generation
@@ -276,7 +276,7 @@ extension PhoneWatchdog {
 
     /// The recording that failed is gone: its episode closes too, so a later failure alerts again.
     func retireEpisode() {
-        episode.setStoppedEpisodeOpen(false)
+        setStoppedEpisode(false)
         episodeOwner = nil
         episodeToken += 1
         record("alert_retired", [:])

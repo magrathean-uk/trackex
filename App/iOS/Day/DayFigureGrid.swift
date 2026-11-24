@@ -1,4 +1,5 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
 /// One of the day's readings: its title, the value shown and the value VoiceOver reads.
@@ -10,20 +11,24 @@ struct DayFigure: Identifiable {
 
     var id: String { title }
 
-    /// The three readings under the date and the four of Day details (with Mean speed).
-    static func all(_ stats: DayStats, includeMean: Bool) -> [DayFigure] {
+    /// The three readings under the date and the four of Day details (with Mean speed), in `locale`'s units
+    /// (the shell's locale follows the Distance units picker).
+    static func all(_ stats: DayStats, includeMean: Bool, locale: Locale = .autoupdatingCurrent) -> [DayFigure] {
         var items = [
             DayFigure(
-                title: "Distance", value: DayFormat.distance(stats.distanceMetres),
-                spoken: DayFormat.distanceSpoken(stats.distanceMetres)),
+                title: "Distance", value: DayFormat.distance(stats.distanceMetres, locale: locale),
+                spoken: DayFormat.distanceSpoken(stats.distanceMetres, locale: locale)),
             DayFigure(
                 title: "Duration", value: DayFormat.duration(stats.durationSeconds),
                 spoken: DayFormat.durationSpoken(stats.durationSeconds)),
-            DayFigure(title: "Max speed", value: DayFormat.speed(stats.maxSpeed), spoken: DayFormat.speedSpoken(stats.maxSpeed))
+            DayFigure(
+                title: "Max speed", value: DayFormat.speed(stats.maxSpeed, locale: locale),
+                spoken: DayFormat.speedSpoken(stats.maxSpeed, locale: locale))
         ]
         if includeMean {
             items.append(DayFigure(
-                title: "Mean speed", value: DayFormat.speed(stats.meanSpeed), spoken: DayFormat.speedSpoken(stats.meanSpeed)))
+                title: "Mean speed", value: DayFormat.speed(stats.meanSpeed, locale: locale),
+                spoken: DayFormat.speedSpoken(stats.meanSpeed, locale: locale)))
         }
         return items
     }
@@ -32,9 +37,10 @@ struct DayFigure: Identifiable {
 /// Day details' four readings: 2 x 2, one column when a label or value needs the width.
 struct DayFigureGrid: View {
     let stats: DayStats
+    @Environment(\.locale) private var locale
 
     var body: some View {
-        let items = DayFigure.all(stats, includeMean: true)
+        let items = DayFigure.all(stats, includeMean: true, locale: locale)
         ViewThatFits(in: .horizontal) {
             grid(items, columns: 2)
             grid(items, columns: 1)

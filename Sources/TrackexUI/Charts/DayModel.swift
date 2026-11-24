@@ -43,6 +43,14 @@ public final class DayModel {
 
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false
+    /// The locale whose units the chart uses; the Day view sets it from the shell's locale, which follows
+    /// the Distance units picker. A change rebuilds the chart from the shown points.
+    public var unitsLocale: Locale = .autoupdatingCurrent {
+        didSet {
+            guard unitsLocale != oldValue, chart != nil else { return }
+            chart = SpeedChartModel.make(points: DisplayedPoints.displayed(points), locale: unitsLocale)
+        }
+    }
 
     private let history: any HistoryReading
     private let deletions: any DeletionCoordinator
@@ -83,7 +91,7 @@ public final class DayModel {
             figures.pointCount = points.count
             stats = figures
             lines = DayRoute.lines(of: shown)
-            chart = SpeedChartModel.make(points: shown)
+            chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
             phase = .ready
         } catch {
             if let pendingTicket {
@@ -112,7 +120,7 @@ public final class DayModel {
               let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
         else { return }
         var withHistory: [LocalDay] = []
-        for (from, to) in MapDistances.windows(from: start, to: end) {
+        for (from, to) in DayRangeWindows.windows(from: start, to: end) {
             guard let value = try? await history.days(from: from, to: to) else {
                 previousDay = nil
                 nextDay = nil

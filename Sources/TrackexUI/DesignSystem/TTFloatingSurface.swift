@@ -12,10 +12,19 @@ public extension View {
 }
 
 /// The UI tests' stand-in for the Reduce Transparency setting, which a launch cannot set: the app launched
-/// with this argument draws its floating surfaces opaque, so the design capture shows that treatment.
+/// with this argument draws its floating surfaces opaque, so the design capture shows that treatment. Debug
+/// builds only: a release build ignores the argument.
 public enum TTReduceTransparencyOverride {
     public static let uiTestArgument = "-trackexUITestReduceTransparency"
-    static let isOn = ProcessInfo.processInfo.arguments.contains(uiTestArgument)
+    static let isOn = isOn(arguments: ProcessInfo.processInfo.arguments)
+
+    static func isOn(arguments: [String]) -> Bool {
+        #if DEBUG
+        arguments.contains(uiTestArgument)
+        #else
+        false
+        #endif
+    }
 }
 
 private struct TTFloatingSurfaceModifier<S: InsettableShape>: ViewModifier {
