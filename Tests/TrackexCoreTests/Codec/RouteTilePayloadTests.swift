@@ -146,6 +146,21 @@ import Testing
         #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badDate, for: Self.fixtureKey) }
     }
 
+    @Test func payloadV2ReadsTheDocumentedMaximumOf65535Days() throws {
+        var data = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        for v: UInt32 in [2, 1, UInt32(Self.fixtureKey.z), UInt32(Self.fixtureKey.x), UInt32(Self.fixtureKey.y), 65_535] { u32(v) }
+        for _ in 0..<65_535 { data.append(contentsOf: Array("2026-06-14".utf8)) }
+        u32(1)
+        for v: Int16 in [0, 0, 10, 10] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+        withUnsafeBytes(of: UInt16(65_534).littleEndian) { data.append(contentsOf: $0) }
+        data.append(contentsOf: [1, 0])
+        let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
+        #expect(tile.days.count == 65_535)
+        #expect(tile.day(0) == LocalDay("2026-06-14"))
+        #expect(data.count <= RouteTilePayload.maxPayloadBytes)
+    }
+
     @Test func keysStayInTheHubsRangeAndFindTheirAncestors() {
         #expect(RouteTileKey(z: 1, x: 0, y: 0) == nil)
         #expect(RouteTileKey(z: 17, x: 0, y: 0) == nil)

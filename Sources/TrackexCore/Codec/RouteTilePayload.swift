@@ -139,6 +139,9 @@ public enum RouteTilePayload {
     public static let tilePixels: Double = 512
     /// The hub's `MAX_SEGMENTS_PER_TILE`.
     public static let segmentBudget = 200_000
+    /// The longest payload the phone accepts: the segment budget at 12 bytes and 65,535 days at 10, with
+    /// headers, rounded up to 4 MB.
+    public static let maxPayloadBytes = 4 * 1_048_576
     static let segmentBytes = 8
     static let segmentBytesV2 = 12
     static let headerBytes = 8
@@ -184,7 +187,8 @@ public enum RouteTilePayload {
         guard uint32(raw, 8) == UInt32(key.z), uint32(raw, 12) == UInt32(key.x), uint32(raw, 16) == UInt32(key.y)
         else { throw RouteTilePayloadError.wrongTile }
         let dayCount = Int(uint32(raw, 20))
-        guard dayCount < Int(noDay), raw.count >= 24 + dayCount * dayBytes + 4 else { throw RouteTilePayloadError.truncated }
+        // At most 65,535 days: indices 0 to FFFE, with FFFF for none.
+        guard dayCount <= Int(noDay), raw.count >= 24 + dayCount * dayBytes + 4 else { throw RouteTilePayloadError.truncated }
         var days: [LocalDay] = []
         days.reserveCapacity(dayCount)
         var offset = 24

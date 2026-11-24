@@ -135,6 +135,7 @@ public final class MapModel {
 
     /// Loads the clip circles and the requested level, unless already loaded.
     public func load() async {
+        await checkTileDeletions()
         if historyCircles.isEmpty { await loadHistoryCircles() }
         await fetch(requestedLevel)
         await refreshTiles()
@@ -157,6 +158,8 @@ public final class MapModel {
         repeat {
             refreshQueued = false
             let level = requestedLevel
+            // A deletion made while the map was away takes tiles off before anything waits on the hub.
+            await checkTileDeletions()
             trimForBackground()
             await loadHistoryCircles()
             await fetch(level, force: true)
@@ -256,43 +259,6 @@ public final class MapModel {
         }
     }
 
-    public func selectPeriod(_ period: MapPeriod) {
-        filter.period = period
-        if filter.anchor == nil { filter.anchor = allDays.last?.date }
-    }
-
-    /// Time strip: every day.
-    public func chooseAllTime() {
-        filter.period = .allTime
-    }
-
-    /// Time strip: the year, anchored on its latest day with data. A year without data is ignored.
-    public func choose(year: Int) {
-        guard let anchor = allDays.last(where: { $0.date.year == year })?.date else { return }
-        filter = MapPeriodFilter(period: .year, anchor: anchor)
-    }
-
-    /// Time strip: a month of the selected year, anchored on its latest day with data. A month
-    /// without data, or no year selected, is ignored.
-    public func choose(month: Int) {
-        guard filter.period != .allTime, let year = filter.anchor?.year,
-              let anchor = allDays.last(where: { $0.date.year == year && $0.date.month == month })?.date
-        else { return }
-        filter = MapPeriodFilter(period: .month, anchor: anchor)
-    }
-
-    /// Time strip: one day with data; a day without data is ignored.
-    public func choose(day: LocalDay) {
-        guard hasData(day) else { return }
-        filter = MapPeriodFilter(period: .day, anchor: day)
-    }
-
-    /// Moves to the nearest earlier or later period that has data.
-    public func step(_ direction: Int) {
-        guard let anchor = filter.stepped(direction, through: allDays.map(\.date)) else { return }
-        filter.anchor = anchor
-    }
-
     /// Opens the day of the line under a tap, if there is one. While the time strip is open the tap
     /// only closes it.
     @discardableResult
@@ -314,6 +280,8 @@ public final class MapModel {
         defer { inFlight.remove(level) }
         do {
             let value = try await history.tracks(period: .all, level: level)
+            // A day the hub no longer lists drops the tile cache before the new days are drawn.
+            if value.origin == .hub, let routeTiles { await routeTiles.noteHubDays(Set(value.value.days.map(\.date))) }
             let unchanged = loaded[level]?.value == value.value
             loaded[level] = value
             if value.origin == .hub { lastFetchedAt = now() }
@@ -349,6 +317,16 @@ public final class MapModel {
             summaries += value.value
         }
         distances = MapDistances(summaries)
+    }
+
+    /// Asks the tile source whether the deletions still allow tiles (it drops its cache when they
+    /// changed); turns tiles off at once when not, so no draw reads a deleted day while the hub is asked.
+    private func checkTileDeletions() async {
+        guard let routeTiles, tileRefresh.tilesAllowed else { return }
+        let allowed = await routeTiles.checkDeletions()
+        guard !allowed, tileRefresh.tilesAllowed else { return }
+        tileRefresh.tilesAllowed = false
+        contentRevision += 1
     }
 
     /// Asks the tile source whether tiles may be drawn and what is pending upload; redraws on a change.

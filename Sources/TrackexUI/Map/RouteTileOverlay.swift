@@ -147,6 +147,8 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     private let content = Mutex(Content())
     private let tiles: any RouteTileProviding
+    /// Keys with a partial-tile retry scheduled, so each is scheduled once.
+    private let retrying = Mutex(Set<RouteTileKey>())
 
     public init(overlay: RouteTileOverlay, tiles: any RouteTileProviding) {
         self.tiles = tiles
@@ -201,15 +203,33 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.strokePath()
     }
 
-    /// Loads `keys` off the drawing thread; the area of every tile that changed is drawn again.
+    /// Loads `keys` off the drawing thread; the area of every tile that changed is drawn again. A partial
+    /// tile (the hub still warming) has its area drawn again when its retry is due, which asks for it again.
     private func request(_ keys: [RouteTileKey]) {
         guard !keys.isEmpty else { return }
         let tiles = self.tiles
         Task.detached(priority: .utility) { [weak self] in
             let changed = await tiles.load(keys)
-            guard !changed.isEmpty else { return }
-            let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-            await MainActor.run { self?.setNeedsDisplay(area) }
+            if !changed.isEmpty {
+                let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                await MainActor.run { self?.setNeedsDisplay(area) }
+            }
+            self?.scheduleRetry(keys)
+        }
+    }
+
+    private func scheduleRetry(_ keys: [RouteTileKey]) {
+        let fresh = retrying.withLock { scheduled in keys.filter { !scheduled.contains($0) } }
+        guard let due = tiles.retryDate(for: fresh) else { return }
+        let partial = fresh.filter { tiles.retryDate(for: [$0]) != nil }
+        retrying.withLock { $0.formUnion(partial) }
+        let delay = max(0, due.timeIntervalSinceNow) + 0.05
+        Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self else { return }
+            self.retrying.withLock { $0.subtract(partial) }
+            let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+            await MainActor.run { self.setNeedsDisplay(area) }
         }
     }
 }

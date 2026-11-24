@@ -46,4 +46,28 @@ struct HubClientTileTests {
         let noStore = try #require(RouteTileKey(z: 13, x: 4_102, y: 2_730))
         #expect(try await client.tile(noStore, ifNoneMatch: nil) == .fresh(payload, etag: nil))
     }
+
+    @Test func aTileBodyPastTheLimitIsRefusedWhileItArrives() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let huge = Data(repeating: 0, count: RouteTilePayload.maxPayloadBytes + 1)
+        let stub = try await TLSStub(certificate: certificate) { request in
+            if request.path == "/v1/pair" { return .json(200, tilePairReply) }
+            return StubResponse(status: 200, body: huge, headers: ["ETag": "\"big\""])
+        }
+        let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+        _ = try await client.pair(
+            HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
+                          expiresAt: Date(timeIntervalSinceNow: 600)),
+            deviceName: "G iPhone")
+        let key = try #require(RouteTileKey(z: 13, x: 4_100, y: 2_730))
+        await #expect(throws: HubError.malformedReply) { try await client.tile(key, ifNoneMatch: nil) }
+    }
+
+    @Test func aBodyCollectorKeepsAtMostItsLimit() throws {
+        #expect(throws: HubError.malformedReply) { try BodyCollector(limit: 3, expected: 4) }
+        var collector = try BodyCollector(limit: 3, expected: -1)
+        for byte: UInt8 in [1, 2, 3] { try collector.append(byte) }
+        #expect(throws: HubError.malformedReply) { try collector.append(4) }
+        #expect(collector.data == Data([1, 2, 3]))
+    }
 }

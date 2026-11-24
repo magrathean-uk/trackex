@@ -11,7 +11,11 @@ actor TileHub: HubTileFetching {
     /// Partial tiles (the hub still warming a day): answered without an ETag.
     var partial: [RouteTileKey: Data] = [:]
     var reachable = true
+    /// Answers every tile request with 404, as a hub built before route tiles.
+    var withoutTiles = false
     private(set) var requests: [(key: RouteTileKey, ifNoneMatch: String?)] = []
+    /// Requests for `RouteTileStore.probeKey`, kept apart from `requests`.
+    private(set) var probes = 0
 
     func set(_ key: RouteTileKey, segments: Int, etag: String) {
         partial[key] = nil
@@ -23,10 +27,12 @@ actor TileHub: HubTileFetching {
     }
 
     func setReachable(_ value: Bool) { reachable = value }
+    func setWithoutTiles(_ value: Bool) { withoutTiles = value }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
-        requests.append((key, ifNoneMatch))
+        if key == RouteTileStore.probeKey { probes += 1 } else { requests.append((key, ifNoneMatch)) }
         guard reachable else { throw HubError.unreachable }
+        if withoutTiles { throw HubError.rejected(status: 404, code: "not_found", message: "") }
         if let payload = partial[key] { return .fresh(payload, etag: nil) }
         guard let tile = tiles[key] else { return .fresh(tilePayload(key, segments: 0), etag: "\"empty\"") }
         if tile.etag == ifNoneMatch { return .notModified }
@@ -303,6 +309,18 @@ private actor GatedTileHub: HubTileFetching {
         let refresh = await tiles.refresh()
         #expect(refresh.pending.map(\.date) == [day2, day10])
         #expect(refresh.pending.allSatisfy { $0.lines.count == 1 && $0.lines[0].coordinates.count == 21 })
+    }
+
+    @Test func theMapReadsOnlyTheNewestPendingPoints() async throws {
+        let rig = try Rig()
+        _ = try await rig.store.pointSink.commit(walk(on: day2) + walk(on: day10), origin: .phone, endOfStream: true)
+        let directory = TempDirectory()
+        // An offline import of millions stands behind the limit; here 21 of 42 points.
+        let tiles = RouteTileStore(tiles: TileHub(), hub: rig.hub, store: rig.store, directory: directory.url, pendingLimit: 21)
+        let refresh = await tiles.refresh()
+        #expect(refresh.pending.map(\.date) == [day10])
+        #expect(refresh.pending.first?.lines.first?.coordinates.count == 21)
+        #expect(try await rig.store.recentPendingPoints(limit: 3).map(\.timestamp) == walk(on: day10).suffix(3).map(\.timestamp))
     }
 
     @Test func pendingRunsBreakAtLongGapsAndJumps() {

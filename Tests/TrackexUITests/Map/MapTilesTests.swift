@@ -11,6 +11,9 @@ private final class StubTiles: RouteTileProviding, @unchecked Sendable {
     let answer: Mutex<RouteTileRefresh>
     let tiles: Mutex<[RouteTileKey: RouteTile]>
     let trims = Mutex(0)
+    /// What `checkDeletions` answers (false: a deletion was made since the last refresh).
+    let deletionsAllow = Mutex(true)
+    let notedDays = Mutex<[Set<LocalDay>]>([])
 
     init(_ answer: RouteTileRefresh, tiles: [RouteTile] = []) {
         self.answer = Mutex(answer)
@@ -21,6 +24,8 @@ private final class StubTiles: RouteTileProviding, @unchecked Sendable {
     func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
     func refresh() async -> RouteTileRefresh { answer.withLock { $0 } }
     func trimMemory() { trims.withLock { $0 += 1 } }
+    func checkDeletions() async -> Bool { deletionsAllow.withLock { $0 } }
+    func noteHubDays(_ days: Set<LocalDay>) async { notedDays.withLock { $0.append(days) } }
 }
 
 /// One long line per day, `vertices` vertices each.
@@ -198,6 +203,46 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         // A v1 tile has no bands: one glow path even on the speed map.
         let plain = tile(key, [[10, 10, 20, 20]])
         #expect(Array(RouteTileGeometry.paths(of: plain, within: rect, padding: 0, origin: rect.origin, byBand: true).keys) == [nil])
+    }
+
+    @Test func aDeletionTurnsTilesOffBeforeTheReloadWaitsOnTheHub() async {
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])
+        let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []))
+        let model = MapModel(history: stub, zones: nil, tiles: tiles)
+        await model.load()
+        #expect(model.drawsFromTiles)
+
+        // A day is deleted on this phone; the reload's tracks read is slow to answer.
+        tiles.deletionsAllow.withLock { $0 = false }
+        tiles.answer.withLock { $0 = RouteTileRefresh(tilesAllowed: false, pending: []) }
+        await stub.holdNextTracks()
+        let reload = Task { await model.reload() }
+        let deadline = Date().addingTimeInterval(5)
+        while await !stub.isHolding, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await stub.isHolding)
+        #expect(!model.drawsFromTiles, "no draw reads tiles while the hub is asked")
+        await stub.release()
+        await reload.value
+        #expect(!model.drawsFromTiles)
+    }
+
+    @Test func eachHubTracksReplyTellsTheTileSourceItsDays() async {
+        let history = bigHistory(days: 3, vertices: 10)
+        let (model, tiles) = await model(history: history, answer: RouteTileRefresh(tilesAllowed: true, pending: []))
+        #expect(tiles.notedDays.withLock { $0.last } == Set(history.map(\.date)))
+        _ = model
+        // The saved copy says nothing about what the hub holds.
+        let (_, offline) = await self.model(history: history, answer: .none, origin: .cache)
+        #expect(offline.notedDays.withLock { $0.isEmpty })
+    }
+
+    @Test func aTapOnAV1TileFallsBackToTheLoadedTracks() async {
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let (model, _) = await model(history: history, answer: RouteTileRefresh(tilesAllowed: true, pending: pending))
+        #expect(model.drawsFromTiles)
+        // No tile carries days (v1, or not loaded yet): the loaded line 100 m north is the third day.
+        #expect(model.open(at: MapFixture.coordinate(500, 100), toleranceMetres: 20) == history[2].date)
     }
 
     @Test func anUnconfirmedDeletionKeepsTheMapOnLocalDrawing() async {

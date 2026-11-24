@@ -218,6 +218,8 @@ public actor HubClient: HubAPI, HubTileFetching {
             method: "GET", path: "/v1/tiles/\(key.z)/\(key.x)/\(key.y)",
             query: [("v", String(RouteTilePayload.detailVersion))])
         request.ifNoneMatch = ifNoneMatch
+        // A tile body is at most a few megabytes; a longer one is refused as it arrives, not buffered.
+        request.maxBodyBytes = RouteTilePayload.maxPayloadBytes
         let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
         if response.status == 304 { return .notModified }
         return .fresh(response.body, etag: response.noStore ? nil : response.etag)
@@ -311,7 +313,8 @@ public actor HubClient: HubAPI, HubTileFetching {
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout).send(urlRequest)
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout)
+            .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
     }
 
     private func decode<Value>(_ body: () throws -> Value) throws -> Value {
@@ -338,6 +341,8 @@ struct HubRequest: Sendable {
     var query: [(String, String)] = []
     var body: Data?
     var ifNoneMatch: String?
+    /// The longest body accepted, or nil for any (`HubTransport.send`).
+    var maxBodyBytes: Int?
 
     /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

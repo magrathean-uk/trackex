@@ -13,13 +13,21 @@ import TrackexStore
 /// A tile in memory is drawn at once. After each `refresh` (every map reload) a tile is revalidated
 /// once with `If-None-Match`; a 304 keeps it, a 200 replaces it on disk and in memory. A partial tile (the
 /// hub still warming a day: no `ETag`, `Cache-Control: no-store`) is drawn from memory only, never written
-/// to disk, and asked for again on the next view after `partialRetry`. The disk cache holds at most
+/// to disk, and asked for again on the next view after `partialRetry` (`retryDate` tells the map when). The
+/// disk cache holds at most
 /// `diskLimit` bytes; past it the least recently used files (by modification date, touched on every disk
 /// read and 304) go first. No request is
 /// sent while the hub is unreachable (for `backoff` after a failed request) or not paired; then only
 /// cached tiles are served. The cache is dropped whenever the phone's deletions change (a day, an area,
-/// an import undo, or the hub confirming one), and tiles are not allowed while a day deletion or undo is
-/// unconfirmed, so a deleted day never shows from a tile.
+/// an import undo, or the hub confirming one) and whenever a hub tracks reply no longer lists a day the
+/// cache was filled under (a deletion made elsewhere), and tiles are not allowed while a day deletion or
+/// undo is unconfirmed, so a deleted day never shows from a tile.
+///
+/// Downloads share one queue across every draw: at most `maxDownloads` requests at once (so at most that
+/// many bodies of at most `RouteTilePayload.maxPayloadBytes` are buffered), the most recently asked-for
+/// key first; a queued key not asked for again within `queueLifetime` (no longer drawn) is dropped. A hub that answers the tile
+/// route with 404 or 400 (a build without tiles, or without payload v2) turns tiles off, so the map draws
+/// locally.
 public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     /// Memory limits after Tesatlas's route tile cache: 128 MB up to 4 GB of RAM, 192 MB up to 6 GB,
     /// 256 MB above; at least 4096 entries, one per 64 KB of the byte limit.
@@ -70,38 +78,58 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         /// Bytes of tile files on disk; nil until first counted.
         var diskBytes: Int?
         var trimmingDisk = false
+        /// Clears removing files right now: the disk is neither read nor written meanwhile.
+        var clearingDisk = 0
+        /// Keys waiting for a download slot, each with when it was last asked for.
+        var queue: [RouteTileKey: Queued] = [:]
+        var order: UInt64 = 0
+        /// Downloads running now, across every `load`.
+        var running = 0
+        /// The hub's days the cache was filled under; nil until read from disk.
+        var knownDays: Set<LocalDay>?
+        var didReadKnownDays = false
+        /// The hub answered a tile request since launch.
+        var tilesServed = false
+        /// The hub answered the tile route with 404 or 400 since the last successful tile reply.
+        var tilesUnsupported = false
+    }
+
+    struct Queued {
+        var requestedAt: Date
+        var order: UInt64
     }
 
     /// A key a load took over, with the epoch and generation it started in.
-    private struct Claim {
+    struct Claim {
         var key: RouteTileKey
         var epoch: Int
         var generation: Int
     }
 
     let state = Mutex(State())
-    private let hub: any HubTileFetching
+    let hub: any HubTileFetching
     let directory: URL
     private let limits: Limits
     let diskLimit: Int
     private let partialRetry: TimeInterval
-    private let backoff: TimeInterval
+    let backoff: TimeInterval
     let clock: @Sendable () -> Date
-    private let deletionState: @Sendable () async throws -> RouteTileDeletionState
+    let deletionState: @Sendable () async throws -> RouteTileDeletionState
     private let pendingPoints: @Sendable () async throws -> [Point]
     private let isPaired: @Sendable () async -> Bool
 
     /// Tiles from `tiles`, cached in `directory` (a folder under Caches, never backed up), following the
     /// deletions and pending points of `store` and the pairing of `hub` (the same `HubClient` in the app).
     public convenience init(
-        tiles: any HubTileFetching, hub: any HubAPI, store: PhoneStore, directory: URL, limits: Limits = .forDevice()
+        tiles: any HubTileFetching, hub: any HubAPI, store: PhoneStore, directory: URL, limits: Limits = .forDevice(),
+        pendingLimit: Int = RouteTileStore.defaultPendingLimit
     ) {
         self.init(
             hub: tiles, directory: directory, limits: limits,
             deletionState: { try await store.routeTileDeletionState() },
             pendingPoints: {
                 let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
-                return scrub.pending(try await store.pendingPoints())
+                return scrub.pending(try await store.recentPendingPoints(limit: pendingLimit))
             },
             isPaired: {
                 if case .paired = await hub.pairingState() { return true }
@@ -130,6 +158,19 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         Self.excludeFromBackup(directory)
     }
 
+    /// Downloads in flight at once across every draw.
+    static let maxDownloads = 4
+    /// Keys the download queue holds; past it the least recently asked for go.
+    static let queueLimit = 256
+    /// A queued key not asked for again in this time is no longer drawn and is dropped.
+    static let queueLifetime: TimeInterval = 5
+    /// The tile asked for when the store has not heard from the hub's tile route since launch, so a hub
+    /// without tiles is found before the map selects them.
+    static let probeKey = RouteTileKey(z: RouteTileKey.minZoom, x: 0, y: 0)!
+    /// Pending points read for the map at most: the newest, so an offline import of millions is never
+    /// materialised for a draw.
+    public static let defaultPendingLimit = 50_000
+
     /// The disk cache's default size cap, 200 MB.
     public static let defaultDiskLimit = 200 * 1_048_576
 
@@ -152,45 +193,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
     }
 
-    public func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
-        let claimed: [Claim] = state.withLock { state in
-            var claimed: [Claim] = []
-            let now = clock()
-            for key in Set(keys).sorted() where !state.inFlight.contains(key) {
-                if let entry = state.memory[key], entry.checked == state.generation,
-                   entry.retryAt.map({ now < $0 }) ?? true { continue }
-                state.inFlight.insert(key)
-                claimed.append(Claim(key: key, epoch: state.epoch, generation: state.generation))
-            }
-            return claimed
-        }
-        guard !claimed.isEmpty else { return [] }
-        var changed: [RouteTileKey] = []
-        // At most four requests at once, so a zoom-out does not open dozens of pinned connections.
-        for chunk in stride(from: 0, to: claimed.count, by: 4).map({ Array(claimed[$0..<min($0 + 4, claimed.count)]) }) {
-            await withTaskGroup(of: RouteTileKey?.self) { group in
-                for claim in chunk {
-                    group.addTask {
-                        await self.loadOne(claim.key, epoch: claim.epoch, generation: claim.generation) ? claim.key : nil
-                    }
-                }
-                for await key in group { if let key { changed.append(key) } }
-            }
-        }
-        return changed
-    }
-
     public func refresh() async -> RouteTileRefresh {
-        let deletions: RouteTileDeletionState
-        do {
-            deletions = try await deletionState()
-        } catch {
-            return .none
-        }
-        if knownFingerprint() != deletions.fingerprint {
-            clear()
-            writeFingerprint(deletions.fingerprint)
-        }
+        guard let deletions = await readDeletions() else { return .none }
         state.withLock { state in
             state.generation += 1
             // A reload is when the hub is tried again.
@@ -198,9 +202,16 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         let pending = (try? await pendingPoints()).map(PendingTracks.days(from:)) ?? []
         let paired = await isPaired()
+        if paired { await probeTileRoute() }
+        let unsupported = state.withLock { $0.tilesUnsupported }
         let diskBytes = countedDiskBytes()
         let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
-        return RouteTileRefresh(tilesAllowed: paired && !deletions.hasUnconfirmed, pending: pending, hasCache: hasCache)
+        return RouteTileRefresh(
+            tilesAllowed: paired && !deletions.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache)
+    }
+
+    public func retryDate(for keys: [RouteTileKey]) -> Date? {
+        state.withLock { state in keys.compactMap { state.memory[$0]?.retryAt }.min() }
     }
 
     public func trimMemory() {
@@ -212,12 +223,15 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     /// Drops every tile in memory and on disk; loads already running write nothing back.
     public func clear() {
+        // Memory first, under the lock, so no draw finds a dropped tile while the files go.
         state.withLock { state in
             state.epoch += 1
             state.memory.removeAll()
             state.bytes = 0
             state.diskBytes = 0
+            state.clearingDisk += 1
         }
+        defer { state.withLock { $0.clearingDisk -= 1 } }
         if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
             for file in files where file.pathExtension == "tile" { try? FileManager.default.removeItem(at: file) }
         }
@@ -232,8 +246,14 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     // MARK: Loading
 
     /// True when the drawn content of `key` changed (it came from disk or the hub sent a new tile).
-    private func loadOne(_ key: RouteTileKey, epoch: Int, generation: Int) async -> Bool {
-        defer { _ = state.withLock { $0.inFlight.remove(key) } }
+    func loadOne(_ claim: Claim) async -> Bool {
+        let (key, epoch, generation) = (claim.key, claim.epoch, claim.generation)
+        defer {
+            state.withLock { state in
+                state.inFlight.remove(key)
+                state.running -= 1
+            }
+        }
         var changed = false
         var etag = state.withLock { $0.memory[key]?.etag }
         if !state.withLock({ $0.memory[key] != nil }), let (tile, tag) = readDisk(key) {
@@ -243,7 +263,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         let quiet = state.withLock { state in state.quietUntil.map { clock() < $0 } ?? false }
         guard !quiet else { return changed }
         do {
-            switch try await hub.tile(key, ifNoneMatch: etag) {
+            let reply = try await hub.tile(key, ifNoneMatch: etag)
+            markServed()
+            switch reply {
             case .notModified:
                 state.withLock { state in
                     if state.epoch == epoch, var entry = state.memory[key] {
@@ -261,6 +283,12 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
                 let tile = try RouteTilePayload.decode(payload, for: key)
                 let retryAt = clock().addingTimeInterval(partialRetry)
                 changed = insert(tile, etag: nil, checked: generation, epoch: epoch, retryAt: retryAt) || changed
+            }
+        } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
+            // A hub without tiles or payload v2: the next refresh turns tiles off; stop asking meanwhile.
+            state.withLock { state in
+                state.tilesUnsupported = true
+                state.quietUntil = clock().addingTimeInterval(backoff)
             }
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
             // Unreachable, unpaired or refused: serve the cache and stop asking until the next reload or
@@ -297,63 +325,11 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
     }
 
-    private var fingerprintFile: URL { directory.appendingPathComponent("deletions.txt") }
-
-    private func knownFingerprint() -> String? {
-        if let known = state.withLock({ $0.fingerprint }) { return known }
-        let stored = (try? Data(contentsOf: fingerprintFile)).flatMap { String(data: $0, encoding: .utf8) }
-        state.withLock { $0.fingerprint = stored }
-        return stored
-    }
-
-    private func writeFingerprint(_ fingerprint: String) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(fingerprint.utf8).write(to: fingerprintFile, options: .atomic)
-        state.withLock { $0.fingerprint = fingerprint }
-    }
-
     private static func excludeFromBackup(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var url = directory
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? url.setResourceValues(values)
-    }
-}
-
-/// The phone's points not uploaded yet as day tracks for the map: one line per run of points, broken
-/// where the source changes, the gap is over five minutes or the jump is over 5 km (the hub's longest
-/// drawn segment).
-enum PendingTracks {
-    static let maxGapSeconds: TimeInterval = 300
-    static let maxJumpMetres: Double = 5_000
-
-    static func days(from points: [Point]) -> [DayTrack] {
-        let byDay = Dictionary(grouping: points, by: \.day)
-        return byDay.keys.sorted().map { day in
-            let sorted = byDay[day, default: []].sorted { $0.timestamp < $1.timestamp }
-            var lines: [TrackLine] = []
-            var run: [Point] = []
-            func close() {
-                if run.count >= 2 {
-                    let speeds = run.compactMap { DisplayedPoints.plausibleSpeed(of: $0) }
-                    lines.append(TrackLine(
-                        coordinates: run.map(\.coordinate), source: run[0].source,
-                        meanSpeed: speeds.isEmpty ? nil : speeds.reduce(0, +) / Double(speeds.count), visits: 1))
-                }
-                run = []
-            }
-            for point in sorted {
-                if let last = run.last,
-                   last.source != point.source || point.timestamp.timeIntervalSince(last.timestamp) > maxGapSeconds
-                    || last.distance(to: point) > maxJumpMetres {
-                    close()
-                }
-                run.append(point)
-            }
-            close()
-            return DayTrack(date: day, lines: lines)
-        }
-        .filter { !$0.lines.isEmpty }
     }
 }

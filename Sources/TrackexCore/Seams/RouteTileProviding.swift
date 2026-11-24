@@ -46,11 +46,27 @@ public protocol RouteTileProviding: AnyObject, Sendable {
     /// The tile in memory, or nil.
     func cachedTile(_ key: RouteTileKey) -> RouteTile?
     /// Brings `keys` into memory (from disk, then the hub when it can be reached and the tile has not
-    /// been checked since the last refresh); returns the keys whose drawn content changed.
+    /// been checked since the last refresh); returns the keys whose area should be drawn again (their
+    /// drawn content changed, or they were dropped from the download queue and are asked for again when
+    /// next drawn).
     func load(_ keys: [RouteTileKey]) async -> [RouteTileKey]
     /// Called on every map reload: drops the cache when the deletions changed, marks every tile for one
     /// revalidation, and reports whether tiles may be drawn and what is pending upload.
     func refresh() async -> RouteTileRefresh
+    /// The deletions alone, read before a reload asks the hub for the history: drops the cache when they
+    /// changed; false when tiles must not be drawn (a deletion is unconfirmed or the state is unreadable).
+    func checkDeletions() async -> Bool
+    /// The days a hub tracks reply lists: when a day the cache was filled under is missing (deleted, maybe
+    /// by another paired client), every tile in memory and on disk is dropped before this returns.
+    func noteHubDays(_ days: Set<LocalDay>) async
+    /// The earliest time a partial tile among `keys` is asked for again; nil when none is partial.
+    func retryDate(for keys: [RouteTileKey]) -> Date?
     /// Empties the memory cache (memory warning, background).
     func trimMemory()
+}
+
+extension RouteTileProviding {
+    public func checkDeletions() async -> Bool { true }
+    public func noteHubDays(_ days: Set<LocalDay>) async {}
+    public func retryDate(for keys: [RouteTileKey]) -> Date? { nil }
 }

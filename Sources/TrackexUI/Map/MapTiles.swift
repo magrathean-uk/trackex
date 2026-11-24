@@ -42,7 +42,8 @@ extension MapModel {
     /// tiles in the cache (dropped whenever the deletions change, so they hold no deleted day; with
     /// nothing cached the saved copy is drawn locally), the all-time period, and a history large enough to
     /// need it. Speed colour and tap-to-day come from the tiles (payload v2; a v1 tile from an older hub
-    /// draws in the glow colour).
+    /// draws in the glow colour and its taps fall back to the loaded tracks). A hub without tiles (404) or
+    /// without payload v2 (400) makes the tile source refuse tiles, so the map draws locally.
     public var drawsFromTiles: Bool {
         guard routeTiles != nil, tileRefresh.tilesAllowed, !isStale || tileRefresh.hasCache,
               filter.period == .allTime
@@ -59,7 +60,8 @@ extension MapModel {
     }
 
     /// The day under a tap: with tiles on, what the glow overlay strokes itself (today and pending) first,
-    /// then the tiles under it (`RouteTileHitTest`, payload v2); otherwise the loaded and pending tracks.
+    /// then the tiles under it (`RouteTileHitTest`, payload v2), then the loaded tracks (a v1 tile from an
+    /// older hub carries no days, and a tile may not be loaded yet); otherwise the loaded and pending tracks.
     func tappedDay(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
         guard drawsFromTiles, let routeTiles else {
             return MapHitTest.day(
@@ -70,5 +72,6 @@ extension MapModel {
             clipCircles: clipCircles)
             ?? RouteTileHitTest.day(
                 at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
+            ?? MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: visibleDays, clipCircles: clipCircles)
     }
 }
