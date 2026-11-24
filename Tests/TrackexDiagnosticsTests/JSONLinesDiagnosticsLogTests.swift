@@ -141,4 +141,22 @@ import TrackexCore
         #expect(ids(try lines(exported)) == Array(0..<12))
         #expect(log.logFiles().count > 1)
     }
+
+    @Test func recoversAnInterruptedFinalRecord() throws {
+        let dir = try makeDirectory()
+        let current = dir.appendingPathComponent(JSONLinesDiagnosticsLog.currentFileName)
+        let previous = DiagnosticsEvent(kind: .launch, fields: ["i": .int(1)])
+        let partial = Data(("{\"fields\":{\"partial\":\"" + String(repeating: "x", count: 8192)).utf8)
+        try (DiagnosticsLine.encode(previous, identity: identity) + partial).write(to: current)
+
+        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity)
+        let share = dir.appendingPathComponent("share")
+        let firstExport = try log.exportFile(into: share)
+        #expect((try? ids(lines(firstExport))) == [1])
+
+        log.record(DiagnosticsEvent(kind: .launch, fields: ["i": .int(2)]))
+        let secondExport = try log.exportFile(into: share)
+        #expect((try? ids(lines(secondExport))) == [1, 2])
+        #expect((try? ids(lines(current))) == [1, 2])
+    }
 }

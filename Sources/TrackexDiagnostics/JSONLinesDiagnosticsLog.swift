@@ -66,7 +66,10 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
             state.synchronize()
             var data = Data()
             for file in state.files(maxRotatedFiles: maxRotatedFiles) {
-                data.append(try Data(contentsOf: file))
+                let contents = try Data(contentsOf: file)
+                if let lastNewline = contents.lastIndex(of: 0x0A) {
+                    data.append(contentsOf: contents[...lastNewline])
+                }
             }
             try data.write(to: target, options: .atomic)
             return target
@@ -203,11 +206,36 @@ final class DiagnosticsFileWriter: @unchecked Sendable {
             if !manager.fileExists(atPath: current.path) {
                 manager.createFile(atPath: current.path, contents: nil)
             }
-            guard let opened = try? FileHandle(forWritingTo: current),
-                  let end = try? opened.seekToEnd() else { return nil }
-            handle = opened
-            size = Int(end)
-            return opened
+            guard let opened = try? FileHandle(forUpdating: current) else { return nil }
+            do {
+                let end = try opened.seekToEnd()
+                let completeEnd = try lastCompleteLineEnd(in: opened, before: end)
+                if completeEnd < end { try opened.truncate(atOffset: completeEnd) }
+                try opened.seek(toOffset: completeEnd)
+                handle = opened
+                size = Int(completeEnd)
+                return opened
+            } catch {
+                try? opened.close()
+                return nil
+            }
+        }
+
+        /// Search backwards in bounded reads so reopening a healthy log reads only its last block.
+        private func lastCompleteLineEnd(in file: FileHandle, before end: UInt64) throws -> UInt64 {
+            var offset = end
+            while offset > 0 {
+                let count = min(offset, 4_096)
+                offset -= count
+                try file.seek(toOffset: offset)
+                guard let block = try file.read(upToCount: Int(count)), block.count == Int(count) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                if let newline = block.lastIndex(of: 0x0A) {
+                    return offset + UInt64(newline + 1)
+                }
+            }
+            return 0
         }
 
         private mutating func close() {
