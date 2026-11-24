@@ -81,8 +81,11 @@ import Testing
         #expect(TTLayout.floatingButton == 44)
         #expect(TTLayout.mapEdgeInset == TTSpace.m)
         #expect(TTLayout.mapEdgeInset == 12)
-        #expect(TTLayout.pillHeight == 40)
-        #expect(TTLayout.statusDot == 10)
+        #expect(TTLayout.compactBarHeight == 36)
+        #expect(TTLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
+        #expect(TTLayout.barDivider == 16)
+        #expect(TTLayout.zonePeekRows == 3)
+        #expect(TTLayout.mapChromeTop == 3)
         #expect(TTLayout.minimumTapTarget - 2 * TTLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
         #expect(TTLayout.stripBarMaxHeight == 22)
         #expect(TTLayout.legendWidth == 200)

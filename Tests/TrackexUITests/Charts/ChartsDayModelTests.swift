@@ -330,6 +330,7 @@ struct ChartsDayModelTests {
         model.askToDelete()
         await model.confirmDelete()?.value
         #expect(model.deletionBanner?.contains("still on the hub") == true)
+        #expect(model.deletionBanner?.contains("Upload details in Status") == true)
         #expect(model.deletionBanner?.contains("bad_request") == false)
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)

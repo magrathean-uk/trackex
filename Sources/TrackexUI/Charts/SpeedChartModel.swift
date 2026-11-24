@@ -165,6 +165,15 @@ public enum DayFormat {
         return hours > 0 ? "\(hours) h \(minutes) min" : "\(minutes) min"
     }
 
+    /// `duration` in words, for VoiceOver: "1 hour 15 minutes", "1 minute".
+    public static func durationSpoken(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600, minutes = total % 3600 / 60
+        let minuteWords = minutes == 1 ? "1 minute" : "\(minutes) minutes"
+        guard hours > 0 else { return minuteWords }
+        return "\(hours == 1 ? "1 hour" : "\(hours) hours") \(minuteWords)"
+    }
+
     public static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
         guard let metresPerSecond else { return "-" }
         return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnit(locale: locale))"

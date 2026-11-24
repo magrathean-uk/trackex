@@ -30,8 +30,8 @@
 # procs.txt.
 # TRACKEX_UI_SIM_NAME names the simulator (default trackex-ui-test); TRACKEX_UI_UDID picks one by UDID.
 #
-# Shared simulator (DEC-023): immediately before `simctl boot` the script waits until no simulator other
-# than its own device is booted and the 1-minute load is at most TRACKEX_UI_START_LOAD (default 12),
+# Shared simulator (DEC-023, narrowed by DEC-063): immediately before `simctl boot` the script waits, only
+# with TRACKEX_UI_EXCLUSIVE=1, until no simulator other than its own device is booted, and always until the 1-minute load is at most TRACKEX_UI_START_LOAD (default 12),
 # printing `ui-test: waiting for the simulator (<reason>)` and checking every 60 s, for at most
 # TRACKEX_UI_GATE_TIMEOUT (default 3600 s); on timeout it exits 75 without booting. Right after the boot,
 # and every 30 s during the fixed warm-up wait, it checks again; if another simulator came up it shuts its
@@ -83,7 +83,12 @@ find_device() {
 }
 booted_udids() { xcrun simctl list devices booted | sed -nE 's/.*\(([0-9A-F-]{36})\) \(Booted\).*/\1/p'; }
 
-other_booted() { booted_udids | grep -vxF "${udid:-none}" | tr '\n' ' ' | sed 's/ $//' || true; }
+# DEC-063: one reused simulator per project, not per Mac; other projects' simulators are ignored unless
+# TRACKEX_UI_EXCLUSIVE=1 asks for the old one-per-Mac wait (DEC-023).
+other_booted() {
+  [ "${TRACKEX_UI_EXCLUSIVE:-0}" = 1 ] || return 0
+  booted_udids | grep -vxF "${udid:-none}" | tr '\n' ' ' | sed 's/ $//' || true
+}
 
 udid="${TRACKEX_UI_UDID:-$(find_device)}"
 

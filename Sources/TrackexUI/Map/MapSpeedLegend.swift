@@ -36,7 +36,7 @@ public struct MapSpeedLegend: View {
         .padding(.vertical, TTSpace.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: width)  // at most the scaled width, less where the screen inset is narrower
-        .mapFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Self.accessibilityText())
         .accessibilityIdentifier("map.speedLegend")

@@ -31,10 +31,10 @@
 <body>
 <div class="page">
   <header>
-    <h1>Import, Settings, pairing, onboarding</h1>
+    <h1>Import, pairing and onboarding</h1>
     <p>Secondary screens keep the system grouped-list structure they have now, dark only, with accent buttons and status colours used only where a status is reported. Behaviour and rows are unchanged.</p>
   </header>
-  <nav class="top"><a href="index.html">Overview and tokens</a><a href="map.html">Map</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="sync.html">Sync sheet</a><a class="here" href="screens.html">Import, Settings, onboarding</a><a href="watch.html">Watch</a></nav>
+  <nav class="top"><a href="index.html">Overview and tokens</a><a href="map.html">Map</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="status.html">Status</a><a class="here" href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a></nav>
 
   <div class="row">
     <figure class="shot">
@@ -67,36 +67,9 @@
           </div>
         </div></div>
       </div></div>
-      <figcaption><b>Import.</b> Pushed from the menu. Health status with a green dot when background import is on, a determinate amber progress bar while a file imports, one section per finished import with its existing report rows.</figcaption>
+      <figcaption><b>Import.</b> Opened from Status. Health status with a green dot when background import is on, a determinate amber progress bar while a file imports, one section per finished import with its existing report rows.</figcaption>
     </figure>
 
-    <figure class="shot">
-      <div class="phone"><div class="screen">
-        <div class="navbar"><span class="back"><svg class="i lg"><use href="#i-chev-l"/></svg>Map</span><span class="ttl">Settings</span></div>
-        <div class="scroll"><div class="list">
-          <div class="notif">
-            <svg class="i lg c-pending"><use href="#i-bell-slash"/></svg>
-            <div><div class="t-bannerTitle c-pending">Notifications are off</div><div class="t-footnote">Trackex cannot tell you when tracking has stopped. Turn notifications on in Settings.</div><span class="capsule control">Open Settings</span></div>
-          </div>
-          <div class="sec">Hub</div>
-          <div class="grp">
-            <div class="r">Address<span class="v">10.0.0.1:8443</span></div>
-            <div class="r">Pairing<span class="v">Paired</span></div>
-          </div>
-          <div class="sec">Upload</div>
-          <div class="grp">
-            <div class="r">Last upload<span class="v">9:38</span></div>
-            <div class="r">Queue<span class="v">Empty</span></div>
-            <div class="r">Quarantined points<span class="v">0</span></div>
-            <div class="r">Pending deletions<span class="v">0</span></div>
-          </div>
-          <div class="sec">Watch</div>
-          <div class="grp"><div class="r">Watch<svg class="i sm c-tertiary"><use href="#i-chev-r"/></svg></div></div>
-          <div class="foot c-tertiary" style="text-align:center;margin-top:18px">build 214 · 1f0f353</div>
-        </div></div>
-      </div></div>
-      <figcaption><b>Settings.</b> Same sections and rows as now (M03-T09), dark. The notifications card uses the pending colour. The build line is tertiary.</figcaption>
-    </figure>
 
     <figure class="shot">
       <div class="phone"><div class="screen">
@@ -106,11 +79,11 @@
           <p>Trackex records where you move, all day, and keeps it on your own hub. Choose Always so it can keep going when the app is closed.</p>
           <div class="bottom">
             <span class="capsule accent big">Allow Location</span>
-            <div class="dots"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+            <div class="dots"><i class="on"></i><i></i><i></i><i></i></div>
           </div>
         </div>
       </div></div>
-      <figcaption><b>Onboarding.</b> One dark page per step (Location, Motion, notifications, pairing, Health import), a large glyph in a soft amber tile, one accent button.</figcaption>
+      <figcaption><b>Onboarding.</b> One dark page per step (Location, notifications, pairing, then zones and Health import), a large glyph in a soft amber tile, one accent button.</figcaption>
     </figure>
 
     <figure class="shot">
@@ -120,14 +93,14 @@
           <div class="t-pageTitle" style="text-align:center">Pair with your hub</div>
           <p style="text-align:center">Run <span class="t-code" style="color:var(--textPrimary)">trackex-hub invite</span> on your server and paste or scan the invitation.</p>
           <div class="codefield t-code" style="margin-top:22px">trackex://pair?hub=https%3A%2F%2F10.0.0.1%3A8443&amp;fp=3F9A…C21E&amp;code=•••••••</div>
-          <div style="display:flex;gap:10px;margin-top:12px"><span class="capsule control" style="flex:1">Paste</span><span class="capsule control" style="flex:1">Scan</span></div>
+          <div style="display:flex;gap:10px;margin-top:12px"><span class="capsule control" style="flex:1">Paste</span><span class="capsule control" style="flex:1">Scan</span><span class="capsule control" style="flex:1">Picture</span></div>
           <div class="bottom">
             <span class="capsule accent big">Pair</span>
-            <div class="dots"><i></i><i></i><i></i><i class="on"></i><i></i></div>
+            <div class="dots"><i></i><i></i><i class="on"></i><i></i></div>
           </div>
         </div>
       </div></div>
-      <figcaption><b>Pairing.</b> The invitation in monospace on a raised field, Paste and Scan as control buttons, Pair as the accent button.</figcaption>
+      <figcaption><b>Pairing.</b> The invitation in monospace on a raised field, Paste, Scan and Picture as control buttons, Pair as the accent button.</figcaption>
     </figure>
   </div>
 </div>

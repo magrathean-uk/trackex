@@ -8,28 +8,28 @@ import TrackexUI
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-@Suite struct SyncHeadlineTests {
+@Suite struct StatusHeadlineTests {
     @Test func stoppedTrackingComesBeforeEverythingElse() {
         let quiet = OutboxStatus()
-        let stopped = SyncHeadline(quiet, history: hubFresh, stopped: .locationOff)
+        let stopped = StatusHeadline(quiet, history: hubFresh, stopped: .locationOff)
         #expect(stopped.title == "Tracking stopped" && stopped.tone == .error)
         let withTrouble = OutboxStatus(pendingPoints: 5, quarantinedPoints: 3)
-        #expect(SyncHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
-        #expect(SyncHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
+        #expect(StatusHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
+        #expect(StatusHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
     }
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(SyncHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
-        #expect(SyncHeadline(quiet, history: hubFresh).tone == .ok)
-        let unknown = SyncHeadline(quiet, history: nil)
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
+        let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
     }
 
     @Test func heldBackPointsUsePlainWords() {
-        let held = SyncHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
+        let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
         #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(SyncHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
         #expect(note.contains("Send again"))
@@ -116,6 +116,48 @@ private final class FakeZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
+/// A zone store whose save waits until the test releases it, and says when a save has started.
+private final class HeldZones: ZoneStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Zone]
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+    let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+
+    init(_ zones: [Zone] = []) {
+        stored = zones
+        (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func zones() async throws -> [Zone] { lock.withLock { stored } }
+    func save(_ zone: Zone) async throws {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if released { return true }
+                held = continuation
+                return false
+            }
+            enteredContinuation.yield()
+            if resumeNow { continuation.resume() }
+        }
+        lock.withLock {
+            stored.removeAll { $0.id == zone.id }
+            stored.append(zone)
+        }
+    }
+    func release() {
+        let continuation = lock.withLock {
+            released = true
+            defer { held = nil }
+            return held
+        }
+        continuation?.resume()
+    }
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
+}
+
 private struct NoDeletions: DeletionCoordinator {
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
     func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
@@ -147,6 +189,38 @@ private struct NoDeletions: DeletionCoordinator {
         model.beginNew(at: here)
         model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
         #expect(model.draft?.circle.centre == Coordinate(latitude: 11, longitude: 21))
+    }
+
+    @Test func aLateSaveLeavesANewerDraftAloneAndOffersNoPurgeForAnExistingZone() async throws {
+        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
+        let store = HeldZones([zone])
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginEdit(zone)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        let newer = model.draft
+        store.release()
+        await save.value
+        #expect(model.draft == newer && newer != nil)
+        #expect(model.offer == nil)
+    }
+
+    @Test func aLateSaveOfANewZoneStillOffersItsPurge() async throws {
+        let store = HeldZones()
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginNew(at: here)
+        let saved = try #require(model.draft)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
+        model.beginEdit(existing)
+        store.release()
+        await save.value
+        #expect(model.draft == existing)
+        #expect(model.offer?.id == saved.id && model.offer?.outcome == .offered)
     }
 
     @Test func aZoneIsRemovedOnlyAfterConfirming() async {

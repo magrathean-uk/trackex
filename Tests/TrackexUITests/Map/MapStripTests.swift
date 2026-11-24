@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -153,6 +154,19 @@ struct MapStripTests {
         #expect(model.open(at: onLine, toleranceMetres: 50) == MapFixture.day("2024-12-31"))
     }
 
+    @Test("VoiceOver's escape closes the open strip and asks for focus on the period, once")
+    func escapeClosesStripAndRequestsPeriodFocus() async {
+        let (model, _) = await loadedModel()
+        model.escapeStrip()
+        #expect(model.periodFocusRequest == 0)
+        model.isStripOpen = true
+        model.escapeStrip()
+        #expect(!model.isStripOpen)
+        #expect(model.periodFocusRequest == 1)
+        model.escapeStrip()
+        #expect(model.periodFocusRequest == 1)
+    }
+
     @Test("Bars scale to the row's longest distance")
     func barFraction() {
         #expect(MapTimeStrip.fraction(1000, of: 4000) == 0.25)
@@ -193,8 +207,8 @@ struct MapStripTests {
     @Test("The pill's day count reads 1 day, n days, grouped")
     func dayCount() {
         let gb = Locale(identifier: "en_GB")
-        #expect(MapPeriodPill.dayCountText(1, locale: gb) == "1 day")
-        #expect(MapPeriodPill.dayCountText(0, locale: gb) == "0 days")
-        #expect(MapPeriodPill.dayCountText(1284, locale: gb) == "1,284 days")
+        #expect(MapBar<EmptyView>.dayCountText(1, locale: gb) == "1 day")
+        #expect(MapBar<EmptyView>.dayCountText(0, locale: gb) == "0 days")
+        #expect(MapBar<EmptyView>.dayCountText(1284, locale: gb) == "1,284 days")
     }
 }

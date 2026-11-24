@@ -3,7 +3,6 @@ import Observation
 import TrackexCore
 
 /// State of the all-time map.
-///
 /// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory, so
 /// the period filter and the speed switch only choose what is drawn and never wait on the hub. The level
 /// follows the zoom; a level not loaded yet is fetched once while the current one stays on screen. Clip
@@ -35,6 +34,8 @@ public final class MapModel {
 
     /// True while the time strip under the period pill is open.
     public var isStripOpen = false
+    /// Bumped when VoiceOver's escape closes the strip (`escapeStrip()`); the bar then focuses the period.
+    public internal(set) var periodFocusRequest = 0
 
     public private(set) var phase: Phase = .loading
     /// The level the zoom asks for.
@@ -45,7 +46,7 @@ public final class MapModel {
     public private(set) var isStale = false
     /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
     public private(set) var staleCause: HistoryCacheCause?
-    /// Where the level on screen came from and when, for the status dot and the Sync sheet. It follows
+    /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
     public private(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.
@@ -282,8 +283,7 @@ public final class MapModel {
         filter.anchor = anchor
     }
 
-    /// Opens the day of the line under a tap, if there is one. While the time strip is open the tap
-    /// only closes it.
+    /// Opens the day of the line under a tap, if there is one. While the time strip is open the tap only closes it.
     @discardableResult
     public func open(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
         if isStripOpen {

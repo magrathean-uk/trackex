@@ -3,10 +3,12 @@ import SwiftUI
 
 /// The round speed button over the map: off, a `speedometer` glyph on the floating surface; on, an
 /// accent fill with an `onFill` glyph. It switches the routes between the glow and speed colours.
-struct MapSpeedButton: View {
+public struct MapSpeedButton: View {
     @Binding var isOn: Bool
 
-    var body: some View {
+    public init(isOn: Binding<Bool>) { _isOn = isOn }
+
+    public var body: some View {
         Button { isOn.toggle() } label: {
             Image(systemName: "speedometer")
                 .font(TTType.bodyText)
@@ -27,7 +29,7 @@ struct MapSpeedButton: View {
         let isOn: Bool
 
         func body(content: Content) -> some View {
-            if isOn { content } else { content.mapFloatingSurface(Circle()) }
+            if isOn { content } else { content.ttFloatingSurface(Circle()) }
         }
     }
 }

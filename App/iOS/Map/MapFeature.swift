@@ -14,9 +14,10 @@ extension EnvironmentValues {
     @Entry var openedDay: LocalDay?
 }
 
-/// Where the map's menu button leads. The shell decides how each one opens.
+/// Where the map leads besides a day: Status (the trailing bar cell) and, from Status, Zones and Import.
+/// The shell decides how each one opens.
 enum MapMenuItem: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case zones, importData, sync, settings
+    case zones, importData, status
 
     var id: String { rawValue }
 
@@ -24,8 +25,7 @@ enum MapMenuItem: String, CaseIterable, Identifiable, Hashable, Sendable {
         switch self {
         case .zones: "Zones"
         case .importData: "Import"
-        case .sync: "Sync"
-        case .settings: "Settings"
+        case .status: "Status"
         }
     }
 
@@ -33,13 +33,12 @@ enum MapMenuItem: String, CaseIterable, Identifiable, Hashable, Sendable {
         switch self {
         case .zones: "circle.dashed"
         case .importData: "square.and.arrow.down"
-        case .sync: "arrow.triangle.2.circlepath"
-        case .settings: "gearshape"
+        case .status: "ellipsis"
         }
     }
 }
 
-/// The action the map's menu calls; the shell sets it on the map entry view.
+/// The action the map's Status cell (and Status's own rows) call; the shell sets it on the map entry view.
 struct MapMenuAction: Sendable {
     let perform: @MainActor @Sendable (MapMenuItem) -> Void
 
@@ -51,14 +50,15 @@ extension EnvironmentValues {
     @Entry var openMapMenuItem = MapMenuAction { _ in }
 }
 
-/// What the shell knows that the map's status dot reads: the outbox status and whether
+/// What the shell knows that the map's Status cell reads: the outbox status, a lost pairing and whether
 /// notifications are allowed.
 struct MapShellStatus: Equatable, Sendable {
     var outbox: OutboxStatus?
+    var pairingLoss: PairingLoss?
     var notificationsAllowed = true
 }
 
-/// Tells the shell where the map's history came from, for the Sync sheet.
+/// Tells the shell where the map's history came from, for the Status sheet.
 struct HistoryFreshnessAction: Sendable {
     let perform: @MainActor @Sendable (HistoryFreshness?) -> Void
 

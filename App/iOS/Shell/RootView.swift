@@ -2,8 +2,9 @@ import SwiftUI
 import TrackexUI
 
 /// The app root: onboarding until it was finished, then always the map as the root of one
-/// `NavigationStack`, with no tab bar. The map's menu pushes Zones, Import and Settings; it and the
-/// map's status dot open the Sync sheet. A lost pairing shows a card over the map, never onboarding.
+/// `NavigationStack`, with no tab bar. The map bar's trailing cell opens the Status sheet; Status's Zones
+/// and Import rows close it and push onto the map's stack. A lost pairing shows a card over the map, never
+/// onboarding.
 struct RootView: View {
     let model: AppModel
 
@@ -22,16 +23,19 @@ struct RootView: View {
 private struct MainStack: View {
     let model: AppModel
     @State private var path: [MapMenuItem] = []
-    @State private var showSync = false
+    @State private var showStatus = false
+    @State private var statusDetent: PresentationDetent = .medium
     @State private var showPairing = false
     @State private var historyFreshness: HistoryFreshness?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         NavigationStack(path: $path) {
             FeatureHost.entry(MapFeature.self, model.environment)
                 .environment(\.openMapMenuItem, MapMenuAction { item in open(item) })
                 .environment(\.mapShellStatus, MapShellStatus(
-                    outbox: model.outboxStatus, notificationsAllowed: model.notificationAnswer != .refused))
+                    outbox: model.outboxStatus, pairingLoss: model.router.pairingLoss,
+                    notificationsAllowed: model.notificationAnswer != .refused))
                 .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
                 .overlay(alignment: .bottomLeading) {
                     MapCards(model: model, pair: { showPairing = true }, addZones: { path.append(.zones) })
@@ -39,18 +43,26 @@ private struct MainStack: View {
                 .navigationDestination(for: MapMenuItem.self) { item in destination(item) }
         }
         .pairingSheet(isPresented: $showPairing, model: model)
-        .sheet(isPresented: $showSync) {
-            NavigationStack { SyncSheet(model: model, history: historyFreshness) }
+        .sheet(isPresented: $showStatus) {
+            StatusSheet(
+                model: model, history: historyFreshness,
+                open: { item in
+                    showStatus = false
+                    path.append(item)
+                },
+                done: { showStatus = false }, detent: $statusDetent)
                 .accessibilityIdentifier("sync.sheet")
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.medium, .large], selection: $statusDetent)
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Color.surfaceBase)
         }
     }
 
     private func open(_ item: MapMenuItem) {
-        if item == .sync {
-            showSync = true
+        if item == .status {
+            // Medium by default, large at the accessibility text sizes.
+            statusDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+            showStatus = true
         } else {
             path.append(item)
         }
@@ -60,15 +72,14 @@ private struct MainStack: View {
         switch item {
         case .zones: FeatureHost.entry(ZonesFeature.self, model.environment)
         case .importData: FeatureHost.entry(ImportFeature.self, model.environment)
-        case .settings: SettingsScreen(model: model)
-        // Never pushed: open(_:) routes Sync to the sheet; this case only completes the switch.
-        case .sync: SyncSheet(model: model, history: historyFreshness)
+        // Never pushed: open(_:) routes Status to the sheet; this case only completes the switch.
+        case .status: EmptyView()
         }
     }
 }
 
 /// The cards over the map: "Restoring zones" on a fresh install waiting for its zones (DEC-062), and the lost
-/// pairing. They stop short of the map's round buttons at the right, so the menu stays reachable, and sit above
+/// pairing. They stop short of the speed button at the bottom right, so it stays reachable, and sit above
 /// the speed legend, which the map draws in the same corner while speed colouring is on (the shell cannot see
 /// that switch).
 private struct MapCards: View {
@@ -91,7 +102,7 @@ private struct MapCards: View {
         }
         .padding(.leading, TTLayout.mapEdgeInset)
         .padding(.bottom, TTLayout.mapEdgeInset + legendClearance)
-        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
+        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset + TTSpace.s)
     }
 }
 

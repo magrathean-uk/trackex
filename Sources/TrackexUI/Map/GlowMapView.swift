@@ -6,8 +6,8 @@ import SwiftUI
 import TrackexCore
 import UIKit
 
-/// The all-time map: a muted dark `MKMapView` with one `GlowOverlay`, drawn by `GlowOverlayRenderer`
-/// from the model's visible days and clip circles. Zoom changes pick the simplification level; a
+/// The all-time map: a muted dark `MKMapView` under the neutral `MapVeilOverlay`, with one `GlowOverlay`,
+/// drawn by `GlowOverlayRenderer` from the model's visible days and clip circles. Zoom changes pick the simplification level; a
 /// tap opens the day of the line under it.
 public struct GlowMapView: UIViewRepresentable {
     let model: MapModel
@@ -82,6 +82,7 @@ public struct GlowMapView: UIViewRepresentable {
             // The renderer delegate must be in place before the overlay is added, or MapKit caches
             // an empty renderer.
             mapView.delegate = self
+            MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             mapView.addOverlay(overlay, level: .aboveRoads)
 
             // A single tap waits for a double tap to fail, so double-tap zoom never opens a day.
@@ -182,7 +183,9 @@ public struct GlowMapView: UIViewRepresentable {
         ) -> Bool { true }
 
         public func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            overlay === self.overlay ? glowRenderer : MKOverlayRenderer(overlay: overlay)
+            if overlay === self.overlay { return glowRenderer }
+            if overlay is MapVeilOverlay { return MapVeilRenderer(overlay: overlay) }
+            return MKOverlayRenderer(overlay: overlay)
         }
 
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {

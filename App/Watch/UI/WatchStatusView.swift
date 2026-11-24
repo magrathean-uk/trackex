@@ -1,9 +1,11 @@
 import SwiftUI
 import TrackexUI
 
-/// The watch app's status screen, laid out to fit the 49 mm Ultra 2 without scrolling: the state glyph over
-/// the state word, one caption carrying phone presence, points waiting and the last handover, and one
-/// full-width control (`docs/design/mockups/watch.html`).
+/// The watch app's status screen (`docs/design/mockups/watch.html`): the state glyph beside the state word
+/// (`watch.state`), one caption with the phone line and the handover line, and one full-width control
+/// (`watch.control`). At the default text size it fits the 49 mm Ultra 2 on one screen; with larger text
+/// the whole column scrolls with the Crown, the control included. Nothing is forced onto one line or scaled
+/// to fit.
 struct WatchStatusView: View {
     let model: WatchStatusModel
     @State private var showDiagnostics = false
@@ -12,24 +14,10 @@ struct WatchStatusView: View {
 
     var body: some View {
         let status = model.status
-        VStack(spacing: 0) {
-            Image(systemName: status.glyph)
-                .font(TTType.watchGlyph)
-                .foregroundStyle(colour(for: status.tone))
-                .accessibilityHidden(true)
-            Text(status.label)
-                .font(TTType.watchState)
-                .foregroundStyle(stateColour(for: status.tone))
-                .padding(.top, TTSpace.xs)
-                .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
-            caption
-                .padding(.top, TTSpace.s)
-            Spacer(minLength: TTSpace.s)
-            control(for: status)
-                .padding(.horizontal, TTSpace.m)
+        ViewThatFits(in: .vertical) {
+            column(status, fills: true)
+            ScrollView { column(status, fills: false) }
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.surfaceBase)
@@ -38,10 +26,50 @@ struct WatchStatusView: View {
         }
     }
 
+    /// The glyph, word, caption and control; `fills` pushes the control to the foot of one screen.
+    private func column(_ status: WatchStatus, fills: Bool) -> some View {
+        VStack(spacing: 0) {
+            state(status)
+            caption
+                .padding(.top, TTSpace.s)
+            if fills {
+                Spacer(minLength: TTSpace.s)
+            } else {
+                Color.clear.frame(height: TTSpace.s)
+            }
+            control(for: status)
+        }
+        .padding(.horizontal, TTSpace.m)
+    }
+
+    /// The glyph beside the word, baseline aligned 8 pt apart; the glyph above the word where they do not
+    /// fit side by side. A one-second hold opens the pilot diagnostics, also as a VoiceOver action.
+    private func state(_ status: WatchStatus) -> some View {
+        let glyph = Image(systemName: status.glyph)
+            .font(TTType.watchGlyph)
+            .foregroundStyle(colour(for: status.tone))
+            .accessibilityHidden(true)
+        let word = Text(status.label)
+            .font(TTType.watchState)
+            .foregroundStyle(stateColour(for: status.tone))
+            .fixedSize(horizontal: false, vertical: true)
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) { glyph; word.fixedSize() }
+            VStack(spacing: TTSpace.xs) { glyph; word }
+        }
+        .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+        .contentShape(Rectangle())
+        .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction(named: "Open diagnostics") { showDiagnostics = true }
+        .accessibilityIdentifier("watch.state")
+    }
+
     private var caption: some View {
         VStack(spacing: 0) {
-            Text(model.phoneLine)
+            Text(model.phoneLine).fixedSize(horizontal: false, vertical: true)
             Text(WatchCaption.handover(waiting: model.waitingPoints, last: model.lastHandover))
+                .fixedSize(horizontal: false, vertical: true)
         }
         .font(TTType.watchCaption)
         .foregroundStyle(Color.textSecondary)
@@ -53,6 +81,8 @@ struct WatchStatusView: View {
         return Button { model.perform() } label: {
             Text(status.controlTitle)
                 .font(TTType.watchControl)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, TTSpace.xs)
                 .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
         }
         .buttonStyle(.plain)
@@ -66,6 +96,7 @@ struct WatchStatusView: View {
         }
         .contentShape(Capsule())
         .accessibilityLabel(status.controlAccessibilityLabel)
+        .accessibilityIdentifier("watch.control")
     }
 
     private func fill(for control: WatchStatus.Control) -> Color {
