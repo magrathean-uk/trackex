@@ -375,13 +375,17 @@ def check_stay(stay, events):
         # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
         covering = [e for e in fix_summaries(events)
                     if e.t >= enter.t and e.t > stay.since and e.t - (number(e.f("window_s")) or 0) <= stay.until]
+        counts = [e.f("full_in_zone") for e in covering]
         if not covering:
-            return ["GPS sleep: no fix_summary line covers the stay"], facts
-        extra_count = sum(count(e, "full_in_zone") for e in covering)
-        facts["extra_fixes"] = extra_count
-        if extra_count:
-            failures.append(f"GPS sleep: {extra_count} full-accuracy fix(es) inside the zone after the one that "
-                            f"placed the watch inside (from fix_summary lines)")
+            failures.append("GPS sleep: no fix_summary line covers the stay")
+        elif any(type(value) is not int or value < 0 for value in counts):
+            failures.append("GPS sleep: missing or invalid full_in_zone on a covering fix_summary line")
+        else:
+            extra_count = sum(counts)
+            facts["extra_fixes"] = extra_count
+            if extra_count:
+                failures.append(f"GPS sleep: {extra_count} full-accuracy fix(es) inside the zone after the one that "
+                                f"placed the watch inside (from fix_summary lines)")
     else:
         inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
                   and stay.since < e.t <= stay.until
@@ -400,11 +404,13 @@ def check_stay(stay, events):
     if not after:
         failures.append("recovery: no kept point after leaving")
         return failures, facts
-    distance = edge_distance(coords(after[0].fields) or centre, enter.fields, "")
-    facts["exit_edge_m"] = distance
-    if coords(after[0].fields) is None:
+    point = coords(after[0].fields)
+    if point is None:
         failures.append("recovery: first point after leaving has no position")
-    elif distance > ZONE_EXIT_BAR_M:
+        return failures, facts
+    distance = edge_distance(point, enter.fields, "")
+    facts["exit_edge_m"] = distance
+    if distance > ZONE_EXIT_BAR_M:
         failures.append(f"recovery: first point after leaving {fmt_m(distance)} from the zone edge, "
                         f"over {ZONE_EXIT_BAR_M:.0f} m")
     return failures, facts
@@ -675,7 +681,8 @@ def measure(events, all_events):
     stays = [s for s in zone_stays(all_events) if s.enter in events]
     if stays:
         results = [check_stay(s, all_events) for s in stays]
-        extra = sum(f.get("extra_fixes", 0) for _, f in results)
+        counts = [f["extra_fixes"] for _, f in results if "extra_fixes" in f]
+        extra = str(sum(counts)) if len(counts) == len(results) else "unknown number of"
         edges = [f.get("exit_edge_m") for _, f in results]
         measured = [d for d in edges if d is not None]
         worst = fmt_m(max(measured)) if measured else "none"

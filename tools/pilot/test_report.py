@@ -748,6 +748,44 @@ class SummaryLineZoneSleepTests(LogDirTest):
         self.assertEqual(code, 1)
         self.assertIn("FAIL stay 1: GPS sleep: 2 full-accuracy fix(es) inside the zone", out)
 
+    def test_missing_or_malformed_full_accuracy_count_fails(self):
+        for counter in (None, False, -1, 0.5, "0"):
+            with self.subTest(counter=counter), tempfile.TemporaryDirectory() as directory:
+                log = Log()
+                self.stay(log, T0, in_zone=counter)
+                if counter is None:
+                    fields = next(line["fields"] for line in log.lines if line["fields"].get("event") == "fix_summary")
+                    del fields["full_in_zone"]
+                log.write(directory)
+                code, out = run(["zone-sleep", "--logs", directory])
+                self.assertEqual(code, 1, out)
+                self.assertIn("GPS sleep: missing or invalid full_in_zone", out)
+
+    def test_incomplete_counts_do_not_hide_the_measured_exit_distance(self):
+        log = Log()
+        self.stay(log, T0, in_zone=2)
+        log.summary(T0 + 90, gps=3, full_in_zone=None, window_s=30.0)
+        log.write(self.dir)
+
+        code, out = run(["summary", self.dir])
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("unknown number of full-accuracy fixes inside after placement", out)
+        self.assertIn("worst first point after leaving 100.0 m from the edge, bar 150 m: pass", out)
+
+    def test_missing_summary_and_position_do_not_pass_the_exit_distance_bar(self):
+        log = Log()
+        log.summary(T0 - 100, gps=3, full_in_zone=0)
+        self.stay(log, T0, summary=False)
+        fields = next(line["fields"] for line in log.lines if line["fields"].get("kept") is True)
+        del fields["lat"], fields["lon"]
+        log.write(self.dir)
+
+        code, out = run(["summary", self.dir])
+
+        self.assertEqual(code, 0, out)
+        self.assertIn("worst first point after leaving none from the edge, bar 150 m: fail", out)
+
     def test_summary_of_another_stay_is_not_counted(self):
         log = Log()
         log.summary(T0 - 100, gps=5, full_in_zone=4, window_s=60.0)
