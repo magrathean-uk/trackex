@@ -113,6 +113,65 @@ import TrackexCore
         #expect(await upgraded.filterState(orStored: stored).held?.timestamp == watchPoint(7).timestamp)
     }
 
+    /// Rollback blocker: with a drained queue whose checkpoint is empty, build 12 holds one outside fix in the
+    /// tracker's own state and leaves the queue file untouched (it released nothing). After the re-upgrade that held
+    /// fix is newer than the queue's checkpoint and must survive, at launch and at the next write.
+    @Test func aHeldFixAnOlderBuildSavedAfterARollbackWinsOverAStaleCheckpoint() async throws {
+        let persistence = MemoryPersistence()
+        let filter = ZoneFilter()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        var state = ZoneFilterState()
+        try await queue.append(filter.filterLater([watchPoint(0), watchPoint(10)], zones: [], state: &state), filterState: state)
+        try await queue.append(filter.finish(zones: [], state: &state), filterState: state)
+        let installID = await queue.installID
+        let sealed = try await queue.seal()
+        #expect(try await queue.acknowledge(WatchAck(installID: installID, ackedSeq: sealed.last?.seq ?? 0)) == 1)
+        #expect(await queue.unacknowledgedPointCount == 0 && state == ZoneFilterState())
+
+        var build12 = state
+        #expect(filter.filterLater([watchPoint(20)], zones: [], state: &build12).isEmpty)
+        #expect(build12.held?.timestamp == watchPoint(20).timestamp)
+
+        let upgraded = try WatchBatchQueue(persistence: persistence)
+        #expect(upgraded.openedFilterState(orStored: build12) == build12) // new-api
+        var resumed = await upgraded.filterState(orStored: build12)
+        #expect(resumed.held?.timestamp == watchPoint(20).timestamp)
+        try await upgraded.append(filter.filterLater([watchPoint(30)], zones: [], state: &resumed), filterState: resumed)
+        try await upgraded.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
+        let handed = try await upgraded.seal().flatMap(\.points).map(\.timestamp)
+        #expect(handed == [watchPoint(20), watchPoint(30)].map(\.timestamp))
+    }
+
+    /// The same check in a fresh install: the queue's checkpoint was empty from the start, so any held fix the
+    /// tracker kept is newer.
+    @Test func aNeverUsedCheckpointLeavesTheTrackersHeldFix() async throws {
+        let persistence = MemoryPersistence()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        try await queue.append([], filterState: ZoneFilterState())
+        let held = ZoneFilterState(previousRaw: watchPoint(5), previousRawInside: false, held: watchPoint(5))
+        let reopened = try WatchBatchQueue(persistence: persistence)
+        #expect(await reopened.filterState(orStored: held) == held)
+    }
+
+    /// Issue 80 still holds after a finish: the queue's empty checkpoint (the held fix released into it) wins over
+    /// the tracker's copy from a write before, so the fix is not handed over twice.
+    @Test func aFinishWrittenOnlyToTheQueueIsNotUndoneByTheTrackersOlderCopy() async throws {
+        let persistence = MemoryPersistence()
+        let filter = ZoneFilter()
+        let queue = try WatchBatchQueue(persistence: persistence)
+        var state = ZoneFilterState()
+        try await queue.append(filter.filterLater([watchPoint(0)], zones: [], state: &state), filterState: state)
+        let trackerCopy = state
+        try await queue.append(filter.finish(zones: [], state: &state), filterState: state)
+
+        let reopened = try WatchBatchQueue(persistence: persistence)
+        #expect(reopened.openedFilterState(orStored: trackerCopy) == ZoneFilterState()) // new-api
+        var resumed = await reopened.filterState(orStored: trackerCopy)
+        #expect(resumed == ZoneFilterState())
+        try await reopened.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
+        #expect(try await reopened.seal().flatMap(\.points).map(\.timestamp) == [watchPoint(0).timestamp])
+    }
+
     @Test func failedSaveChangesNothing() async throws {
         let persistence = MemoryPersistence()
         let queue = try WatchBatchQueue(persistence: persistence)

@@ -137,15 +137,17 @@ extension WatchTracker {
             notPersisted(error: "\(error)")
             return
         }
-        if persistFailing {
-            record(.session, ["event": .string("points_persisted_after_retry"), "inputs": .int(unpersisted.count)])
-            persistFailing = false
-        }
+        let written = unpersisted.count
         unpersisted.removeAll()
         snapshot.filterState = StoredFilterState(state)
         save()
         pendingPoints = await queue.pendingPointCount
         unacknowledgedPoints = await queue.unacknowledgedPointCount
+        // Only now: cleared before the counts, a render could show "All handed over" for the points just written.
+        if persistFailing {
+            record(.session, ["event": .string("points_persisted_after_retry"), "inputs": .int(written)])
+            persistFailing = false
+        }
         if pendingPoints >= Self.sealThreshold { await flush(reason: "threshold") }
     }
 

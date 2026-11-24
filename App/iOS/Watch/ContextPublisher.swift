@@ -40,12 +40,16 @@ final class ContextPublisher: @unchecked Sendable {
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
             await restored()
             // The first value from `updates()` is the stored set, so launch publishes it with the ack in one context.
+            // As on the receiver's launch path, the zone generation is read before that snapshot: a zone update
+            // published meanwhile (such as a deletion the receiver's launch read later) wins over it (issue 46).
+            let asOf = await publisher.zonesGeneration
             var first = true
             for await edited in store.updates() {
                 let circles = edited.map(\.circle)
                 if first {
                     first = false
-                    _ = try? await publisher.launch(zones: circles, ack: ack)
+                    _ = try? await publisher.launch(zones: circles, ack: ack, zonesAsOf: asOf)
+                    await Self.settleLaunchZones(circles, publisher: publisher, store: store)
                     self?.markPublished()
                 } else {
                     _ = try? await publisher.setZones(circles)
@@ -54,6 +58,20 @@ final class ContextPublisher: @unchecked Sendable {
         }
         lock.withLock { tasks.append(zoneTask) }
         restartHeartbeat()
+    }
+
+    /// A dropped launch snapshot is not known to be the older one (the update that won may have been read
+    /// before it), so while the held zones differ from it the store is read again under a fresh generation.
+    private static func settleLaunchZones(_ snapshot: [ZoneCircle], publisher: PhoneContextPublisher, store: any ZoneStoring) async {
+        var expected = snapshot
+        for _ in 0..<3 {
+            guard await publisher.current().zones != expected else { return }
+            let asOf = await publisher.zonesGeneration
+            guard let fresh = try? await store.zones().map(\.circle) else { return }
+            expected = fresh
+            if await publisher.current().zones == fresh { return }
+            _ = try? await publisher.launch(zones: fresh, zonesAsOf: asOf)
+        }
     }
 
     /// A Diagnostics edit publishes immediately; every send also reads the live controls to keep retries current.

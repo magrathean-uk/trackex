@@ -52,6 +52,52 @@ private struct RestoredZones: ZoneStoring {
     }
 }
 
+/// Zones the test edits; `updates()` yields its first value (a snapshot the test chooses) only when the test says.
+private final class GatedZones: ZoneStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Zone]
+    private var continuation: AsyncStream<[Zone]>.Continuation?
+
+    init(_ zones: [Zone]) { stored = zones }
+
+    var isSubscribed: Bool { lock.withLock { continuation != nil } }
+    func set(_ zones: [Zone]) { lock.withLock { stored = zones } }
+    func emit(_ zones: [Zone]) { _ = lock.withLock { continuation }?.yield(zones) }
+
+    func zones() async throws -> [Zone] { lock.withLock { stored } }
+    func save(_ zone: Zone) async throws {}
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> {
+        let (stream, input) = AsyncStream<[Zone]>.makeStream()
+        lock.withLock { continuation = input }
+        return stream
+    }
+}
+
+private final class SentLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var contexts: [PhoneContext] = []
+
+    var all: [PhoneContext] { lock.withLock { contexts } }
+    func add(_ context: PhoneContext) { lock.withLock { contexts.append(context) } }
+}
+
+/// Waits on a condition with a time deadline, not a yield count.
+private func waitUntil(_ condition: () async -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !(await condition()) {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("condition not met in time")
+            return
+        }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+private func pilotZone(_ lat: Double) -> Zone {
+    Zone(id: UUID(), name: "Z\(lat)", circle: ZoneCircle(centre: Coordinate(latitude: lat, longitude: 1), radiusMetres: 200))
+}
+
 private actor PilotSendStub {
     let sent: AsyncStream<PhoneContext>.Continuation
     private var failNext = true
@@ -121,6 +167,52 @@ private actor PilotSendStub {
         await restore.open()
         let first = try #require(await contexts.next())
         #expect(first.zones == [zone.circle])
+    }
+
+    /// Issue 46 remainder: the observation's first value saw both zones, the receiver's launch then published the
+    /// deletion, and only then did the observation submit its first value. The removed zone must not come back.
+    @Test func theObservationsFirstValueDoesNotRestoreAZoneTheReceiverLaunchRemoved() async throws {
+        let home = pilotZone(1), work = pilotZone(2)
+        let store = GatedZones([home, work])
+        let sent = SentLog()
+        let phone = ContextPublisher(zoneStore: store, settings: settings()) { sent.add($0) }
+        defer { phone.stop() }
+        let ack = WatchAck(installID: UUID(), ackedSeq: 4)
+        phone.launch(ack: ack)
+        try await waitUntil { store.isSubscribed }
+
+        store.set([home])
+        let asOf = await phone.publisher.zonesGeneration
+        _ = try await phone.publisher.launch(zones: try await store.zones().map(\.circle), zonesAsOf: asOf)
+        store.emit([home, work])
+
+        try await waitUntil { sent.all.contains { $0.ack == ack } }
+        #expect(sent.all.filter { $0.ack == ack }.allSatisfy { $0.zones == [home.circle] })
+        #expect(try await phone.publisher.publish().zones == [home.circle])
+    }
+
+    /// The other order: the receiver's launch read the zones before one was added and published first; the
+    /// observation's first value (read after the addition) is dropped by the generation check, so the store is read
+    /// again and the added zone still reaches the watch.
+    @Test func aDroppedFirstValueThatWasNewerStillPublishesTheAddedZone() async throws {
+        let home = pilotZone(1), work = pilotZone(2)
+        let store = GatedZones([home])
+        let sent = SentLog()
+        let phone = ContextPublisher(zoneStore: store, settings: settings()) { sent.add($0) }
+        defer { phone.stop() }
+        let ack = WatchAck(installID: UUID(), ackedSeq: 4)
+        phone.launch(ack: ack)
+        try await waitUntil { store.isSubscribed }
+
+        let asOf = await phone.publisher.zonesGeneration
+        let stale = try await store.zones().map(\.circle)
+        store.set([home, work])
+        _ = try await phone.publisher.launch(zones: stale, zonesAsOf: asOf)
+        store.emit([home, work])
+
+        try await waitUntil { await phone.publisher.current().zones == [home.circle, work.circle] }
+        #expect(try await phone.publisher.publish().zones == [home.circle, work.circle])
+        #expect(sent.all.last?.ack == ack)
     }
 
     /// A zone edit raises the version in the publisher; a relaunch must not send a lower or repeated one.

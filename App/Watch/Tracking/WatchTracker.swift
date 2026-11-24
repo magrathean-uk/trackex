@@ -185,11 +185,10 @@ final class WatchTracker {
         do {
             let opened = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
             queue = opened
-            // A restart between the queue's write and the state file's keeps the queue's filter state (issue 80).
-            if let saved = opened.openedFilterState, StoredFilterState(saved) != snapshot.filterState {
-                snapshot.filterState = StoredFilterState(saved)
-                save()
-            }
+            // A restart between the queue's write and the state file's keeps the queue's filter state (issue 80);
+            // a held fix an older build saved after a rollback (later than the queue's checkpoint) stays.
+            let resolved = StoredFilterState(opened.openedFilterState(orStored: snapshot.filterState.state))
+            if resolved != snapshot.filterState { snapshot.filterState = resolved; save() }
             if queueOpenFailing { record(.session, ["event": .string("queue_opened_after_retry")]) }
             queueOpenFailing = false
         } catch {
