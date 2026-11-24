@@ -63,6 +63,7 @@ struct PauseRegionKeeper {
     let monitor: (any PauseRegionMonitoring)?
     private var latestFix: Coordinate?
     private var latestUsableFix: Coordinate?
+    private var latestSampleTime: Date?
     /// The region is set for the current pause.
     private var armed = false
     /// The region was set on the stationary event: the next fix of the pause re-centres it once.
@@ -74,13 +75,20 @@ struct PauseRegionKeeper {
     init(monitor: (any PauseRegionMonitoring)?) { self.monitor = monitor }
 
     mutating func note(_ event: LocationEvent) {
-        guard case .sample(let sample) = event, sample.horizontalAccuracy >= 0 else { return }
+        guard let sample = currentSample(in: event) else { return }
+        latestSampleTime = sample.timestamp
         let coordinate = Coordinate(latitude: sample.latitude, longitude: sample.longitude)
         latestFix = coordinate
         if let usable = latestUsableFix, WatchdogGeometry.distance(usable, coordinate) > Self.radiusMetres {
             latestUsableFix = nil
         }
         if TrackingPipeline.isUsable(sample) { latestUsableFix = coordinate }
+    }
+
+    private func currentSample(in event: LocationEvent) -> LocationSample? {
+        guard case .sample(let sample) = event, sample.horizontalAccuracy >= 0,
+              latestSampleTime.map({ sample.timestamp >= $0 }) ?? true else { return nil }
+        return sample
     }
 
     mutating func noteLaunch(_ reason: LaunchReason) {
@@ -107,8 +115,7 @@ struct PauseRegionKeeper {
             return nil
         }
         guard let monitor else { return nil }
-        var isFix = false
-        if case .sample(let sample) = event { isFix = sample.horizontalAccuracy >= 0 }
+        let isFix = currentSample(in: event) != nil
         let recentre = armed && recentrePending && isFix
         guard !armed || recentre else { return nil }
         guard let centre = latestUsableFix ?? latestFix else {
