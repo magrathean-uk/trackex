@@ -47,6 +47,9 @@ public actor StoreOutbox: Outbox {
     let runWithBackgroundTime: OutboxBackgroundTime
     let signals = ChangeSignals()
     let deadlineSleep: @Sendable (TimeInterval) async throws -> Void
+    /// True while nothing may be sent (sample data, item 12G): every flush, background wake and "Send again"
+    /// returns at once without touching the queue, the uploader or the hub.
+    let paused: @Sendable () -> Bool
     /// Completions being settled, chained per batch so each settles after the one before it.
     var settlements: [Int64: Task<Void, Never>] = [:]
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
@@ -83,15 +86,18 @@ public actor StoreOutbox: Outbox {
     ///   - uploader: sends batches through a background URLSession; nil sends them through `hub`.
     ///   - runWithBackgroundTime: wraps the in-process send of a batch whose background task went
     ///     stale, so a suspension mid-request is less likely; the default simply runs it.
+    ///   - paused: read at every flush; while true nothing is sent (sample data).
     public init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff = OutboxBackoff(),
         uploader: BackgroundBatchUploader? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
+        paused: @escaping @Sendable () -> Bool = { false }
     ) {
         self.init(store: store, hub: hub, deviceID: deviceID, backoff: backoff, now: now, sleep: sleep, fault: nil,
-                  uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime)
+                  uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime,
+                  paused: paused)
     }
 
     init(
@@ -100,9 +106,11 @@ public actor StoreOutbox: Outbox {
         fault: (@Sendable (OutboxStep) async throws -> Void)?, uploader: BackgroundBatchUploader? = nil,
         diagnostics: (any DiagnosticsLog)? = nil,
         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
-        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        paused: @escaping @Sendable () -> Bool = { false }
     ) {
         self.deadlineSleep = deadlineSleep
+        self.paused = paused
         self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
         self.runWithBackgroundTime = runWithBackgroundTime
@@ -123,6 +131,10 @@ public actor StoreOutbox: Outbox {
     }
 
     public func flush(trigger: OutboxFlushTrigger) async {
+        guard !paused() else {
+            diagnostics.record("flush_paused", fields: ["trigger": .string(String(describing: trigger))])
+            return
+        }
         let pending = try? await store.outboxStatus()
         diagnostics.record("flush_requested", fields: [
             "trigger": .string(String(describing: trigger)),
@@ -141,18 +153,6 @@ public actor StoreOutbox: Outbox {
         let task = Task { await self.drain() }
         running = task
         await task.value
-    }
-
-    /// The app's `handleEventsForBackgroundURLSession`: reconnects to the uploader's session, settles
-    /// the batches whose uploads finished, calls `completionHandler` once the session delivered its
-    /// events and flushes. False, without calling the handler, when `identifier` is not the
-    /// uploader's session.
-    public func handleBackgroundSessionEvents(identifier: String, completionHandler: @escaping @Sendable () -> Void) async
-        -> Bool {
-        guard let uploader, uploader.identifier == identifier else { return false }
-        uploader.holdSystemCompletion(completionHandler)
-        await flush(trigger: .backgroundSession)
-        return true
     }
 
     public func status() async throws -> OutboxStatus {
@@ -297,20 +297,6 @@ public actor StoreOutbox: Outbox {
             try await store.quarantine(operation, errorCode: code)
             diagnostics.record("quarantined", operation: operation)
         }
-    }
-
-    /// "Send again": moves every quarantined batch back to the queue once, as a new operation in its
-    /// old place, and flushes. Quarantined deletes stay held with their reason. The flush keeps an
-    /// active backoff (the scheduled retry sends then); otherwise a drain starts or the running one
-    /// reads the queue again. A batch the hub refuses again is split or quarantined again with its new
-    /// code. Returns how many batches moved.
-    @discardableResult
-    public func sendQuarantinedAgain() async throws -> Int {
-        let moved = try await store.requeueQuarantined()
-        guard moved > 0 else { return 0 }
-        signals.send()
-        await flush(trigger: .sendAgain)
-        return moved
     }
 
     func step(_ step: OutboxStep) async throws {

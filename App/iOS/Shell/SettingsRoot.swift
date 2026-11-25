@@ -48,10 +48,15 @@ struct SettingsRoot: View {
                 VStack(alignment: .leading, spacing: TTSpace.l) {
                     TrackingCard(state: trackingState, fix: fix)
                         .id(Self.headerID)
-                    tracking
-                    sync
-                    data
-                    if DiagnosticsAccess.isAvailable { advanced }
+                    if model.services.demo.isOn {
+                        // Sample data (item 12G): only the way out and About; nothing here records or uploads.
+                        sampleHub
+                    } else {
+                        tracking
+                        sync
+                        data
+                        if DiagnosticsAccess.isAvailable { advanced }
+                    }
                     about
                 }
                 .padding(.horizontal, TTSpace.l)
@@ -296,9 +301,26 @@ struct SettingsRoot: View {
 }
 
 extension SettingsRoot {
+    // MARK: Sample data
+
+    /// Sample data's only Settings section besides About (docs/design/mockups/tabs.js, "sample-settings").
+    var sampleHub: some View {
+        SettingsSection("Hub") {
+            SettingsRow(symbol: "link", title: DemoText.connect, value: nil) { connectOwnHub() }
+                .accessibilityIdentifier("settings.connectHub")
+        }
+    }
+
+    /// Leaves sample data; the shell shows onboarding's hub setup, or, without its hand-over, Hub offers Pair.
+    private func connectOwnHub() {
+        guard !model.services.demo.leave() else { return }
+        path = [.hub]
+    }
+
     // MARK: Tracking card
 
     var trackingState: TrackingCard.State {
+        if model.services.demo.isOn { return .sample }
         if let stopCause { return .stopped(stopCause) }
         if !model.zonesSettled { return .restoring }
         if location == nil { return .checking }

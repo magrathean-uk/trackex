@@ -103,6 +103,9 @@ struct DayMapScreen: View {
         .overlay(alignment: .bottomTrailing) {
             if model.phase == .ready, !model.dayIsGone { detailsButton }
         }
+        .overlay(alignment: .bottomLeading) {
+            if DemoMode.isOnNow { SampleDataLabel().padding(TTLayout.mapEdgeInset) }
+        }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             DayDetailsSheet(model: model, gpx: gpx, done: { showDetails = false })

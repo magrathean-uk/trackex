@@ -99,6 +99,18 @@ public final class PhoneStore: Sendable {
     /// The `ZoneStoring` over this store.
     public var zoneStore: GRDBZoneStore { GRDBZoneStore(store: self) }
 
+    /// True when nothing was ever recorded or queued here: no points, outbox rows, pending uploads, held watch
+    /// batches, import runs, deletions or zones. Sample data (item 12G) may be entered only then.
+    public func holdsNothingRecorded() async throws -> Bool {
+        try await writer.read { db in
+            let tables = ["point", "outbox_operation", "pending_upload", "watch_held", "import_run", "tombstone", "zone"]
+            for table in tables where try Int.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(table))") == 1 {
+                return false
+            }
+            return true
+        }
+    }
+
     func step(_ s: StoreStep) throws {
         try fault?(s)
     }

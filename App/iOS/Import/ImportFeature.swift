@@ -9,7 +9,8 @@ enum ImportFeature: FeatureEntry {
     /// starts. Presents no UI.
     @MainActor static func launch(_ environment: AppEnvironment) {
         let runtime = ImportRuntime.shared(for: environment)
-        guard runtime.access.asked, runtime.healthConfirmed else { return }
+        // Sample data (item 12G): no Health registration or run until it is left.
+        guard runtime.access.asked, runtime.healthConfirmed, !runtime.sampleOn else { return }
         let model = runtime.model
         Task {
             // The handler goes in first, so a long first run shows its progress from the start.

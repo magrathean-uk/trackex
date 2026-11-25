@@ -79,6 +79,8 @@ struct AppServices {
     let lastPhonePoint: @Sendable () async -> Point?
     /// True once the engine has handed over a real fix in this process (not only a restored state).
     let hasLiveFix: @Sendable () async -> Bool
+    /// Sample data (item 12G): "Try with sample data" calls `await demo.enter()`.
+    let demo: DemoMode
 
     static func supportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -128,18 +130,20 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
-    /// The outbox over a background upload session.
+    /// The outbox over a background upload session, sending nothing while sample data is on.
     static func makeOutbox(
         store: PhoneStore, hub: HubClient, keychain: KeychainStore, installID: String, log: JSONLinesDiagnosticsLog
-    ) -> StoreOutbox {
+    ) -> (SampleDataSwitch) -> StoreOutbox {
         let root = supportDirectory()
         let uploader = BackgroundBatchUploader(
             secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
             diagnostics: log)
-        let outbox = StoreOutbox(
-            store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
-            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
-        return outbox
+        return { sampleData in
+            StoreOutbox(
+                store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
+                runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) },
+                paused: { sampleData.isOn })
+        }
     }
 
     /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
@@ -148,6 +152,46 @@ struct AppServices {
     static func openStore(in root: URL, defaults: UserDefaults) throws -> (PhoneStore, ZoneBackup) {
         let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
         return (store, ZoneRestore.start(store: store, defaults: defaults))
+    }
+
+    /// Sample data's gate (item 12G): entered only on a fresh phone, never paired, not recording and with
+    /// nothing in its store (points, outbox rows, import runs, deletions or zones).
+    static func sampleEntryAllowed(
+        store: PhoneStore, hub: HubClient, engine: PhoneTrackingEngine
+    ) -> @MainActor () async -> Bool {
+        { [weak engine] in
+            guard let engine, !engine.isRunning else { return false }
+            guard case .unpaired = await hub.connectionState() else { return false }
+            return (try? await store.holdsNothingRecorded()) == true
+        }
+    }
+
+    /// The engine's zone gate: shut while sample data is on, so nothing (launch, foreground, watchdog, region
+    /// exit or a user start) starts recording then.
+    static func recordingGate(
+        zonesSettled: @escaping @Sendable () -> Bool, sampleData: SampleDataSwitch
+    ) -> @Sendable () -> Bool {
+        { !sampleData.isOn && zonesSettled() }
+    }
+
+    /// The features' environment with every seam sample data affects switched (`DemoMode`), and deletions
+    /// announced to every reader (`BroadcastingDeletions`). The import sink stays the store's own: imports cast
+    /// it to its preview and undo seams; `ImportRuntime` refuses every import while sample data is on.
+    static func switched(by sampleData: SampleDataSwitch, _ base: AppEnvironment) -> AppEnvironment {
+        var environment = base
+        environment.pointSink = SampleSwitchedSink(real: base.pointSink, sampleData: sampleData)
+        environment.zones = SampleSwitchedZones(real: base.zones, sampleData: sampleData)
+        environment.outbox = SampleSwitchedOutbox(real: base.outbox, sampleData: sampleData)
+        environment.deletions = BroadcastingDeletions(
+            base: SampleSwitchedDeletions(real: base.deletions, sampleData: sampleData))
+        environment.history = switchedHistory(base.history, sampleData: sampleData)
+        return environment
+    }
+
+    /// The history the features read: the owner's, or the in-memory sample while sample data is on.
+    static func switchedHistory(_ history: any HistoryReading, sampleData: SampleDataSwitch) -> any HistoryReading {
+        let sample = DemoHistory(today: DemoHistory.today(), utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60)
+        return SampleSwitchedHistory(real: history, sample: sample, sampleData: sampleData)
     }
 
     /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
@@ -171,15 +215,17 @@ struct AppServices {
         _ = backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain, diagnostics: log)
-        let outbox = makeOutbox(store: store, hub: hub, keychain: keychain, installID: installID, log: log)
+        // Sample data (DemoMode): read before the outbox and the engine, so a relaunch in sample mode sends and
+        // records nothing. `DemoMode` sets it again from the same flag (or the UI tests' argument).
+        let sampleData = SampleDataSwitch(isOn: defaults.bool(forKey: DemoMode.key))
+        let outbox = makeOutbox(store: store, hub: hub, keychain: keychain, installID: installID, log: log)(sampleData)
         // The history cache is derived data: a folder that cannot be set up must not stop tracking, and the
         // cache copes with a missing folder (it just stays empty), so the build carries on without it.
         let history = HistoryStore(
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
-        let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
-        let zones = store.zoneStore
+        let sink = FlushingPointSink(base: store.pointSink, outbox: outbox), zones = store.zoneStore
         let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
         let tracking = WatchdogTrackingState(defaults: defaults)
         let regionMonitor = CoreLocationWatchdogRegionMonitor()
@@ -194,7 +240,7 @@ struct AppServices {
         let engine = PhoneTrackingEngine(
             source: location, sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
             diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
-            zonesSettled: { zoneBackup.settled })
+            zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
         // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
         // when it pauses, sleeps in a zone or is stopped.
@@ -203,18 +249,18 @@ struct AppServices {
         engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
-        let environment = AppEnvironment(
+        let environment = switched(by: sampleData, AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
-            outbox: outbox, deletions: BroadcastingDeletions(base: OutboxDeletionCoordinator(store: store, outbox: outbox)),
-            hub: hub, history: history,
-            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
+            outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink))
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
             zoneBackup: zoneBackup, supportDirectory: root,
             lastPhonePoint: {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()
-            }, hasLiveFix: { await tracking.lastFix != nil })
+            }, hasLiveFix: { await tracking.lastFix != nil },
+            demo: DemoMode(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
     }
 }
 

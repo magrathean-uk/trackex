@@ -1,6 +1,7 @@
 import Foundation
 import HealthKit
 import TrackexCore
+import TrackexHistory
 import TrackexImport
 import UIKit
 
@@ -74,6 +75,9 @@ final class ImportRuntime {
     let defaults: UserDefaults
     /// Starts one outbox flush in the background and returns at once.
     let requestUpload: @Sendable () -> Void
+    /// Sample data's switch (item 12G) when the environment has one: while it is on no Health or GPX import runs.
+    let sampleData: SampleDataSwitch?
+    var sampleOn: Bool { sampleData?.isOn == true }
     /// The one screen model; the screen shows it whenever it is opened.
     private(set) lazy var model = ImportModel(runtime: self)
 
@@ -97,10 +101,16 @@ final class ImportRuntime {
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
             requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
         let zoneGate = ZoneRestore.gate(defaults: defaults)
+        let sampleData = Self.sampleData(in: environment)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(
                 source: source, importer: importer, diagnostics: environment.diagnostics,
-                zonesSettled: { await zoneGate.zonesSettled() },
+                // Shut while sample data is on: launch, background delivery and confirmed runs defer without
+                // moving the anchor, so nothing reaches the store until it is left.
+                zonesSettled: {
+                    guard sampleData?.isOn != true else { return false }
+                    return await zoneGate.zonesSettled()
+                },
                 // A Health delivery in a running process is a wake like any other: check Location on it. The
                 // delivery reports completion only after the check (at most 5 s), so iOS cannot suspend
                 // the app before it finishes.
@@ -108,7 +118,7 @@ final class ImportRuntime {
             importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
             zoneGate: zoneGate, environment: environment,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
-            requestUpload: requestUpload)
+            requestUpload: requestUpload, sampleData: sampleData)
         // Before anything reads the confirmation: an install from before previews keeps its delivery.
         created.confirmation.settleUpgrade(
             askedBefore: created.access.asked,
@@ -122,11 +132,18 @@ final class ImportRuntime {
     /// install had asked for or imported Health before previews existed.
     var healthConfirmed: Bool { confirmation.isConfirmed }
 
+    /// The switch the app's environment carries on its outbox (`AppServices.switched`), if any.
+    nonisolated static func sampleData(in environment: AppEnvironment) -> SampleDataSwitch? {
+        (environment.outbox as? SampleSwitchedOutbox)?.sampleData
+    }
+
     private init(
         coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
         recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, environment: AppEnvironment, access: HealthAccess,
-        sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void
+        sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void,
+        sampleData: SampleDataSwitch?
     ) {
+        self.sampleData = sampleData
         self.zoneGate = zoneGate
         self.environment = environment
         self.coordinator = coordinator
