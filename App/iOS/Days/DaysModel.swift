@@ -6,7 +6,8 @@ import TrackexUI
 /// The Days list's data: the complete, tombstone-filtered day index from `/days` (every day with points,
 /// drawable or not), each day's simplified track for its thumbnail and the clip circles the map uses. A
 /// refresh keeps known content on screen; an error never becomes an empty success. The tracks only give
-/// thumbnails: a failed track read leaves the rows without them, never hides the index.
+/// thumbnails: a failed track read leaves the rows without them, never hides the index. A list-only model
+/// (Settings > Delete a day or Export a day) reads the index alone: no tracks, clip circles or thumbnails.
 @MainActor
 @Observable
 final class DaysModel {
@@ -43,6 +44,8 @@ final class DaysModel {
     private let isOffline: @MainActor () -> Bool
     private let indexReader: DaysIndexReader
     private let log: (any DiagnosticsLog)?
+    /// Rows only: the tracks are never read and no thumbnail is clipped or drawn.
+    let listOnly: Bool
     private var loading = false
     private var refreshQueued = false
     /// Days deleted here, and whether an area was, since the running read began: that read's reply may have
@@ -61,8 +64,9 @@ final class DaysModel {
         history: any HistoryReading, zones: (any ZoneStoring)?, deletions: (any DeletionCoordinator)? = nil,
         isOffline: @escaping @MainActor () -> Bool = { NetworkPath.shared.isOffline },
         today: @escaping @MainActor () -> LocalDay = { DaysSummary.today() },
-        log: (any DiagnosticsLog)? = nil
+        log: (any DiagnosticsLog)? = nil, listOnly: Bool = false
     ) {
+        self.listOnly = listOnly
         indexReader = DaysIndexReader(history: history, today: today)
         self.log = log
         self.history = history
@@ -119,7 +123,7 @@ final class DaysModel {
     /// at once and redraws them with the circles current when they are drawn. It never waits for a read,
     /// so the next change is taken at once.
     func followZones() async {
-        guard let zones else { return }
+        guard !listOnly, let zones else { return }
         for await current in zones.updates() {
             let circles = current.map(\.circle)
             guard circles != zoneCircles else { continue }
@@ -146,7 +150,7 @@ final class DaysModel {
         areaDeletedDuringRead = false
         let clock = ContinuousClock()
         let started = clock.now
-        async let trackRead = Self.readTracks(history)
+        async let trackRead = Self.readTracks(listOnly ? nil : history)
         var saved: HistoryValue<[DaySummary]>?
         if phase != .ready, let copy = await indexReader.readSaved(), !copy.value.isEmpty {
             let pending = await pendingDeletions()
@@ -185,12 +189,13 @@ final class DaysModel {
             setTracks(tracks.filter { shown.contains($0.key) })
         }
         // The circles may have changed with the history (a deletion confirmed, a zone saved elsewhere).
-        rebuildThumbnails()
+        if !listOnly { rebuildThumbnails() }
         let source = index.map { $0.origin == .cache ? "saved" : "hub" } ?? "failed"
         log?.record(DiagnosticsEvent(kind: .session, fields: [
             "event": .string("days_load"), "index_ms": .int(Self.milliseconds(indexTime)),
             "tracks_ms": .int(Self.milliseconds(tracksTime)), "rows": .int(days.count), "index_from": .string(source),
-            "saved_first": .bool(saved != nil), "windows": .bool(windows), "tracks_ok": .bool(trackSet != nil)
+            "saved_first": .bool(saved != nil), "windows": .bool(windows), "tracks_ok": .bool(trackSet != nil),
+            "list_only": .bool(listOnly)
         ]))
     }
 
@@ -203,8 +208,10 @@ final class DaysModel {
         phase = .ready
     }
 
-    /// Every route of the history at the coarsest level, only for the thumbnails, with how long the read took.
-    nonisolated private static func readTracks(_ history: any HistoryReading) async -> (HistoryValue<TrackSet>?, Duration) {
+    /// Every route of the history at the coarsest level, only for the thumbnails, with how long the read took;
+    /// no read at all without a history (a list-only model).
+    nonisolated private static func readTracks(_ history: (any HistoryReading)?) async -> (HistoryValue<TrackSet>?, Duration) {
+        guard let history else { return (nil, .zero) }
         let clock = ContinuousClock()
         let started = clock.now
         let value = try? await history.tracks(period: .all, level: MapSimplification.coarsest)
@@ -260,6 +267,7 @@ final class DaysModel {
 
     /// Redraws the thumbnails; a newer call supersedes this one.
     private func rebuildThumbnails() {
+        guard !listOnly else { return }
         thumbnailGeneration += 1
         let generation = thumbnailGeneration
         let previous = thumbnailTask
