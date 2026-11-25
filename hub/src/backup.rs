@@ -1,12 +1,15 @@
 //! Consistent database snapshots for the nightly backup (`trackex-hub backup --out <dir>`).
 //!
-//! A snapshot is written with `VACUUM INTO` into a hidden `.partial` file that is created empty
-//! and private (0600) first, inside a directory created private (0700), and then renamed to
-//! `trackex-<UTC stamp>.sqlite`, so a reader that globs `trackex-*.sqlite` never sees a
-//! half-written file and no other user can read the snapshot while it is being written.
+//! A snapshot is written with `VACUUM INTO` into a hidden `.partial` file of its own (named by
+//! process and sequence, so two snapshots into one directory never share it) that is created
+//! empty and private (0600) first, inside a directory created private (0700), and then renamed
+//! to `trackex-<UTC stamp>.sqlite` and the directory synced, so a reader that globs
+//! `trackex-*.sqlite` never sees a half-written file, no other user can read the snapshot while
+//! it is being written, and a power cut after the snapshot is reported cannot lose its name.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -76,8 +79,7 @@ pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBu
     if target.exists() {
         return Err(BackupError::Exists(target));
     }
-    let partial = out_dir.join(format!(".{name}.partial"));
-    remove_if_present(&partial)?;
+    let partial = out_dir.join(staging_name(&name));
     let written = write_partial(conn, &partial).and_then(|()| {
         std::fs::rename(&partial, &target)?;
         Ok(())
@@ -86,7 +88,51 @@ pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBu
         let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
+    sync_dir(out_dir)?;
     Ok(target)
+}
+
+/// A staging file name no other snapshot uses at the same time: the snapshot's name, this
+/// process and a per-process sequence number (the partial is created with `create_new`, so a
+/// leftover of a crashed process with a reused id fails loudly instead of being shared).
+fn staging_name(name: &str) -> String {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!(".{name}.{}-{sequence}.partial", std::process::id())
+}
+
+/// Makes a rename in `dir` durable.
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Keeps the newest `keep` snapshots (`trackex-*.sqlite`, newest by name, which is the UTC
+/// stamp) in `dir` and removes the rest; returns the removed paths.
+pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, BackupError> {
+    let mut snapshots = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with("trackex-") && name.ends_with(".sqlite") && entry.file_type()?.is_file()
+        {
+            snapshots.push(entry.path());
+        }
+    }
+    snapshots.sort();
+    let excess = snapshots.len().saturating_sub(keep);
+    let removed: Vec<PathBuf> = snapshots.drain(..excess).collect();
+    for path in &removed {
+        std::fs::remove_file(path)?;
+    }
+    if !removed.is_empty() {
+        sync_dir(dir)?;
+    }
+    Ok(removed)
 }
 
 /// Opens the existing database at `database` (never creating one) and snapshots it.
@@ -131,11 +177,4 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
-}
-
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
 }

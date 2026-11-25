@@ -23,6 +23,12 @@ fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("trackex-tls-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // `serve` refuses a state directory other users can open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     dir
 }
 
@@ -511,7 +517,7 @@ fn expiry_minutes_after(expires: &str, start: u64) -> i64 {
 }
 
 #[test]
-fn auth_tls_pair_failures_back_off_then_recover() {
+fn auth_tls_pair_back_off_never_refuses_a_valid_invitation() {
     let hub = Served::start("pair-backoff");
     let pin = {
         let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
@@ -527,19 +533,18 @@ fn auth_tls_pair_failures_back_off_then_recover() {
         let reply = guess(&token::new_secret());
         assert_eq!(reply_status(&reply), 401, "{reply}");
     }
-    // Waiting now, even with the right code, and nothing is consumed.
-    let held = guess(&code);
+    // Waiting now: a further failure is 429 with Retry-After.
+    let held = guess(&token::new_secret());
     assert_eq!(reply_status(&held), 429, "{held}");
     assert!(
         held.contains(r#"{"error":{"code":"too_many_attempts""#),
         "{held}"
     );
     assert!(
-        held.to_ascii_lowercase().contains("retry-after: 1\r\n"),
+        held.to_ascii_lowercase().contains("retry-after: 2\r\n"),
         "{held}"
     );
-
-    std::thread::sleep(Duration::from_millis(1_100));
+    // A correct, unused invitation is never refused by the back-off.
     let paired = guess(&code);
     assert_eq!(reply_status(&paired), 200, "{paired}");
     // A success clears the source: wrong codes get plain 401s again.

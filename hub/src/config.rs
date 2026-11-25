@@ -74,6 +74,8 @@ pub enum ConfigError {
     MissingAdvertiseHost,
     /// `advertise_host` is not a host name or an IP address.
     InvalidAdvertiseHost(String),
+    /// `advertise_host` is an IP address the listener does not accept connections on.
+    UnreachableAdvertiseHost { host: IpAddr, bind: SocketAddr },
 }
 
 impl fmt::Display for ConfigError {
@@ -99,6 +101,17 @@ impl fmt::Display for ConfigError {
                 "invalid advertise_host {host:?}: give a host name or an IP address, \
                  without a scheme, port or path"
             ),
+            Self::UnreachableAdvertiseHost { host, bind } if bind.ip().is_unspecified() => write!(
+                f,
+                "advertise_host {host} is not reachable on the listener {bind}: an all-interfaces \
+                 listener serves its own address family only, so bind {}",
+                if host.is_ipv6() { "[::]" } else { "0.0.0.0" }
+            ),
+            Self::UnreachableAdvertiseHost { host, bind } => write!(
+                f,
+                "advertise_host {host} is not reachable on the listener {bind}: bind {host} itself, \
+                 or all interfaces with `lan = true`"
+            ),
         }
     }
 }
@@ -108,7 +121,8 @@ impl std::error::Error for ConfigError {}
 impl Config {
     /// Parses and validates a configuration from TOML text.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(text).map_err(ConfigError::Parse)?;
+        let mut config: Self = toml::from_str(text).map_err(ConfigError::Parse)?;
+        config.advertise_host = config.advertise_host.map(normalise_host);
         config.validate()?;
         Ok(config)
     }
@@ -125,6 +139,14 @@ impl Config {
             && !is_valid_host(host)
         {
             return Err(ConfigError::InvalidAdvertiseHost(host.clone()));
+        }
+        if let Some(host) = self.advertise_host.as_deref().and_then(advertised_ip)
+            && !listener_reaches(self.bind.ip(), host)
+        {
+            return Err(ConfigError::UnreachableAdvertiseHost {
+                host,
+                bind: self.bind,
+            });
         }
         if is_allowed_bind(ip) {
             return Ok(());
@@ -177,6 +199,31 @@ impl Config {
     /// Whether `serve` closes connections from addresses outside the private ranges.
     pub fn filters_peers(&self) -> bool {
         self.lan
+    }
+}
+
+/// `host` without the trailing dot of a fully qualified name, which certificate name checks
+/// (rustls among them) refuse in a subject alternative name.
+pub fn normalise_host(host: String) -> String {
+    match host.strip_suffix('.') {
+        Some(name) if host.parse::<IpAddr>().is_err() => name.to_owned(),
+        _ => host,
+    }
+}
+
+/// `host` as an IP address when it is a literal one (IPv4-mapped IPv6 as IPv4).
+fn advertised_ip(host: &str) -> Option<IpAddr> {
+    host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())
+}
+
+/// Whether a listener on `bind` accepts connections to `host`: the address itself, or an
+/// all-interfaces listener of the same family (dual stack is not assumed, since it depends on
+/// the host's settings).
+fn listener_reaches(bind: IpAddr, host: IpAddr) -> bool {
+    if bind.is_unspecified() {
+        bind.is_ipv4() == host.is_ipv4()
+    } else {
+        bind.to_canonical() == host
     }
 }
 

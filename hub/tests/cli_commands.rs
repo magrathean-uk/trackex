@@ -21,6 +21,8 @@ impl Hub {
         let dir = std::env::temp_dir().join(format!("trackex-cli-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // `serve` and `migrate` refuse a state directory other users can open.
+        set_mode(&dir, 0o700);
         let config = format!(
             "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n",
             dir.join("hub.sqlite").display()
@@ -383,7 +385,36 @@ fn previous_schema(db: &Path) -> u32 {
         conn.execute_batch(sql).unwrap();
     }
     conn.pragma_update(None, "user_version", previous).unwrap();
+    set_mode(db, 0o600);
     previous
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// The binary run with a umask of 022 (the macOS and Linux default for a login shell).
+#[cfg(unix)]
+fn run_with_umask_022(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 022; exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn schema_version(db: &Path) -> u32 {
@@ -803,4 +834,184 @@ fn qr_drawing_fits_its_measured_width_and_is_checked_against_the_terminal() {
     assert!(cli::check_qr_fits(width, Some(width)).is_ok());
     let narrow = cli::check_qr_fits(width, Some(width - 1)).unwrap_err();
     assert!(narrow.to_string().contains("widen it"), "{narrow}");
+}
+
+/// Review blocker: the macOS shape keeps the config and the database in one directory, which
+/// must come out private even when the config directory is created first under umask 022.
+#[cfg(unix)]
+#[test]
+fn cli_init_makes_a_shared_config_and_state_directory_private_under_umask_022() {
+    let hub = Hub::new("init-umask");
+    let data = hub.dir.join("Library").join("Trackex Hub");
+    let config = data.join("config.toml");
+    let db = data.join("trackex.sqlite");
+    let out = run_with_umask_022(&[
+        "--config".as_ref(),
+        config.as_os_str(),
+        "init".as_ref(),
+        "--advertise-host".as_ref(),
+        "hub.local".as_ref(),
+        "--database".as_ref(),
+        db.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(mode_of(&data), 0o700);
+}
+
+/// Review blocker: a database created under umask 022 is private, and the hub refuses a state
+/// directory or database other users can open.
+#[cfg(unix)]
+#[test]
+fn cli_database_is_private_and_serve_refuses_one_others_can_read() {
+    let hub = Hub::new("db-private");
+    let config = hub.dir.join("hub.toml");
+    let out = run_with_umask_022(&["--config".as_ref(), config.as_os_str(), "migrate".as_ref()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(mode_of(&hub.db()), 0o600);
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", hub.db().display()));
+        if sidecar.exists() {
+            assert_eq!(mode_of(&sidecar), 0o600, "{suffix}");
+        }
+    }
+    // A leftover readable -wal is made private by the next open.
+    let wal = PathBuf::from(format!("{}-wal", hub.db().display()));
+    std::fs::write(&wal, b"").unwrap();
+    set_mode(&wal, 0o644);
+    drop(Store::open(&hub.db()).unwrap());
+    if wal.exists() {
+        assert_eq!(mode_of(&wal), 0o600);
+    }
+
+    set_mode(&hub.db(), 0o644);
+    for command in ["serve", "migrate"] {
+        let refused = hub.run(&[command]);
+        assert_eq!(refused.status.code(), Some(1), "{command}");
+        let stderr = text(&refused.stderr);
+        assert!(stderr.contains("refusing to start"), "{stderr}");
+        assert!(stderr.contains("chmod 600"), "{stderr}");
+    }
+    set_mode(&hub.db(), 0o600);
+    set_mode(&hub.dir, 0o755);
+    let refused = hub.run(&["serve"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("chmod 700"),
+        "{}",
+        text(&refused.stderr)
+    );
+    set_mode(&hub.dir, 0o700);
+}
+
+/// Review blocker: an IPv6 advertised host gets an IPv6 listener, a local private address is
+/// bound itself rather than all interfaces, and a host name keeps an IPv4 wildcard.
+#[test]
+fn init_binds_the_advertised_address_or_a_wildcard_of_its_family() {
+    let local = |_: std::net::IpAddr| true;
+    let remote = |_: std::net::IpAddr| false;
+    let bind = |host: &str, is_local: &dyn Fn(std::net::IpAddr) -> bool| {
+        cli::init_bind(host, 8443, is_local).to_string()
+    };
+    assert_eq!(bind("192.168.1.20", &local), "192.168.1.20:8443");
+    assert_eq!(bind("fd00::20", &local), "[fd00::20]:8443");
+    assert_eq!(bind("fd00::20", &remote), "[::]:8443");
+    assert_eq!(bind("192.168.1.20", &remote), "0.0.0.0:8443");
+    assert_eq!(bind("203.0.113.7", &local), "0.0.0.0:8443");
+    assert_eq!(bind("2001:db8::7", &local), "[::]:8443");
+    assert_eq!(bind("hub.local", &local), "0.0.0.0:8443");
+    // Every one of these writes a config that loads.
+    for host in [
+        "192.168.1.20",
+        "fd00::20",
+        "203.0.113.7",
+        "2001:db8::7",
+        "hub.local",
+    ] {
+        for is_local in [&local as &dyn Fn(std::net::IpAddr) -> bool, &remote] {
+            let text = format!(
+                "bind = \"{}\"\nlan = true\nadvertise_host = \"{host}\"\n",
+                bind(host, is_local)
+            );
+            hub::config::Config::from_toml(&text).unwrap_or_else(|e| panic!("{host}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn cli_init_with_an_ipv6_loopback_host_listens_on_it() {
+    let hub = Hub::new("init-v6");
+    let config = hub.dir.join("v6").join("hub.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .arg("--config")
+        .arg(&config)
+        .args(["init", "--advertise-host", "::1", "--port", "9443"])
+        .arg("--database")
+        .arg(hub.dir.join("v6").join("hub.sqlite"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let loaded = hub::config::Config::load(&config).unwrap();
+    assert_eq!(loaded.bind, "[::1]:9443".parse().unwrap());
+    assert_eq!(loaded.hub_url(), "https://[::1]:9443");
+    // A bound address needs no wildcard warning.
+    assert!(cli::wildcard_warning(&loaded).is_none());
+}
+
+/// Review blocker (proxy and Docker): `serve` warns about a LAN-mode wildcard listener.
+#[test]
+fn serve_warns_about_a_lan_wildcard_listener_only() {
+    let load = |text: &str| hub::config::Config::from_toml(text).unwrap();
+    let wildcard = load("bind = \"0.0.0.0:8443\"\nlan = true\nadvertise_host = \"hub.local\"\n");
+    let warning = cli::wildcard_warning(&wildcard).unwrap();
+    assert!(warning.contains("proxy"), "{warning}");
+    assert!(warning.contains("Docker"), "{warning}");
+    assert!(cli::wildcard_warning(&load("bind = \"10.8.0.1:8443\"\n")).is_none());
+    assert!(
+        cli::wildcard_warning(&load(
+            "bind = \"192.168.1.20:8443\"\nlan = true\nadvertise_host = \"192.168.1.20\"\n"
+        ))
+        .is_none()
+    );
+}
+
+#[test]
+fn cli_init_strips_a_trailing_dot_from_the_advertised_host() {
+    let parsed = parse(&["init", "--advertise-host", "hub.local."]).unwrap();
+    assert!(
+        matches!(&parsed.command, Cmd::Init { advertise_host: Some(host), .. } if host == "hub.local"),
+        "{parsed:?}"
+    );
+}
+
+/// Review medium: a restart loop of failed upgrades keeps at most three snapshots.
+#[test]
+fn cli_pre_upgrade_keeps_at_most_three_snapshots() {
+    let hub = Hub::new("pre-upgrade-keep");
+    let config = format!(
+        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        hub.db().display()
+    );
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    let dir = hub.dir.join("pre-upgrade");
+    std::fs::create_dir_all(&dir).unwrap();
+    for stamp in [
+        "20260101T000000Z",
+        "20260102T000000Z",
+        "20260103T000000Z",
+        "20260104T000000Z",
+    ] {
+        std::fs::write(dir.join(format!("trackex-{stamp}.sqlite")), b"old").unwrap();
+    }
+    previous_schema(&hub.db());
+    let out = hub.run(&["migrate"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), cli::PRE_UPGRADE_KEPT, "{names:?}");
+    assert_eq!(names[0], "trackex-20260103T000000Z.sqlite");
+    assert_eq!(names[1], "trackex-20260104T000000Z.sqlite");
+    assert_ne!(std::fs::read(dir.join(&names[2])).unwrap(), b"old");
 }

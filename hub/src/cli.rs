@@ -13,7 +13,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -245,7 +245,7 @@ fn parse_init(rest: &[OsString]) -> Result<Command, String> {
                         "--advertise-host must be a host name or an IP address, not {value:?}"
                     ));
                 }
-                advertise_host = Some(value.to_owned());
+                advertise_host = Some(config::normalise_host(value.to_owned()));
             }
             Some("--database") if database.is_none() => {
                 database = Some(PathBuf::from(flag_value("--database", &mut args)?));
@@ -311,8 +311,9 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
                 Some(host) => host.clone(),
                 None => detect_lan_address()?.to_string(),
             };
+            let bind = init_bind(&host, *port, is_local_address);
             let database = database.clone().unwrap_or_else(default_database);
-            return init(&invocation.config, *port, &host, &database);
+            return init(&invocation.config, bind, &host, &database);
         }
         _ => {}
     }
@@ -491,10 +492,17 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         migrations::LATEST,
         path.display()
     );
+    for old in backup::prune(&dir, PRE_UPGRADE_KEPT)? {
+        eprintln!("trackex-hub: removed older snapshot {}", old.display());
+    }
     Ok(())
 }
 
+/// Pre-upgrade snapshots kept: a start that keeps failing its migration never fills the disk.
+pub const PRE_UPGRADE_KEPT: usize = 3;
+
 fn migrate(config: &Config) -> Result<(), CliError> {
+    check_private_state(&config.database)?;
     let _lock = lock_database(&config.database)?;
     let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
@@ -720,6 +728,94 @@ pub fn detect_lan_address() -> Result<std::net::IpAddr, CliError> {
     Ok(ip)
 }
 
+/// Whether `ip` is an address of this machine (a UDP socket can be bound to it; nothing listens
+/// or is sent).
+pub fn is_local_address(ip: IpAddr) -> bool {
+    std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok()
+}
+
+/// The listener `init` writes for the advertised `host`: the address itself when it is a private
+/// or loopback address of this machine (`is_local`), so nothing outside it is even accepted;
+/// otherwise all interfaces of the address's family (a host name, or an address the machine
+/// does not hold, such as a Docker host's address seen from the container: IPv4 for a name).
+pub fn init_bind(host: &str, port: u16, is_local: impl Fn(IpAddr) -> bool) -> SocketAddr {
+    match host.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
+        Ok(ip) if config::is_allowed_bind(ip) && is_local(ip) => SocketAddr::new(ip, port),
+        Ok(IpAddr::V6(_)) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
+        _ => SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
+    }
+}
+
+/// The warning `serve` prints for a LAN-mode listener on all interfaces: the peer filter sees
+/// only the immediate peer, so a proxy or a Docker port published on every host address would
+/// pass internet traffic as a private source.
+pub fn wildcard_warning(config: &Config) -> Option<String> {
+    (config.lan && config.bind.ip().is_unspecified()).then(|| {
+        format!(
+            "listening on all interfaces ({}); only the source address protects the hub. Never put \
+             a TCP or HTTP proxy in front of it, publish a Docker port only on a private host \
+             address, or bind the LAN address itself",
+            config.bind
+        )
+    })
+}
+
+/// Creates `dir` (and missing parents) private to the user (0700, whatever the umask); an
+/// existing directory is left as it is.
+fn create_private_dir(dir: &Path) -> Result<(), CliError> {
+    let failed = |e: std::io::Error| CliError(format!("cannot create {}: {e}", dir.display()));
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir).map_err(failed)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// The directory holding `database`.
+fn state_dir(database: &Path) -> &Path {
+    match database.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
+/// Refuses a state directory or database that other users can open: the database holds the
+/// location history and the bearer rotation secret.
+pub fn check_private_state(database: &Path) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = state_dir(database);
+        for (path, private, fix) in [(dir, 0o700, "chmod 700"), (database, 0o600, "chmod 600")] {
+            let mode = match std::fs::metadata(path) {
+                Ok(meta) => meta.permissions().mode() & 0o777,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(CliError(format!("cannot read {}: {e}", path.display()))),
+            };
+            if mode & 0o077 != 0 {
+                return Err(CliError(format!(
+                    "refusing to start: {} is open to other users (mode {mode:03o}) and the \
+                     database holds the location history; run {fix} '{}' (mode {private:03o})",
+                    path.display(),
+                    path.display()
+                )));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = database;
+    Ok(())
+}
+
 /// The TOML `init` writes.
 #[derive(Serialize)]
 struct InitConfig<'a> {
@@ -731,14 +827,14 @@ struct InitConfig<'a> {
 }
 
 /// Writes a LAN-mode config for a public install at `path` (never over an existing file), with
-/// the database directory created private to the user. The TLS identity is created by the
-/// first `serve`.
-pub fn init(path: &Path, port: u16, host: &str, database: &Path) -> Result<(), CliError> {
+/// the config and database directories created private to the user. The TLS identity is created
+/// by the first `serve`.
+pub fn init(path: &Path, bind: SocketAddr, host: &str, database: &Path) -> Result<(), CliError> {
     let database_text = database
         .to_str()
         .ok_or_else(|| CliError(format!("{} is not UTF-8", database.display())))?;
     let text = toml::to_string(&InitConfig {
-        bind: SocketAddr::from(([0, 0, 0, 0], port)).to_string(),
+        bind: bind.to_string(),
         lan: true,
         advertise_host: host,
         database: database_text,
@@ -746,38 +842,29 @@ pub fn init(path: &Path, port: u16, host: &str, database: &Path) -> Result<(), C
     })
     .map_err(|e| CliError(format!("cannot write the config: {e}")))?;
     let config = Config::from_toml(&text)?;
+    if path.exists() {
+        return Err(already_exists(path));
+    }
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| CliError(format!("cannot create {}: {e}", dir.display())))?;
+        create_private_dir(dir)?;
     }
-    if let Some(dir) = config
-        .database
-        .parent()
-        .filter(|d| !d.as_os_str().is_empty())
-    {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .create(dir)
-            .map_err(|e| CliError(format!("cannot create {}: {e}", dir.display())))?;
-    }
+    create_private_dir(state_dir(&config.database))?;
+    check_private_state(&config.database)?;
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|e| match e.kind() {
-            ErrorKind::AlreadyExists => CliError(format!(
-                "{} already exists; init never replaces a config",
-                path.display()
-            )),
+            ErrorKind::AlreadyExists => already_exists(path),
             _ => CliError(format!("cannot write {}: {e}", path.display())),
         })?;
     std::io::Write::write_all(&mut file, text.as_bytes())?;
     file.sync_all()?;
     println!("wrote {}", path.display());
     println!("hub address for phones: {}", config.hub_url());
+    if let Some(warning) = wildcard_warning(&config) {
+        println!("note: {warning}");
+    }
     println!(
         "next: trackex-hub --config '{}' serve, then in another terminal \
          trackex-hub --config '{}' invite --qr",
@@ -785,6 +872,13 @@ pub fn init(path: &Path, port: u16, host: &str, database: &Path) -> Result<(), C
         path.display()
     );
     Ok(())
+}
+
+fn already_exists(path: &Path) -> CliError {
+    CliError(format!(
+        "{} already exists; init never replaces a config",
+        path.display()
+    ))
 }
 
 /// `status` output: one JSON line.
@@ -899,6 +993,10 @@ pub fn bind_when_available(
 /// Takes the database, reserves the listener and checks TLS before the store is opened (and
 /// migrated), so a failed start never changes the schema under a running hub.
 fn serve(config: &Config) -> Result<(), CliError> {
+    check_private_state(&config.database)?;
+    if let Some(warning) = wildcard_warning(config) {
+        eprintln!("trackex-hub: {warning}");
+    }
     let _lock = lock_database(&config.database)?;
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);

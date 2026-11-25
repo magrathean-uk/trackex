@@ -134,15 +134,15 @@ fn advertise_host_names_the_url_and_joins_the_certificate_names() {
 
 #[test]
 fn advertise_host_must_be_a_bare_host_name_or_address() {
-    for host in [
-        "hub.local",
-        "my-mac.local.",
-        "localhost",
-        "192.168.1.20",
-        "fd00::1",
+    for (bind, host) in [
+        ("10.8.0.1:8443", "hub.local"),
+        ("10.8.0.1:8443", "my-mac.local."),
+        ("10.8.0.1:8443", "localhost"),
+        ("0.0.0.0:8443", "192.168.1.20"),
+        ("[::]:8443", "fd00::1"),
     ] {
         Config::from_toml(&format!(
-            "bind = \"10.8.0.1:8443\"\nadvertise_host = \"{host}\"\n"
+            "bind = \"{bind}\"\nlan = true\nadvertise_host = \"{host}\"\n"
         ))
         .unwrap_or_else(|e| panic!("{host} refused: {e}"));
     }
@@ -203,4 +203,51 @@ fn private_peers_are_loopback_private_shared_and_link_local_only() {
     ] {
         assert!(!is_private_peer(peer.parse().unwrap()), "{peer}");
     }
+}
+
+/// Review blocker: an advertised IP address must be one the listener accepts connections on.
+#[test]
+fn advertised_address_must_be_reachable_on_the_listener() {
+    let load = |bind: &str, host: &str| {
+        Config::from_toml(&format!(
+            "bind = \"{bind}\"\nlan = true\nadvertise_host = \"{host}\"\n"
+        ))
+    };
+    for (bind, host) in [
+        ("0.0.0.0:8443", "fd00::20"),
+        ("[::]:8443", "192.168.1.20"),
+        ("10.8.0.1:8443", "192.168.1.20"),
+        ("[fd00::1]:8443", "fd00::20"),
+    ] {
+        let err = load(bind, host).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnreachableAdvertiseHost { .. }),
+            "{bind} {host}: {err:?}"
+        );
+        assert!(err.to_string().contains("not reachable"), "{err}");
+    }
+    for (bind, host) in [
+        ("[::]:8443", "fd00::20"),
+        ("0.0.0.0:8443", "192.168.1.20"),
+        ("192.168.1.20:8443", "192.168.1.20"),
+        ("[fd00::20]:8443", "fd00::20"),
+        ("0.0.0.0:8443", "hub.local"),
+        ("[::]:8443", "hub.local"),
+    ] {
+        load(bind, host).unwrap_or_else(|e| panic!("{bind} {host}: {e}"));
+    }
+}
+
+/// Review low: a fully qualified name's trailing dot is dropped, since certificate name checks
+/// refuse it in a subject alternative name.
+#[test]
+fn advertise_host_loses_a_trailing_dot() {
+    let config =
+        Config::from_toml("bind = \"10.8.0.1:8443\"\nadvertise_host = \"hub.local.\"\n").unwrap();
+    assert_eq!(config.advertise_host.as_deref(), Some("hub.local"));
+    assert_eq!(config.hub_url(), "https://hub.local:8443");
+    assert_eq!(
+        config.certificate_names(),
+        vec!["10.8.0.1".to_owned(), "hub.local".to_owned()]
+    );
 }
