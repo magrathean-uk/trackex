@@ -55,6 +55,7 @@ struct WatchStatusScreen: View {
     let environment: AppEnvironment
     private let store: ReceivedWatchContextStore
     @State private var status: WatchPhoneStatus?
+    @State private var reloads = LatestReload()
 
     init(environment: AppEnvironment, store: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
         self.environment = environment
@@ -132,13 +133,14 @@ struct WatchStatusScreen: View {
 
     /// The saved context, with the phone's acknowledged sequence for that watch install (nil when the phone's
     /// store cannot be read, which the row says as Unknown rather than as a count).
+    /// Only the latest reload publishes, so one suspended at the await never overwrites a newer saved state.
     private func reload() async {
-        guard let context = store.load() else {
-            status = nil
-            return
-        }
-        let acked = try? await environment.pointSink.ackedSeq(installID: context.installID)
-        status = WatchPhoneStatus(context, ackedSeq: acked)
+        let store = store, sink = environment.pointSink
+        await reloads.run({ () async -> WatchPhoneStatus? in
+            guard let context = store.load() else { return nil }
+            let acked = try? await sink.ackedSeq(installID: context.installID)
+            return WatchPhoneStatus(context, ackedSeq: acked)
+        }, publish: { status = $0 })
     }
 }
 

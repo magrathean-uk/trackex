@@ -211,8 +211,9 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        // Batches and pings keep coming while the watch's context is unchanged: they are what says it is alive.
-        watchContexts.noteInbound(at: Date())
+        // Batches and pings keep coming while the watch's context is unchanged: they are what says it is alive,
+        // dated by the watch's own send time, so a long-queued ping or a duplicate batch does not count as now.
+        watchContexts.noteInbound(userInfo)
         if let ping = PresencePing(userInfo: userInfo) {
             hand(.presencePing(ping))
             return
@@ -224,15 +225,17 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     /// A presence ping sent as a message: the watch woke this app for it. It takes the same path as a queued
     /// ping, and the answer goes back as a queued transfer.
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        watchContexts.noteInbound(at: Date())
+        watchContexts.noteInbound(message)
         guard let ping = PresencePing(userInfo: message) else { return }
         hand(.presencePing(ping))
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
+        // A context carries no send time, and one queued before the watch powered off arrives as if new: it is of
+        // unknown age, so it updates the state without counting as word from the watch.
         if let context = try? WatchPayloadCodec.decodeWatchContext(body) {
-            watchContexts.save(ReceivedWatchContext(context, receivedAt: Date()))
+            watchContexts.save(ReceivedWatchContext(context, receivedAt: Date(), reportedAt: nil))
         }
         hand(.watchContext(body))
     }

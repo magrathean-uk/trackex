@@ -9,14 +9,15 @@ import TrackexWatchSync
 ///
 /// The watch sends its context only when its state or batch counters change, so an armed, idle watch can go
 /// many hours without a report while it is healthy. The last report is therefore not a last-seen time:
-/// `lastHeard` also counts batches, presence pings and messages, and only a watch that should be sending
-/// points (tracking, or resting in a zone) is flagged when it has been silent for long.
+/// `lastHeard` is the watch's own send time of its latest ping or batch. A context carries no send time and may
+/// have been queued for hours, so its receipt never counts as heard. Only a watch that should be sending
+/// points (tracking, or resting in a zone) is flagged when it has been silent for long or for an unknown time.
 struct WatchPhoneStatus: Equatable {
     let state: WatchState
     /// When the phone received the watch's last context: the last change of its state or counts.
     let lastReport: Date
-    /// When the phone last received anything from the watch; never before `lastReport`.
-    let lastHeard: Date
+    /// When the watch last sent anything dated; nil when the phone has nothing dated from it.
+    let lastHeard: Date?
     /// Batches the watch has sent or sealed that the phone has not committed yet: the watch's last sequence
     /// less the phone's acknowledged one. Nil when the phone could not read its acknowledged sequence, which
     /// is not the same as none. Points the watch has not sealed yet are in no batch and are not counted.
@@ -28,13 +29,13 @@ struct WatchPhoneStatus: Equatable {
     init(state: WatchState, lastReport: Date, lastHeard: Date? = nil, lastSeq: Int, ackedSeq: Int?) {
         self.state = state
         self.lastReport = lastReport
-        self.lastHeard = max(lastReport, lastHeard ?? lastReport)
+        self.lastHeard = lastHeard
         batchesWaiting = ackedSeq.map { max(lastSeq - $0, 0) }
     }
 
     init(_ context: ReceivedWatchContext, ackedSeq: Int?) {
         self.init(
-            state: context.state, lastReport: context.receivedAt, lastHeard: context.lastWatchInboundAt,
+            state: context.state, lastReport: context.receivedAt, lastHeard: context.heardAt,
             lastSeq: context.lastSeq, ackedSeq: ackedSeq)
     }
 
@@ -63,9 +64,10 @@ struct WatchPhoneStatus: Equatable {
     var needsReArm: Bool { state == .needsReArm }
 
     /// The last state is old: the watch said it was tracking or resting in a zone, both of which send points
-    /// or reports, and nothing has come since. An armed, stopped or idle watch is quiet by design.
+    /// or reports, and nothing dated has come for long. An armed, stopped or idle watch is quiet by design.
     func isStale(now: Date = Date()) -> Bool {
         guard state == .full || state == .zoneSleep else { return false }
+        guard let lastHeard else { return true }
         return now.timeIntervalSince(lastHeard) > Self.staleAfter
     }
 
@@ -80,6 +82,7 @@ struct WatchPhoneStatus: Equatable {
     /// An amber line when the watch should be tracking by its last word but has been silent for a long time.
     func staleLine(now: Date = Date()) -> String? {
         guard isStale(now: now) else { return nil }
+        guard let lastHeard else { return Self.unheardLine }
         let hours = Int(now.timeIntervalSince(lastHeard) / 3600)
         return "No word from the watch for \(hours) hours. It may not be tracking."
     }
@@ -87,6 +90,8 @@ struct WatchPhoneStatus: Equatable {
     static let needsReArmLine = "The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm."
 
     static let noContact = "No word from the watch yet. Open Trackex on the watch."
+
+    static let unheardLine = "No recent word from the watch. It may not be tracking."
 
     static let reportTitle = "Last report"
 
@@ -112,9 +117,10 @@ struct WatchPhoneStatus: Equatable {
         Self.time(lastReport, now: now, calendar: calendar)
     }
 
-    /// When the phone last heard anything from the watch.
+    /// When the watch last sent anything dated, Unknown when nothing has come.
     func heardText(now: Date = Date(), calendar: Calendar = .current) -> String {
-        Self.time(lastHeard, now: now, calendar: calendar)
+        guard let lastHeard else { return "Unknown" }
+        return Self.time(lastHeard, now: now, calendar: calendar)
     }
 
     /// The time of day for a moment today, otherwise the day, month and time.

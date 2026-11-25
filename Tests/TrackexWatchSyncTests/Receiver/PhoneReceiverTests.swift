@@ -260,8 +260,9 @@ import TrackexStore
 
     @Test func theLastWatchContextIsKeptAcrossLaunches() throws {
         let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
+        let at = Date(timeIntervalSince1970: 1_781_604_000)
         let context = ReceivedWatchContext(
-            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: Date(timeIntervalSince1970: 1_781_604_000))
+            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: at, reportedAt: at)
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == nil)
         ReceivedWatchContextStore(defaults: defaults).save(context)
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == context)
@@ -319,7 +320,8 @@ extension PhoneReceiverTests {
         // Before any context there is nothing to attach the time to.
         store.noteInbound(at: reported)
         #expect(store.load() == nil)
-        store.save(ReceivedWatchContext(WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: reported))
+        store.save(ReceivedWatchContext(
+            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: reported, reportedAt: reported))
         #expect(store.load()?.lastWatchInboundAt == reported)
         store.noteInbound(at: reported.addingTimeInterval(30))
         #expect(store.load()?.lastWatchInboundAt == reported)
