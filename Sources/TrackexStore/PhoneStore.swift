@@ -52,9 +52,34 @@ public final class PhoneStore: Sendable {
     /// merged snapshot there and then applies it in a short transaction. Unset, edits only touch the store.
     public let zoneEditHook = ZoneEditHook()
 
+    /// The data-protection class of the store's folder, file and journal (item 10C), set explicitly instead of
+    /// inherited: readable after the first unlock since boot, so background recording and uploads can write while
+    /// the phone is locked. Never `.complete`, which would make every locked-phone write fail.
+    public static let fileProtection = FileProtectionType.completeUntilFirstUserAuthentication
+
     /// Opens (creating when absent) the database file and applies pending migrations.
     public convenience init(path: String, clock: @escaping @Sendable () -> Date = { Date() }) throws {
+        Self.protect(directoryOf: path)
         try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
+        Self.protect(databaseAt: path)
+    }
+
+    /// Sets `fileProtection` on the folder first, so the file and every journal SQLite creates later inherit it.
+    /// A failure is ignored: the class asked for is also the system default, so the store stays readable as before.
+    static func protect(directoryOf path: String) {
+        #if os(iOS) || os(watchOS)
+        let directory = (path as NSString).deletingLastPathComponent
+        try? FileManager.default.setAttributes([.protectionKey: fileProtection], ofItemAtPath: directory)
+        #endif
+    }
+
+    /// Sets `fileProtection` on the database file and any journal present, for a store created by an older build.
+    static func protect(databaseAt path: String) {
+        #if os(iOS) || os(watchOS)
+        for file in [path, path + "-journal", path + "-wal", path + "-shm"] where FileManager.default.fileExists(atPath: file) {
+            try? FileManager.default.setAttributes([.protectionKey: fileProtection], ofItemAtPath: file)
+        }
+        #endif
     }
 
     /// A private in-memory database, for previews and tests.

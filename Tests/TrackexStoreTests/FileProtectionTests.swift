@@ -1,0 +1,20 @@
+import Foundation
+import Testing
+@testable import TrackexStore
+
+/// The store's explicit data-protection class (item 10C): background writes happen while the phone is locked.
+@Suite struct FileProtectionTests {
+    @Test func theStoreIsReadableAfterFirstUnlockNotOnlyWhileUnlocked() {
+        #expect(PhoneStore.fileProtection == .completeUntilFirstUserAuthentication)
+        #expect(PhoneStore.fileProtection != .complete)
+    }
+
+    @Test func openingAFileStoreStillWorksAndReopens() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let path = folder.appendingPathComponent("trackex.sqlite").path
+        #expect(try PhoneStore(path: path).isFreshInstall())
+        #expect(try PhoneStore(path: path).isFreshInstall())
+    }
+}
