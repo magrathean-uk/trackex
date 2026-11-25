@@ -18,6 +18,9 @@ actor TileHub: HubTileFetching {
     private(set) var requests: [(key: RouteTileKey, ifNoneMatch: String?)] = []
     /// Requests for `RouteTileStore.probeKey`, kept apart from `requests`.
     private(set) var probes = 0
+    /// The tile summary body (its `ETag` is the revision); nil answers 404, as a hub built before it.
+    var summaryRevision: String?
+    private(set) var summaryRequests: [String?] = []
 
     func set(_ key: RouteTileKey, segments: Int, etag: String) {
         partial[key] = nil
@@ -31,6 +34,18 @@ actor TileHub: HubTileFetching {
     func setReachable(_ value: Bool) { reachable = value }
     func setWithoutTiles(_ value: Bool) { withoutTiles = value }
     func setFailingStatus(_ value: Int?) { failingStatus = value }
+    func setSummary(revision: String?) { summaryRevision = revision }
+
+    func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
+        summaryRequests.append(ifNoneMatch)
+        guard reachable else { throw HubError.unreachable }
+        guard let revision = summaryRevision else { throw HubError.rejected(status: 404, code: "not_found", message: "") }
+        let tag = "\"\(revision)\""
+        if tag == ifNoneMatch { return .notModified }
+        let bounds = #"{"west":0,"south":51,"east":0.1,"north":51.1}"#
+        let body = #"{"revision":"\#(revision)","days":["2025-06-01"],"vertices":30000,"bounds":\#(bounds)}"#
+        return .fresh(Data(body.utf8), etag: tag)
+    }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
         if key == RouteTileStore.probeKey { probes += 1 } else { requests.append((key, ifNoneMatch)) }
@@ -69,11 +84,11 @@ final class DeletionBox: Sendable {
 func makeStore(
     _ hub: TileHub, _ directory: TempDirectory, clock: TestClock = TestClock(),
     limits: RouteTileStore.Limits = .forDevice(), diskLimit: Int = RouteTileStore.defaultDiskLimit,
-    deletions: DeletionBox = DeletionBox()
+    deletions: DeletionBox = DeletionBox(), revalidateInterval: TimeInterval = 0
 ) -> RouteTileStore {
     RouteTileStore(
         hub: hub, directory: directory.url, limits: limits, diskLimit: diskLimit, backoff: 60, clock: clock.function,
-        deletionState: { deletions.state.withLock { $0 } })
+        deletionState: { deletions.state.withLock { $0 } }, revalidateInterval: revalidateInterval)
 }
 
 @Suite struct RouteTileStoreTests {

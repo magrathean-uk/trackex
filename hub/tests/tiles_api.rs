@@ -830,3 +830,100 @@ async fn tiles_v2_carries_the_newest_day_speed_bin_and_weight_per_segment_and_v1
     assert_eq!(r.cache_control.as_deref(), Some("no-store"));
     assert!(decode_v2(&r.body).is_some());
 }
+
+#[derive(serde::Deserialize)]
+struct Summary {
+    revision: String,
+    days: Vec<String>,
+    vertices: u64,
+    bounds: Option<Bounds>,
+}
+
+#[derive(serde::Deserialize)]
+struct Bounds {
+    west: f64,
+    south: f64,
+    east: f64,
+    north: f64,
+}
+
+fn summary_of(r: &Raw) -> Summary {
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    axum::Json::<Summary>::from_bytes(&r.body).unwrap().0
+}
+
+/// B3b: the tile summary gives a tile-mode client the day list, the level-3 vertex count, a revision
+/// and the bounds in a small reply, so it never reads the whole-history tracks.
+#[tokio::test]
+async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_ingest() {
+    let hub = Hub::start("tiles-summary").await;
+    let r = send(&hub, "GET", "/v1/tiles/summary", false, &[]).await;
+    assert_eq!(r.status, 401);
+    let r = send(&hub, "GET", "/v1/tiles/summary?v=2", true, &[]).await;
+    assert_eq!(r.status, 400);
+
+    // No points: no days, no vertices, no bounds.
+    let empty = summary_of(&send(&hub, "GET", "/v1/tiles/summary", true, &[]).await);
+    assert!(empty.days.is_empty());
+    assert_eq!(empty.vertices, 0);
+    assert!(empty.bounds.is_none());
+    assert_eq!(empty.revision.len(), 32);
+
+    hub.ingest(&features(&track("phone", LAT, LON, 30), None))
+        .await;
+    hub.warm();
+    let first = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    let v = summary_of(&first);
+    assert_eq!(v.days, [DAY]);
+    let level3 = day_vertices(&hub, 3).await.len() as u64;
+    assert!(level3 > 0);
+    assert_eq!(v.vertices, level3);
+    let b = v.bounds.unwrap();
+    assert!(
+        b.west <= LON && b.east >= LON + 0.029,
+        "{} {}",
+        b.west,
+        b.east
+    );
+    assert!(b.south <= LAT && b.north >= LAT, "{} {}", b.south, b.north);
+    assert!(
+        b.east - b.west < 1.5 && b.north - b.south < 1.0,
+        "a box around the points, not the world"
+    );
+    assert_ne!(v.revision, empty.revision);
+    let tag = first.etag.clone().unwrap();
+
+    // Unchanged: a 304. A new point on the day moves the revision and the tag.
+    let r = send(
+        &hub,
+        "GET",
+        "/v1/tiles/summary",
+        true,
+        &[("If-None-Match", &tag)],
+    )
+    .await;
+    assert_eq!((r.status, r.body.len()), (304, 0));
+    let more: Vec<Point> = (0..2)
+        .map(|i| {
+            phone_point(
+                T0 - 3_600_000 + i * 20_000,
+                LAT,
+                LON + 0.05 + i as f64 * 0.001,
+            )
+        })
+        .collect();
+    hub.ingest(&features(&more, None)).await;
+    hub.warm();
+    let second = send(
+        &hub,
+        "GET",
+        "/v1/tiles/summary",
+        true,
+        &[("If-None-Match", &tag)],
+    )
+    .await;
+    assert!(second.body.len() < 1024);
+    let v2 = summary_of(&second);
+    assert_ne!(v2.revision, v.revision);
+    assert_eq!(v2.days, [DAY]);
+}

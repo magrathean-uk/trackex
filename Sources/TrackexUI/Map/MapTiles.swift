@@ -8,7 +8,8 @@ import TrackexCore
 /// and over a second at 1M, because every line of the history is walked. Tiles take over from 25,000
 /// vertices at the coarsest level (level 3), about 350k points of history, before a view costs half a
 /// second. The decision is made on the coarsest level whatever the zoom (`MapModel.historyIsLarge`), so
-/// zooming never swaps the renderer: level 0 holds about eight times the vertices of level 3.
+/// zooming never swaps the renderer: level 0 holds about eight times the vertices of level 3. With the hub's
+/// tile summary the same threshold is applied to its level-3 vertex count, so no whole-history read is needed.
 public enum MapTileMode {
     /// Vertices of the coarsest level's days from which tiles are drawn.
     public static let minimumVertices = 25_000
@@ -54,6 +55,45 @@ extension MapModel {
     public var drawsFromTiles: Bool {
         guard routeTiles != nil, tileRefresh.tilesAllowed, !isStale || tileRefresh.hasCache else { return false }
         return historyIsLarge
+    }
+
+    /// Whether the history is large enough for tiles: from the hub's tile summary (its level-3 vertices) when
+    /// known, otherwise from the coarsest level (`coarsestIsLarge`). The same at every zoom either way.
+    var historyIsLarge: Bool {
+        if let summary = tileRefresh.summary { return summary.vertices >= MapTileMode.minimumVertices }
+        return coarsestIsLarge
+    }
+
+    /// The period to read at `wantedLevel`: only today while tiles draw the routes and the tile summary is
+    /// known (it gives the decision and the fit, and tiles give the rest), otherwise the whole history.
+    var wantedPeriod: TrackPeriod {
+        guard drawsFromTiles, tileRefresh.summary != nil, let today = MapTileMode.today(now: now()) else { return .all }
+        return .day(today)
+    }
+
+    /// A level read for a period.
+    struct Slot: Equatable {
+        var level: Int
+        var period: TrackPeriod
+    }
+
+    var wantedSlot: Slot { Slot(level: wantedLevel, period: wantedPeriod) }
+
+    /// True when `level` holds `period` (a level read for today alone does not stand in for the history).
+    func holds(_ slot: Slot) -> Bool { loaded[slot.level]?.value.period == slot.period }
+
+    /// The summary's box around the whole history while the routes are drawn from tiles and the hub sent one
+    /// (the view's first fit); nil otherwise, when the fit walks the loaded days.
+    public var tileSummaryBounds: RouteTileSummary.Bounds? {
+        drawsFromTiles ? tileRefresh.summary?.bounds : nil
+    }
+
+    /// The recorded days the map knows of: the tile summary's days while the routes are drawn from tiles with
+    /// it (`allDays` then holds today alone; a day deleted on this phone holds tiles back until the hub confirms
+    /// it, and then the summary no longer lists it), otherwise the loaded days.
+    public var recordedDayCount: Int {
+        guard drawsFromTiles, let summary = tileRefresh.summary else { return allDays.count }
+        return summary.days.count
     }
 
     /// The days the glow overlay strokes itself: every loaded day plus what is pending upload, or with

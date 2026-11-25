@@ -249,6 +249,7 @@ fn route_template(path: &str) -> &'static str {
         "/v1/points/delete-area" => "/v1/points/delete-area",
         "/v1/points/delete-keys" => "/v1/points/delete-keys",
         "/v1/tracks" => "/v1/tracks",
+        "/v1/tiles/summary" => "/v1/tiles/summary",
         _ => match (
             path.strip_prefix("/v1/days/"),
             path.strip_prefix("/v1/tiles/"),
@@ -327,6 +328,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/points/delete-area", post(delete::area))
         .route("/v1/points/delete-keys", post(delete_keys::keys))
         .route("/v1/tracks", get(history::tracks))
+        .route("/v1/tiles/summary", get(tiles::summary))
         .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile))
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
@@ -354,6 +356,7 @@ mod tests {
             "/v1/tiles/{z}/{x}/{y}"
         );
         assert_eq!(route_template("/v1/tiles/13/4400"), "unmatched");
+        assert_eq!(route_template("/v1/tiles/summary"), "/v1/tiles/summary");
         assert_eq!(route_template("/v1/tiles/13//2800"), "unmatched");
     }
 

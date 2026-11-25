@@ -87,8 +87,10 @@ actor MapStubHistory: HistoryReading {
         trackCalls.append((period, level))
         if failing { throw MapStubError() }
         let deleted = deletions
+        var days = sets[level] ?? []
+        if case let .day(day) = period { days = days.filter { $0.date == day } }
         let value = HistoryValue(
-            value: TrackSet(period: period, level: level, days: (sets[level] ?? []).filter { deleted[$0.date] == nil }),
+            value: TrackSet(period: period, level: level, days: days.filter { deleted[$0.date] == nil }),
             origin: origin, fetchedAt: Date(), cacheCause: cacheCause, deletionSequence: deletionSequence)
         if holdNext {
             holdNext = false

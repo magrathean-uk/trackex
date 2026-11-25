@@ -30,6 +30,7 @@ use super::history::etag_matches;
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::warm_lines_in_tile;
+use crate::geo::json_number;
 use crate::geo::tiles::{
     FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
     encode_v2, level_for_zoom, spread_order, v1_from_v2,
@@ -97,6 +98,95 @@ pub async fn tile(
     }
 }
 
+/// `GET /v1/tiles/summary` (additive): what a client drawing from tiles needs instead of the
+/// whole-history tracks read, as a small JSON object with a strong `ETag` (304 on a match):
+/// `revision`, a hash of the builder revision and every day's generation, which moves whenever any
+/// tile validator can move (a client revalidates its tiles only when it changed); `days`, the days
+/// with points, ascending, less any whose level-3 geometry is built and empty (the day list a
+/// `tracks` reply would give); `vertices`, the level-3 vertices of the built days (a cold day
+/// counts none until the warmer builds it); and `bounds`, `{west, south, east, north}` in degrees
+/// around every day's point boxes (`day_bounds`, so up to about 0.6 degrees wider than the
+/// points), or null with no points. Read from indexes alone: no geometry is built or read.
+pub async fn summary(
+    State(state): State<ApiState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if query.as_deref().is_some_and(|q| !q.is_empty()) {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the tile summary takes no query",
+        )
+        .into_response();
+    }
+    let reply = state
+        .with_store(move |store| summary_body(store.conn()))
+        .await;
+    super::history::respond(reply, &headers)
+}
+
+/// The `GET /v1/tiles/summary` body.
+fn summary_body(conn: &Connection) -> Result<String, StoreError> {
+    let mut days = Vec::new();
+    let mut vertices = 0u64;
+    let mut revision = format!("summary|r{BUILD_REVISION}");
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.day, d.generation, g.vertex_count FROM day_index d
+         LEFT JOIN day_geometry g ON g.day = d.day AND g.level = 3
+         WHERE d.point_count > 0 ORDER BY d.day",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let day: String = row.get(0)?;
+        let generation: i64 = row.get(1)?;
+        let count: Option<i64> = row.get(2)?;
+        revision.push_str(&format!("|{day}:{generation}"));
+        if count == Some(0) {
+            continue;
+        }
+        vertices += u64::try_from(count.unwrap_or(0)).unwrap_or(0);
+        days.push(day);
+    }
+    let bounds: Option<(f64, f64, f64, f64)> = conn
+        .prepare_cached(
+            "SELECT min(min_lon), min(min_lat), max(max_lon), max(max_lat) FROM day_bounds",
+        )?
+        .query_row([], |r| {
+            Ok(match (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?) {
+                (Some(w), Some(s), Some(e), Some(n)) => Some((w, s, e, n)),
+                _ => None,
+            })
+        })?;
+    let revision = &token::hex(&token::sha256(revision.as_bytes()))[..32];
+    let mut s = format!(r#"{{"revision":"{revision}","days":["#);
+    for (i, day) in days.iter().enumerate() {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('"');
+        s.push_str(day);
+        s.push('"');
+    }
+    s.push_str(&format!(r#"],"vertices":{vertices},"bounds":"#));
+    match bounds {
+        Some((w, south, e, n)) => {
+            let lat = |v: f64| v.clamp(-90.0, 90.0);
+            let lon = |v: f64| v.clamp(-180.0, 180.0);
+            s.push_str(&format!(
+                r#"{{"west":{},"south":{},"east":{},"north":{}}}"#,
+                json_number(lon(w)),
+                json_number(lat(south)),
+                json_number(lon(e)),
+                json_number(lat(n)),
+            ));
+        }
+        None => s.push_str("null"),
+    }
+    s.push('}');
+    Ok(s)
+}
+
 /// A tile payload: final (every day it reached was warm) or partial (some were cold).
 #[derive(Debug, PartialEq)]
 enum Built {
@@ -152,9 +242,9 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
 }
 
 /// Revision of the tile builder inside a payload version, part of every validator: a build rule
-/// change (here the v2 speed bin and weight bytes, spread day order and thinning by weight) makes
-/// every stored tile and every phone's cached tag stale at once.
-const BUILD_REVISION: u32 = 2;
+/// change (here the v2 speed bin and weight bytes, spread day order, thinning by weight and the
+/// 16 384-segment cap) makes every stored tile and every phone's cached tag stale at once.
+pub(crate) const BUILD_REVISION: u32 = 3;
 
 /// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
 /// pairs that touch it.

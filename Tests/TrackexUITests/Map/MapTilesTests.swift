@@ -22,7 +22,12 @@ final class StubTiles: RouteTileProviding, @unchecked Sendable {
 
     func cachedTile(_ key: RouteTileKey) -> RouteTile? { tiles.withLock { $0[key] } }
     func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
-    func refresh() async -> RouteTileRefresh { answer.withLock { $0 } }
+    /// As `RouteTileStore.refresh`: an unconfirmed deletion (`deletionsAllow` false) refuses tiles.
+    func refresh() async -> RouteTileRefresh {
+        var refresh = answer.withLock { $0 }
+        if !deletionsAllow.withLock({ $0 }) { refresh.tilesAllowed = false }
+        return refresh
+    }
     func trimMemory() { trims.withLock { $0 += 1 } }
     func checkDeletions() async -> Bool { deletionsAllow.withLock { $0 } }
     func noteHubDays(_ days: Set<LocalDay>) async { notedDays.withLock { $0.append(days) } }

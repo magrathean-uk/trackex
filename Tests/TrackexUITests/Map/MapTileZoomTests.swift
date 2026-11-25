@@ -125,23 +125,24 @@ struct MapTileZoomTests {
         #expect(model.drawsFromTiles)
         #expect(await spy.trackCalls.map(\.level) == [3])
 
-        // The hub refuses tiles from now on: the reload draws the requested level locally.
+        // The hub refuses tiles from now on: the reload asks the tile source first (B3b), so it reads the
+        // requested level alone and draws it locally.
         tiles.answer.withLock { $0 = .none }
         await model.reload()
         #expect(!model.drawsFromTiles)
         #expect(model.displayedLevel == 0)
-        #expect(await spy.trackCalls.map(\.level) == [3, 3, 0])
+        #expect(await spy.trackCalls.map(\.level) == [3, 0])
 
         // Tiles are back: the coarsest level is on screen again and no finer one is read.
         tiles.answer.withLock { $0 = .init(tilesAllowed: true, pending: []) }
         await model.reload()
         #expect(model.drawsFromTiles)
         #expect(model.displayedLevel == MapSimplification.coarsest)
-        // That reload read level 0 (tiles were still off when it began) and then the coarsest level again.
-        #expect(await spy.trackCalls.map(\.level) == [3, 3, 0, 0, 3])
+        // That reload read the coarsest level alone: the tile answer came before the read.
+        #expect(await spy.trackCalls.map(\.level) == [3, 0, 3])
         await model.zoomChanged(metresPerPoint: 500)
         await model.zoomChanged(metresPerPoint: 1)
-        #expect(await spy.trackCalls.count == 5)
+        #expect(await spy.trackCalls.count == 3)
     }
 
     @Test func aMapZoomedBeforeItsFirstLoadEndsOnTheCoarsestLevelInTileMode() async {
@@ -169,5 +170,88 @@ struct MapTileZoomTests {
         #expect(model.displayedDays(on: history[7].date) == [history[7]])
         #expect(model.displayedDays(on: nil).isEmpty)
         #expect(model.displayedDays(on: LocalDay("2030-01-01")!).isEmpty)
+    }
+
+    // MARK: B3b: the hub's tile summary replaces the whole-history read
+
+    private func summary(vertices: Int, days: [LocalDay] = [], revision: String = "r1") -> RouteTileSummary {
+        RouteTileSummary(
+            revision: revision, days: days, vertices: vertices,
+            bounds: .init(west: -0.5, south: 50.5, east: 0.5, north: 51.5))
+    }
+
+    /// A large history whose last day is today, so the today read has something to stroke.
+    private func historyEndingToday() -> (days: [DayTrack], today: LocalDay) {
+        let today = MapTileMode.today()!
+        var days = bigHistory(days: 30, vertices: 1_000)
+        days.append(DayTrack(date: today, lines: [MapFixture.line([(0, 0), (500, 500)])]))
+        return (days, today)
+    }
+
+    @Test func withTheSummaryTileModeReadsOnlyTodayNeverTheWholeHistory() async {
+        let (history, today) = historyEndingToday()
+        let answer = RouteTileRefresh(
+            tilesAllowed: true, pending: [], summary: summary(vertices: 1_000_000, days: history.map(\.date)))
+        let rig = await spyModel(levels: [3: history, 2: history, 1: history, 0: history], answer: answer)
+        let model = rig.model
+        #expect(model.drawsFromTiles)
+        #expect(model.phase == .ready)
+        #expect(await rig.spy.trackCalls.map(\.period) == [.day(today)])
+        #expect(await rig.spy.trackCalls.map(\.level) == [MapSimplification.coarsest])
+        #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
+        #expect(model.recordedDayCount == history.count)
+        #expect(model.tileSummaryBounds == answer.summary?.bounds)
+        for metresPerPoint in zoomsCoarseToFine + zoomsCoarseToFine.reversed() {
+            await model.zoomChanged(metresPerPoint: metresPerPoint)
+        }
+        await model.reload()
+        let calls = await rig.spy.trackCalls
+        #expect(calls.map(\.period) == [.day(today), .day(today)])
+        #expect(!calls.contains { $0.period == .all })
+    }
+
+    @Test func aSmallSummaryDrawsLocallyFromTheWholeHistory() async {
+        let (history, _) = historyEndingToday()
+        let answer = RouteTileRefresh(tilesAllowed: true, pending: [], summary: summary(vertices: 24_999))
+        let rig = await spyModel(levels: [3: history], answer: answer)
+        #expect(!rig.model.drawsFromTiles)
+        #expect(await rig.spy.trackCalls.map(\.period) == [.all])
+        #expect(rig.model.allDays.count == history.count)
+        #expect(rig.model.tileSummaryBounds == nil)
+    }
+
+    @Test func tilesTurningOffWithTheSummaryReadTheWholeHistoryAgain() async {
+        let (history, today) = historyEndingToday()
+        let large = summary(vertices: 1_000_000)
+        let rig = await spyModel(
+            levels: [3: history, 0: history], answer: .init(tilesAllowed: true, pending: [], summary: large))
+        let model = rig.model
+        await model.zoomChanged(metresPerPoint: 1)
+        rig.tiles.answer.withLock { $0 = .init(tilesAllowed: false, pending: [], summary: large) }
+        await model.reload()
+        #expect(!model.drawsFromTiles)
+        #expect(model.displayedLevel == 0)
+        #expect(model.allDays.count == history.count)
+        // On again: today alone is read and shown at the coarsest level.
+        rig.tiles.answer.withLock { $0 = .init(tilesAllowed: true, pending: [], summary: large) }
+        await model.reload()
+        #expect(model.drawsFromTiles)
+        #expect(model.allDays.map(\.date) == [today])
+        let calls = await rig.spy.trackCalls
+        #expect(calls.map(\.period) == [.day(today), .all, .day(today)])
+        #expect(calls.map(\.level) == [3, 0, 3])
+    }
+
+    @Test func offlineWithCachedTilesAndNoSavedTodayTheMapIsReady() async {
+        let (history, _) = historyEndingToday()
+        let spy = MapStubHistory(levels: [3: history])
+        await spy.setFailing(true)
+        let tiles = StubTiles(.init(tilesAllowed: true, pending: [], hasCache: true, summary: summary(vertices: 1_000_000)))
+        let model = MapModel(history: spy, zones: nil, tiles: tiles)
+        await model.load()
+        #expect(model.phase == .ready)
+        #expect(model.isStale)
+        #expect(model.drawsFromTiles)
+        #expect(await spy.trackCalls.allSatisfy { $0.period != .all })
     }
 }

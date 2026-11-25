@@ -150,10 +150,10 @@ public enum RouteTilePayload {
     /// The version the phone asks for; it still reads v1 from an older hub.
     public static let detailVersion: UInt32 = 2
     public static let tilePixels: Double = 512
-    /// The hub's `MAX_SEGMENTS_PER_TILE`.
-    public static let segmentBudget = 65_536
-    /// The longest payload the phone accepts: the segment budget at 12 bytes and 65,535 days at 10, with
-    /// headers, rounded up to 4 MB.
+    /// The hub's `MAX_SEGMENTS_PER_TILE`: a dense tile at it draws in about 100 ms (docs/perf/v11-bench.md).
+    public static let segmentBudget = 16_384
+    /// The longest payload the phone accepts: 65,536 segments at 12 bytes (an older v1.1 hub's cap) and
+    /// 65,535 days at 10, with headers, rounded up to 4 MB.
     public static let maxPayloadBytes = 4 * 1_048_576
     static let segmentBytes = 8
     static let segmentBytesV2 = 12

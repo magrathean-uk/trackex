@@ -399,7 +399,7 @@ fn tracks_page(
 }
 
 /// A 200 JSON reply with a strong `ETag`, or 304 when `If-None-Match` holds that tag.
-fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
+pub(super) fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
     let body = match reply {
         Ok(body) => body,
         Err(e) => return e.into_response(),

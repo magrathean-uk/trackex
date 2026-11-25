@@ -59,11 +59,14 @@ const SEGMENT_V2_BYTES: usize = 12;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
 /// Most distinct segments in one payload: a tile with more keeps the heaviest (by weight, then a
-/// fixed hash of the segment), so a dense home tile stays drawable on the phone (12 bytes a segment, 768 KiB).
-pub const MAX_SEGMENTS_PER_TILE: usize = 65_536;
+/// fixed hash of the segment), so a dense home tile stays drawable on the phone (12 bytes a segment,
+/// 192 KiB). The 20M bench drew a saturated 65 536-segment city tile in about 300 ms on the Mac; a
+/// quarter of that is the 100 ms per dense tile the map is held to (docs/perf/v11-bench.md).
+pub const MAX_SEGMENTS_PER_TILE: usize = 16_384;
 /// Most distinct segments held while building: past it a new segment is not added, while repeats
-/// of held ones still count (memory bound, about 6 MiB).
-pub const MAX_DISTINCT_WHILE_BUILDING: usize = 4 * MAX_SEGMENTS_PER_TILE;
+/// of held ones still count (memory bound, about 6 MiB). Kept at its earlier size when the payload
+/// cap came down, so thinning still picks the heaviest from as wide a sample.
+pub const MAX_DISTINCT_WHILE_BUILDING: usize = 262_144;
 /// Most segment draws one build takes, repeats included (work bound): the build stops there. The
 /// days come in [`spread_order`], so what was drawn by then samples every age.
 pub const MAX_DRAWS_PER_TILE: usize = 4_000_000;
@@ -1065,6 +1068,23 @@ mod tests {
         // A held segment still gains weight.
         draw_unit(&mut w, 0);
         assert_eq!(w.weights()[&w.weights().keys().next().copied().unwrap()], 2);
+    }
+
+    #[test]
+    fn tiles_cap_a_payload_at_16384_segments() {
+        // Review input (B3b): a saturated 65 536-segment city tile drew in about 300 ms on the Mac;
+        // the cap is a quarter of that so a dense tile draws in about 100 ms. Mirrored by the phone's
+        // `RouteTilePayload.segmentBudget`.
+        assert_eq!(MAX_SEGMENTS_PER_TILE, 16_384);
+        assert_eq!(MAX_DISTINCT_WHILE_BUILDING, 262_144);
+        let mut w = TileSegments::new();
+        w.begin_day("2026-06-14");
+        for i in 0..2 * MAX_SEGMENTS_PER_TILE {
+            draw_unit(&mut w, i);
+        }
+        let payload = encode_v2(16, 100, 100, &w);
+        assert_eq!(decode_v2(&payload).unwrap().segments.len(), 16_384);
+        assert!(payload.len() <= 16_384 * SEGMENT_V2_BYTES + 64);
     }
 
     #[test]

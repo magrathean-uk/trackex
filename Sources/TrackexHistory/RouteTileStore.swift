@@ -10,8 +10,11 @@ import TrackexStore
 /// Route tiles for the all-time map (`RouteTileProviding`): a memory cache sized to the device, an
 /// on-disk cache under Caches keyed by z/x/y with each tile's `ETag`, and the hub behind both.
 ///
-/// A tile in memory is drawn at once. After each `refresh` (every map reload) a tile is revalidated
-/// once with `If-None-Match`; a 304 keeps it, a 200 replaces it on disk and in memory. A partial tile (the
+/// A tile in memory is drawn at once. Each `refresh` (every map reload) reads the hub's tile summary
+/// (`RouteTileSummary`, kept on disk beside the tiles for offline launches) and marks every tile for one
+/// revalidation with `If-None-Match` only when the summary's revision moved since the last one, and at most
+/// once per `revalidateInterval` (also the cap without a summary, from a hub without it); a 304 keeps a
+/// tile, a 200 replaces it on disk and in memory. A partial tile (the
 /// hub still warming a day: no `ETag`, `Cache-Control: no-store`) is drawn from memory only, never written
 /// to disk, and asked for again on the next view after `partialRetry`, doubled after each retry that is
 /// partial again or fails, up to `backoff` and never inside it (`retryDate` tells the map when). The
@@ -98,6 +101,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var tilesUnsupported = false
         /// `probeKey` is queued or in flight for the probe alone: its reply is not kept.
         var probeOnly = false
+        /// The tile summary and the revalidation cap (`RouteTileStore+Summary.swift`).
+        var summary = SummaryState()
     }
 
     struct Queued {
@@ -119,6 +124,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let diskLimit: Int
     let partialRetry: TimeInterval
     let backoff: TimeInterval
+    /// The least time between two revalidations of the tiles (0: every refresh whose summary moved).
+    let revalidateInterval: TimeInterval
     let clock: @Sendable () -> Date
     let deletionState: @Sendable () async throws -> RouteTileDeletionState
     /// The pending points with the newest tombstone sequence read before them (`RouteTileRefresh.deletionSequence`).
@@ -145,7 +152,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             isPaired: {
                 if case .paired = await hub.pairingState() { return true }
                 return false
-            })
+            }, revalidateInterval: RouteTileStore.defaultRevalidateInterval)
     }
 
     init(
@@ -154,8 +161,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         clock: @escaping @Sendable () -> Date = { Date() },
         deletionState: @escaping @Sendable () async throws -> RouteTileDeletionState,
         pendingPoints: @escaping @Sendable () async throws -> (points: [Point], deletionSequence: Int64) = { ([], 0) },
-        isPaired: @escaping @Sendable () async -> Bool = { true }
+        isPaired: @escaping @Sendable () async -> Bool = { true }, revalidateInterval: TimeInterval = 0
     ) {
+        self.revalidateInterval = revalidateInterval
         self.hub = hub
         self.directory = directory
         self.limits = limits
@@ -206,21 +214,20 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     public func refresh() async -> RouteTileRefresh {
         guard let deletions = await readDeletions() else { return .none }
-        state.withLock { state in
-            state.generation += 1
-            // A reload is when the hub is tried again.
-            state.quietUntil = nil
-        }
+        // A reload is when the hub is tried again.
+        state.withLock { $0.quietUntil = nil }
         let read = try? await pendingPoints()
         let pending = read.map { PendingTracks.days(from: $0.points) } ?? []
         let paired = await isPaired()
+        let summary = paired ? await readSummary() : nil
+        revalidateIfDue(revision: summary?.revision)
         if paired { await probeTileRoute() }
         let unsupported = state.withLock { $0.tilesUnsupported }
         let diskBytes = countedDiskBytes()
         let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
         return RouteTileRefresh(
             tilesAllowed: paired && !deletions.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache,
-            deletionSequence: read?.deletionSequence ?? 0)
+            deletionSequence: read?.deletionSequence ?? 0, summary: summary)
     }
 
     public func retryDate(for keys: [RouteTileKey]) -> Date? {

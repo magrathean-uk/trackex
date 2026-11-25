@@ -3,6 +3,15 @@ import Foundation
 /// `GET /v1/tiles/{z}/{x}/{y}` (v1.1): the payload bytes, or `.notModified` for a matching `ETag`.
 public protocol HubTileFetching: Sendable {
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data>
+    /// `GET /v1/tiles/summary` (`RouteTileSummary`): the body undecoded, or `.notModified` for a matching `ETag`.
+    func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data>
+}
+
+extension HubTileFetching {
+    /// A source without the summary answers as a hub built before it: 404.
+    public func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
+        throw HubError.rejected(status: 404, code: "not_found", message: "")
+    }
 }
 
 /// The phone's deletions as the tile cache needs them: `fingerprint` changes whenever a deletion or
@@ -33,8 +42,16 @@ public struct RouteTileRefresh: Sendable, Hashable {
     /// The newest local deletion (tombstone row id, store order) read before `pending`; 0 when none. A
     /// day deleted with a higher sequence is left out of `pending` by the map until the next refresh.
     public var deletionSequence: Int64
+    /// The hub's tile summary (from the hub, or saved from it while the hub cannot be reached); nil from a hub
+    /// without it. While it is known the map decides tile mode and fits the view from it, and reads no
+    /// whole-history tracks while it draws from tiles.
+    public var summary: RouteTileSummary?
 
-    public init(tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false, deletionSequence: Int64 = 0) {
+    public init(
+        tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false, deletionSequence: Int64 = 0,
+        summary: RouteTileSummary? = nil
+    ) {
+        self.summary = summary
         self.deletionSequence = deletionSequence
         self.tilesAllowed = tilesAllowed
         self.pending = pending
@@ -57,8 +74,10 @@ public protocol RouteTileProviding: AnyObject, Sendable {
     /// As `load(_:)`, but hands over each key to draw again as soon as it is known (a tile completing
     /// while other downloads of the same call still run is drawn at once), instead of all at the end.
     func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async
-    /// Called on every map reload: drops the cache when the deletions changed, marks every tile for one
-    /// revalidation, and reports whether tiles may be drawn and what is pending upload.
+    /// Called on every map reload: drops the cache when the deletions changed, reads the hub's tile summary,
+    /// marks every tile for one revalidation when the summary's revision moved (at most once a minute, and
+    /// at most once a minute without a summary), and reports whether tiles may be drawn, what is pending
+    /// upload and the summary.
     func refresh() async -> RouteTileRefresh
     /// The deletions alone, read before a reload asks the hub for the history: drops the cache when they
     /// changed; false when tiles must not be drawn (a deletion is unconfirmed or the state is unreadable).

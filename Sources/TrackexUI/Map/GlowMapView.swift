@@ -133,13 +133,27 @@ public struct GlowMapView: UIViewRepresentable {
                     revision: model.contentRevision)
                 glowRenderer.show(content)
                 tileRenderer?.show(enabled: tiled, clipCircles: clipCircles, revision: model.contentRevision)
-                // The bounds only serve the one-off fit; with tiles on they are walked without an index.
+                // The bounds only serve the one-off fit; with tiles on they come from the hub's tile summary,
+                // or are walked without an index from a hub without it.
                 if !didFitRoutes {
-                    routeBounds = tiled
-                        ? GlowOverlayContent.bounds(of: model.allDays + model.visiblePending) : content.bounds
+                    routeBounds = tiled ? Self.tileModeBounds(model) : content.bounds
                 }
             }
             fitRoutesOnce(on: mapView)
+        }
+
+        /// The fit with tiles on: the summary's box (with what the phone strokes itself), or the loaded days.
+        @MainActor static func tileModeBounds(_ model: MapModel) -> MKMapRect {
+            let local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending)
+            guard let box = model.tileSummaryBounds else { return local }
+            let corners = [
+                MKMapPoint(CLLocationCoordinate2D(latitude: box.north, longitude: box.west)),
+                MKMapPoint(CLLocationCoordinate2D(latitude: box.south, longitude: box.east))
+            ]
+            let rect = MKMapRect(
+                x: min(corners[0].x, corners[1].x), y: min(corners[0].y, corners[1].y),
+                width: abs(corners[1].x - corners[0].x), height: abs(corners[1].y - corners[0].y))
+            return rect.union(local)
         }
 
         /// The first time there are routes and the view has a size, shows all of them.

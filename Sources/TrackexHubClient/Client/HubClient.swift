@@ -225,6 +225,17 @@ public actor HubClient: HubAPI, HubTileFetching {
         return .fresh(response.body, etag: response.noStore ? nil : response.etag)
     }
 
+    /// `GET /v1/tiles/summary` with the device bearer over the pinned connection; a 304 for a matching
+    /// `ifNoneMatch`. The JSON body is returned undecoded (`RouteTileSummary.decode`), so it can be saved as sent.
+    public func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
+        var request = HubRequest(method: "GET", path: "/v1/tiles/summary")
+        request.ifNoneMatch = ifNoneMatch
+        request.maxBodyBytes = RouteTileSummary.maxBytes
+        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
+        if response.status == 304 { return .notModified }
+        return .fresh(response.body, etag: response.etag)
+    }
+
     // MARK: Interface 5
 
     public func deleteDay(_ date: LocalDay) async throws -> Int {

@@ -302,6 +302,9 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     // All-time tracks at every level; the first read builds the geometry of every day. Every other
     // pass is read `reps` times and the fastest is reported (the machine is shared; one sample is noise).
     let tracks = |level: u8| format!("/v1/tracks?period=all&level={level}");
+    // TRACKEX_BENCH_TRACKS_LEVELS=3 reads only level 3 (the 20M rerun: levels 2 to 0 were measured
+    // before, and level 0 alone dumps about 470 MiB).
+    let levels = std::env::var("TRACKEX_BENCH_TRACKS_LEVELS").unwrap_or_else(|_| "3,2,1,0".into());
     let mut passes = Vec::new();
     for (name, level, keep, reps) in [
         ("l3_cold", 3u8, true, 1),
@@ -309,7 +312,10 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         ("l2", 2, true, reps),
         ("l1", 1, true, reps),
         ("l0", 0, true, reps),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
+    {
         let stem = format!("tracks-L{level}");
         let mut best: Option<(Pass, f64)> = None;
         for rep in 0..reps {
@@ -379,6 +385,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         assert_eq!(revalidated.status, 304);
     }
 
+    let tile_mode = tile_mode_passes(&hub, reps, &last).await;
     let tiles = tile_passes(&hub, reps, dump_dir).await;
 
     // The days list over the whole span (the map's distance bars).
@@ -420,7 +427,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             r#""ingest_secs":{:.1},"ingest_points_per_sec":{:.0},"ingest_peak_rss_mib":{:.0},"#,
             r#""idle_rss_mib":{:.0},"delete_area_secs":{:.1},"delete_peak_rss_mib":{:.0},"#,
             r#""db_mib_after_ingest":{:.0},"db_mib_final":{:.0},"revalidate_l3_secs":{:.3},"#,
-            r#""days_list":{},"tiles":{}"#
+            r#""days_list":{},"tile_mode":{},"tiles":{}"#
         ),
         target,
         wide,
@@ -439,6 +446,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         db_final as f64 / 1_048_576.0,
         revalidate_secs,
         pass_json(&days_pass, days_peak),
+        tile_mode,
         tiles,
     )
     .unwrap();
@@ -511,6 +519,49 @@ async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, S
 /// in one go, the work the background warmer spreads over its steps), the whole history at
 /// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
 /// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
+/// B3b: what the phone reads in tile mode instead of the whole-history level 3: the tile summary
+/// (cold, warm and 304) and today's tracks at level 3 (the newest day of the history).
+async fn tile_mode_passes(hub: &Hub, reps: usize, today: &str) -> String {
+    let mut out = String::from("{");
+    for (name, path) in [
+        ("summary", "/v1/tiles/summary".to_owned()),
+        (
+            "today_l3",
+            format!("/v1/tracks?period=day&at={today}&level=3"),
+        ),
+    ] {
+        let started = Instant::now();
+        let (status, tag, body) = http_tagged(hub, &path, &[]).await;
+        assert_eq!(status, 200, "{path}");
+        let first = started.elapsed().as_secs_f64();
+        let (mut warm, mut revalidate) = (f64::MAX, f64::MAX);
+        for _ in 0..reps.max(1) {
+            let started = Instant::now();
+            http_tagged(hub, &path, &[]).await;
+            warm = warm.min(started.elapsed().as_secs_f64());
+            let started = Instant::now();
+            let (status, _, _) = http_tagged(hub, &path, &[("If-None-Match", &tag)]).await;
+            assert_eq!(status, 304, "{path}");
+            revalidate = revalidate.min(started.elapsed().as_secs_f64());
+        }
+        eprintln!(
+            "  tile mode {name}: {} B, first {first:.3} s, warm {warm:.3} s, 304 {revalidate:.3} s",
+            body.len()
+        );
+        if out.len() > 1 {
+            out.push(',');
+        }
+        write!(
+            out,
+            r#""{name}":{{"bytes":{},"first_secs":{first:.3},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
+            body.len()
+        )
+        .unwrap();
+    }
+    out.push('}');
+    out
+}
+
 async fn tile_passes(hub: &Hub, reps: usize, dump_dir: Option<&Path>) -> String {
     let started = Instant::now();
     let first = http_tagged(hub, "/v1/tiles/2/0/0?v=2", &[]).await;
