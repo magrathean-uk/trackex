@@ -174,3 +174,22 @@ Findings:
 - The level-3 gate (under 10 MB) is met by not reading level 3 in tile mode: a reload costs one 48 KB summary (a 304 when nothing changed) and today's few KB. The summary's 0.28 s is building and hashing the 3650-day body on a loaded host; it reads indexes only. The level-3 reply itself is unchanged (21.8 MiB) and is now read only from a hub without the summary or with tiles off.
 - Day lists: a segment carries the newest day that drew it, so a heavily used segment is stamped with a recent day whatever its age. The earliest listed day per city tile is 2016-01 to 2016-07 in seven tiles, 2018-02 and 2019-06 in the two most-travelled ones (was 2016 in every tile at 65,536). Old routes are still drawn; only the day stamp moves forward. Overview tiles list days back to 2016-01-05.
 - The hub harness check `oldest_day_kept` (the oldest touching day listed exactly) is 0 in every set. Inferred, not measured: it was 0 at 65,536 too, since that run listed 2016-01-05 at the earliest against a first day of 2016-01-04; the oldest day's segments are almost all redrawn by later days.
+
+## 20M rerun after the B3 review fixes (25 Nov 2026)
+
+Same history and harness after the final B3 round: migration 0008 (trigger-kept summary counters), the summary's days as a bitmap and its box from the R*Tree root node, tracks reads that build at most 100,000 points of cold days per request (partial and `no-store` past it), and tile thinning that keeps each day's best segment. The harness now warms every day after the cold level-3 read, since that read no longer builds the history. Run: `TRACKEX_BENCH_REPS=1 TRACKEX_BENCH_TRACKS_LEVELS=3 scripts/bench-v11-hub.sh 20000000`. Shared host (other slots busy), so times are upper bounds.
+
+| measure | B3b | B3 review fixes |
+|---|---|---|
+| ingest | 2326 s (8.4k points/s) | 2511 s (7.8k points/s; includes one counter update per point) |
+| summary body / first / warm / 304 | 47.6 KB / 0.63 s / 0.28 s / 0.28 s (body built and hashed for the 304) | **908 B** / 0.29 s / 0.29 s / **under 1 ms** (one row read) |
+| tracks level 3, first read of the cold history | 21.8 MiB, 11 pages, 95 s, every day built under the store lock | 6.3 MiB, 4 pages, 940 of 3650 days, 24.5 s, partial (`no-store`); the rest left to the warmer |
+| warming every day (the warmer's work, in one go) | inside the read above | 22.4 s |
+| tracks level 3, warm | 21.8 MiB, 34 s | 21.8 MiB, 25 s |
+| tiles city z13 3 x 3 | 1.78 MiB, largest 16,384 segments, at most 1947 days listed, cold 15.6 s | 1.83 MiB, largest 16,384 segments, at most **3081 days** listed, cold 17.5 s, warm 0.18 s |
+| tiles overview z7 / street z16 | unchanged | unchanged (0.14 MiB; 0.20 MiB at 16,384 segments) |
+
+Findings:
+- The summary is now flat in the history: a 304 reads the one counter row; a 200 scans the day index once (0.29 s at 3650 days on the loaded host) and one R*Tree node, and its days cost one bit each (908 bytes here; at most about 0.6 MB at the widest span the store can hold, capped at 1 MiB).
+- No read builds an unbounded cold history: the first level-3 read returned 940 days within its point budget per page and marked itself partial; one page still took 19.8 s on the loaded host (its budgeted builds plus skipping cold days). A phone in tile mode never makes this read.
+- Thinning now keeps each day's best segment, so a city tile lists up to 3081 days (was 1947) and the oldest touching day is kept in 1 of 9 city tiles (was 0).

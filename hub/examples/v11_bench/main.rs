@@ -299,7 +299,8 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     let delete_secs = started.elapsed().as_secs_f64();
     let delete_peak = sampler.stop();
 
-    // All-time tracks at every level; the first read builds the geometry of every day. Every other
+    // All-time tracks at every level; the first read is partial on the cold history (a read builds at
+    // most `SYNC_BUILD_POINTS` of cold days), then every day is warmed. Every other
     // pass is read `reps` times and the fastest is reported (the machine is shared; one sample is noise).
     let tracks = |level: u8| format!("/v1/tracks?period=all&level={level}");
     // TRACKEX_BENCH_TRACKS_LEVELS=3 reads only level 3 (the 20M rerun: levels 2 to 0 were measured
@@ -343,6 +344,16 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             pass.secs
         );
         passes.push((name, pass_json(&pass, peak)));
+        if name == "l3_cold" {
+            // A read no longer builds a cold history (it answers partial, no-store); the warmer does.
+            // Warm every day in one go, as the background warmer would over its steps.
+            let started = Instant::now();
+            hub.warm();
+            eprintln!(
+                "  warmed every day after the cold read: {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+        }
     }
 
     // A revalidation with the current tag: the hub still builds and hashes the whole page.
