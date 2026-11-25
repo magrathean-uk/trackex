@@ -3,7 +3,9 @@ import XCTest
 /// Settings > About > Licences (B5b): the intro card and three document rows, the component inventory with
 /// search and the licence-family filter, a package page, and the About link rows.
 extension TrackexAppUITests {
-    @objc func testLicences() throws {
+    /// Named to run after `testMapDaysSettingsAndDeletion` (tests run in name order): its `launchPaired` pairs
+    /// the simulator, and the first-run walk there must start on an unpaired phone.
+    @objc func testSettingsLicences() throws {
         let app = XCUIApplication()
         try launchPaired(app, location: "always")
         selectTab(app, "tab.settings", "Settings")

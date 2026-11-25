@@ -4,6 +4,41 @@ import XCTest
 /// `DemoMode.uiTestArgument` in the app, which lasts one launch): the map's chip, Days over fictional days,
 /// Settings with only "Connect your own hub" and About, and leaving it. Nothing here records or deletes.
 extension TrackexAppUITests {
+    /// "Try with sample data" on Welcome, on the fresh phone the run starts with (named to run before
+    /// `testMapDaysSettingsAndDeletion` pairs it): sample data opens on the map, "Connect your own hub" reopens
+    /// onboarding at Hub setup (Step 4 of 8), and Back returns to Welcome so the next test walks first run whole.
+    func testFirstRunSampleDataEntryAndExit() throws {
+        executionTimeAllowance = 240
+        let app = XCUIApplication()
+        app.launch()
+        let sample = app.buttons["onboarding.sample"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 30), "Welcome offers Try with sample data")
+        sample.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["map.sampleChip"].firstMatch.waitForExistence(timeout: 20),
+                      "a fresh phone enters sample data and lands on the map")
+        XCTAssertFalse(app.descendants(matching: .any)["onboarding.sampleRefused"].exists, "entry was not refused")
+
+        selectTab(app, "tab.settings", "Settings")
+        let connect = app.descendants(matching: .any)["settings.connectHub"].firstMatch
+        XCTAssertTrue(connect.waitForExistence(timeout: 10), "Settings offers Connect your own hub")
+        connect.tap()
+        let progress = app.descendants(matching: .any)["onboarding.progress"].firstMatch
+        XCTAssertTrue(waitForLabel(progress, "Step 4 of 8", timeout: 15), "leaving reopens onboarding at Hub setup")
+        XCTAssertFalse(tabButton(app, "tab.map", "Map").exists, "nothing of the tabs is left")
+
+        let back = app.buttons["onboarding.back"]
+        for step in [3, 2, 1] {
+            XCTAssertTrue(back.waitForExistence(timeout: 10), "Back on step \(step + 1)")
+            back.tap()
+            XCTAssertTrue(waitForLabel(progress, "Step \(step) of 8", timeout: 10), "Back reaches step \(step)")
+        }
+    }
+
+    private func waitForLabel(_ element: XCUIElement, _ label: String, timeout: TimeInterval) -> Bool {
+        let match = NSPredicate(format: "label == %@", label)
+        return XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: element)], timeout: timeout) == .completed
+    }
+
     func testSampleData() throws {
         executionTimeAllowance = 240
         let app = XCUIApplication()
