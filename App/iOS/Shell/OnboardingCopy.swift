@@ -25,6 +25,7 @@ enum OnboardingCopy {
         static let message = "See where you have been, from the streets you walk to the roads you travel."
         static let primary = "Get started"
         static let trySample = "Try with sample data"
+        static let sampleRefused = "Sample data is only for a new phone. This one is paired or already holds history."
         static let facts = [
             OnboardingFactCopy("map", "A map of your routes"),
             OnboardingFactCopy("speedometer", "Distance and speed by day"),

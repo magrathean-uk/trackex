@@ -83,10 +83,11 @@ struct OnboardingView: View {
     @State private var coordinator: OnboardingCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// "Try with sample data" on Welcome: the shell's route into sample mode. Unset, the button does nothing.
-    private let onTrySample: (@MainActor () async -> Void)?
+    /// "Try with sample data" on Welcome: the shell's route into sample mode; false when it was refused (the
+    /// phone is paired or holds data). Unset, the button does nothing.
+    private let onTrySample: (@MainActor () async -> Bool)?
 
-    init(model: AppModel, onTrySample: (@MainActor () async -> Void)? = nil) {
+    init(model: AppModel, onTrySample: (@MainActor () async -> Bool)? = nil) {
         _coordinator = State(initialValue: OnboardingCoordinator(model: model))
         self.onTrySample = onTrySample
     }
@@ -129,7 +130,7 @@ struct OnboardingView: View {
         let later: @MainActor () async -> Void = { coordinator.setUpLater(from: page) }
         switch page {
         case .welcome:
-            WelcomePage(model: model, onContinue: next, onTrySample: { await onTrySample?() })
+            WelcomePage(model: model, onContinue: next, onTrySample: { await onTrySample?() ?? false })
         case .tracking:
             TrackingPage(model: model, onContinue: next)
         case .privacy:

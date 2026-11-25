@@ -12,7 +12,7 @@ struct RootView: View {
         case .loading:
             ProgressView()
         case .onboarding:
-            NavigationStack { OnboardingView(model: model) }
+            NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:
             MainTabs(model: model)
         }

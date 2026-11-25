@@ -28,5 +28,14 @@ extension TrackexAppUITests {
         let gone = XCTWaiter().wait(
             for: [expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: connect)], timeout: 10)
         XCTAssertEqual(gone, .completed, "leaving sample data removes its Settings")
+
+        // Leaving reopens onboarding (Hub setup on a fresh phone; this simulator is paired, so the flow resumes at
+        // the connection test). Finish it again so the next test finds the tabs.
+        let progress = app.descendants(matching: .any)["onboarding.progress"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 15), "leaving sample data reopens onboarding")
+        let invite = ProcessInfo.processInfo.environment["TRACKEX_INVITE"] ?? ""
+        let (_, seen) = walkOnboarding(app, invite: invite)
+        XCTAssertTrue(waitForTab(app, "tab.map", "Map", timeout: 10), "onboarding ends on the Map tab again")
+        XCTAssertFalse(seen.contains(1), "the reopened onboarding does not start at Welcome (\(seen.sorted()))")
     }
 }
