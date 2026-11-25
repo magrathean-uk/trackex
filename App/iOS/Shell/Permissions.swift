@@ -27,6 +27,15 @@ struct LocationSetting: Sendable, Equatable {
     /// Tracking runs only with Location set to Always and Precise Location on.
     var allowsTracking: Bool { authorisation == .authorizedAlways && accuracy == .fullAccuracy }
 
+    /// Both steps of the Location question are behind it: Always (either accuracy) or refused. While Using is
+    /// only the first step, so a relaunch after it shows page 2 again rather than taking it as done.
+    var isAnsweredDefinitely: Bool {
+        switch authorisation {
+        case .authorizedAlways, .denied, .restricted: true
+        default: false
+        }
+    }
+
     /// The launch argument the UI tests pass, followed by one of `always`, `whileUsing`, `off` or
     /// `preciseOff`, so they set the Location setting without driving the iOS Settings app.
     static let uiTestArgument = "-trackexUITestLocation"
@@ -58,16 +67,43 @@ extension LocationSetting {
     }
 }
 
-/// Asks iOS for Location (Always) and notifications and reports the answers. The phone reads no motion
-/// data (its recording follows location fixes), so it never asks for Motion & Fitness.
+/// The two Location prompts, so the order Apple requires can be tested without iOS.
 @MainActor
-final class PermissionRequester: NSObject, CLLocationManagerDelegate {
+protocol LocationPrompting: AnyObject {
+    var authorisation: CLAuthorizationStatus { get }
+    /// Shows the When In Use prompt; returns once it was answered.
+    func askWhenInUse() async
+    /// Shows the Always upgrade prompt; returns once it was answered, or at once when iOS showed none.
+    func askAlways() async
+}
+
+/// Apple's two-step for Always: When In Use first, then, only on While Using, the Always upgrade. Asking for
+/// Always straight away gives a provisional Always whose real question iOS may show much later.
+enum LocationTwoStep {
+    @MainActor
+    static func run(_ prompts: some LocationPrompting) async {
+        if prompts.authorisation == .notDetermined { await prompts.askWhenInUse() }
+        if prompts.authorisation == .authorizedWhenInUse { await prompts.askAlways() }
+    }
+}
+
+/// Asks iOS for Location (When In Use, then Always) and notifications and reports the answers. The phone reads
+/// no motion data (its recording follows location fixes), so it never asks for Motion & Fitness.
+@MainActor
+final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPrompting {
     private let manager = CLLocationManager()
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     override init() {
         super.init()
         manager.delegate = self
+    }
+
+    var authorisation: CLAuthorizationStatus { manager.authorizationStatus }
+
+    /// This manager's setting (never the UI tests' override): what onboarding's resume reads.
+    func locationSetting() -> LocationSetting {
+        LocationSetting(authorisation: manager.authorizationStatus, accuracy: manager.accuracyAuthorization)
     }
 
     func facts() async -> PermissionFacts {
@@ -91,18 +127,36 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    /// Shows the Location prompt (Always) and returns once G answered it.
+    /// Shows the Location prompts in Apple's order (`LocationTwoStep`) and returns once both were answered.
     func requestLocation() async -> PermissionAnswer {
-        if manager.authorizationStatus == .notDetermined {
-            await withCheckedContinuation { continuation in
-                waiting.append(continuation)
-                manager.requestAlwaysAuthorization()
-            }
-        } else if manager.authorizationStatus == .authorizedWhenInUse {
-            // The upgrade prompt shows at most once; without an answer it returns at once.
-            manager.requestAlwaysAuthorization()
-        }
+        await LocationTwoStep.run(self)
         return locationAnswer()
+    }
+
+    func askWhenInUse() async {
+        guard manager.authorizationStatus == .notDetermined else { return }
+        await withCheckedContinuation { continuation in
+            waiting.append(continuation)
+            manager.requestWhenInUseAuthorization()
+        }
+    }
+
+    /// The upgrade prompt shows at most once. It makes the app inactive while it is up, so: no resign within a
+    /// second means iOS showed nothing; otherwise the answer is in once the app is active again (and the
+    /// authorisation change, which can trail that, has arrived or a second has passed).
+    func askAlways() async {
+        guard manager.authorizationStatus == .authorizedWhenInUse else { return }
+        let watch = PromptWatch()
+        watch.start()
+        defer { watch.stop() }
+        manager.requestAlwaysAuthorization()
+        guard await watch.waitForResign(timeout: .seconds(1)) else { return }
+        await watch.waitForReturn()
+        let clock = ContinuousClock()
+        let end = clock.now.advanced(by: .seconds(1))
+        while manager.authorizationStatus == .authorizedWhenInUse, clock.now < end {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     func requestNotifications() async -> PermissionAnswer {
@@ -131,5 +185,72 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate {
             waiting = []
             resumed.forEach { $0.resume() }
         }
+    }
+}
+
+/// Watches the app go inactive (a system prompt is up) and active again (it was answered).
+@MainActor
+private final class PromptWatch {
+    private var tokens: [NSObjectProtocol] = []
+    private var resigned = false
+    private var returned = false
+    private var onResign: CheckedContinuation<Void, Never>?
+    private var onReturn: CheckedContinuation<Void, Never>?
+
+    func start() {
+        let center = NotificationCenter.default
+        tokens = [
+            center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.didResign() }
+            },
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.didReturn() }
+            }
+        ]
+    }
+
+    func stop() {
+        for token in tokens { NotificationCenter.default.removeObserver(token) }
+        tokens = []
+        resumeResign()
+        resumeReturn()
+    }
+
+    /// True once the app went inactive; false when `timeout` passed first.
+    func waitForResign(timeout: Duration) async -> Bool {
+        if resigned { return true }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: timeout)
+            self?.resumeResign()
+        }
+        await withCheckedContinuation { onResign = $0 }
+        timer.cancel()
+        return resigned
+    }
+
+    func waitForReturn() async {
+        if returned { return }
+        await withCheckedContinuation { onReturn = $0 }
+    }
+
+    private func didResign() {
+        resigned = true
+        resumeResign()
+    }
+
+    private func didReturn() {
+        guard resigned else { return }
+        returned = true
+        resumeReturn()
+    }
+
+    private func resumeResign() {
+        onResign?.resume()
+        onResign = nil
+    }
+
+    private func resumeReturn() {
+        onReturn?.resume()
+        onReturn = nil
     }
 }

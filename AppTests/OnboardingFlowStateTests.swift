@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Testing
 @testable import Trackex
@@ -151,6 +152,83 @@ import Testing
         state.update(paired.with(paired: false))
         state.returnToPairing()
         #expect(state.page == .connect && !state.showsAlreadyPaired)
+    }
+
+    /// B6 review blocker 1: Back to pairing keeps the saved pairing. Connect asks for a new invitation while the
+    /// phone is still paired, live facts do not turn it into "Already paired", and a new pairing moves on.
+    @Test func backToPairingKeepsThePairingAndAsksForANewOne() {
+        var state = flow(at: .connectionTest, facts: paired)
+        state.returnToPairing()
+        #expect(state.page == .connect)
+        #expect(state.facts.paired, "nothing was removed")
+        #expect(!state.showsAlreadyPaired, "Connect scans for a new invitation")
+        state.update(paired)
+        #expect(state.page == .connect && !state.showsAlreadyPaired)
+        state.advance()
+        #expect(state.page == .connectionTest)
+        state.goBack()
+        #expect(state.showsAlreadyPaired, "after the new pairing, Back shows it as paired")
+    }
+
+    /// B6 review blocker 3: While Using alone is the first of Apple's two steps, so a relaunch shows page 2
+    /// again; Always (either accuracy) or a refusal counts as answered.
+    @Test func aRelaunchAfterWhileUsingAloneShowsPage2Again() {
+        let whileUsing = LocationSetting(authorisation: .authorizedWhenInUse, accuracy: .fullAccuracy)
+        let facts = OnboardingFacts(locationAnswered: whileUsing.isAnsweredDefinitely)
+        #expect(flow(at: .tracking, facts: facts).page == .tracking)
+        #expect(OnboardingFlowState(saved: nil, facts: facts).page == .welcome)
+        for setting in [LocationSetting(authorisation: .authorizedAlways, accuracy: .reducedAccuracy),
+                        LocationSetting(authorisation: .denied, accuracy: .fullAccuracy)] {
+            let answered = OnboardingFacts(locationAnswered: setting.isAnsweredDefinitely)
+            #expect(flow(at: .tracking, facts: answered).page == .privacy)
+        }
+        let notAsked = LocationSetting(authorisation: .notDetermined, accuracy: .fullAccuracy)
+        #expect(!notAsked.isAnsweredDefinitely)
+    }
+}
+
+/// B6 review blocker 3: When In Use is asked first and Always only after While Using, as Apple requires.
+@Suite @MainActor struct LocationTwoStepTests {
+    @MainActor final class FakePrompts: LocationPrompting {
+        var authorisation: CLAuthorizationStatus
+        var asked: [String] = []
+        let whenInUseAnswer: CLAuthorizationStatus
+        let alwaysAnswer: CLAuthorizationStatus
+
+        init(start: CLAuthorizationStatus = .notDetermined, whenInUse: CLAuthorizationStatus, always: CLAuthorizationStatus) {
+            authorisation = start
+            whenInUseAnswer = whenInUse
+            alwaysAnswer = always
+        }
+
+        func askWhenInUse() async {
+            asked.append("whenInUse")
+            authorisation = whenInUseAnswer
+        }
+
+        func askAlways() async {
+            asked.append("always")
+            authorisation = alwaysAnswer
+        }
+    }
+
+    @Test func whenInUseIsAskedFirstThenAlways() async {
+        let prompts = FakePrompts(whenInUse: .authorizedWhenInUse, always: .authorizedAlways)
+        await LocationTwoStep.run(prompts)
+        #expect(prompts.asked == ["whenInUse", "always"])
+        #expect(prompts.authorisation == .authorizedAlways)
+    }
+
+    @Test func aRefusalStopsAfterTheFirstStep() async {
+        let prompts = FakePrompts(whenInUse: .denied, always: .authorizedAlways)
+        await LocationTwoStep.run(prompts)
+        #expect(prompts.asked == ["whenInUse"])
+    }
+
+    @Test func whileUsingAlreadyGivenAsksOnlyForAlways() async {
+        let prompts = FakePrompts(start: .authorizedWhenInUse, whenInUse: .denied, always: .authorizedAlways)
+        await LocationTwoStep.run(prompts)
+        #expect(prompts.asked == ["always"])
     }
 }
 

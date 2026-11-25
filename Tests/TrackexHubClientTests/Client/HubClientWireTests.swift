@@ -63,6 +63,18 @@ struct HubClientWireTests {
         #expect(HubWire.isPin(invitation.tlsPin))
     }
 
+    /// B6 review: a repeated member (even spelt with an escape) is refused; distinct names in nested objects are not.
+    @Test func anInvitationRepeatingAMemberIsRefused() throws {
+        let printed = try #require(String(bytes: try data("hub/valid/invitation--printed.json"), encoding: .utf8))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let repeated = printed.replacingOccurrences(of: "{", with: #"{"hub_url":"https://other.example:8443","#)
+        let escaped = printed.replacingOccurrences(of: "{", with: #"{"hub\u005furl":"https://other.example:8443","#)
+        #expect(throws: HubWireError.self) { try HubInvitation(invitationJSON: Data(repeated.utf8)) }
+        #expect(throws: HubWireError.self) { try HubInvitation(invitationJSON: Data(escaped.utf8)) }
+        #expect(JSONMembers.hasDuplicate(Data(#"{"a":{"b":1},"c":[{"b":2},{"b":3}],"d":"a"}"#.utf8)) == false)
+        #expect(JSONMembers.hasDuplicate(Data(#"{"a":{"b":1,"b":2}}"#.utf8)))
+    }
+
     @Test(arguments: ["invitation--uppercase-pin.json", "invitation--plain-http.json", "invitation--offset-expires-at.json"])
     func invalidInvitationsAreRefused(_ name: String) throws {
         #expect(throws: HubWireError.self) { try HubInvitation(invitationJSON: try data("hub/invalid/\(name)")) }

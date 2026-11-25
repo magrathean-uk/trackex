@@ -285,7 +285,8 @@ final class ConnectionTest {
 /// A refusal makes the browser wait with `kDNSServiceErr_PolicyDenied` (-65570); a missing `NSBonjourServices`
 /// entry reports `kDNSServiceErr_NoAuth` (-65555) instead, which counts as "not denied". Needs
 /// `_trackex-probe._tcp` in `NSBonjourServices` (Info.plist, B6.5); without it the probe never reports a denial
-/// and the generic "hub unreachable" message carries the Local Network hint. Unproven off a device.
+/// and the generic "hub unreachable" message carries the Local Network hint. Unproven off a device. The browse
+/// runs only when the hub could not be reached, and `NSLocalNetworkUsageDescription` says so (App Review).
 enum LocalNetworkProbe {
     static let serviceType = "_trackex-probe._tcp"
     private static let policyDenied: Int32 = -65570

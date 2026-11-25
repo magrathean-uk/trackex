@@ -12,7 +12,7 @@ struct RootView: View {
         case .loading:
             ProgressView()
         case .onboarding:
-            NavigationStack { OnboardingView(model: model) }
+            NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:
             MainTabs(model: model)
         }
@@ -70,6 +70,7 @@ private struct MainTabs: View {
                             outbox: model.outboxStatus, pairingLoss: model.router.pairingLoss,
                             notificationsAllowed: model.notificationAnswer != .refused))
                         .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
+                        .overlay(alignment: .bottom) { MapPairCard(model: model) }
                 }
             }
             .accessibilityIdentifier("tab.map")

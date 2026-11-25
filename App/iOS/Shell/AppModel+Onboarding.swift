@@ -34,7 +34,7 @@ extension AppModel {
     func onboardingFacts() async -> OnboardingFacts {
         let paired = await isPaired()
         return OnboardingFacts(
-            locationAnswered: permissions.locationAnswer() != .notAsked, paired: paired,
+            locationAnswered: permissions.locationSetting().isAnsweredDefinitely, paired: paired,
             zonesSettled: zonesSettled, healthAvailable: healthAvailable)
     }
 
@@ -43,6 +43,14 @@ extension AppModel {
     func finishOnboarding() {
         router.finishOnboarding()
         checkLocationAccess()
+    }
+
+    /// "Try with sample data" on Welcome: sample data on, then the Map tab. False when the phone is paired or
+    /// holds anything (`DemoMode.enter()`); onboarding then stays where it is.
+    func trySampleData() async -> Bool {
+        guard await services.demo.enter() else { return false }
+        finishOnboarding()
+        return true
     }
 
     // MARK: Pages

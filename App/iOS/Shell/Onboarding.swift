@@ -54,9 +54,9 @@ final class OnboardingCoordinator {
         apply(next)
     }
 
-    /// "Back to pairing" (certificate mismatch): removes this phone's pairing, then shows Connect to pair again.
+    /// "Back to pairing" (certificate mismatch): Connect, to pair again. Nothing is removed: the saved pairing
+    /// stays until a new pairing replaces it, so a mismatch that passes costs nothing.
     func returnToPairing(from page: OnboardingPageID) async {
-        _ = await model.forgetPairing()
         let facts = await model.onboardingFacts()
         guard var next = flow, next.page == page else { return }
         next.update(facts)
@@ -83,10 +83,11 @@ struct OnboardingView: View {
     @State private var coordinator: OnboardingCoordinator
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// "Try with sample data" on Welcome: the shell's route into sample mode. Unset, the button does nothing.
-    private let onTrySample: (@MainActor () async -> Void)?
+    /// "Try with sample data" on Welcome: the shell's route into sample mode; false when it was refused (the
+    /// phone is paired or holds data). Unset, the button does nothing.
+    private let onTrySample: (@MainActor () async -> Bool)?
 
-    init(model: AppModel, onTrySample: (@MainActor () async -> Void)? = nil) {
+    init(model: AppModel, onTrySample: (@MainActor () async -> Bool)? = nil) {
         _coordinator = State(initialValue: OnboardingCoordinator(model: model))
         self.onTrySample = onTrySample
     }
@@ -129,7 +130,7 @@ struct OnboardingView: View {
         let later: @MainActor () async -> Void = { coordinator.setUpLater(from: page) }
         switch page {
         case .welcome:
-            WelcomePage(model: model, onContinue: next, onTrySample: { await onTrySample?() })
+            WelcomePage(model: model, onContinue: next, onTrySample: { await onTrySample?() ?? false })
         case .tracking:
             TrackingPage(model: model, onContinue: next)
         case .privacy:

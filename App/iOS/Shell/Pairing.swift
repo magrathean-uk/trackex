@@ -23,10 +23,14 @@ enum InvitationInput {
         case unreadable
         case expired
         case noCode
+        case tooLong
+        case photoTooLarge
 
         var description: String {
             switch self {
             case .empty: "Paste the invitation or scan its QR code."
+            case .tooLong: "This is too long to be a Trackex invitation. Paste only the line your hub printed."
+            case .photoTooLarge: "That picture is too large. Take a screenshot of the QR code and choose that."
             case .unreadable: "This is not a Trackex invitation. Paste the whole line your hub printed, or scan its QR code."
             case .expired: "This invitation has expired. Create a new one on your hub."
             case .noCode: "No QR code was found in that image."
@@ -34,7 +38,14 @@ enum InvitationInput {
         }
     }
 
+    /// Ceilings checked before any parsing: an invitation line is about 200 bytes; a photo of its QR code
+    /// needs nothing like a 48 megapixel or 25 MB image.
+    static let maxTextBytes = 4096
+    static let maxPhotoBytes = 25 * 1024 * 1024
+    static let maxPhotoPixels = 48_000_000
+
     static func parse(_ text: String, now: Date = Date()) throws -> HubInvitation {
+        guard text.utf8.count <= maxTextBytes else { throw Failure.tooLong }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw Failure.empty }
         let invitation: HubInvitation
@@ -62,12 +73,15 @@ enum InvitationInput {
     /// Whether a scanned code is a Trackex invitation. Only its shape counts: an expired invitation is still
     /// accepted here, so Pair then says it has expired, rather than the scanner ignoring it.
     static func isInvitation(_ text: String) -> Bool {
+        guard text.utf8.count <= maxTextBytes else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return (try? HubInvitation(invitationJSON: Data(trimmed.utf8))) != nil
     }
 
     /// The text of the first QR code in an image.
+    /// The byte count and the pixel count (read from the image header, before any decoding) are checked first.
     static func qrText(in imageData: Data) throws -> String {
+        try checkPhotoSize(imageData)
         guard let image = CIImage(data: imageData),
               let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]),
               let text = detector.features(in: image).compactMap({ ($0 as? CIQRCodeFeature)?.messageString }).first
@@ -82,6 +96,10 @@ enum PairingMessage {
         switch error {
         case let HubError.rejected(status, code, _) where status == 401 && code == "invitation_invalid":
             "This invitation was already used or has expired. Create a new one on your hub."
+        case let HubError.rejected(status, code, _) where status == 429 || code == "too_many_attempts":
+            tooManyAttempts
+        case is HubPairingSuperseded:
+            "A newer pairing replaced this one."
         case HubError.rejected, HubError.unauthorized, HubError.notPaired:
             "The hub did not accept the invitation. Create a new one on your hub."
         case HubError.pinMismatch:
@@ -95,6 +113,9 @@ enum PairingMessage {
             "Pairing did not work. Try again."
         }
     }
+
+    /// The hub's pairing back-off (429 `too_many_attempts`).
+    static let tooManyAttempts = "Too many attempts. Wait a minute and try again."
 
     static let cameraRestricted =
         "The camera is restricted on this iPhone, so Trackex cannot scan. Paste the invitation or choose a photo of its QR code."
@@ -149,6 +170,7 @@ struct PairingView: View {
     @State private var scanning = false
     @State private var scanIgnoredOther = false
     @State private var busy = false
+    @State private var inputTurn = InvitationInputTurn()
 
     init(model: AppModel, reason: PairingLoss? = nil, notNow: (() -> Void)? = nil, paired: @escaping () async -> Void) {
         self.model = model
@@ -227,6 +249,7 @@ struct PairingView: View {
                     accepts: InvitationInput.isInvitation,
                     ignored: { scanIgnoredOther = true },
                     found: { code in
+                        _ = inputTurn.next()
                         text = code
                         error = nil
                         scanning = false
@@ -264,7 +287,10 @@ struct PairingView: View {
 
     /// Paste, the camera where the device has a scanner, and the photo picker as the fallback.
     @ViewBuilder private var inputButtons: some View {
-        Button("Paste") { text = UIPasteboard.general.string ?? "" }
+        Button("Paste") {
+            _ = inputTurn.next()
+            text = UIPasteboard.general.string ?? ""
+        }
         if DataScannerViewController.isSupported {
             Button("Scan") { startCameraScan() }
                 .accessibilityLabel("Scan the QR code with the camera")
@@ -312,14 +338,19 @@ struct PairingView: View {
     }
 
     private func scan(_ item: PhotosPickerItem) async {
+        let turn = inputTurn.next()
+        let typed = text
+        photo = nil
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { throw InvitationInput.Failure.noCode }
+            // Read after the await: something pasted, scanned or typed meanwhile is newer and stays.
+            guard inputTurn.isCurrent(turn), text == typed else { return }
             text = try InvitationInput.qrText(in: data)
             error = nil
         } catch {
+            guard inputTurn.isCurrent(turn), text == typed else { return }
             self.error = String(describing: error)
         }
-        photo = nil
     }
 
     private func pair() {

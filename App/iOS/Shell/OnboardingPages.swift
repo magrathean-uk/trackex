@@ -6,14 +6,17 @@ import TrackexUI
 // type names and initialisers are fixed by B6.0: OnboardingView calls them. The words are in OnboardingCopy.
 
 /// Page 1. "Get started" is the primary action; "Try with sample data" the secondary, which runs `onTrySample`
-/// (the shell's route into sample mode, `OnboardingView.onTrySample`; nothing happens while it is unset).
+/// (the shell's route into sample mode, `OnboardingView.onTrySample`). A refusal (false: the phone is paired or
+/// already holds data) leaves Welcome showing why.
 struct WelcomePage: View {
     let model: AppModel
     let onContinue: @MainActor () async -> Void
-    let onTrySample: @MainActor () async -> Void
+    let onTrySample: @MainActor () async -> Bool
+    @State private var sampleRefused = false
+    @State private var tryingSample = false
 
     init(model: AppModel, onContinue: @escaping @MainActor () async -> Void,
-         onTrySample: @escaping @MainActor () async -> Void = {}) {
+         onTrySample: @escaping @MainActor () async -> Bool = { false }) {
         self.model = model
         self.onContinue = onContinue
         self.onTrySample = onTrySample
@@ -24,13 +27,27 @@ struct WelcomePage: View {
             title: OnboardingCopy.Welcome.title, message: OnboardingCopy.Welcome.message,
             primary: OnboardingAction(OnboardingCopy.Welcome.primary, perform: onContinue),
             secondary: OnboardingAction(
-                OnboardingCopy.Welcome.trySample, identifier: "onboarding.sample", perform: onTrySample),
+                OnboardingCopy.Welcome.trySample, identifier: "onboarding.sample", perform: trySample),
             hero: { WelcomeArt() },
-            content: { OnboardingFactGroup {
+            content: {
+                OnboardingFactGroup {
                     ForEach(OnboardingCopy.Welcome.facts) { fact in
                         OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
                     }
-                } })
+                }
+                if sampleRefused {
+                    OnboardingNoteCard(text: OnboardingCopy.Welcome.sampleRefused)
+                        .accessibilityIdentifier("onboarding.sampleRefused")
+                }
+            })
+    }
+
+    /// A second tap while the first is still asking is ignored, so it never shows a refusal of its own.
+    private func trySample() async {
+        guard !tryingSample else { return }
+        tryingSample = true
+        defer { tryingSample = false }
+        sampleRefused = !(await onTrySample())
     }
 }
 
