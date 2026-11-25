@@ -30,7 +30,8 @@ extension TrackexAppUITests {
         }
         designShot(app, "design-day-details-large-text")
         let delete = app.buttons["day.delete"]
-        for _ in 0..<6 where !screen.contains(delete.frame) {
+        // B4 put the five speed bands above the actions, so at this size they sit several screens down.
+        for _ in 0..<14 where !screen.contains(delete.frame) {
             app.swipeUp()
             sleep(1)
         }

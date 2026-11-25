@@ -107,16 +107,52 @@ final class TrackexMapZoomUITests: XCTestCase {
         return CGRect(x: frame.minX, y: frame.minY + 70, width: frame.width, height: frame.height - 70 - 120)
     }
 
-    /// Frames of the controls drawn over the map (buttons, switches, segmented pickers), whose accent colour is close to
-    /// the route's amber, so a map without its route never passes on a visible control.
+    /// Frames of the controls drawn over the map (buttons, switches, segmented pickers, the speed key), whose colours
+    /// are close to the route's, so a map without its route never passes on a visible control.
     private func controlFrames(_ app: XCUIApplication) -> [CGRect] {
         let queries = [app.buttons, app.switches, app.segmentedControls, app.toggles]
-        return queries.flatMap { $0.allElementsBoundByIndex.filter(\.exists).map(\.frame) }.filter { !$0.isEmpty }
+        // The speed key draws the band colours themselves.
+        let legend = app.descendants(matching: .any).matching(identifier: "map.speedLegend")
+        return (queries + [legend]).flatMap { $0.allElementsBoundByIndex.filter(\.exists).map(\.frame) }
+            .filter { !$0.isEmpty }
     }
 
-    /// Pixels of the route on the screen, and their centre in points: saturated colours of the speed ramp
-    /// (violet to yellow) or the amber glow for unknown speed. The map's own colours are greys, greens and dark
-    /// blues, so a pixel whose strongest channel is green, or blue with little red, is not a route.
+    /// The hues (degrees) of the route colours: the five speed bands (`TTRoute.speedStops`: walk, run, cycle,
+    /// drive, fast) and the amber glow for unknown speed (`TTRoute.glow`).
+    private static let routeHues: [Double] = [
+        (0x92, 0xA2, 0xFF), (0xF2, 0x9B, 0xBF), (0x45, 0xD5, 0x93), (0xAE, 0xDE, 0xFF), (0xD8, 0xF4, 0x7B),
+        (0xFF, 0x9E, 0x33)
+    ].map { hue(red: $0.0, green: $0.1, blue: $0.2) }
+
+    /// The hue of an sRGB colour in degrees (0 to 360); 0 for a grey.
+    private static func hue(red: Int, green: Int, blue: Int) -> Double {
+        let high = max(red, green, blue), low = min(red, green, blue)
+        guard high > low else { return 0 }
+        let span = Double(high - low)
+        let sector: Double
+        if high == red {
+            sector = Double(green - blue) / span
+        } else if high == green {
+            sector = 2 + Double(blue - red) / span
+        } else {
+            sector = 4 + Double(red - green) / span
+        }
+        return (sector * 60 + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// Whether a bright, saturated pixel has the hue of a route colour (within 15 degrees).
+    private static func isRouteHue(red: Int, green: Int, blue: Int) -> Bool {
+        let value = hue(red: red, green: green, blue: blue)
+        return routeHues.contains { route in
+            let gap = abs(route - value)
+            return min(gap, 360 - gap) <= 15
+        }
+    }
+
+    /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels with the hue of
+    /// a speed band or the amber glow. The map's own colours under the veil are dark or grey, so brightness and
+    /// saturation keep them out; the hue keeps out the rest (B4's bands include a green and a lime, so a
+    /// green-dominant pixel can be a route).
     private func glowPixels(
         in screenshot: XCUIScreenshot, region: CGRect, excluding controls: [CGRect]
     ) -> (count: Int, centre: CGPoint) {
@@ -146,8 +182,7 @@ final class TrackexMapZoomUITests: XCTestCase {
                 let index = (y * width + x) * 4
                 let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
                 let high = max(red, green, blue), low = min(red, green, blue)
-                let routeHue = high == red || (high == blue && red >= 100)
-                if high > 110, high - low > 60, routeHue, green < high || red == high {
+                if high > 110, high - low > 60, Self.isRouteHue(red: red, green: green, blue: blue) {
                     count += 1
                     sumX += x
                     sumY += y
