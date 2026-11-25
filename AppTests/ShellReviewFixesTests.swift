@@ -48,6 +48,30 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, notificationsAllowed: false).title == "4 points waiting")
     }
 
+    /// Item 3: the Upload details row shows one or two words; the page header and VoiceOver keep the title.
+    @Test func theUploadRowWordsAreShort() {
+        let cases: [(StatusHeadline, String)] = [
+            (StatusHeadline(OutboxStatus(), history: hubFresh), "Up to date"),
+            (StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh), "Waiting"),
+            (StatusHeadline(OutboxStatus(pendingDeletions: 1), history: hubFresh), "Waiting"),
+            (StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh), "Held back"),
+            (StatusHeadline(OutboxStatus(), history: savedCopy), "Offline"),
+            (StatusHeadline(OutboxStatus(), history: HistoryFreshness(
+                origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), cause: .slow)), "Catching up"),
+            (StatusHeadline(OutboxStatus(), history: savedCopy, pairingLoss: .notPaired), "Not paired"),
+            (StatusHeadline(OutboxStatus(), history: savedCopy, pairingLoss: .expiredOrRevoked), "Pair again"),
+            (StatusHeadline(nil, history: nil), "Checking"),
+            (StatusHeadline(OutboxStatus(), history: nil), "Checking"),
+            (StatusHeadline(OutboxStatus(), history: hubFresh, stopped: .locationOff), "Stopped"),
+            (StatusHeadline(OutboxStatus(), history: hubFresh, notificationsAllowed: false), "Alerts off")
+        ]
+        for (headline, short) in cases {
+            #expect(headline.short == short, "\(headline.title)")
+            #expect(headline.short.count <= 11, "\(headline.short) fits beside its title")
+        }
+        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Everything is on the hub")
+    }
+
     @Test func theUploadReadings() {
         #expect(SyncText.lastUploadReading(nil) == "-")
         #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")

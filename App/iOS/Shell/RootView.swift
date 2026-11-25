@@ -36,7 +36,6 @@ private struct MainTabs: View {
     @State private var historyFreshness: HistoryFreshness?
     @State private var settingsPath: [SettingsPage] = []
     @State private var headerRequest = 0
-    @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
     /// Read when the tabs are made, so the first frame already knows whether tracking is stopped.
     @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
     @Environment(\.scenePhase) private var scenePhase
@@ -91,8 +90,6 @@ private struct MainTabs: View {
         }
         .tint(Color.trackexAccent)
         .tabBarMinimizeBehavior(.onScrollDown)
-        // Formatters that read the environment's locale follow the Distance units choice.
-        .environment(\.locale, (DistanceUnits(rawValue: units) ?? .system).locale())
         .onAppear { readLocation() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { readLocation() }

@@ -30,6 +30,7 @@ extension ZoneEditorView {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("zones.editor")
             } else {
+                if ZoneRestore.backupUnreadable { ZoneBackupReplaceNotice() }
                 list
             }
         }
@@ -270,5 +271,45 @@ private extension View {
             .padding(.horizontal, TTSpace.l)
             .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
             .contentShape(Capsule())
+    }
+}
+
+/// Shown above the zone list only while the iCloud Keychain zone backup cannot be read (`zones.backupUnreadable`).
+/// The backup is never overwritten on its own; "Replace zone backup" asks once more, then writes this iPhone's
+/// zones over it. Moved here from Diagnostics, which an App Store install does not offer (item 6).
+private struct ZoneBackupReplaceNotice: View {
+    @State private var confirming = false
+    @State private var replaced = false
+
+    var body: some View {
+        if !replaced {
+            VStack(alignment: .leading, spacing: TTSpace.xs) {
+                Text("Your zone backup in iCloud Keychain cannot be read. It is kept until you replace it.")
+                    .font(TTType.bannerBody)
+                    .foregroundStyle(Color.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if confirming {
+                    Button("Replace with this iPhone's zones", role: .destructive) {
+                        ZoneRestore.backup?.replaceBackup()
+                        confirming = false
+                        replaced = !ZoneRestore.backupUnreadable
+                    }
+                    .font(TTType.bodyText)
+                    .ttMinimumTapTarget()
+                    .accessibilityIdentifier("zones.replaceBackupConfirm")
+                    Button("Cancel") { confirming = false }
+                        .font(TTType.bodyText)
+                        .ttMinimumTapTarget()
+                } else {
+                    Button("Replace zone backup") { confirming = true }
+                        .font(TTType.bodyText)
+                        .foregroundStyle(Color.trackexAccent)
+                        .ttMinimumTapTarget()
+                        .accessibilityIdentifier("zones.replaceBackup")
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("zones.backupUnreadable")
+        }
     }
 }
