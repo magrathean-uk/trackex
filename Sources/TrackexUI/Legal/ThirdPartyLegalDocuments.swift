@@ -61,19 +61,19 @@ public enum ThirdPartyLegalDocumentLoadResult: Equatable, Sendable {
 }
 
 /// A CycloneDX `license` object: an SPDX id or a name, and optionally the licence text.
-struct CycloneDXLicence: Decodable, Equatable, Sendable {
-    struct Text: Decodable, Equatable, Sendable { let content: String? }
+struct CycloneDXLicence: Decodable, Hashable, Sendable {
+    struct Text: Decodable, Hashable, Sendable { let content: String? }
     let id: String?
     let name: String?
     let text: Text?
 }
 
 /// One open-source component from the bundled CycloneDX inventory.
-public struct ThirdPartySoftwareComponent: Decodable, Identifiable, Equatable, Sendable {
-    struct LicenseEntry: Decodable, Equatable, Sendable {
+public struct ThirdPartySoftwareComponent: Decodable, Identifiable, Hashable, Sendable {
+    struct LicenseEntry: Decodable, Hashable, Sendable {
         let license: CycloneDXLicence?
     }
-    struct ExternalReference: Decodable, Equatable, Sendable {
+    struct ExternalReference: Decodable, Hashable, Sendable {
         let type: String
         let url: String
     }
@@ -107,6 +107,30 @@ public struct ThirdPartySoftwareComponent: Decodable, Identifiable, Equatable, S
     public var sourceURL: URL? {
         externalReferences?.first { $0.type == "vcs" }.flatMap { URL(string: $0.url) }
     }
+
+    /// The repository as the detail page names it, "owner/name" for a forge URL; nil without a source URL.
+    public var repositoryName: String? {
+        guard let url = sourceURL else { return nil }
+        var path = url.path
+        while path.hasSuffix("/") { path.removeLast() }
+        if path.hasSuffix(".git") { path.removeLast(4) }
+        path = String(path.drop { $0 == "/" })
+        return path.isEmpty ? url.host : path
+    }
+}
+
+/// How a legal text is shown: prose reflowed into paragraphs in body text, or exact in monospaced blocks.
+public enum ThirdPartyLegalTextStyle: Sendable {
+    /// Paragraphs, hard line wraps joined (`ThirdPartyLegalDocuments.paragraphs`), for licence prose.
+    case prose
+    /// The file exactly as written (`ThirdPartyLegalDocuments.textBlocks`), for tables, hashes and identifiers.
+    case exact
+}
+
+/// A legal text split for lazy rendering, or why it cannot be shown.
+public enum ThirdPartyLegalTextLoadResult: Equatable, Sendable {
+    case content([String])
+    case unavailable(String)
 }
 
 public enum ThirdPartySoftwareInventoryLoadResult: Equatable, Sendable {
@@ -157,6 +181,43 @@ public enum ThirdPartyLegalDocuments {
         return blocks
     }
 
+    /// Splits licence prose into display paragraphs: blank lines separate paragraphs and the hard wraps inside
+    /// one are joined with a space, so the text reflows at any width and text size. Leading and trailing
+    /// whitespace of each line goes; no word is added, removed or reordered.
+    public static func paragraphs(_ text: String) -> [String] {
+        var paragraphs: [String] = []
+        var lines: [String] = []
+        // Split on the "\n" byte as textBlocks does; trimming takes a "\r" with the other whitespace.
+        for bytes in text.utf8.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+            let line = String(Substring(bytes)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty {
+                if !lines.isEmpty { paragraphs.append(lines.joined(separator: " ")) }
+                lines.removeAll(keepingCapacity: true)
+            } else {
+                lines.append(line)
+            }
+        }
+        if !lines.isEmpty { paragraphs.append(lines.joined(separator: " ")) }
+        return paragraphs
+    }
+
+    /// Loads and splits a document off the main actor, for the reader pages.
+    public static func loadTextInBackground(
+        _ document: ThirdPartyLegalDocument, style: ThirdPartyLegalTextStyle, bundle: Bundle? = nil
+    ) async -> ThirdPartyLegalTextLoadResult {
+        await Task.detached(priority: .userInitiated) { () -> ThirdPartyLegalTextLoadResult in
+            switch load(document, bundle: bundle) {
+            case let .unavailable(message): .unavailable(message)
+            case let .content(text): .content(style == .prose ? paragraphs(text) : textBlocks(text))
+            }
+        }.value
+    }
+
+    /// `loadSoftwareInventory` off the main actor, for the components page.
+    public static func loadSoftwareInventoryInBackground(bundle: Bundle? = nil) async -> ThirdPartySoftwareInventoryLoadResult {
+        await Task.detached(priority: .userInitiated) { loadSoftwareInventory(bundle: bundle) }.value
+    }
+
     /// The bundled component inventory, alphabetical by name.
     public static func loadSoftwareInventory(bundle: Bundle? = nil) -> ThirdPartySoftwareInventoryLoadResult {
         switch load(.sbom, bundle: bundle) {
@@ -189,5 +250,23 @@ public enum ThirdPartyLegalDocuments {
             guard !query.isEmpty else { return true }
             return component.name.localizedStandardContains(query) || component.licenceName.localizedStandardContains(query)
         }
+    }
+}
+
+/// Trackex's own licence facts and published destinations: the Licences intro card and the About rows.
+/// The copyright line matches LICENSE and NOTICE; the pages are listed in docs/legal/app-store-urls.md.
+public enum TrackexLegal {
+    public static let licenceTitle = "GNU Affero General Public License, version 3 only."
+    public static let spdx = "AGPL-3.0-only"
+    public static let copyrightLine = "\u{00A9} 2026 Magrathean UK Ltd"
+    public static let privacyURL = url("https://magrathean.uk/solutions/trackex/app/privacy/")
+    public static let supportURL = url("https://magrathean.uk/solutions/trackex/app/support/")
+    /// NOTICE, "Source code": until a public repository holds the app's source, it is offered on request from
+    /// the support address. Point this at the public repository once it exists.
+    public static let sourceCodeURL = url("mailto:contact+trackex@magrathean.uk?subject=Trackex%20source%20code")
+
+    private static func url(_ string: String) -> URL {
+        guard let url = URL(string: string) else { preconditionFailure("not a URL: \(string)") }
+        return url
     }
 }
