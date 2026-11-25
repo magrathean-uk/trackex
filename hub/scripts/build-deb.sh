@@ -8,7 +8,8 @@
 # (pinned by digest; the tree is streamed in with tar and the .deb streamed out, no mounts).
 # Output: $CLEAN_DEV_BUILDS/trackex/hub-deb/trackex-hub_<version>_<arch>.deb
 # Layout: /usr/lib/trackex-hub/trackex-hub (the binary), /usr/bin/trackex-hub (runs commands as
-# the service user), /usr/lib/systemd/system/trackex-hub.service, /usr/share/doc/trackex-hub/.
+# the service user), /usr/lib/systemd/system/trackex-hub.service, /usr/share/doc/trackex-hub/
+# (copyright, NOTICE, third-party-notices.md).
 # Override the packing image with TRACKEX_DEB_IMAGE.
 set -euo pipefail
 
@@ -71,6 +72,10 @@ install -m 0644 "$pkg_dir/trackex-hub.service" "$stage/usr/lib/systemd/system/tr
   sed -e 's/^[[:space:]]*$/./' -e 's/^/ /' "$repo_dir/LICENSE"
 } > "$stage/usr/share/doc/trackex-hub/copyright"
 chmod 0644 "$stage/usr/share/doc/trackex-hub/copyright"
+# The source offer and the third-party licences of every crate in the binary.
+install -m 0644 "$repo_dir/NOTICE" "$stage/usr/share/doc/trackex-hub/NOTICE"
+install -m 0644 "$repo_dir/docs/legal/hub-third-party-notices.md" \
+  "$stage/usr/share/doc/trackex-hub/third-party-notices.md"
 for script in postinst prerm postrm; do
   install -m 0755 "$pkg_dir/debian/$script" "$stage/DEBIAN/$script"
 done

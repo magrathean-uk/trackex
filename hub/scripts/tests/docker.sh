@@ -57,17 +57,21 @@ run_entry() { # <publish> [args...]; prints the exit code, the stub log goes to 
   set -e
 }
 for refused in "" 0.0.0.0 :: 8.8.8.8 172.32.0.1 172.15.255.255 192.169.0.1 100.128.0.1 11.0.0.1 \
-  256.1.1.1 10.0.0 10.0.0.1.2 10.a.0.1 2001:db8::1 ::1 fd12:3456::1 fe80::1 hub.lan; do
+  256.1.1.1 10.0.0 10.0.0.1.2 10.a.0.1 2001:db8::1 '[2001:db8::1]' fe80::1 '[fe80::1]' ::ffff:10.0.0.1 \
+  fd00::1::2 fd00:::1 fd00:12345::1 fd:0:0:0:0:0:0:0:1 1:2:3:4:5:6:7:8:9 '[fd00::1' 'fd00::1]' ff02::1 hub.lan; do
   rm -f "$tmp/config.toml"
   code="$(run_entry "$refused" serve)"
   [ "$code" = 64 ] && [ ! -e "$tmp/log" ] || fail "publish address '$refused' accepted (exit $code)"
 done
-for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.0.1 127.1.2.3; do
+for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.0.1 127.1.2.3 \
+  ::1 '[::1]' fd12:3456::1 '[fd12:3456::1]' FD00::20 fc00::1 fd7a:115c:a1e0::1 fd00:0:0:0:0:0:0:1; do
   rm -f "$tmp/config.toml"
   code="$(run_entry "$allowed" serve)"
   [ "$code" = 0 ] || { fail "publish address $allowed refused (exit $code)"; continue; }
+  # init gets the address without brackets (the hub takes a bare IPv6 literal).
+  host="${allowed#[}"; host="${host%]}"
   want="$(printf -- '--config %s init --port 8443 --advertise-host %s\n--config %s serve' \
-    "$tmp/config.toml" "$allowed" "$tmp/config.toml")"
+    "$tmp/config.toml" "$host" "$tmp/config.toml")"
   [ "$(cat "$tmp/log")" = "$want" ] || fail "publish $allowed: unexpected calls: $(cat "$tmp/log")"
 done
 rm -f "$tmp/config.toml"
@@ -81,7 +85,7 @@ code="$(PORT=84x3 run_entry 192.168.1.20 serve)"
 [ "$code" = 64 ] || fail "bad TRACKEX_PORT accepted"
 code="$(run_entry "" invite --qr)"
 [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml invite --qr" ] || fail "invite not passed through"
-pass "entrypoint refuses public publish addresses, inits once, passes commands through"
+pass "entrypoint refuses public publish addresses (IPv4 and IPv6), inits once, passes commands through"
 
 # 3. compose.yaml: the publish address is required and is the only host address used.
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
@@ -121,7 +125,12 @@ for p in problems:
     print("not ok - compose: " + p, file=sys.stderr)
 sys.exit(1 if problems else 0)
 EOF
-  pass "compose publishes only on the private address it is given"
+  TRACKEX_PUBLISH_ADDRESS='[fd00::20]' "${compose[@]}" config --format json > "$tmp/compose6.json"
+  python3 -I -c 'import json, sys
+p = json.load(open(sys.argv[1]))["services"]["hub"]["ports"]
+sys.exit(0 if [x.get("host_ip") for x in p] == ["fd00::20"] else 1)' "$tmp/compose6.json" \
+    || fail "compose does not publish on the IPv6 address [fd00::20] only"
+  pass "compose publishes only on the private address it is given (IPv4 or IPv6)"
 else
   echo "ok - compose checks skipped (no docker compose)"
 fi
@@ -164,7 +173,7 @@ set +e
 TRACKEX_PUBLISH_ADDRESS=0.0.0.0 "${live[@]}" run --rm --no-deps -T hub >/dev/null 2>"$tmp/err"
 code=$?
 set -e
-[ "$code" = 64 ] && grep -q "not a private or loopback IPv4" "$tmp/err" || fail "wildcard publish address started (exit $code)"
+[ "$code" = 64 ] && grep -q "not a private or loopback address" "$tmp/err" || fail "wildcard publish address started (exit $code)"
 pass "a wildcard publish address is refused"
 
 [ "$bad" -eq 0 ] || exit 1

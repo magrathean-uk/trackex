@@ -123,6 +123,10 @@ install -m 0755 "$work/Trackex Hub" "$app/Contents/MacOS/Trackex Hub"
 install -m 0755 "$work/trackex-hub" "$app/Contents/MacOS/trackex-hub"
 install -m 0644 "$work/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 install -m 0644 "$hub_dir/../LICENSE" "$app/Contents/Resources/LICENSE"
+# The source offer and the third-party licences of every crate in the hub (release-hub.sh).
+install -m 0644 "$repo_dir/NOTICE" "$app/Contents/Resources/NOTICE"
+install -m 0644 "$repo_dir/docs/legal/hub-third-party-notices.md" \
+  "$app/Contents/Resources/ThirdPartyNotices.md"
 # Explicit modes: the build may run under umask 077, and a DMG keeps what it is given.
 chmod -R u=rwX,go=rX "$app"
 

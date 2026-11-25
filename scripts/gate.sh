@@ -22,6 +22,13 @@ step contract python3 -I tools/contract/check.py
 # After swift-test, which resolves the SwiftPM checkouts the app inventory is read from.
 step legal python3 -I scripts/generate-third-party-legal.py --check
 step legal-test python3 -I -B -m unittest discover -s scripts/tests -p 'test_*.py'
+# Hub packaging: the release script and the package tests in their static modes (no containers);
+# macos-package.sh builds the app and DMG but skips the live LaunchAgent run.
+H="$ROOT/hub/scripts/tests"
+step hub-release "$H/release.sh"
+step hub-deb "$H/deb.sh"
+step hub-docker "$H/docker.sh"
+step hub-macos-package env TRACKEX_MACOS_LIVE=0 "$H/macos-package.sh"
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo "GATE FAILED: ${failed[*]}" >&2
