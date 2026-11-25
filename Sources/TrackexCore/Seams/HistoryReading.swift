@@ -61,6 +61,9 @@ public struct TrackSet: Sendable, Hashable {
 /// `If-None-Match` and follow every cursor page; an unreachable hub yields the cached value.
 public protocol HistoryReading: Sendable {
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]>
+    /// The saved copy of the same day-index read, scrubbed as a served one, without asking the hub; nil when
+    /// nothing is saved. Lets a list show at once while the hub is asked.
+    func savedDays(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>?
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail>
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet>
     /// The zones the renderer, hit-testing and export must clip out. Area tombstones are applied to the values
@@ -85,4 +88,7 @@ extension HistoryReading {
 extension HistoryReading {
     /// No deleted areas, for readers without a phone store.
     public func purgedAreas() async throws -> [PurgedArea] { [] }
+
+    /// No saved copy, for readers without a cache.
+    public func savedDays(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? { nil }
 }

@@ -25,9 +25,15 @@ import TrackexUI
         ])
     }
 
-    private func model(_ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil)
-        -> DaysModel {
-        DaysModel(history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today })
+    /// Each test gets its own remembered index range unless it shares one, so a refusal in one test never
+    /// reaches another.
+    private func model(
+        _ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil,
+        indexRange: DaysIndexRange = DaysIndexRange()
+    ) -> DaysModel {
+        DaysModel(
+            history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today },
+            indexRange: indexRange)
     }
 
     /// Waits for `condition` for up to two seconds of wall time.
@@ -268,132 +274,4 @@ import TrackexUI
         #expect(!AppModel.rearmSucceeded(restarted: false, permissionCause: nil), "blocked, or Location never answered")
         #expect(!AppModel.rearmSucceeded(restarted: true, permissionCause: .whileUsing))
     }
-}
-
-/// A scripted history: the index by window, the tracks and the clip circles, each able to fail; the next
-/// index read or tracks read can be held until released.
-private final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
-    struct Failed: Error {}
-    private let lock = NSLock()
-    private var state = State()
-    private struct State {
-        var index: [DaySummary] = []
-        var tracks: [DayTrack] = []
-        var daysFail = false
-        var tracksFail = false
-        var circlesFail = false
-        var circles: [ZoneCircle] = []
-        var windows: [(LocalDay, LocalDay)] = []
-        var refuseLongRanges = false
-        var holdIndex = false
-        var hold = false
-        var parked = false
-        var held: CheckedContinuation<Void, Never>?
-    }
-
-    var index: [DaySummary] { get { lock.withLock { state.index } } set { lock.withLock { state.index = newValue } } }
-    var tracks: [DayTrack] { get { lock.withLock { state.tracks } } set { lock.withLock { state.tracks = newValue } } }
-    var daysFail: Bool { get { lock.withLock { state.daysFail } } set { lock.withLock { state.daysFail = newValue } } }
-    var tracksFail: Bool { get { lock.withLock { state.tracksFail } } set { lock.withLock { state.tracksFail = newValue } } }
-    var circlesFail: Bool { get { lock.withLock { state.circlesFail } } set { lock.withLock { state.circlesFail = newValue } } }
-    var refuseLongRanges: Bool {
-        get { lock.withLock { state.refuseLongRanges } } set { lock.withLock { state.refuseLongRanges = newValue } }
-    }
-    var windows: [(LocalDay, LocalDay)] { lock.withLock { state.windows } }
-    var parked: Bool { lock.withLock { state.parked } }
-
-    /// Parks the next tracks read (a load whose index is already read).
-    func holdNextLoad() { lock.withLock { state.hold = true } }
-    /// Parks the next index read.
-    func holdNextIndex() { lock.withLock { state.holdIndex = true } }
-    func release() {
-        let held = lock.withLock {
-            defer {
-                state.held = nil
-                state.parked = false
-            }
-            return state.held
-        }
-        held?.resume()
-    }
-
-    private func park() async {
-        await withCheckedContinuation { continuation in
-            lock.withLock {
-                state.held = continuation
-                state.parked = true
-            }
-        }
-    }
-
-    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
-        let (hold, refuse) = lock.withLock {
-            state.windows.append((start, end))
-            defer { state.holdIndex = false }
-            return (state.holdIndex, state.refuseLongRanges && end.year - start.year > 10)
-        }
-        if hold { await park() }
-        if refuse { throw HubError.rejected(status: 400, code: "invalid_query", message: "at most 3660 days") }
-        let (fail, index) = lock.withLock { (state.daysFail, state.index) }
-        if fail { throw Failed() }
-        return HistoryValue(value: index.filter { start <= $0.date && $0.date <= end }, origin: .hub, fetchedAt: Date())
-    }
-
-    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> { throw Failed() }
-
-    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
-        let hold = lock.withLock {
-            defer { state.hold = false }
-            return state.hold
-        }
-        if hold { await park() }
-        let (fail, tracks) = lock.withLock { (state.tracksFail, state.tracks) }
-        if fail { throw Failed() }
-        return HistoryValue(value: TrackSet(period: period, level: level, days: tracks), origin: .hub, fetchedAt: Date())
-    }
-
-    func clipCircles() async throws -> [ZoneCircle] {
-        let (fail, circles) = lock.withLock { (state.circlesFail, state.circles) }
-        if fail { throw Failed() }
-        return circles
-    }
-
-    func invalidate(after target: DeletionTarget) async {}
-}
-
-private final class FakeDeletions: DeletionCoordinator, @unchecked Sendable {
-    private let lock = NSLock()
-    private var targets: [DeletionTarget] = []
-    var pendingTargets: [DeletionTarget] {
-        get { lock.withLock { targets } }
-        set { lock.withLock { targets = newValue } }
-    }
-
-    func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
-    func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
-    func updates(for id: DeletionID) -> AsyncStream<DeletionState> { AsyncStream { $0.finish() } }
-    func pending() async throws -> [DeletionTicket] {
-        pendingTargets.enumerated().map { DeletionTicket(id: DeletionID(rawValue: Int64($0.offset)), target: $0.element, localDeleted: 0) }
-    }
-}
-
-/// Zones whose updates the test drives.
-private final class StreamZones: ZoneStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [Zone] = []
-    private let stream: AsyncStream<[Zone]>
-    private let continuation: AsyncStream<[Zone]>.Continuation
-
-    init() { (stream, continuation) = AsyncStream<[Zone]>.makeStream() }
-
-    func set(_ zones: [Zone]) {
-        lock.withLock { stored = zones }
-        continuation.yield(zones)
-    }
-    func finish() { continuation.finish() }
-
-    func zones() async throws -> [Zone] { lock.withLock { stored } }
-    func save(_ zone: Zone) async throws {}
-    func remove(id: UUID) async throws {}
-    func updates() -> AsyncStream<[Zone]> { stream }
 }
