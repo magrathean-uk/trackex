@@ -3,7 +3,7 @@ import XCTest
 /// Build 13 states the seeded hub cannot produce, reached through the app's Debug-only UI-test launch
 /// arguments (literals equal `DaysUITest.argument`, `NetworkPath.uiTestArgument` and
 /// `UITestArguments.tracking` in the app): Days empty, unreachable, offline without and with saved days;
-/// Settings with a confirmed runtime stop and asleep in a zone; Import GPX focused on Files; Choose a day
+/// Settings with a confirmed runtime stop and asleep in a zone; Import GPX focused on Files; Export a day
 /// opening the Day with its details. Nothing here deletes data.
 extension TrackexAppUITests {
     private struct DaysCase {
@@ -84,10 +84,10 @@ extension TrackexAppUITests {
         designShot(app, "design-import-files")
         goBack(app, from: "Import")
 
-        // Export GPX > Choose a day opens that Day with its details.
-        openSettingsRow(app, "settings.export", title: "Choose a day")
+        // Export GPX > Export a day lists text rows (date and distance) and opens that Day with its details.
+        openSettingsRow(app, "settings.export", title: "Export a day")
         let row = app.buttons.matching(identifier: "days.row").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 30), "Choose a day lists dates")
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "Export a day lists dates")
         row.tap()
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 30), "the Day opens with its details")

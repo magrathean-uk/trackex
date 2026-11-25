@@ -8,6 +8,8 @@ struct DaysContent: View {
     let showSummary: Bool
     /// Points still on the phone, for the empty state's wording.
     let pendingPoints: Int
+    /// The Settings chooser's text rows (date and distance) instead of Days rows with thumbnails.
+    var textRows = false
     let open: (LocalDay) -> Void
     /// Opens Settings > Hub, from the saved notice when pairing is needed.
     var openHub: (() -> Void)?
@@ -78,8 +80,12 @@ struct DaysContent: View {
                     // Lazy, so a long month builds only the rows on screen; thumbnails come prebuilt.
                     LazyVStack(spacing: 0) {
                         ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
-                            if index > 0 { DaysDivider() }
-                            DayRow(day: day, fragments: days.thumbnails[day.date] ?? []) { open(day.date) }
+                            if index > 0 { DaysDivider(inset: textRows ? TTSpace.l : nil) }
+                            if textRows {
+                                ChooseDayRow(day: day) { open(day.date) }
+                            } else {
+                                DayRow(day: day, fragments: days.thumbnails[day.date] ?? []) { open(day.date) }
+                            }
                         }
                     }
                     .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
@@ -345,8 +351,11 @@ struct DaysSavedNotice: View {
 }
 
 struct DaysDivider: View {
+    /// The leading inset; nil lines up with the text after a Days row's thumbnail.
+    var inset: CGFloat?
+
     var body: some View {
         Rectangle().fill(Color.hairline).frame(height: 0.5)
-            .padding(.leading, TTSpace.m + TTLayout.dayThumbnail + TTSpace.m)
+            .padding(.leading, inset ?? TTSpace.m + TTLayout.dayThumbnail + TTSpace.m)
     }
 }

@@ -133,7 +133,7 @@ import TrackexUI
         // Purged after the tracks were read, not yet confirmed; no zone or history circle covers it now.
         let circle = ZoneCircle(centre: Coordinate(latitude: 10.0045, longitude: 20), radiusMetres: 200)
         history.purged = [PurgedArea(circle: circle, deletedAt: Date(), confirmedAt: nil)]
-        days.applyLocalDeletion(.area)
+        days.applyLocalDeletion(.area(circle))
         await days.thumbnailsSettled()
         let after = days.thumbnails[d1] ?? []
         #expect(after.count == 2, "the route is cut in two at the purged area")
