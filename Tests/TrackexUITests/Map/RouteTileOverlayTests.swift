@@ -23,7 +23,7 @@ import TrackexCore
         RouteTile(key: key, segments: RouteTileSegment.bytes(segments.map { RouteTileSegment(x1: $0[0], y1: $0[1], x2: $0[2], y2: $0[3]) }))
     }
 
-    private func paths(_ tile: RouteTile, byBand: Bool = true, budget: Int = .max) -> ([RouteTileStroke: CGMutablePath], Int) {
+    private func paths(_ tile: RouteTile, byBand: Bool = true, budget: Int = .max) -> ([RouteTileStroke: [CGMutablePath]], Int) {
         let rect = RouteTileGeometry.mapRect(tile.key)
         var left = budget
         let result = RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &left)
@@ -66,13 +66,14 @@ import TrackexCore
         #expect(Array(paths(plainTile(key, [[10, 10, 20, 20]])).0.keys) == [RouteTileStroke(band: nil, visits: 1)])
     }
 
-    @Test func chainedSegmentsShareOneSubpath() {
-        // Review input (9C): every segment was its own two-point subpath with round caps.
+    @Test func everySegmentIsItsOwnSubpath() {
+        // 20M bench: chaining touching segments into polylines made a z16 tile of GPS noise take minutes to
+        // stroke; separate two-point subpaths with butt caps keep it bounded.
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let tile = plainTile(key, [[10, 10, 20, 10], [20, 10, 30, 12], [100, 100, 110, 100]])
         let path = RouteTileGeometry.path(of: tile, within: RouteTileGeometry.mapRect(key), padding: 0,
                                           origin: RouteTileGeometry.mapRect(key).origin)
-        #expect(elements(path) == [.moveToPoint, .addLineToPoint, .addLineToPoint, .moveToPoint, .addLineToPoint])
+        #expect(elements(path) == [.moveToPoint, .addLineToPoint, .moveToPoint, .addLineToPoint, .moveToPoint, .addLineToPoint])
     }
 
     @Test func aDrawStopsAtItsSegmentBudget() {
@@ -80,10 +81,10 @@ import TrackexCore
         let tile = plainTile(key, (0..<10).map { i in [Int16(i * 20), 0, Int16(i * 20 + 5), 0] })
         let (limited, left) = paths(tile, budget: 4)
         #expect(left == 0)
-        #expect(elements(limited.values.first!).filter { $0 == .addLineToPoint }.count == 4)
+        #expect(limited.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 4)
         let (all, rest) = paths(tile, budget: 100)
         #expect(rest == 90)
-        #expect(elements(all.values.first!).filter { $0 == .addLineToPoint }.count == 10)
+        #expect(all.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 10)
         #expect(RouteTileGeometry.maxSegmentsPerDraw >= RouteTilePayload.segmentBudget)
     }
 
@@ -111,6 +112,16 @@ import TrackexCore
         // A parent already in memory is not asked for again.
         let cached = plainTile(parent, [[1, 1, 2, 2]])
         #expect(RouteTileGeometry.toLoad([a, b], from: { $0 == parent ? cached : nil }) == [a, b])
+    }
+
+    @Test func strokesComeInBoundedBatches() {
+        // 20M bench: one path per stroke held a thousand days of one commute, and a tile took seconds.
+        let key = RouteTileKey(z: 10, x: 5, y: 7)!
+        let count = RouteTileGeometry.maxSegmentsPerPath * 2 + 1
+        let tile = plainTile(key, (0..<count).map { i in [Int16(i % 500), 3, Int16(i % 500 + 1), 3] })
+        let batches = paths(tile).0[RouteTileStroke(band: nil, visits: 1)] ?? []
+        #expect(batches.count == 3)
+        #expect(batches.map { elements($0).count / 2 } == [RouteTileGeometry.maxSegmentsPerPath, RouteTileGeometry.maxSegmentsPerPath, 1])
     }
 
     @Test func aDenseTileStrokesWithinTheDrawBudgetTime() throws {
@@ -141,12 +152,14 @@ import TrackexCore
         let started = Date()
         var budget = RouteTileGeometry.maxSegmentsPerDraw
         let width = CGFloat(rect.width / Double(side)) * 2.5
-        for (stroke, path) in RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget) {
+        for (stroke, batches) in RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget) {
             context.setStrokeColor(RouteTileGeometry.colour(band: stroke.band))
-            for w in [width * TTRoute.haloWidthFactor, width] {
-                context.setLineWidth(w)
-                context.addPath(path)
-                context.strokePath()
+            for path in batches {
+                for w in [width * TTRoute.haloWidthFactor, width] {
+                    context.setLineWidth(w)
+                    context.addPath(path)
+                    context.strokePath()
+                }
             }
         }
         let seconds = Date().timeIntervalSince(started)

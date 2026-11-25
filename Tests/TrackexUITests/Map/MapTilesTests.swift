@@ -192,7 +192,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         let detail = detailTile(key, days: ["2026-06-14"], [
             [10, 10, 20, 20, 0, 39], [30, 30, 40, 40, 0, 39], [50, 50, 60, 60, 0, 101], [70, 70, 80, 80, 0, 255]
         ])
-        func strokes(_ tile: RouteTile, byBand: Bool) -> [RouteTileStroke: CGMutablePath] {
+        func strokes(_ tile: RouteTile, byBand: Bool) -> [RouteTileStroke: [CGMutablePath]] {
             var budget = Int.max
             return RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &budget)
         }

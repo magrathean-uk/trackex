@@ -108,20 +108,27 @@ enum RouteTileGeometry {
     /// its segments once per draw tile without building points it does not need.
     static func path(of tile: RouteTile, within mapRect: MKMapRect, padding: Double, origin: MKMapPoint) -> CGMutablePath {
         var budget = Int.max
-        return paths(of: tile, within: mapRect.insetBy(dx: -padding, dy: -padding), origin: origin, byBand: false, budget: &budget)[
-            RouteTileStroke(band: nil, visits: 1)] ?? CGMutablePath()
+        let merged = CGMutablePath()
+        let batches = paths(of: tile, within: mapRect.insetBy(dx: -padding, dy: -padding), origin: origin, byBand: false, budget: &budget)
+        for batch in batches[RouteTileStroke(band: nil, visits: 1)] ?? [] { merged.addPath(batch) }
+        return merged
     }
+
+    /// Most segments in one stroked path (9C): Quartz fills a stroke with every outline edge of the path
+    /// live on a scanline, so a thousand days of one commute stacked in one path cost seconds a tile on the
+    /// 20M bench; strokes of a bounded batch keep that per-scanline work bounded.
+    static let maxSegmentsPerPath = 8
 
     /// As `path` (with `mapRect` already padded), split by stroke (speed band and visits, from the payload v2
     /// speed bin and weight) when
     /// `byBand`; band nil is no speed, drawn in the glow colour. At most `budget` segments are added, and
-    /// `budget` is reduced by those added. A segment that starts where the last one of its path ended
-    /// continues that subpath, so a chain is one line with joins instead of separate pieces.
+    /// `budget` is reduced by those added. Every segment is its own two-point subpath, and each stroke's
+    /// segments come in paths of at most `maxSegmentsPerPath`, stroked one by one.
     static func paths(
         of tile: RouteTile, within mapRect: MKMapRect, origin: MKMapPoint, byBand: Bool, budget: inout Int
-    ) -> [RouteTileStroke: CGMutablePath] {
-        var paths: [RouteTileStroke: CGMutablePath] = [:]
-        var ends: [RouteTileStroke: CGPoint] = [:]
+    ) -> [RouteTileStroke: [CGMutablePath]] {
+        var paths: [RouteTileStroke: [CGMutablePath]] = [:]
+        var filled: [RouteTileStroke: Int] = [:]
         let count = tile.segmentCount
         guard count > 0, budget > 0 else { return paths }
         let split = byBand && tile.hasDetail
@@ -143,13 +150,12 @@ enum RouteTileGeometry {
             let stroke = split
                 ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), visits: visits)
                 : RouteTileStroke(band: nil, visits: 1)
-            let path = paths[stroke] ?? CGMutablePath()
-            paths[stroke] = path
-            let start = CGPoint(x: offsetX + x1 * perPixel, y: offsetY + y1 * perPixel)
-            let end = CGPoint(x: offsetX + x2 * perPixel, y: offsetY + y2 * perPixel)
-            if ends[stroke] != start { path.move(to: start) }
-            path.addLine(to: end)
-            ends[stroke] = end
+            let used = filled[stroke, default: 0]
+            if used % maxSegmentsPerPath == 0 { paths[stroke, default: []].append(CGMutablePath()) }
+            filled[stroke] = used + 1
+            guard let path = paths[stroke]?.last else { continue }
+            path.move(to: CGPoint(x: offsetX + x1 * perPixel, y: offsetY + y1 * perPixel))
+            path.addLine(to: CGPoint(x: offsetX + x2 * perPixel, y: offsetY + y2 * perPixel))
             budget -= 1
             if budget <= 0 { break }
         }
@@ -241,11 +247,13 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         for tile in drawable where budget > 0 {
             let paths = RouteTileGeometry.paths(
                 of: tile, within: mapRect.insetBy(dx: -reach, dy: -reach), origin: origin, byBand: true, budget: &budget)
-            for (stroke, path) in paths where !path.isEmpty {
+            for (stroke, batches) in paths {
                 let colour = RouteTileGeometry.colour(band: stroke.band)
                 let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
-                self.stroke(path, colour, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)
-                self.stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
+                for path in batches {
+                    self.stroke(path, colour, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)
+                    self.stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
+                }
             }
         }
     }

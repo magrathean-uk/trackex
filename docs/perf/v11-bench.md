@@ -131,3 +131,26 @@ After fix round 3 (one box per day and 1/8-degree cell instead of one per day, r
 ## Reproduce
 
 In a host slot, from the repository root with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.
+
+## 20M synthetic run (B3, 25 Nov 2026)
+
+One run at 20M commute (`TRACKEX_BENCH_REPS=1 scripts/bench-v11-hub.sh 20000000`, then `TRACKEX_BENCH_LEVELS=3 scripts/bench-v11-phone.sh 20000000`) on the B3 branch: tiles thinned by weight to 65,536 segments, days read in spread order, payload v2 with speed bin and weight. Host load 20 to 70 throughout, so times are upper bounds. 3650 days, 19.56M points stored, SQLite 4.4 GiB.
+
+| measure | 20M |
+|---|---|
+| ingest | 2053 s (9.5k points/s, loaded host) |
+| tracks level 3 (all pages) | 21.8 MiB, 11 pages, cold 53 s, warm 20 s, 304 1.9 s |
+| tracks levels 2, 1, 0 | 25.2, 33.5, 466 MiB; warm 21, 20, 26 s |
+| phone, level 3 decode / model held / peak | 0.71 s / 22 MiB / 73 MiB |
+| hub peak RSS (process with client and dumps) | 770 MiB |
+| tiles overview z7 (4) | 0.14 MiB, largest 137 KB (9,533 segments), cold 0.87 s, warm 0.017 s, 304 0.016 s |
+| tiles city z13 3 x 3 | 6.6 MiB, largest 811 KB (65,536 segments, saturated), cold 11.7 s (1.3 s a tile), warm 0.11 s, 304 0.08 s |
+| tile street z16 (1) | 0.76 MiB (65,536 segments, 99.96 percent weight 1), cold 1.2 s |
+| tile day lists | every city tile lists days back to 2016 (first day 2016-01-04; earliest listed 2016-01-05 to 2016-10-25), newest 2025-12-31 |
+| phone tile draw, whole tile at 1024 px, Mac | overview max 28 ms; city max 299 ms, mean 178 ms; street 323 ms; decoded tiles held 10 MiB, peak 16 MiB |
+
+Findings:
+- Drawing: one stroke call per band held a thousand days of one commute; Quartz then keeps every overlapping outline edge live per scanline, and a z16 tile took 534 s, a z13 tile 96 s. Strokes in batches of 8 segments bring that to 0.3 s for a whole saturated tile (MapKit draws a quarter of it per 256-point draw tile). The cost is now about linear in segments; the next lever is a lower `MAX_SEGMENTS_PER_TILE`.
+- Thinning: the z16 tile is nearly all weight 1 (GPS noise), so the first tie-break (newest day) thinned it by age (earliest day kept 2018-04). Equal weights now break by a fixed hash of the segment.
+- Not met: the level-3 tracks reply is 21.8 MiB (gate: under 10 MB) and takes 20 s warm on the hub (the flat per-day cost seen at 5M). Tile mode still reads level 3 for the fit, tap fallback and the saved copy.
+- Tile builds at z13 take about 1.3 s each cold; every ingest clears the tiles today's boxes touch, so the home tiles are rebuilt after each upload.

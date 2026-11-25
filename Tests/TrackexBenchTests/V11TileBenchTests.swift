@@ -72,14 +72,16 @@ struct V11TileBenchTests {
         var budget = RouteTileGeometry.maxSegmentsPerDraw
         let paths = RouteTileGeometry.paths(
             of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
-        for (stroke, path) in paths where !path.isEmpty {
+        for (stroke, batches) in paths {
             let colour = RouteTileGeometry.colour(band: stroke.band)
             let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
-            for (width, a) in [(lineWidth * TTRoute.haloWidthFactor, alpha * TTRoute.haloAlpha), (lineWidth, alpha)] {
-                context.setLineWidth(width)
-                context.setStrokeColor(colour.copy(alpha: a) ?? colour)
-                context.addPath(path)
-                context.strokePath()
+            for path in batches {
+                for (width, a) in [(lineWidth * TTRoute.haloWidthFactor, alpha * TTRoute.haloAlpha), (lineWidth, alpha)] {
+                    context.setLineWidth(width)
+                    context.setStrokeColor(colour.copy(alpha: a) ?? colour)
+                    context.addPath(path)
+                    context.strokePath()
+                }
             }
         }
         _ = context.makeImage()
