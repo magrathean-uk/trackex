@@ -90,11 +90,11 @@ trackex-hub setup
 3. Waits until the hub answers.
 4. Prints a QR code. In Trackex on the phone choose **Pair with your hub** > **Scan** within 15 minutes. Continue with [pairing.md](pairing.md).
 
-To choose the address or port yourself (a DHCP reservation, a host name, port 9443), pass them the first time: `trackex-hub setup --advertise-host 192.168.1.20 --port 9443`. Once the config exists `setup` never changes it; edit the file and run `trackex-hub setup` again.
+To choose the address or port yourself (a DHCP reservation, a host name, port 9443), pass them the first time: `trackex-hub setup --advertise-host 192.168.1.20 --port 9443`. With a host name the hub still listens only on this computer's private address, never on every interface; if `setup` finds no private address it stops and asks for one (`--advertise-host` with the address, or `--advertise-host 127.0.0.1` to serve this computer only). Once the config exists `setup` never changes it; edit the file and run `trackex-hub setup` again, which restarts the hub on the new port.
 
 On macOS the first start may ask whether `trackex-hub` may accept incoming network connections. Choose **Allow**, or your phone cannot reach it.
 
-`setup` is safe to run again at any time: it checks the service, starts it if it stopped, and prints a new QR code. It does not restart a running hub unless the service changed (after an upgrade).
+`setup` is safe to run again at any time: it checks the service, starts it if it stopped, and prints a new QR code. It does not restart a running hub unless something it runs changed: a new version or binary (after `pipx upgrade`) or an edited config.
 
 ## Where things are
 
@@ -123,7 +123,7 @@ A systemd user service normally stops when you log out. `setup` turns on lingeri
 sudo loginctl enable-linger "$USER"
 ```
 
-If the session cannot reach your systemd user manager at all (for example after `su` to another user), `setup` writes a system unit that runs the hub as you and prints the one `sudo` command that installs and starts it. Run that, then `trackex-hub setup` again for the QR code.
+If the session cannot reach your systemd user manager at all (for example after `su` to another user), `setup` writes a system unit that runs the hub as you and prints the one `sudo` command that installs and starts it. Run that, then `trackex-hub setup` again for the QR code. After a `pipx upgrade` or a config change, `setup` prints the same kind of command to update that unit and restart the hub.
 
 ## WSL2 notes
 
@@ -153,7 +153,7 @@ trackex-hub setup --uninstall
 pipx uninstall trackex-hub
 ```
 
-This stops and removes the service and keeps your data. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. It cannot be undone.
+This stops and removes the service, turns lingering off again if `setup` turned it on, and keeps your data. It removes nothing if it cannot confirm the hub stopped, and it leaves a service the Mac app installed to the app. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. It takes the hub's own database lock first and refuses while any hub still uses the data (one started in a terminal, a system service, a container), naming it. It cannot be undone.
 
 ## Other ways to install
 

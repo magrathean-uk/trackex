@@ -69,6 +69,23 @@ cp "$hub_dir/packaging/pypi/README.md" "$stage/PYPI-README.md"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CLEAN_DEV_BUILDS/trackex/cargo}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
+
+# No build-machine path in the binaries: panic locations and C __FILE__ strings of the crate, the
+# Cargo registry and the toolchain are remapped to neutral prefixes (the home directory last, as
+# a catch-all), and the release profile strips symbols. wheels.sh fails a wheel that still
+# carries a home-directory path. RUSTFLAGS is space-separated, so the paths must have no spaces.
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+remaps=("$HOME=~" "$cargo_home=/cargo" "$rustup_home=/rustup" "$CARGO_TARGET_DIR=/target" "$stage=/build/trackex-hub")
+rustflags="${RUSTFLAGS:-}"
+cflags="${CFLAGS:-}"
+for remap in "${remaps[@]}"; do
+  case "$remap" in *[[:space:]]*) die "cannot remap a path with spaces: ${remap%=*}" ;; esac
+  rustflags="${rustflags:+$rustflags }--remap-path-prefix=$remap"
+  cflags="${cflags:+$cflags }-ffile-prefix-map=$remap"
+done
+export RUSTFLAGS="$rustflags" CFLAGS="$cflags"
+grep -qx 'strip = "symbols"' "$stage/Cargo.toml" || die "the release profile does not strip symbols"
 jobs="${TRACKEX_CARGO_JOBS:-3}"
 maturin() { (cd "$stage" && uvx --from "$maturin_spec" maturin "$@"); }
 

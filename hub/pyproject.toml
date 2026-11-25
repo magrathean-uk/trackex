@@ -36,3 +36,8 @@ bindings = "bin"
 manifest-path = "Cargo.toml"
 locked = true
 strip = true
+
+# No CycloneDX SBOM in the wheel: it would name the build directory, and the wheel carries only
+# the binary, METADATA and the licence files (the dependency list ships in THIRD-PARTY-NOTICES.md).
+[tool.maturin.sbom]
+rust = false

@@ -3,8 +3,10 @@
 //! nothing here touches launchd or systemd.
 
 use std::ffi::OsString;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use hub::cli::CliError;
 use hub::cli::{self, Command};
 use hub::setup::{
     self, Host, Installed, LAUNCHD_LABEL, Layout, Os, Ran, SYSTEMD_UNIT, SetupOptions, System,
@@ -36,12 +38,13 @@ fn exe(dir: &Path) -> PathBuf {
     bin
 }
 
+/// The private address the fake computer holds (nothing is bound by these tests).
+const LAN: &str = "192.168.77.20";
+
 fn options() -> SetupOptions {
     SetupOptions {
         port: Some(18443),
-        // A documentation address this computer does not hold: init listens on 0.0.0.0, and
-        // nothing is bound by these tests.
-        advertise_host: Some("192.168.77.20".to_owned()),
+        advertise_host: Some(LAN.to_owned()),
     }
 }
 
@@ -61,6 +64,8 @@ struct Fake {
     unit_stopped: bool,
     /// systemd: the unit hit its start limit; start and restart fail until `reset-failed`.
     start_limit_hit: bool,
+    /// No private LAN address on this computer (the fake holds [`LAN`] otherwise).
+    no_lan: bool,
 }
 
 impl Fake {
@@ -101,17 +106,47 @@ impl System for Fake {
         } else if is("systemctl --user is-active") && self.unit_stopped {
             success = false;
         }
-        let stdout = self
+        let failed = self.failing.iter().any(|f| line.starts_with(f));
+        let mut stdout = self
             .stdout
             .iter()
             .find(|(prefix, _)| line.starts_with(prefix))
             .map_or(String::new(), |(_, out)| (*out).to_owned());
+        // launchctl answers 113 for a job it does not have; any other failure is just a failure.
+        let code = if success {
+            0
+        } else if is("/bin/launchctl print") && !failed {
+            113
+        } else {
+            1
+        };
+        if is("systemctl --user is-active") && !failed {
+            stdout = if self.unit_stopped {
+                "inactive\n"
+            } else {
+                "active\n"
+            }
+            .to_owned();
+        }
         self.calls.push(line);
         Ok(Ran {
             success,
+            code: Some(code),
             stdout,
             stderr: String::new(),
         })
+    }
+
+    fn lan_address(&self) -> Result<IpAddr, CliError> {
+        if self.no_lan {
+            Err(CliError("no LAN address".to_owned()))
+        } else {
+            Ok(LAN.parse().unwrap())
+        }
+    }
+
+    fn is_local_address(&self, ip: IpAddr) -> bool {
+        ip.is_loopback() || (!self.no_lan && ip == LAN.parse::<IpAddr>().unwrap())
     }
 
     fn systemd_running(&self) -> bool {
@@ -279,7 +314,7 @@ fn setup_mac_install_is_idempotent_and_restarts_only_on_change() {
     assert!(config.contains(":18443"), "{config}");
     assert_eq!(mode(&layout.data_dir), 0o700);
     assert_eq!(mode(layout.log_dir.as_ref().unwrap()), 0o700);
-    assert_eq!(mode(&layout.service_file), 0o644);
+    assert_eq!(mode(&layout.service_file), 0o600);
     let plist = std::fs::read_to_string(&layout.service_file).unwrap();
     assert_eq!(plist, setup::launch_agent_plist(&exe, &layout));
 
@@ -445,7 +480,10 @@ fn setup_linux_without_systemd_or_user_manager() {
     );
     assert!(command.starts_with("sudo sh -c '"), "{command}");
     assert!(
-        command.contains("systemctl enable --now trackex-hub-tester.service"),
+        command.contains(
+            "systemctl enable trackex-hub-tester.service && systemctl restart \
+             trackex-hub-tester.service"
+        ),
         "{command}"
     );
     assert!(command.contains(&unit.display().to_string()), "{command}");
@@ -464,7 +502,7 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
         std::fs::write(&layout.database, "history").unwrap();
         fake.take();
 
-        let done = setup::uninstall(&host, &layout, false, &mut fake).unwrap();
+        let done = setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
         assert!(done.removed_service && !done.deleted_data);
         assert!(!layout.service_file.exists());
         assert!(layout.config.exists() && layout.database.exists());
@@ -486,12 +524,12 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
         }
 
         // Again: nothing installed, nothing fails, the data still there.
-        let again = setup::uninstall(&host, &layout, false, &mut fake).unwrap();
+        let again = setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
         assert!(!again.removed_service);
         assert!(layout.database.exists());
 
         // --delete-data removes the data directory (and the Mac logs), nothing else in home.
-        let done = setup::uninstall(&host, &layout, true, &mut fake).unwrap();
+        let done = setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
         assert!(done.deleted_data);
         assert!(!layout.data_dir.exists());
         if let Some(logs) = &layout.log_dir {
@@ -573,10 +611,10 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
 
         // The stop is accepted but the hub keeps running: nothing is deleted, and why is said.
         fake.stuck = true;
-        let error = setup::uninstall(&host, &layout, true, &mut fake)
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("not deleted"), "{error}");
+        assert!(error.contains("nothing was removed"), "{error}");
         assert!(
             layout.database.exists(),
             "{os:?}: data deleted under a live hub"
@@ -585,7 +623,7 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
         // The stop itself fails.
         fake.stuck = false;
         fake.failing = vec!["/bin/launchctl bootout", "systemctl --user disable"];
-        assert!(setup::uninstall(&host, &layout, true, &mut fake).is_err());
+        assert!(setup::uninstall(&host, &layout, &exe, true, &mut fake).is_err());
         assert!(
             layout.database.exists(),
             "{os:?}: data deleted after a failed stop"
@@ -595,7 +633,7 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
         if os == Os::Linux {
             // No user manager to stop it with (a sudo or su shell).
             fake.failing = vec!["systemctl --user"];
-            let error = setup::uninstall(&host, &layout, true, &mut fake)
+            let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("user manager"), "{error}");
@@ -604,7 +642,7 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
         }
 
         // Stopped for real: the data goes.
-        let done = setup::uninstall(&host, &layout, true, &mut fake).unwrap();
+        let done = setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
         assert!(done.deleted_data && !layout.data_dir.exists());
     }
 }
@@ -615,7 +653,7 @@ fn setup_delete_data_refuses_a_directory_outside_home() {
     let host = host(Os::Linux, &home);
     let mut layout = Layout::for_host(&host);
     layout.data_dir = home.clone();
-    let error = setup::uninstall(&host, &layout, true, &mut Fake::linux())
+    let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
         .unwrap_err()
         .to_string();
     assert!(error.contains("refusing to delete"), "{error}");
@@ -726,4 +764,379 @@ fn setup_waits_for_a_real_hub_to_be_ready() {
     hub.kill().unwrap();
     hub.wait().unwrap();
     ready.unwrap();
+}
+
+fn bind_of(layout: &Layout) -> SocketAddr {
+    hub::config::Config::load(&layout.config).unwrap().bind
+}
+
+/// Setup never has the hub listen on all interfaces: a host name binds the detected private
+/// address, loopback binds loopback, and without a private address it refuses with the fix.
+#[test]
+fn setup_never_listens_on_all_interfaces() {
+    for (advertised, want) in [
+        ("hub.local", "192.168.77.20:18443"),
+        ("192.168.77.20", "192.168.77.20:18443"),
+        ("127.0.0.1", "127.0.0.1:18443"),
+        ("localhost", "127.0.0.1:18443"),
+    ] {
+        let home = scratch(&format!("bind-{advertised}"));
+        let host = host(Os::MacOs, &home);
+        let layout = Layout::for_host(&host);
+        let options = SetupOptions {
+            port: Some(18443),
+            advertise_host: Some(advertised.to_owned()),
+        };
+        setup::install(&host, &layout, &exe(&home), &options, &mut Fake::default()).unwrap();
+        let bind = bind_of(&layout);
+        assert!(!bind.ip().is_unspecified(), "{advertised}: {bind}");
+        assert_eq!(bind.to_string(), want, "{advertised}");
+    }
+
+    // A public address (a router's) the computer does not hold: never a wildcard; the config
+    // check refuses a listener that cannot serve it, before anything is written.
+    let home = scratch("bind-public");
+    let public = host(Os::MacOs, &home);
+    let layout = Layout::for_host(&public);
+    let options = SetupOptions {
+        port: Some(18443),
+        advertise_host: Some("203.0.113.5".to_owned()),
+    };
+    assert!(
+        setup::install(
+            &public,
+            &layout,
+            &exe(&home),
+            &options,
+            &mut Fake::default()
+        )
+        .is_err()
+    );
+    assert!(!layout.config.exists());
+
+    // No private address: refused before anything is written or started.
+    let home = scratch("bind-none");
+    let host = host(Os::MacOs, &home);
+    let layout = Layout::for_host(&host);
+    let mut fake = Fake {
+        no_lan: true,
+        ..Fake::default()
+    };
+    let options = SetupOptions {
+        port: None,
+        advertise_host: Some("hub.local".to_owned()),
+    };
+    let error = setup::install(&host, &layout, &exe(&home), &options, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--advertise-host 192.168.1.20"), "{error}");
+    assert!(error.contains("--advertise-host 127.0.0.1"), "{error}");
+    assert!(!layout.config.exists());
+    assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+    assert!(setup::setup_bind("hub.local", 1, &fake).is_err());
+}
+
+/// Service files and the config are 0600 and the directories setup creates 0700, under the
+/// common umask 022.
+#[test]
+#[cfg(unix)]
+fn setup_writes_private_files_whatever_the_umask() {
+    // SAFETY: umask has no preconditions; 022 is the usual default, so parallel tests see no
+    // change.
+    unsafe { libc::umask(0o022) };
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("umask-{os:?}"));
+        let host = host(os, &home);
+        let mut layout = Layout::for_host(&host);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        setup::install(&host, &layout, &exe(&home), &options(), &mut Fake::linux()).unwrap();
+        assert_eq!(mode(&layout.service_file), 0o600, "{os:?} service file");
+        assert_eq!(mode(&layout.config), 0o600, "{os:?} config");
+        assert_eq!(
+            mode(layout.service_file.parent().unwrap()),
+            0o700,
+            "{os:?} service directory"
+        );
+        if os == Os::Linux {
+            assert_eq!(mode(&home.join(".config")), 0o700);
+            // The sudo fallback's unit too.
+            let mut fake = Fake {
+                failing: vec!["systemctl --user"],
+                ..Fake::linux()
+            };
+            let Installed::NeedsSudo { unit, .. } =
+                setup::install(&host, &layout, &exe(&home), &options(), &mut fake).unwrap()
+            else {
+                panic!("expected NeedsSudo");
+            };
+            assert_eq!(mode(&unit), 0o600);
+        }
+    }
+}
+
+/// A rerun after `pipx upgrade` (a new binary at the same path) or an edited port restarts the
+/// running hub, on both platforms.
+#[test]
+fn setup_rerun_restarts_after_an_upgrade_or_a_port_change() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("upgrade-{os:?}"));
+        let host = host(os, &home);
+        let mut layout = Layout::for_host(&host);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        let unchanged = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        assert_eq!(unchanged, Installed::Service { changed: false }, "{os:?}");
+        fake.take();
+
+        let restarted = |fake: &mut Fake| {
+            let calls = fake.take();
+            match os {
+                Os::MacOs => {
+                    calls.contains(&format!("/bin/launchctl bootout gui/501/{LAUNCHD_LABEL}"))
+                        && calls
+                            .iter()
+                            .any(|c| c.starts_with("/bin/launchctl bootstrap"))
+                }
+                Os::Linux => calls.contains(&format!("systemctl --user restart {SYSTEMD_UNIT}")),
+            }
+        };
+        // pipx upgrade: the same path, a new binary.
+        std::fs::write(&exe, "#!/bin/sh\n# 1.0.1\n").unwrap();
+        let upgraded = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        assert_eq!(upgraded, Installed::Service { changed: true }, "{os:?}");
+        assert!(restarted(&mut fake), "{os:?}: upgrade did not restart");
+
+        // The port edited in the config, as the guide says.
+        let config = std::fs::read_to_string(&layout.config).unwrap();
+        std::fs::write(&layout.config, config.replace(":18443", ":18444")).unwrap();
+        let moved = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        assert_eq!(moved, Installed::Service { changed: true }, "{os:?}");
+        assert!(restarted(&mut fake), "{os:?}: port change did not restart");
+    }
+}
+
+/// After the sudo fallback, a rerun never installs a competing user unit, and an upgrade gives
+/// the one sudo command that updates the system unit and restarts the hub.
+#[test]
+fn setup_sudo_fallback_rerun_gives_the_restart_command() {
+    let home = scratch("sudo-rerun");
+    let host = host(Os::Linux, &home);
+    let mut layout = Layout::for_host(&host);
+    layout.system_unit_dir = home.join("etc-systemd-system");
+    let exe = exe(&home);
+    let mut fake = Fake {
+        failing: vec!["systemctl --user"],
+        ..Fake::linux()
+    };
+    let Installed::NeedsSudo { unit, command } =
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
+    else {
+        panic!("expected NeedsSudo");
+    };
+    assert!(
+        command.contains("systemctl restart trackex-hub-tester.service"),
+        "{command}"
+    );
+    // The person runs the sudo command.
+    std::fs::create_dir_all(&layout.system_unit_dir).unwrap();
+    let installed = layout.system_unit_dir.join("trackex-hub-tester.service");
+    std::fs::copy(&unit, &installed).unwrap();
+    assert_eq!(
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap(),
+        Installed::SystemService
+    );
+
+    // pipx upgrade, now from a session that reaches the user manager.
+    std::fs::write(&exe, "#!/bin/sh\n# 1.0.1\n").unwrap();
+    fake.failing.clear();
+    fake.take();
+    let Installed::SystemServiceOutdated { unit, command } =
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
+    else {
+        panic!("expected SystemServiceOutdated");
+    };
+    assert!(command.starts_with("sudo sh -c '"), "{command}");
+    assert!(command.contains(&unit.display().to_string()), "{command}");
+    assert!(
+        command.contains("systemctl restart trackex-hub-tester.service"),
+        "{command}"
+    );
+    assert_ne!(
+        std::fs::read_to_string(&unit).unwrap(),
+        std::fs::read_to_string(&installed).unwrap()
+    );
+    assert!(
+        !layout.service_file.exists(),
+        "a competing user unit was installed"
+    );
+    assert!(
+        !fake.calls.iter().any(|c| c.starts_with("systemctl --user")),
+        "{:?}",
+        fake.calls
+    );
+}
+
+/// Uninstall keeps the one-owner rule: a service the Mac app (or another copy) runs is left alone.
+#[test]
+fn setup_uninstall_leaves_another_copys_service_alone() {
+    let home = scratch("uninstall-owner");
+    let host = host(Os::MacOs, &home);
+    let layout = Layout::for_host(&host);
+    let app = home.join("Applications/Trackex Hub.app/Contents/MacOS/trackex-hub");
+    std::fs::create_dir_all(app.parent().unwrap()).unwrap();
+    std::fs::write(&app, "").unwrap();
+    std::fs::create_dir_all(layout.service_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &layout.service_file,
+        setup::launch_agent_plist(&app, &layout),
+    )
+    .unwrap();
+    std::fs::create_dir_all(&layout.data_dir).unwrap();
+    std::fs::write(&layout.database, "history").unwrap();
+
+    for delete_data in [false, true] {
+        let mut fake = Fake::default();
+        let error = setup::uninstall(&host, &layout, &exe(&home), delete_data, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Trackex Hub app"), "{error}");
+        assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+        assert!(layout.service_file.exists() && layout.database.exists());
+    }
+}
+
+/// A probe that fails is unknown, never stopped: nothing is removed. Linux without the user
+/// manager, or with a failed disable, keeps the unit file even when the data is kept.
+#[test]
+fn setup_uninstall_refuses_when_the_stop_is_unconfirmed() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("unknown-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "history").unwrap();
+
+        let cases: &[&[&'static str]] = match os {
+            Os::MacOs => &[&["/bin/launchctl print"]],
+            Os::Linux => &[
+                &["systemctl --user is-active"],
+                &["systemctl --user"],
+                &["systemctl --user disable"],
+            ],
+        };
+        for failing in cases {
+            for delete_data in [false, true] {
+                fake.failing = failing.to_vec();
+                let error = setup::uninstall(&host, &layout, &exe, delete_data, &mut fake)
+                    .unwrap_err()
+                    .to_string();
+                assert!(
+                    error.contains("nothing was removed"),
+                    "{os:?} {failing:?}: {error}"
+                );
+                assert!(
+                    layout.service_file.exists() && layout.database.exists(),
+                    "{os:?} {failing:?} delete_data={delete_data}"
+                );
+                fake.failing.clear();
+                // Back to a running unit for the next case.
+                fake.unit_stopped = false;
+                fake.unloaded = false;
+            }
+        }
+    }
+}
+
+/// `--delete-data` takes the hub's own database lock first: a hub holding it (a foreground
+/// `serve`, another service manager) stops the delete, with no service of this user installed.
+#[test]
+fn setup_delete_data_refuses_while_a_hub_holds_the_database() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("held-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "history").unwrap();
+        // The service is removed first; then a hub is started in a terminal on the same data.
+        setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
+        let held = cli::lock_database(&layout.database).unwrap();
+
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("in use by a running hub"), "{error}");
+        assert!(error.contains("not deleted"), "{error}");
+        assert!(
+            layout.database.exists(),
+            "{os:?}: data deleted under a live hub"
+        );
+
+        drop(held);
+        let done = setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
+        assert!(done.deleted_data && !layout.data_dir.exists());
+    }
+}
+
+/// Setup turns lingering off again on uninstall when it turned it on, and only then.
+#[test]
+fn setup_uninstall_restores_lingering() {
+    for (initially, want_disable) in [("Linger=no\n", true), ("Linger=yes\n", false)] {
+        let home = scratch(&format!("linger-{want_disable}"));
+        let host = host(Os::Linux, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        fake.stdout = vec![("loginctl show-user", initially)];
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        fake.take();
+        setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
+        let calls = fake.take();
+        assert_eq!(
+            calls.contains(&"loginctl disable-linger tester".to_owned()),
+            want_disable,
+            "{calls:?}"
+        );
+        assert!(!layout.data_dir.join(setup::LINGER_MARKER).exists());
+    }
+}
+
+/// A peer that keeps trickling bytes cannot hold the readiness read past its deadline.
+#[test]
+fn setup_readiness_read_ends_at_the_deadline() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let Ok((mut peer, _)) = listener.accept() else {
+            return;
+        };
+        // A TLS handshake record header announcing 16 KiB, then one byte at a time, each well
+        // inside any per-read timeout.
+        if peer.write_all(&[0x16, 0x03, 0x03, 0x40, 0x00]).is_err() {
+            return;
+        }
+        while peer.write_all(&[0]).is_ok() {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let pin = "0".repeat(64);
+        let result = setup::readyz_status(addr, &pin, Instant::now() + Duration::from_secs(2));
+        let _ = tx.send((result.is_err(), started.elapsed()));
+    });
+    let (failed, took) = rx
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the readiness read outlived its deadline");
+    assert!(failed);
+    assert!(took < Duration::from_secs(4), "{took:?}");
 }

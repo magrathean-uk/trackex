@@ -45,6 +45,9 @@ pin="$(sed -n 's/^requires = \["maturin==\([0-9.]*\)"\]$/\1/p' "$py")"
 [ -n "$pin" ] || fail "maturin is not pinned exactly in pyproject"
 grep -q "maturin_spec=\"maturin\[zig\]==$pin\"" "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh pins another maturin than pyproject ($pin)"
 grep -qx 'license = "AGPL-3.0-only"' "$hub_dir/Cargo.toml" || fail "Cargo licence differs"
+grep -qx 'strip = "symbols"' "$hub_dir/Cargo.toml" || fail "the release profile does not strip symbols"
+grep -q -- '--remap-path-prefix=' "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh does not remap build paths"
+grep -qx 'rust = false' "$py" || fail "pyproject does not turn the wheel SBOM off"
 [ -s "$hub_dir/packaging/pypi/README.md" ] || fail "PyPI readme missing"
 grep -q 'pipx install trackex-hub' "$hub_dir/packaging/pypi/README.md" || fail "PyPI readme does not show the install"
 pass "pyproject: trackex-hub, version from Cargo ($version), AGPL-3.0-only, bin bindings, maturin $pin"
@@ -103,7 +106,11 @@ for wheel in "${wheels[@]}"; do
     fail "$name: METADATA name, version or licence"
   fi
   grep -q 'pipx install trackex-hub' "$meta" || fail "$name: METADATA lacks the readme"
-  [ -z "$(find "$x" -name '*.py' -o -name '*.so' -o -name '*.sqlite' -o -name 'config.toml')" ] || fail "$name: carries more than the binary"
+  [ -z "$(find "$x" -name '*.py' -o -name '*.so' -o -name '*.sqlite' -o -name 'config.toml' -o -name 'sboms')" ] || fail "$name: carries more than the binary"
+  # No build-machine path: a home directory (macOS /Users/, Linux /home/) in the binary or any
+  # other file of the wheel names the person who built it.
+  leaks="$(LC_ALL=C grep -a -o -h -E '/(Users|home)/[[:alnum:]._-]+' -r "$x" | sort -u | head -n 5 || true)"
+  [ -z "$leaks" ] || fail "$name: carries build paths: $(tr '\n' ' ' <<<"$leaks")"
   kind="$(file -b "$bin")"
   case "$name" in
     *universal2*.whl) want='Mach-O universal binary with 2 architectures' ;;

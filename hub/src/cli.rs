@@ -457,17 +457,33 @@ pub struct DatabaseLock {
 /// another user created (`migrate` run as root before the service starts) never stops the
 /// service; when it is missing it is created and, where permitted, given the database's owner.
 pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
+    match try_lock_database(database)? {
+        LockAttempt::Locked(lock) => Ok(lock),
+        LockAttempt::Busy(_) => Err(CliError(format!(
+            "{} is in use by another trackex-hub process",
+            database.display()
+        ))),
+    }
+}
+
+/// The outcome of [`try_lock_database`].
+#[derive(Debug)]
+pub enum LockAttempt {
+    Locked(DatabaseLock),
+    /// Another process holds the lock on this sidecar file.
+    Busy(PathBuf),
+}
+
+/// [`lock_database`] that tells a held lock (with its sidecar path) apart from an error.
+pub fn try_lock_database(database: &Path) -> Result<LockAttempt, CliError> {
     let mut path = resolved_database(database)?.into_os_string();
     path.push(".lock");
     let path = PathBuf::from(path);
     let file = open_lock_file(&path, database)
         .map_err(|e| CliError(format!("cannot open {}: {e}", path.display())))?;
     match file.try_lock() {
-        Ok(()) => Ok(DatabaseLock { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(CliError(format!(
-            "{} is in use by another trackex-hub process",
-            database.display()
-        ))),
+        Ok(()) => Ok(LockAttempt::Locked(DatabaseLock { _file: file })),
+        Err(TryLockError::WouldBlock) => Ok(LockAttempt::Busy(path)),
         Err(TryLockError::Error(e)) => {
             Err(CliError(format!("cannot lock {}: {e}", path.display())))
         }
