@@ -1,34 +1,55 @@
 #!/usr/bin/env bash
-# Builds a static x86_64 Linux (musl) trackex-hub in a container on the Mac and prints its SHA-256.
+# Builds a static Linux (musl) trackex-hub in a container on the Mac and prints its SHA-256.
 #
-# Output: $CLEAN_DEV_BUILDS/trackex/hub-linux/trackex-hub (nothing else is written on the host).
-# The source is streamed into the container with tar, so no host directory is mounted. The cargo
-# registry and target directory live only in the container, which is removed with its anonymous
-# volumes on exit, so no build output persists outside $CLEAN_DEV_BUILDS/trackex.
-# The image is pinned by digest. Needs a running docker daemon (colima). Override the image with
+# Usage: build-linux.sh [amd64|arm64]   (Debian architecture names; default amd64)
+#
+# Output: $CLEAN_DEV_BUILDS/trackex/hub-linux/<arch>/trackex-hub (nothing else is written on the
+# host). The source is streamed into the container with tar, so no host directory is mounted. The
+# cargo registry and target directory live only in the container, which is removed with its
+# anonymous volumes on exit, so no build output persists outside $CLEAN_DEV_BUILDS/trackex.
+# The images are rust-musl-cross cross compilers pinned by digest; each runs natively on an arm64
+# or an amd64 docker host. Needs a running docker daemon (colima). Override the image with
 # TRACKEX_LINUX_IMAGE.
 set -euo pipefail
 
+arch="${1:-amd64}"
+case "$arch" in
+  amd64)
+    target=x86_64-unknown-linux-musl
+    default_image="ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:3f1010eb48311dfde5d51f011163451940af34bd317355c4a8652ce6b4b61051"
+    file_arch="x86-64"
+    ;;
+  arm64)
+    target=aarch64-unknown-linux-musl
+    default_image="ghcr.io/rust-cross/rust-musl-cross:aarch64-musl@sha256:02e790506c5f15a533bc05b3af8719b16a8a2314480f6f0fdc0166432035d9b4"
+    file_arch="ARM aarch64"
+    ;;
+  *)
+    echo "build-linux: unknown architecture '$arch' (use amd64 or arm64)" >&2
+    exit 2
+    ;;
+esac
+
 : "${CLEAN_DEV_BUILDS:?CLEAN_DEV_BUILDS is not set}"
 hub_dir="$(cd "$(dirname "$0")/.." && pwd)"
-out_dir="$CLEAN_DEV_BUILDS/trackex/hub-linux"
-image="${TRACKEX_LINUX_IMAGE:-ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:3f1010eb48311dfde5d51f011163451940af34bd317355c4a8652ce6b4b61051}"
-target=x86_64-unknown-linux-musl
+out_dir="$CLEAN_DEV_BUILDS/trackex/hub-linux/$arch"
+image="${TRACKEX_LINUX_IMAGE:-$default_image}"
 
 docker info >/dev/null 2>&1 || { echo "build-linux: docker is not running (start colima)" >&2; exit 1; }
 mkdir -p "$out_dir"
 
-name="trackex-hub-linux-$$"
+name="trackex-hub-linux-$arch-$$"
 cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
-# Copy the crate (sources, manifest, lock file, migrations) into the container and build it there.
-tar -C "$hub_dir" -cf - Cargo.toml Cargo.lock src migrations \
+# Copy the crate (sources, manifest, lock file, migrations and the declared example, which cargo
+# needs to load the manifest) into the container and build it there.
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$hub_dir" -cf - Cargo.toml Cargo.lock src migrations examples \
   | docker run -i --name "$name" \
       -e CARGO_TARGET_DIR=/target \
       "$image" \
       sh -euc "mkdir -p /src && tar -C /src -xf - && cd /src \
-        && cargo build --locked --release --target $target --bin trackex-hub \
+        && cargo build --locked --release -j 3 --target $target --bin trackex-hub \
         && cp /target/$target/release/trackex-hub /trackex-hub"
 
 docker cp "$name:/trackex-hub" "$out_dir/trackex-hub.new"
@@ -37,8 +58,8 @@ bin="$out_dir/trackex-hub"
 
 kind="$(file -b "$bin")"
 case "$kind" in
-  *x86-64*) ;;
-  *) echo "build-linux: not an x86_64 binary: $kind" >&2; exit 1 ;;
+  *"$file_arch"*) ;;
+  *) echo "build-linux: not a $arch binary: $kind" >&2; exit 1 ;;
 esac
 case "$kind" in
   *"statically linked"*|*"static-pie linked"*) ;;

@@ -1,0 +1,8 @@
+# Only the crate sources, the declared example and the entrypoint go into the build context.
+*
+!Cargo.toml
+!Cargo.lock
+!src/
+!migrations/
+!examples/
+!packaging/linux/docker-entrypoint.sh
