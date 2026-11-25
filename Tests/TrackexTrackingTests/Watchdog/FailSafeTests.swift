@@ -244,6 +244,8 @@ import TrackexCore
         let chain = await silentChain()
         chain.exit(north: 500)
         await settle("A's timer") { chain.clock.installed == 1 }
+        // The restart's stream may open after the timer is installed; end that stream, not the closed one.
+        await settle("A's stream") { chain.source.updatesCount == 2 }
         chain.source.endStream()
         await settle("A gave up") { !chain.engine.isRunning }
         chain.engine.recover(.foreground)
