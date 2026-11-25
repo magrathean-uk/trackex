@@ -111,9 +111,9 @@ public struct GlowRenderCore: GlowRendering {
         return path
     }
 
-    /// The colour of a line: the speed ramp, or the amber glow colour when its speed is unknown.
+    /// The colour of a line: its mean speed's band (`TTRoute.band(for:)`), or the amber glow colour when its
+    /// speed is unknown.
     static func colour(for line: TrackLine) -> CGColor {
-        guard let speed = line.meanSpeed, speed >= 0 else { return TTRoute.glow }
-        return TTRoute.speedColour(speed)
+        TTRoute.speedColour(line.meanSpeed)
     }
 }

@@ -162,12 +162,10 @@ enum RouteTileGeometry {
         return paths
     }
 
-    /// The speed ramp stop of a payload v2 speed bin: the stop nearest the bin's speed on the ramp
-    /// (`TTRoute.speedPosition`, as build 13's bands were), nil without a speed.
+    /// The speed band (`TTRoute.band(for:)`) of a payload v2 speed bin's speed, nil without a speed.
     static func band(ofBin bin: Int?) -> Int? {
         guard let bin, let speed = RouteTilePayload.speed(ofBin: bin) else { return nil }
-        let last = TTRoute.speedStops.count - 1
-        return min(last, max(0, Int((TTRoute.speedPosition(speed) * Double(last)).rounded())))
+        return TTRoute.band(for: speed)?.rawValue
     }
 
     /// The colour of a speed band: its stop on the speed ramp, or the glow colour without one.
