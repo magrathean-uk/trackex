@@ -112,6 +112,11 @@ struct DaysUITestHistory: HistoryReading {
         return try await base.clipCircles()
     }
 
+    func purgedAreas() async throws -> [PurgedArea] {
+        if mode == .unreachable { throw Unreachable() }
+        return try await base.purgedAreas()
+    }
+
     func invalidate(after target: DeletionTarget) async { await base.invalidate(after: target) }
 
     private static func saved<Value: Sendable>(_ value: HistoryValue<Value>) -> HistoryValue<Value> {

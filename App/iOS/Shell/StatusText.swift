@@ -38,6 +38,9 @@ struct StatusHeadline: Equatable {
 
     let symbol: String
     let title: String
+    /// One or two words for the Settings Upload details row, which must fit on one line beside its title
+    /// (item 3). The page header and VoiceOver keep `title`.
+    let short: String
     let tone: Tone
     let cause: Cause
 
@@ -53,28 +56,33 @@ struct StatusHeadline: Equatable {
         trackingKnown: Bool = true, pairingLoss: PairingLoss? = nil, notificationsAllowed: Bool = true
     ) {
         if stopped != nil || trackingStopped {
-            (symbol, title, tone, cause) = ("location.slash.fill", "Tracking stopped", .error, .trackingStopped)
+            (symbol, title, short, tone, cause) = ("location.slash.fill", "Tracking stopped", "Stopped", .error, .trackingStopped)
         } else if let held = Self.heldBack(status) {
             self = held
         } else if let pairingLoss {
             // The saved copy is on screen because there is no pairing, not because the hub is down.
-            (symbol, title, tone, cause) = ("link.badge.plus", pairingLoss.headline, .pending, .pairingLost)
+            (symbol, title, short, tone, cause) = (
+                "link.badge.plus", pairingLoss.headline, pairingLoss == .notPaired ? "Not paired" : "Pair again", .pending,
+                .pairingLost)
         } else if let history, history.isSavedCopy {
             let reason = history.cause ?? .unreachable
             let phrase = reason.statusPhrase
-            (symbol, title, tone, cause) = (reason.symbolName, phrase.prefix(1).uppercased() + phrase.dropFirst(), .pending, .savedHistory)
+            (symbol, title, short, tone, cause) = (
+                reason.symbolName, phrase.prefix(1).uppercased() + phrase.dropFirst(), Self.savedShort(reason), .pending,
+                .savedHistory)
         } else if let waiting = Self.waiting(status) {
             self = waiting
         } else if !notificationsAllowed {
-            (symbol, title, tone, cause) = ("bell.slash", "Notifications are off", .pending, .notificationsOff)
+            (symbol, title, short, tone, cause) = ("bell.slash", "Notifications are off", "Alerts off", .pending, .notificationsOff)
         } else {
             self = Self.quiet(status, history: history, trackingKnown: trackingKnown)
         }
     }
 
-    private init(_ symbol: String, _ title: String, _ tone: Tone, _ cause: Cause) {
+    private init(_ symbol: String, _ title: String, _ short: String, _ tone: Tone, _ cause: Cause) {
         self.symbol = symbol
         self.title = title
+        self.short = short
         self.tone = tone
         self.cause = cause
     }
@@ -83,31 +91,42 @@ struct StatusHeadline: Equatable {
         guard let status, status.quarantinedPoints > 0 || status.quarantinedOperations > 0 else { return nil }
         let title = status.quarantinedPoints > 0
             ? "\(SyncText.points(status.quarantinedPoints)) held back" : "An upload was held back"
-        return StatusHeadline("exclamationmark.triangle.fill", title, .error, .heldBack)
+        return StatusHeadline("exclamationmark.triangle.fill", title, "Held back", .error, .heldBack)
     }
 
     /// Waiting points first, then deletions, then any other queued operation.
     private static func waiting(_ status: OutboxStatus?) -> StatusHeadline? {
         guard let status else { return nil }
         if status.pendingPoints > 0 {
-            return StatusHeadline("arrow.up.circle", "\(SyncText.points(status.pendingPoints)) waiting", .pending, .waiting)
+            return StatusHeadline(
+                "arrow.up.circle", "\(SyncText.points(status.pendingPoints)) waiting", "Waiting", .pending, .waiting)
         }
         if status.pendingDeletions > 0 {
             let noun = status.pendingDeletions == 1 ? "deletion" : "deletions"
-            return StatusHeadline("arrow.up.circle", "\(status.pendingDeletions) \(noun) waiting", .pending, .waiting)
+            return StatusHeadline("arrow.up.circle", "\(status.pendingDeletions) \(noun) waiting", "Waiting", .pending, .waiting)
         }
-        if status.queuedOperations > 0 { return StatusHeadline("arrow.up.circle", "Upload waiting", .pending, .waiting) }
+        if status.queuedOperations > 0 { return StatusHeadline("arrow.up.circle", "Upload waiting", "Waiting", .pending, .waiting) }
         return nil
     }
 
     /// Nothing to report: still checking something, or everything is on the hub.
     private static func quiet(_ status: OutboxStatus?, history: HistoryFreshness?, trackingKnown: Bool) -> StatusHeadline {
         let checking = "arrow.triangle.2.circlepath"
-        if status == nil { return StatusHeadline(checking, "Checking the outbox", .neutral, .unknown) }
-        if !trackingKnown { return StatusHeadline(checking, "Checking tracking", .neutral, .unknown) }
+        if status == nil { return StatusHeadline(checking, "Checking the outbox", "Checking", .neutral, .unknown) }
+        if !trackingKnown { return StatusHeadline(checking, "Checking tracking", "Checking", .neutral, .unknown) }
         // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
-        if history == nil { return StatusHeadline(checking, "Nothing waiting to upload", .neutral, .unknown) }
-        return StatusHeadline("checkmark.circle.fill", "Everything is on the hub", .ok, .ok)
+        if history == nil { return StatusHeadline(checking, "Nothing waiting to upload", "Checking", .neutral, .unknown) }
+        return StatusHeadline("checkmark.circle.fill", "Everything is on the hub", "Up to date", .ok, .ok)
+    }
+
+    /// The short word while a saved copy shows: offline, catching up, or a pairing to redo.
+    private static func savedShort(_ cause: HistoryCacheCause) -> String {
+        switch cause {
+        case .unreachable: "Offline"
+        case .slow: "Catching up"
+        case .notPaired: "Not paired"
+        case .unauthorized, .pinMismatch: "Pair again"
+        }
     }
 
     var colour: Color {

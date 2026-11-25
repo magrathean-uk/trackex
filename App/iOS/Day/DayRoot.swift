@@ -134,7 +134,7 @@ struct DayMapScreen: View {
         // The chart follows the Distance units picker (the shell's locale) at once.
         .onChange(of: locale, initial: true) { _, current in model.unitsLocale = current }
         .onChange(of: model.phase) { _, phase in
-            guard origin == .chooser, phase == .ready, !openedDetailsForChooser else { return }
+            guard case .chooser = origin, phase == .ready, !openedDetailsForChooser else { return }
             openedDetailsForChooser = true
             detailsDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
             showDetails = true

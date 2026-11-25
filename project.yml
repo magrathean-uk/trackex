@@ -34,9 +34,6 @@ targets:
         buildPhase: resources
       - path: NOTICE
         buildPhase: resources
-      - path: LICENSES
-        type: folder
-        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex

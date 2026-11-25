@@ -19,6 +19,9 @@ step audit-deps "$S/audit-deps.sh"
 step gitleaks gitleaks dir . --config .gitleaks.toml --no-banner --redact
 step provenance python3 -I tools/provenance/check.py
 step contract python3 -I tools/contract/check.py
+# After swift-test, which resolves the SwiftPM checkouts the app inventory is read from.
+step legal python3 -I scripts/generate-third-party-legal.py --check
+step legal-test python3 -I -B -m unittest discover -s scripts/tests -p 'test_*.py'
 
 if [ ${#failed[@]} -gt 0 ]; then
   echo "GATE FAILED: ${failed[*]}" >&2

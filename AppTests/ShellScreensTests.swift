@@ -238,35 +238,64 @@ private struct NoDeletions: DeletionCoordinator {
     }
 }
 
-/// Build 13: Day figures, the day chart and the speed key follow the Distance units picker, as Days does,
-/// through the shell's locale override.
+/// Item 4: no Units setting. Days, Day figures and the speed key all follow the region through `DayFormat`;
+/// a UK or US region reads miles and mph, a metric one kilometres (or metres under 1 km) and km/h.
 @Suite struct DistanceUnitsFollowTests {
     private let metric = Locale(identifier: "de_DE")
     private let us = Locale(identifier: "en_US")
+    private let uk = Locale(identifier: "en_GB")
 
-    @Test func milesOverrideAMetricRegion() {
-        let locale = DistanceUnits.miles.locale(metric)
-        let figures = DayFigure.all(DayStats(points: []), includeMean: true, locale: locale)
-        #expect(figures.first { $0.title == "Distance" }?.value == DayFormat.distance(0, locale: locale))
-        #expect(DayFormat.distance(0, locale: locale) != DayFormat.distance(0, locale: metric))
-        #expect(DayFormat.speed(10, locale: locale).hasSuffix("mph"))
-        #expect(DayFormat.distance(16_093.44, locale: locale).hasSuffix(" mi"), "decimal separator follows the region")
-        #expect(DayFormat.speedUnit(locale: locale) == "mph")
-        #expect(DaysText.speed(10, units: .miles).hasSuffix("mph"))
+    @Test func daysUseTheRegionsUnits() {
+        #expect(DaysText.distance(16_093.44, locale: uk) == "10.0 mi")
+        #expect(DaysText.speed(10, locale: uk) == "22 mph")
+        #expect(DaysText.spokenSpeed(10, locale: uk) == "22 miles per hour")
+        #expect(DaysText.distance(12_345, locale: metric) == "12,3 km", "decimal separator follows the region")
+        #expect(DaysText.speed(10, locale: metric) == "36 km/h")
+        #expect(DaysText.spokenDistance(12_345, locale: metric) == "12,3 kilometres")
+        #expect(DaysText.distance(850, locale: metric) == "850 m")
+        #expect(DaysText.distance(50, locale: us) == "164 ft")
     }
 
-    @Test func kilometresOverrideAMilesRegion() {
-        let locale = DistanceUnits.kilometres.locale(us)
-        #expect(DayFormat.speed(10, locale: locale) == "36 km/h")
-        #expect(DayFormat.distance(12_345, locale: locale).hasSuffix("km"))
-        #expect(DayFormat.speedUnit(locale: locale) == "km/h")
-        #expect(DaysText.speed(10, units: .kilometres) == "36 km/h")
+    @Test func daysAndDayDetailsAgree() {
+        for locale in [metric, us, uk, Locale(identifier: "fr_FR")] {
+            for metres in [0.0, 120, 999, 1_500, 42_195] {
+                #expect(DaysText.distance(metres, locale: locale) == DayFormat.distance(metres, locale: locale))
+            }
+            let figures = DayFigure.all(DayStats(points: []), includeMean: true, locale: locale)
+            #expect(figures.first { $0.title == "Distance" }?.value == DaysText.distance(0, locale: locale))
+            #expect(DaysText.speed(10, locale: locale) == DayFormat.speed(10, locale: locale))
+        }
+        #expect(DayFormat.usesMiles(uk) && DayFormat.usesMiles(us) && !DayFormat.usesMiles(metric))
     }
 
-    @Test func systemKeepsTheRegion() {
-        #expect(DistanceUnits.system.locale(us).measurementSystem == us.measurementSystem)
-        #expect(DistanceUnits.system.usesMiles(us) == DayFormat.usesMiles(DistanceUnits.system.locale(us)))
-        #expect(DistanceUnits.system.usesMiles(metric) == DayFormat.usesMiles(DistanceUnits.system.locale(metric)))
+    @Test func anUnknownSpeedIsADash() {
+        #expect(DaysText.speed(nil, locale: uk) == "-" && DaysText.speed(-1, locale: uk) == "-")
+        #expect(DayFormat.speed(-1, locale: metric) == "-")
+        #expect(DaysText.spokenSpeed(-1, locale: metric) == "Not available")
+        #expect(DayFormat.speedSpoken(-1, locale: metric) == "not available")
+    }
+}
+
+/// Item 2: the Stop alerts row shows only while alerts are off or were never asked.
+@Suite struct StopAlertsRowTests {
+    @Test func theRowShowsOnlyWhenSomethingCanBeDone() {
+        #expect(StopAlertsText.showsRow(.refused) && StopAlertsText.showsRow(.notAsked))
+        #expect(!StopAlertsText.showsRow(.granted) && !StopAlertsText.showsRow(.limited) && !StopAlertsText.showsRow(nil))
+        #expect(StopAlertsText.value(.refused) == "Off" && StopAlertsText.value(.notAsked) == "Not requested")
+    }
+}
+
+/// Item 6: Diagnostics stays for debug, development, ad hoc and TestFlight installs, and only an App Store
+/// production install (no provisioning profile, a receipt named "receipt") hides it.
+@Suite struct DiagnosticsAccessTests {
+    @Test func onlyAnAppStoreInstallHidesDiagnostics() {
+        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "receipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "sandboxReceipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true, receiptName: "receipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: nil))
+        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false, receiptName: "receipt"))
+        // The test host is a debug simulator build.
+        #expect(DiagnosticsAccess.isAvailable)
     }
 }
 

@@ -260,8 +260,9 @@ import TrackexStore
 
     @Test func theLastWatchContextIsKeptAcrossLaunches() throws {
         let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
+        let at = Date(timeIntervalSince1970: 1_781_604_000)
         let context = ReceivedWatchContext(
-            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: Date(timeIntervalSince1970: 1_781_604_000))
+            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: at, reportedAt: at)
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == nil)
         ReceivedWatchContextStore(defaults: defaults).save(context)
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == context)
@@ -306,4 +307,44 @@ final class RecordingLog: DiagnosticsLog {
     private let all = Mutex<[DiagnosticsEvent]>([])
     var events: [DiagnosticsEvent] { all.withLock { $0 } }
     func record(_ event: DiagnosticsEvent) { all.withLock { $0.append(event) } }
+}
+
+/// The phone's record of when it last heard from the watch (item 1B).
+extension PhoneReceiverTests {
+    /// Anything from the watch (a batch, a ping, a message) moves the inbound time without changing the last
+    /// report; a burst within the resolution is one write, and a new context keeps a later inbound time.
+    @Test func wordFromTheWatchIsRecordedWithoutMovingTheLastReport() throws {
+        let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
+        let store = ReceivedWatchContextStore(defaults: defaults)
+        let reported = Date(timeIntervalSince1970: 1_781_604_000)
+        // Before any context there is nothing to attach the time to.
+        store.noteInbound(at: reported)
+        #expect(store.load() == nil)
+        store.save(ReceivedWatchContext(
+            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: reported, reportedAt: reported))
+        #expect(store.load()?.lastWatchInboundAt == reported)
+        store.noteInbound(at: reported.addingTimeInterval(30))
+        #expect(store.load()?.lastWatchInboundAt == reported)
+        let heard = reported.addingTimeInterval(9 * 3_600)
+        store.noteInbound(at: heard)
+        #expect(store.load()?.receivedAt == reported && store.load()?.lastWatchInboundAt == heard)
+        // An older inbound never moves the time back.
+        store.noteInbound(at: reported.addingTimeInterval(3_600))
+        #expect(store.load()?.lastWatchInboundAt == heard)
+        // A context delivered late (stamped before the last inbound) keeps the later inbound time.
+        let late = ReceivedWatchContext(
+            installID: UUID(), state: .full, lastSeq: 5, receivedAt: heard.addingTimeInterval(-60))
+        store.save(late)
+        #expect(store.load()?.state == .full && store.load()?.lastWatchInboundAt == heard)
+    }
+
+    /// A context saved by build 13 (no inbound time) still decodes.
+    @Test func aContextSavedByAnOlderBuildStillDecodes() throws {
+        let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
+        let id = UUID()
+        let old = #"{"installID":"\#(id.uuidString)","state":"dormant","lastSeq":4,"receivedAt":800000000}"#
+        defaults.set(Data(old.utf8), forKey: ReceivedWatchContextStore.key)
+        let loaded = try #require(ReceivedWatchContextStore(defaults: defaults).load())
+        #expect(loaded.installID == id && loaded.lastSeq == 4 && loaded.lastWatchInboundAt == nil)
+    }
 }

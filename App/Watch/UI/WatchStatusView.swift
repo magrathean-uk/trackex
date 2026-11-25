@@ -43,7 +43,8 @@ struct WatchStatusView: View {
     }
 
     /// The glyph beside the word, baseline aligned 8 pt apart; the glyph above the word where they do not
-    /// fit side by side. A one-second hold opens the pilot diagnostics, also as a VoiceOver action.
+    /// fit side by side. A one-second hold opens the pilot diagnostics, also as a VoiceOver action, where
+    /// `DiagnosticsAccess` allows it (never in an App Store install).
     private func state(_ status: WatchStatus) -> some View {
         let glyph = Image(systemName: status.glyph)
             .font(TTType.watchGlyph)
@@ -53,15 +54,22 @@ struct WatchStatusView: View {
             .font(TTType.watchState)
             .foregroundStyle(stateColour(for: status.tone))
             .fixedSize(horizontal: false, vertical: true)
-        return ViewThatFits(in: .horizontal) {
+        let row = ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) { glyph; word.fixedSize() }
             VStack(spacing: TTSpace.xs) { glyph; word }
         }
         .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
         .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Open diagnostics") { showDiagnostics = true }
+        return Group {
+            if DiagnosticsAccess.isAvailable {
+                row
+                    .onLongPressGesture(minimumDuration: 1) { showDiagnostics = true }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAction(named: "Open diagnostics") { showDiagnostics = true }
+            } else {
+                row.accessibilityElement(children: .combine)
+            }
+        }
         .accessibilityIdentifier("watch.state")
     }
 

@@ -80,7 +80,7 @@ import TrackexStore
         let (h, held) = try await resetWithFloorThree()
         let install = await h.watch.installID
         try h.relaunchPhone()
-        let stored = ReceivedWatchContext(await h.watch.context(state: .full), receivedAt: Date())
+        let stored = ReceivedWatchContext(await h.watch.context(state: .full), receivedAt: Date(), reportedAt: nil)
         #expect(stored.ackedSeq == 3)
         let sentBefore = h.link.sent.count
         h.phone.receiver.deliverStored(stored)
@@ -96,7 +96,7 @@ import TrackexStore
     @Test func aReplayedContextOfAnotherInstallNeitherReplacesTheCurrentOneNorPublishesItsAck() async throws {
         let (h, _) = try await resetWithFloorThree()
         let installA = await h.watch.installID
-        let stored = ReceivedWatchContext(await h.watch.context(state: .full), receivedAt: Date())
+        let stored = ReceivedWatchContext(await h.watch.context(state: .full), receivedAt: Date(), reportedAt: nil)
         // Install B (the watch app reinstalled) commits its first batch before sending a context of its own.
         let installB = UUID()
         try await h.transfer(WatchBatch(installID: installB, seq: 1, points: watchTrack(100..<105)))

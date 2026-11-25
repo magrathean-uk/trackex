@@ -25,15 +25,10 @@ import TrackexUI
         ])
     }
 
-    /// Each test gets its own remembered index range unless it shares one, so a refusal in one test never
-    /// reaches another.
     private func model(
-        _ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil,
-        indexRange: DaysIndexRange = DaysIndexRange()
+        _ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil
     ) -> DaysModel {
-        DaysModel(
-            history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today },
-            indexRange: indexRange)
+        DaysModel(history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today })
     }
 
     /// Waits for `condition` for up to two seconds of wall time.
@@ -274,4 +269,70 @@ import TrackexUI
         #expect(!AppModel.rearmSucceeded(restarted: false, permissionCause: nil), "blocked, or Location never answered")
         #expect(!AppModel.rearmSucceeded(restarted: true, permissionCause: .whileUsing))
     }
+}
+
+extension DaysModelTests {
+    // MARK: 5. The Settings chooser (item 5): the index alone
+
+    /// The chooser lists rows without waiting for, or even starting, the whole-history tracks read, and builds
+    /// no thumbnails. Before item 5 it ran the Days pipeline and its load parked on the held tracks read.
+    @Test func aListOnlyModelReadsTheIndexWithoutTracksOrThumbnails() async {
+        let history = FakeDaysHistory()
+        history.index = [summary(d1), summary(d2)]
+        history.tracks = [track(d1), track(d2)]
+        history.holdNextLoad()  // parks a tracks read, if one is made
+        let days = DaysModel(history: history, zones: StreamZones(), isOffline: { false }, today: { today }, listOnly: true)
+        let finished = Flag()
+        let load = Task {
+            await days.load()
+            finished.done = true
+        }
+        await until("the load to finish or park on the tracks") { finished.done || history.parked }
+        #expect(!history.parked, "the chooser asked for the tracks")
+        #expect(days.phase == .ready)
+        #expect(days.days.map(\.date) == [d1, d2])
+        await days.thumbnailsSettled()
+        #expect(days.tracks.isEmpty)
+        #expect(days.thumbnails.isEmpty)
+        #expect(days.clipCircles == nil, "no clip circles were read")
+        history.release()
+        await load.value
+    }
+
+    /// The chooser keeps Days' rules: the saved copy first, and a day with an unconfirmed deletion stays hidden
+    /// when the hub cannot be read.
+    @Test func aListOnlyModelShowsTheSavedCopyWithoutPendingDeletions() async {
+        let history = FakeDaysHistory()
+        history.saved = [summary(d1), summary(d2)]
+        history.daysFail = true
+        let deletions = FakeDeletions()
+        deletions.pendingTargets = [.day(d2)]
+        let days = DaysModel(
+            history: history, zones: nil, deletions: deletions, isOffline: { false }, today: { today }, listOnly: true)
+        await days.load()
+        #expect(days.phase == .ready)
+        #expect(days.isSaved)
+        #expect(days.days.map(\.date) == [d1])
+        await days.historyChanged(deletion: .day(d1))
+        #expect(days.days.isEmpty, "a local deletion leaves the chooser at once")
+    }
+
+    @Test func aChooserRowReadsDateAndDistanceOrUpdating() {
+        let locale = Locale(identifier: "en_GB")
+        var day = DaySummary(date: d2, distanceMetres: 18_400, durationSeconds: 600, maxSpeed: 2, pointCount: 10)
+        #expect(ChooseDayRow.distance(day, locale: locale) == DaysText.distance(18_400, locale: locale))
+        #expect(ChooseDayRow.label(day, locale: locale)
+            == "\(DaysText.fullDate(d2)), \(DaysText.spokenDistance(18_400, locale: locale))")
+        day.figuresPending = true
+        #expect(ChooseDayRow.distance(day, locale: locale) == "Updating")
+        #expect(ChooseDayRow.label(day, locale: locale).hasSuffix(", Updating"))
+        #expect(ChooseDayPurpose.delete.title == "Delete a day")
+        #expect(ChooseDayPurpose.export.title == "Export a day")
+    }
+}
+
+/// Set when a test's background task finishes.
+@MainActor
+private final class Flag {
+    var done = false
 }

@@ -3,7 +3,8 @@ import XCTest
 /// Settings, its pages, and Zones, driven from the Settings tab (part of the main test).
 extension TrackexAppUITests {
     /// Settings shows the tracking card, the four upload readings and every group; it reaches Upload details,
-    /// Hub, Watch, About the map, Import and (five taps on Build) Diagnostics one level down on its own stack.
+    /// Hub, Watch, Import and (five taps on Build) Diagnostics one level down on its own stack. Units and About
+    /// the map are gone, and the Upload details row keeps its short value on one line.
     func checkSettingsNavigation(_ app: XCUIApplication) {
         selectTab(app, "tab.settings", "Settings")
         XCTAssertTrue(app.descendants(matching: .any)["settings.header"].firstMatch.waitForExistence(timeout: 10),
@@ -12,6 +13,13 @@ extension TrackexAppUITests {
             XCTAssertTrue(app.descendants(matching: .any)[reading].exists, "Settings shows \(reading)")
         }
         designShot(app, "design-settings")
+        for retired in ["settings.units", "settings.aboutMap"] {
+            XCTAssertFalse(app.descendants(matching: .any)[retired].exists, "Settings no longer has \(retired)")
+        }
+        let upload = app.buttons["settings.upload"]
+        XCTAssertTrue(upload.waitForExistence(timeout: 5), "Settings lists Upload details")
+        // One line is the 52 pt minimum row; a wrapped or stacked value would make it taller.
+        XCTAssertLessThanOrEqual(upload.frame.height, 56, "the Upload details value fits on the row's one line")
 
         openSettingsRow(app, "settings.upload", title: "Upload details")
         for row in ["Queue", "Last upload", "History", "Pending deletions"] {
@@ -34,12 +42,6 @@ extension TrackexAppUITests {
         openSettingsRow(app, "settings.importGPX", title: "Import")
         designShot(app, "design-import")
         goBack(app, from: "Import")
-
-        openSettingsRow(app, "settings.aboutMap", title: "About the map")
-        XCTAssertTrue(app.descendants(matching: .any)["settings.speedLegend"].firstMatch.waitForExistence(timeout: 5),
-                      "About the map shows the speed key")
-        designShot(app, "design-settings-about-map")
-        goBack(app, from: "About the map")
 
         let build = app.descendants(matching: .any)["settings.build"]
         for _ in 0..<6 where !build.isHittable {

@@ -5,13 +5,15 @@ import TrackexWatchSync
 
 /// A destination on the Settings stack.
 enum SettingsPage: Hashable {
-    case upload, hub, watch, zones, stopAlerts, diagnostics, licences, aboutMap
+    case upload, hub, watch, zones, diagnostics, licences
+    /// A page below Licences: the Trackex licence, the components and one package, or the notices.
+    case licence(LicencesPage)
     /// The Import view, scrolled to Apple Health or Files.
     case importData(ImportFocus)
     /// "Choose a day" for Export GPX or Delete a day.
     case chooseDay(ChooseDayPurpose)
     /// A Day opened from the chooser.
-    case day(LocalDay)
+    case day(LocalDay, ChooseDayPurpose)
 }
 
 enum ChooseDayPurpose: String, Hashable {
@@ -19,8 +21,9 @@ enum ChooseDayPurpose: String, Hashable {
 }
 
 /// Settings (docs/design/DESIGN.md, "Settings"): the tracking card, then Tracking, Sync and hub, Data,
-/// Units, Advanced and About on one scrolling page. It holds everything the build 12 Status sheet held:
-/// the upload readings, Upload details, Watch, Hub and Pair, zone restore, imports and Diagnostics.
+/// Advanced and About on one scrolling page. It holds everything the build 12 Status sheet held: the upload
+/// readings, Upload details, Watch, Hub and Pair, zone restore, imports and Diagnostics. Distances and speeds
+/// follow the phone's region (item 4); Diagnostics shows only where `DiagnosticsAccess` allows it (item 6).
 struct SettingsRoot: View {
     let model: AppModel
     let history: HistoryFreshness?
@@ -32,8 +35,8 @@ struct SettingsRoot: View {
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var zoneCount: Int?
-    @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     private var stopCause: MapStopCause? {
         MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
@@ -48,8 +51,7 @@ struct SettingsRoot: View {
                     tracking
                     sync
                     data
-                    unitsSection
-                    advanced
+                    if DiagnosticsAccess.isAvailable { advanced }
                     about
                 }
                 .padding(.horizontal, TTSpace.l)
@@ -108,13 +110,28 @@ struct SettingsRoot: View {
                     .padding(.horizontal, TTSpace.l)
                     .padding(.bottom, TTSpace.m)
             }
-            SettingsDivider()
-            SettingsRow(
-                symbol: model.notificationAnswer == .refused ? "bell.slash" : "bell", title: "Stop alerts",
-                value: StopAlertsText.value(model.notificationAnswer),
-                symbolTint: model.notificationAnswer == .refused ? .statusPending : nil
-            ) { path.append(.stopAlerts) }
-            .accessibilityIdentifier("settings.stopAlerts")
+            // Only while alerts are off or never asked (item 2): the tap asks, or opens the system settings.
+            if StopAlertsText.showsRow(model.notificationAnswer) {
+                SettingsDivider()
+                SettingsRow(
+                    symbol: model.notificationAnswer == .refused ? "bell.slash" : "bell", title: "Stop alerts",
+                    value: StopAlertsText.value(model.notificationAnswer),
+                    symbolTint: model.notificationAnswer == .refused ? .statusPending : nil
+                ) { fixStopAlerts() }
+                .accessibilityIdentifier("settings.stopAlerts")
+            }
+        }
+    }
+
+    private func fixStopAlerts() {
+        guard model.notificationAnswer == .notAsked else {
+            PermissionRequester.openSystemSettings()
+            return
+        }
+        let model = model
+        Task {
+            _ = await model.permissions.requestNotifications()
+            await model.refreshNotificationAnswer()
         }
     }
 
@@ -165,8 +182,8 @@ struct SettingsRoot: View {
             SettingsDivider()
             SettingsRow(
                 symbol: "arrow.triangle.2.circlepath", title: "Upload details",
-                value: leading.title, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
-                valueTint: leading.tone == .ok ? nil : leading.colour
+                value: leading.short, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
+                valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
             ) { path.append(.upload) }
             .accessibilityIdentifier("settings.upload")
         }
@@ -194,25 +211,6 @@ struct SettingsRoot: View {
         }
     }
 
-    private var unitsSection: some View {
-        SettingsSection("Units") {
-            HStack(spacing: TTSpace.m) {
-                SettingsTile(symbol: "ruler")
-                Picker("Distance units", selection: $units) {
-                    ForEach(DistanceUnits.allCases, id: \.rawValue) { choice in
-                        Text(choice.title).tag(choice.rawValue)
-                    }
-                }
-                .font(TTType.rowTitle)
-                .tint(Color.textSecondary)
-            }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(minHeight: TTLayout.settingsRowMinHeight)
-            .accessibilityIdentifier("settings.units")
-        }
-    }
-
     private var advanced: some View {
         SettingsSection("Advanced") {
             SettingsRow(symbol: "stethoscope", title: "Diagnostics", value: nil) { path.append(.diagnostics) }
@@ -222,25 +220,44 @@ struct SettingsRoot: View {
 
     private var about: some View {
         SettingsSection("About") {
-            SettingsReading(
-                symbol: "number", title: "Build", value: model.identity.buildNumber,
-                spoken: "Build \(model.identity.buildNumber)", identifier: "settings.build")
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    taps += 1
-                    if taps >= 5 {
-                        taps = 0
-                        path.append(.diagnostics)
+            if DiagnosticsAccess.isAvailable {
+                // Five taps and the accessibility action are aliases of the Diagnostics row.
+                build
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        taps += 1
+                        if taps >= 5 {
+                            taps = 0
+                            path.append(.diagnostics)
+                        }
                     }
-                }
-                .accessibilityAction(named: "Open diagnostics") { path.append(.diagnostics) }
+                    .accessibilityAction(named: "Open diagnostics") { path.append(.diagnostics) }
+            } else {
+                build
+            }
             SettingsDivider()
             SettingsRow(symbol: "doc.text", title: "Licences", value: nil) { path.append(.licences) }
                 .accessibilityIdentifier("settings.licences")
             SettingsDivider()
-            SettingsRow(symbol: "map", title: "About the map", value: nil) { path.append(.aboutMap) }
-                .accessibilityIdentifier("settings.aboutMap")
+            // The published pages (docs/legal/app-store-urls.md) and the NOTICE source offer.
+            SettingsRow(symbol: "lock", title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
+                .accessibilityHint("Opens the privacy notice in Safari")
+                .accessibilityIdentifier("settings.privacy")
+            SettingsDivider()
+            SettingsRow(symbol: "link", title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
+                .accessibilityHint("Opens the support page in Safari")
+                .accessibilityIdentifier("settings.support")
+            SettingsDivider()
+            SettingsRow(symbol: "doc", title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
+                .accessibilityHint("Writes an email asking for the source code")
+                .accessibilityIdentifier("settings.sourceCode")
         }
+    }
+
+    private var build: some View {
+        SettingsReading(
+            symbol: "number", title: "Build", value: model.identity.buildNumber,
+            spoken: "Build \(model.identity.buildNumber)", identifier: "settings.build")
     }
 
     // MARK: Destinations
@@ -248,10 +265,9 @@ struct SettingsRoot: View {
     /// The destinations that need nothing from the stack.
     @ViewBuilder private func plainDestination(_ page: SettingsPage) -> some View {
         switch page {
-        case .stopAlerts: StopAlertsScreen(model: model)
-        case .diagnostics: DiagnosticsScreen(model: model)
+        case .diagnostics: if DiagnosticsAccess.isAvailable { DiagnosticsScreen(model: model) }
         case .licences: LicencesScreen()
-        case .aboutMap: AboutMapScreen()
+        case let .licence(page): LicencesDestination(page: page)
         case let .importData(focus):
             FeatureHost.entry(ImportFeature.self, model.environment).environment(\.importFocus, focus)
         default: EmptyView()
@@ -267,13 +283,13 @@ struct SettingsRoot: View {
             FeatureHost.entry(ZonesFeature.self, model.environment)
                 .toolbar(.hidden, for: .tabBar)
                 .onDisappear { Task { await readZoneCount() } }
-        case .stopAlerts, .diagnostics, .licences, .aboutMap, .importData: plainDestination(page)
+        case .diagnostics, .licences, .licence, .importData: plainDestination(page)
         case let .chooseDay(purpose):
-            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0)) }
-        case let .day(date):
+            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0, purpose)) }
+        case let .day(date, purpose):
             FeatureHost.entry(DayFeature.self, model.environment)
                 .environment(\.openedDay, date)
-                .environment(\.dayOrigin, .chooser)
+                .environment(\.dayOrigin, .chooser(purpose))
                 .toolbar(.hidden, for: .tabBar)
         }
     }
@@ -303,44 +319,12 @@ extension SettingsRoot {
     }
 }
 
-/// The Distance units choice, stored on this iPhone. System follows the region's measurement system.
-enum DistanceUnits: String, CaseIterable, Sendable {
-    case system, kilometres, miles
-
-    static let storageKey = "settings.distanceUnits"
-
-    var title: String {
-        switch self {
-        case .system: "System"
-        case .kilometres: "Kilometres"
-        case .miles: "Miles"
-        }
-    }
-
-    /// True when distances read in miles and speeds in mph.
-    func usesMiles(_ locale: Locale = .current) -> Bool {
-        switch self {
-        case .system: locale.measurementSystem == .us || locale.measurementSystem == .uk
-        case .kilometres: false
-        case .miles: true
-        }
-    }
-
-    /// `locale` with its measurement system following this choice, so formatters that read the
-    /// environment's locale follow it too.
-    func locale(_ base: Locale = .current) -> Locale {
-        guard self != .system else { return base }
-        var components = Locale.Components(locale: base)
-        components.measurementSystem = self == .miles ? .uk : .metric
-        return Locale(components: components)
-    }
-
-    static var current: DistanceUnits {
-        DistanceUnits(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .system
-    }
-}
-
 enum StopAlertsText {
+    /// The Stop alerts row shows only while alerts are off or were never asked; allowed or unknown hides it.
+    static func showsRow(_ answer: PermissionAnswer?) -> Bool {
+        answer == .refused || answer == .notAsked
+    }
+
     static func value(_ answer: PermissionAnswer?) -> String {
         switch answer {
         case .granted?, .limited?: "Allowed"

@@ -6,7 +6,6 @@
 
   // ---------- Tokens read from tokens.css ----------
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 
   // ---------- Icons (stand-ins for SF Symbols) ----------
   const ICONS = {
@@ -17,6 +16,13 @@
     "back": '<path d="M20 12H4m7-7-7 7 7 7"/>',
     "chart": '<path d="M3 4v16h18M6 15l4-6 4 4 6-9"/>',
     "share": '<path d="M6 10H4v11h16V10h-2M12 15V3m-4 4 4-4 4 4"/>',
+    "walk": '<circle cx="14" cy="4" r="2"/><path d="m6 12 4-5 4 1 2 5 4 1m-8-5-2 6 5 3 2 4m-7-7-4 7"/>',
+    "run": '<circle cx="16" cy="4" r="2"/><path d="m5 10 5-3 4 2 2 4 5-2m-8-2-4 6 5 2-2 5m-3-7-4 3H2"/>',
+    "cycle": '<circle cx="5" cy="16" r="4"/><circle cx="19" cy="16" r="4"/><path d="m5 16 5-8 4 8H5m13-10 1 10M15 6h3M8 7h4"/>',
+    "car": '<path d="m3 12 2-6h14l2 6v7H3zm0 0h18M6 15h2m8 0h2M5 19v2m14-2v2"/>',
+    "lock": '<rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>',
+    "hub": '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M6 7.5h2m-2 9h2"/>',
+    "qr": '<path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6M7 7h3v3H7zm7 0h3v3h-3zM7 14h3v3H7zm7 0h3v3h-3z"/>',
     "speed": '<path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 14l4.5-5"/><circle cx="12" cy="14" r="1.2" fill="currentColor"/>',
     "ellipsis": '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
     "loc-fill": '<path d="M20 4L4 11l7 2 2 7z" fill="currentColor"/>',
@@ -115,7 +121,7 @@
     return { nodes, edges, id, chain };
   }
 
-  const SPEED = { walk: () => 1.4, cycle: () => 5.6, drive: (t) => ({ minor: 9, major: 14, motorway: 31 }[t]) };
+  const SPEED = { walk: () => 1.4, run: () => 3.3, cycle: () => 5.6, drive: (t) => ({ minor: 9, major: 14, motorway: 31 }[t]) };
   function route(city, from, to, mode, avoid) {
     const N = city.nodes.length, dist = new Float64Array(N).fill(Infinity), prev = new Array(N);
     dist[from] = 0;
@@ -160,6 +166,7 @@
     push(route(CITY, PLACES.home, PLACES.work, "drive"), 420, "commute");
     push(via(CITY, [PLACES.home, P(13, 20), PLACES.work], "drive"), 70, "commute");
     push(route(CITY, PLACES.home, PLACES.gym, "cycle"), 90);
+    push(via(CITY, [P(9, 10), P(6, 14), P(8, 17)], "run"), 5);
     push(route(CITY, PLACES.home, PLACES.shop, "walk"), 140);
     push(via(CITY, [PLACES.home, P(7, 12), P(10, 13), P(9, 10), PLACES.home], "walk"), 60);
     push(route(CITY, PLACES.home, PLACES.friend1, "drive"), 30);
@@ -191,19 +198,40 @@
   const deleted = () => [{ x: CITY.nodes[PLACES.friend2].x, y: CITY.nodes[PLACES.friend2].y, r: 36 }];
 
   // ---------- Colour ----------
+  const speedEdges = [7, 15, 35, 90];
+  const bandNames = ["Walk", "Run", "Cycle", "Drive", "Fast"];
+  const bandSymbols = ["walk", "run", "cycle", "car", "speed"];
   function speedColour(v) {
-    const stops = [0, 1, 2, 3, 4].map((k) => hex(css(`--speedRamp${k}`)));
-    const t = Math.sqrt(Math.min(1, Math.max(0, v / 36))) * 4;
-    const k = Math.min(3, Math.floor(t)), f = t - k;
-    const c = stops[k].map((x, n) => Math.round(x + (stops[k + 1][n] - x) * f));
-    return `rgb(${c[0]},${c[1]},${c[2]})`;
+    if (!Number.isFinite(v) || v < 0) return css("--routeGlow");
+    const band = speedEdges.filter(edge => v >= edge / 3.6).length;
+    return css(`--speedRamp${band}`);
+  }
+  // Equal widths denote categories. The numbers sit at their shared edges.
+  function scale(miles = false) {
+    const values = speedEdges.map(edge => miles ? Math.round(edge / 1.609344) : edge);
+    const ticks = values.map((value, index) =>
+      `<span style="left:${(index + 1) * 20}%">${value}</span>`).join("");
+    return `<div class="band-strip" aria-hidden="true"></div><div class="band-ticks t-stripLabel">${ticks}</div>`;
+  }
+  function bandList(miles = false) {
+    const edges = speedEdges.map(edge => miles ? Math.round(edge / 1.609344) : edge);
+    const unit = miles ? "mph" : "km/h";
+    return bandNames.map((name, i) => {
+      const range = i === 0 ? `Under ${edges[0]}` : i === 4 ? `${edges[3]}+` : `${edges[i-1]} to <${edges[i]}`;
+      return `<div class="key-row t-label"><span class="mode-symbol" style="--ink:var(--speedRamp${i})"><svg class="i"><use href="#i-${bandSymbols[i]}"/></svg></span>${name}<span>${range} ${unit}</span></div>`;
+    }).join("");
   }
   const edgeSpeed = (e, mode) => SPEED[mode](e.type);
-  const meanSpeed = (rt) => {
-    let d = 0, t = 0;
-    for (const e of rt.edges) { const s = edgeSpeed(e, rt.mode); d += e.len; t += e.len / s; }
-    return t ? d / t : 0;
-  };
+  function speedStretches(route) {
+    const stretches = [];
+    route.edges.forEach((edge, i) => {
+      const colour = speedColour(edgeSpeed(edge, route.mode));
+      const last = stretches.at(-1);
+      if (last && last.colour === colour) last.nodes.push(route.nodes[i+1]);
+      else stretches.push({ colour, nodes: route.nodes.slice(i, i+2) });
+    });
+    return stretches;
+  }
 
   // ---------- Drawing ----------
   function fit(bounds, w, h, mode) {
@@ -263,7 +291,7 @@
     ctx.beginPath();
     pts.forEach((p, k) => (k ? ctx.lineTo(p.x * T.s + T.ox, p.y * T.s + T.oy) : ctx.moveTo(p.x * T.s + T.ox, p.y * T.s + T.oy)));
     ctx.strokeStyle = colour;
-    ctx.globalAlpha = Math.min(1, alpha) * 0.25; ctx.lineWidth = width * 3; ctx.stroke();
+    ctx.globalAlpha = Math.min(1, alpha) * 0.4; ctx.lineWidth = width * 3; ctx.stroke();
     ctx.globalAlpha = Math.min(1, alpha); ctx.lineWidth = width; ctx.stroke();
   }
 
@@ -282,7 +310,7 @@
       route(CITY, PLACES.home, PLACES.friend1, "drive"),
       via(CITY, [PLACES.friend1, P(16, 14), P(19, 17), PLACES.friend1], "walk"),
       via(CITY, [PLACES.friend1, CITY.chain[22], CITY.chain[30], P(14, 22)], "drive"),
-      via(CITY, [P(14, 22), PLACES.shop, PLACES.home], "drive"),
+      via(CITY, [P(14, 22), PLACES.shop, PLACES.home], "cycle"),
     ];
     return legs;
   }
@@ -347,7 +375,10 @@
       }
     } else {
       for (const { r, v } of routesFor(o.period || "all")) {
-        strokeRoute(ctx, T, r, speed ? speedColour(meanSpeed(r)) : glow, 1.7, 0.02 * v + 0.10);
+        const alpha = Math.max(0.6, Math.min(1, 0.35 * v));
+        if (speed) {
+          for (const stretch of speedStretches(r)) strokeRoute(ctx, T, stretch, stretch.colour, 1.7, alpha);
+        } else strokeRoute(ctx, T, r, glow, 1.7, alpha);
       }
     }
     ctx.restore();
@@ -398,9 +429,11 @@
     const tMax = t, vMax = 36;
     const X = (s) => L + (s / tMax) * (W - L - 4), Y = (v) => top + (1 - v / vMax) * (H - B - top);
     const kmh = [0, 50, 100];
-    const grads = [0, 1, 2, 3, 4].map((k) => {
-      const v = 36 * (k / 4) ** 2; // inverse of the square-root position
-      return `<stop offset="${(1 - (Y(v) - top) / (H - B - top)).toFixed(3)}" stop-color="${css(`--speedRamp${k}`)}"/>`;
+    const grads = [0, ...speedEdges].map((edge, i) => {
+      const start = edge / 3.6 / vMax;
+      const end = speedEdges[i] === undefined ? 1 : speedEdges[i] / 3.6 / vMax;
+      return [start, end].map(offset =>
+        `<stop offset="${offset}" stop-color="${css(`--speedRamp${i}`)}"/>`).join("");
     }).join("");
     const d = samples.map(([s, v], k) => `${k ? "L" : "M"}${X(s).toFixed(1)},${Y(v).toFixed(1)}`).join("");
     const grid = kmh.map((k) => `<line x1="${L}" x2="${W - 4}" y1="${Y(k / 3.6)}" y2="${Y(k / 3.6)}" stroke="${css("--hairline")}" stroke-dasharray="4 5" stroke-width="0.7"/><text x="${L - 6}" y="${Y(k / 3.6) + 3.5}" text-anchor="end">${k}</text>`).join("");
@@ -425,10 +458,12 @@
   }
 
   function renderAll() {
+    document.querySelectorAll(".day-key").forEach(key => { key.innerHTML = scale() + bandList() +
+      '<div class="key-row t-label"><b class="unknown-line"></b>No speed recorded</div>'; });
     document.querySelectorAll("canvas.map").forEach(draw);
     document.querySelectorAll("svg.speedchart").forEach(speedChart);
   }
-  window.Trackex = { renderAll, speedColour };
+  window.Trackex = { renderAll, speedColour, scale, bandList };
   document.addEventListener("DOMContentLoaded", () => { injectSprite(); decorate(); renderAll();
     document.querySelectorAll(".zone-slider").forEach((slider) => {
       slider.addEventListener("input", () => {
