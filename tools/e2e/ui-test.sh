@@ -328,6 +328,7 @@ fi
 # 5. Scratch hub.
 port="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 mkdir -p "$work/hub/data"
+chmod 700 "$work/hub/data"  # the hub refuses a state directory other users can open
 printf 'bind = "127.0.0.1:%s"\ndatabase = "%s/hub/data/trackex.sqlite"\n' "$port" "$work" >"$work/hub/hub.toml"
 "$hub_bin" --config "$work/hub/hub.toml" serve >"$work/hub.log" 2>&1 &
 hub_pid=$!
