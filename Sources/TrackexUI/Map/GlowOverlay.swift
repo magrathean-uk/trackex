@@ -60,6 +60,16 @@ public struct GlowOverlayContent: Sendable {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
     }
 
+    /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit
+    /// needs when the lines themselves are drawn from tiles.
+    public static func bounds(of days: [DayTrack]) -> MKMapRect {
+        var rect = MKMapRect.null
+        for line in days.lazy.flatMap(\.lines) where line.coordinates.count >= 2 {
+            rect = rect.union(Self.bounds(of: line.coordinates))
+        }
+        return rect
+    }
+
     /// The lines whose bounds meet `rect`, each as a day of its own (lines are drawn one by one), in
     /// content order.
     func tracks(intersecting rect: MKMapRect) -> [DayTrack] {

@@ -29,6 +29,12 @@ public struct RouteTileKey: Sendable, Hashable, Comparable, CustomStringConverti
         return RouteTileKey(z: z - levels, x: x >> levels, y: y >> levels)
     }
 
+    /// The four tiles one zoom down that this one holds; empty at `maxZoom`.
+    public var children: [RouteTileKey] {
+        let offsets: [(Int32, Int32)] = [(0, 0), (1, 0), (0, 1), (1, 1)]
+        return offsets.compactMap { dx, dy in RouteTileKey(z: z + 1, x: x * 2 + dx, y: y * 2 + dy) }
+    }
+
     public var description: String { "\(z)/\(x)/\(y)" }
 
     public static func < (a: RouteTileKey, b: RouteTileKey) -> Bool {
@@ -38,7 +44,7 @@ public struct RouteTileKey: Sendable, Hashable, Comparable, CustomStringConverti
 
 /// A decoded tile: its segments as the payload carries them, kept as bytes so drawing reads them without
 /// a copy. Payload v1 holds four little-endian `i16` per segment (x1, y1, x2, y2) in pixels of the tile;
-/// payload v2 adds a `u16` index into `days` and a `u8` speed band, 12 bytes a segment.
+/// payload v2 adds a `u16` index into `days`, a `u8` speed bin and a `u8` weight, 12 bytes a segment.
 public struct RouteTile: Sendable, Hashable {
     public let key: RouteTileKey
     public let segments: Data
@@ -59,7 +65,7 @@ public struct RouteTile: Sendable, Hashable {
         self.stride = stride
     }
 
-    /// True when the segments carry a day and a speed band (payload v2).
+    /// True when the segments carry a day, a speed bin and a weight (payload v2).
     public var hasDetail: Bool { stride == RouteTilePayload.segmentBytesV2 }
 
     public var segmentCount: Int { segments.count / stride }
@@ -81,11 +87,18 @@ public struct RouteTile: Sendable, Hashable {
         }
     }
 
-    /// The speed band of segment `index` (0 slow to 4 fast, the speed ramp's stops), nil when unknown or v1.
-    public func band(_ index: Int) -> Int? {
+    /// The speed bin of segment `index` (`RouteTilePayload.speed(ofBin:)` reads it back in m/s), nil when
+    /// unknown or v1.
+    public func speedBin(_ index: Int) -> Int? {
         guard hasDetail else { return nil }
-        let band = segments[segments.startIndex + index * stride + 10]
-        return band == RouteTilePayload.noBand ? nil : Int(band)
+        let bin = segments[segments.startIndex + index * stride + 10]
+        return bin == RouteTilePayload.noSpeed ? nil : Int(bin)
+    }
+
+    /// How many times the hub drew segment `index` (visits, 1 to 255, saturating); 1 for v1.
+    public func weight(_ index: Int) -> Int {
+        guard hasDetail else { return 1 }
+        return max(1, Int(segments[segments.startIndex + index * stride + 11]))
     }
 
     /// The local day of segment `index` (the newest day that drew it), nil when unknown or v1.
@@ -131,14 +144,14 @@ public enum RouteTilePayloadError: Error, Sendable, Hashable {
 /// `u32` tile count (0 or 1), then `u32` z, x, y, `u32` blob length and the blob of 8-byte segments. v2
 /// (`?v=2`): version 2, tile count, z, x, y, `u32` day count and the days as 10 ASCII bytes
 /// (`YYYY-MM-DD`), `u32` segment count and 12-byte segments (v1's four `i16`, a `u16` day index with
-/// `FFFF` for none, a `u8` band with `FF` for none, a zero byte).
+/// `FFFF` for none, a `u8` speed bin with `FF` for none, a `u8` weight of 1 to 255).
 public enum RouteTilePayload {
     public static let formatVersion: UInt32 = 1
     /// The version the phone asks for; it still reads v1 from an older hub.
     public static let detailVersion: UInt32 = 2
     public static let tilePixels: Double = 512
     /// The hub's `MAX_SEGMENTS_PER_TILE`.
-    public static let segmentBudget = 200_000
+    public static let segmentBudget = 65_536
     /// The longest payload the phone accepts: the segment budget at 12 bytes and 65,535 days at 10, with
     /// headers, rounded up to 4 MB.
     public static let maxPayloadBytes = 4 * 1_048_576
@@ -148,9 +161,27 @@ public enum RouteTilePayload {
     static let directoryBytes = 16
     static let dayBytes = 10
     static let noDay: UInt16 = 0xFFFF
-    static let noBand: UInt8 = 0xFF
-    /// Bands are 0 to `bandCount - 1`, the speed ramp's stops.
-    public static let bandCount = 5
+    static let noSpeed: UInt8 = 0xFF
+    /// The hub's `MAX_SPEED_BIN`: bins are 0 to `maxSpeedBin`.
+    public static let maxSpeedBin = 239
+    /// The hub's `SPEED_BIN_BASE` (m/s at the top of bin 0) and `SPEED_BINS_PER_DOUBLING`.
+    static let speedBinBase = 0.25
+    static let speedBinsPerDoubling = 16.0
+
+    /// The hub's `speed_bin`: `floor(16 * log2(v / 0.25))` clamped to 0...`maxSpeedBin`, nil when unknown
+    /// or negative. Mirrored by a contract table in both test suites.
+    public static func speedBin(metresPerSecond v: Double?) -> Int? {
+        guard let v, v >= 0 else { return nil }
+        if v <= speedBinBase { return 0 }
+        let bin = (speedBinsPerDoubling * log2(v / speedBinBase)).rounded(.down)
+        return bin >= Double(maxSpeedBin) ? maxSpeedBin : Int(bin)
+    }
+
+    /// The hub's `speed_of_bin`: the speed (m/s) in the geometric middle of `bin`, nil outside 0...`maxSpeedBin`.
+    public static func speed(ofBin bin: Int) -> Double? {
+        guard (0...maxSpeedBin).contains(bin) else { return nil }
+        return speedBinBase * exp2((Double(bin) + 0.5) / speedBinsPerDoubling)
+    }
 
     /// The tile `key` from `payload`; an empty tile (count 0) has no segments. A payload for another
     /// tile, a later format, a blob that is not whole segments or bytes past the end are refused.
@@ -175,8 +206,8 @@ public enum RouteTilePayload {
         }
     }
 
-    /// Payload v2: a day index past the list (other than `FFFF`), a band past the ramp (other than
-    /// `FF`), a non-zero pad byte or a day that is not a date are refused like a short payload.
+    /// Payload v2: a day index past the list (other than `FFFF`), a speed bin past `maxSpeedBin` (other than
+    /// `FF`), a zero weight or a day that is not a date are refused like a short payload.
     private static func decodeV2(_ raw: UnsafeRawBufferPointer, for key: RouteTileKey) throws -> RouteTile {
         let count = uint32(raw, 4)
         if count == 0 {
@@ -204,8 +235,8 @@ public enum RouteTilePayload {
         for index in 0..<segmentCount {
             let at = offset + index * segmentBytesV2
             let day = UInt16(raw[at + 8]) | UInt16(raw[at + 9]) << 8
-            let band = raw[at + 10]
-            guard day == noDay || Int(day) < dayCount, band == noBand || Int(band) < bandCount, raw[at + 11] == 0
+            let bin = raw[at + 10]
+            guard day == noDay || Int(day) < dayCount, bin == noSpeed || Int(bin) <= maxSpeedBin, raw[at + 11] != 0
             else { throw RouteTilePayloadError.truncated }
         }
         return RouteTile(

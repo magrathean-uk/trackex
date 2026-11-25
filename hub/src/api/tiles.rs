@@ -32,7 +32,7 @@ use crate::auth::token;
 use crate::geo::day::warm_lines_in_tile;
 use crate::geo::tiles::{
     FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
-    encode_v2, level_for_zoom, v1_from_v2,
+    encode_v2, level_for_zoom, spread_order, v1_from_v2,
 };
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
 use crate::store::{StoreError, geometry};
@@ -151,10 +151,15 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
     (x < n && y < n).then_some((z, x, y))
 }
 
+/// Revision of the tile builder inside a payload version, part of every validator: a build rule
+/// change (here the v2 speed bin and weight bytes, spread day order and thinning by weight) makes
+/// every stored tile and every phone's cached tag stale at once.
+const BUILD_REVISION: u32 = 2;
+
 /// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
 /// pairs that touch it.
 fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
-    let mut s = format!("tile|{version}|{z}|{x}|{y}");
+    let mut s = format!("tile|{version}|r{BUILD_REVISION}|{z}|{x}|{y}");
     for (day, generation) in days {
         s.push_str(&format!("|{day}:{generation}"));
     }
@@ -162,8 +167,8 @@ fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> Str
 }
 
 /// The payload v2 of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
-/// otherwise drawn from the days' built geometry at the zoom's level, newest day first until the
-/// tile is full. Never builds a day: a cold day is skipped and makes the payload partial. Only a
+/// otherwise drawn from the days' built geometry at the zoom's level, the days in `spread_order`
+/// (newest first, then spread over every age) until the work budget, thinned by weight. Never builds a day: a cold day is skipped and makes the payload partial. Only a
 /// final payload is stored; a failed store is logged and the next read draws the tile again.
 fn payload(
     conn: &Connection,
@@ -187,7 +192,8 @@ fn payload(
     let mut segments = TileSegments::new();
     let mut cold = false;
     let mut unreadable = Vec::new();
-    for (day, _) in days.iter().rev() {
+    for offset in spread_order(days.len()) {
+        let (day, _) = &days[days.len() - 1 - offset];
         segments.begin_day(day);
         let Some(lines) = warm_lines_in_tile(conn, day, level, (z, x, y))? else {
             cold = true;

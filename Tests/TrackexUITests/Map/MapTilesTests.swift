@@ -188,16 +188,19 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(RouteTileGeometry.colour(band: nil) == TTRoute.glow)
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let rect = RouteTileGeometry.mapRect(key)
+        // Speed bins 39 and 101 are 1.4 and 20 m/s: bands 1 and 3; 255 is no speed.
         let detail = detailTile(key, days: ["2026-06-14"], [
-            [10, 10, 20, 20, 0, 1], [30, 30, 40, 40, 0, 1], [50, 50, 60, 60, 0, 3], [70, 70, 80, 80, 0, 255]
+            [10, 10, 20, 20, 0, 39], [30, 30, 40, 40, 0, 39], [50, 50, 60, 60, 0, 101], [70, 70, 80, 80, 0, 255]
         ])
-        let split = RouteTileGeometry.paths(of: detail, within: rect, padding: 0, origin: rect.origin, byBand: true)
-        #expect(Set(split.keys) == [1, 3, nil])
-        let glow = RouteTileGeometry.paths(of: detail, within: rect, padding: 0, origin: rect.origin, byBand: false)
-        #expect(Array(glow.keys) == [nil])
+        func strokes(_ tile: RouteTile, byBand: Bool) -> [RouteTileStroke: CGMutablePath] {
+            var budget = Int.max
+            return RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &budget)
+        }
+        #expect(Set(strokes(detail, byBand: true).keys.map(\.band)) == [1, 3, nil])
+        #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, visits: 1)])
         // A v1 tile has no bands: one glow path even on the speed map.
         let plain = tile(key, [[10, 10, 20, 20]])
-        #expect(Array(RouteTileGeometry.paths(of: plain, within: rect, padding: 0, origin: rect.origin, byBand: true).keys) == [nil])
+        #expect(Array(strokes(plain, byBand: true).keys) == [RouteTileStroke(band: nil, visits: 1)])
     }
 
     @Test func aDeletionTurnsTilesOffBeforeTheReloadWaitsOnTheHub() async {

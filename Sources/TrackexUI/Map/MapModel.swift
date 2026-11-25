@@ -4,7 +4,9 @@ import TrackexCore
 
 /// State of the all-time map (build 13: pure map, speed colour only, no period filter or time strip).
 /// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory. The
-/// level follows the zoom; a level not loaded yet is fetched once while the current one stays on screen. Clip
+/// level follows the zoom; a level not loaded yet is fetched once while the current one stays on screen.
+/// While the routes are drawn from hub tiles (`drawsFromTiles`) zooming fetches nothing finer: only the
+/// coarsest level stays loaded, for the fit, the tap fallback and the saved copy (`wantedLevel`). Clip
 /// circles are the zones plus the history clip circles; a loaded level is drawn with every deleted area that
 /// applies to it cut out of the days recorded before it (`PurgedArea.clip`), so geometry read before a purge
 /// never shows the purged interior, also once its zone is removed (#75).
@@ -48,6 +50,10 @@ public final class MapModel {
     private var loaded: [Int: HistoryValue<TrackSet>] = [:]
     /// Each loaded level's days as drawn: oldest first, deleted areas cut out (`redraw`).
     private var drawn: [Int: [DayTrack]] = [:]
+    /// Whether the coarsest level's days (`MapTileMode.isLarge`) are large enough for tiles. Decided from the
+    /// coarsest level whenever it is read or redrawn, so one history gives one answer at every zoom; it
+    /// survives a trim that drops the coarsest level. Not observed: `contentRevision` carries every change.
+    @ObservationIgnored private(set) var historyIsLarge = false
     private var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
@@ -89,6 +95,14 @@ public final class MapModel {
         return withoutLocalDeletions(drawn[displayedLevel] ?? [], readAt: set.deletionSequence)
     }
 
+    /// The displayed level's days recorded on `day`, deleted days left out, without copying the rest of the
+    /// history (what tile mode strokes itself: today).
+    func displayedDays(on day: LocalDay?) -> [DayTrack] {
+        guard let day, let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        let matching = (drawn[displayedLevel] ?? []).filter { $0.date == day }
+        return withoutLocalDeletions(matching, readAt: set.deletionSequence)
+    }
+
     /// `days` without a day this phone deleted after a read at sequence `readAt`.
     func withoutLocalDeletions(_ days: [DayTrack], readAt sequence: Int64) -> [DayTrack] {
         let deletions = dayDeletions
@@ -109,8 +123,10 @@ public final class MapModel {
         await loadDayDeletions()
         await checkTileDeletions()
         if historyCircles.isEmpty { await loadHistoryCircles() }
-        await fetch(requestedLevel)
+        // The coarsest level first: it decides whether tiles draw, and so whether a finer one is needed.
+        await fetch(MapSimplification.coarsest)
         await refreshTiles()
+        await showWantedLevel(fetchMissing: wantedLevel != MapSimplification.coarsest)
         // An upload landed during this load: the reload that was queued for it runs now.
         if refreshQueued, !isReloading { await reload() }
     }
@@ -128,15 +144,18 @@ public final class MapModel {
         defer { isReloading = false }
         repeat {
             refreshQueued = false
-            let level = requestedLevel
             // A deletion made while the map was away leaves the drawing (tiles off, its day out of the
             // loaded tracks) before anything waits on the hub.
             await loadDayDeletions()
             await checkTileDeletions()
             trimForBackground()
             await loadHistoryCircles()
-            await fetch(level, force: true)
+            // Read once the deletions are settled, so tiles on or off decides the level. Tile mode reads only
+            // the coarsest level; a finer one that tiles turning off asks for is read after `refreshTiles`.
+            let fetched = wantedLevel
+            await fetch(fetched, force: true)
             await refreshTiles()
+            await showWantedLevel(fetchMissing: wantedLevel != fetched)
         } while refreshQueued
     }
 
@@ -218,17 +237,32 @@ public final class MapModel {
         }
     }
 
-    /// Chooses the level for the map's zoom and fetches it if it is not loaded yet.
+    /// Chooses the level for the map's zoom and fetches it if it is not loaded yet, unless the routes are
+    /// drawn from tiles, which show the detail themselves (`wantedLevel`).
     public func zoomChanged(metresPerPoint: Double) async {
         let level = MapSimplification.level(metresPerPoint: metresPerPoint)
         guard level != requestedLevel else { return }
         requestedLevel = level
+        await showWantedLevel()
+        // An upload landed during this read: the reload that was queued for it runs now.
+        if refreshQueued, !isReloading { await reload() }
+    }
+
+    /// The level to draw from: the coarsest while tiles draw the routes (a finer whole-history level
+    /// would cost memory and main-actor time for nothing), otherwise the level the zoom asks for. Read
+    /// again after every await that follows its use, because the tile answer can change meanwhile.
+    private var wantedLevel: Int { drawsFromTiles ? MapSimplification.coarsest : requestedLevel }
+
+    /// Shows the wanted level, fetching it first when it is not loaded yet. It also covers the tiles
+    /// turning off while zoomed in (the requested level is fetched then) and on again (the coarsest
+    /// level is shown again).
+    /// `fetchMissing: false` leaves out a fetch of a level the caller has just tried.
+    private func showWantedLevel(fetchMissing: Bool = true) async {
+        let level = wantedLevel
         if loaded[level] != nil {
-            show(level)
-        } else {
+            if displayedLevel != level { show(level) }
+        } else if fetchMissing {
             await fetch(level)
-            // An upload landed during this read: the reload that was queued for it runs now.
-            if refreshQueued, !isReloading { await reload() }
         }
     }
 
@@ -255,7 +289,7 @@ public final class MapModel {
             redraw(level)
             let unchanged = previous == drawn[level]
             if value.origin == .hub { lastFetchedAt = now() }
-            if level == requestedLevel || displayedLevel == nil || displayedLevel == level {
+            if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
             }
         } catch {
@@ -315,6 +349,7 @@ public final class MapModel {
     private func loadDayDeletions() async {
         guard let deletions = try? await history.dayDeletions(), deletions != dayDeletions else { return }
         dayDeletions = deletions
+        updateHistoryIsLarge()
         contentRevision += 1
     }
 
@@ -326,6 +361,15 @@ public final class MapModel {
         }
         drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, areas: purgedAreas)
             .sorted { $0.date < $1.date }
+        if level == MapSimplification.coarsest { updateHistoryIsLarge() }
+    }
+
+    /// Counts the coarsest level's drawn days (stopping at the threshold, so it is cheap) when that level is
+    /// loaded; with it dropped, the earlier answer stands.
+    private func updateHistoryIsLarge() {
+        let coarsest = MapSimplification.coarsest
+        guard let set = loaded[coarsest] else { return }
+        historyIsLarge = MapTileMode.isLarge(withoutLocalDeletions(drawn[coarsest] ?? [], readAt: set.deletionSequence))
     }
 }
 

@@ -14,9 +14,12 @@
 //! Payload v2 (little-endian, `?v=2`): `u32` format version (2), `u32` tile count (0 or 1), then
 //! `u32` z, x, y, `u32` day count and that many days as 10 ASCII bytes (`YYYY-MM-DD`), newest
 //! first, then `u32` segment count and per segment 12 bytes: four `i16` (x1, y1, x2, y2) as in v1,
-//! `u16` index into the day list ([`NO_DAY`] when unknown), `u8` speed band ([`speed_band`],
-//! [`NO_BAND`] when unknown) and one zero byte. The segments are v1's, in the same order; a
-//! segment drawn by several days carries the newest day that drew it and that day's band.
+//! `u16` index into the day list ([`NO_DAY`] when unknown), `u8` speed bin ([`speed_bin`],
+//! [`NO_SPEED`] when unknown) and `u8` weight (the draws of that segment, 1 to 255, saturating).
+//! The segments are v1's, in the same order; a segment drawn by several days carries the newest
+//! day that drew it and that day's speed bin. The speed bin is a fine log-speed bin, not a colour
+//! band: the phone maps it to its own scale, so a change of band edges or colours never touches
+//! the hub.
 //!
 //! Payload v1 (little-endian): `u32` format version (1), `u32` tile count (0 or 1), then per tile
 //! `u32` z, `u32` x, `u32` y, `u32` blob length and the blob: segments of four `i16` (x1, y1, x2,
@@ -26,31 +29,44 @@
 //! is clipped to that margin. A segment across the antimeridian is not drawn: the phone's zone
 //! filter judges the raw edge the long way round, so drawing the short hop could cross a zone it
 //! never checked.
+//!
+//! Building a tile: vertices that round to the pixel of the last drawn vertex are skipped (a run
+//! of sub-pixel steps still draws once it has moved a pixel, so overview zooms keep slow routes);
+//! the caller feeds the touching days in [`spread_order`], so a build stopped by its work budget
+//! is a sample of every age rather than the newest days; a tile with more distinct segments than
+//! [`MAX_SEGMENTS_PER_TILE`] keeps the heaviest ones (thinned by weight, never by age).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::day::Line;
 
 /// Payload format version 1: segments only.
 pub const FORMAT_VERSION: u32 = 1;
-/// Payload format version 2: segments with a day and a speed band.
+/// Payload format version 2: segments with a day, a speed bin and a weight.
 pub const FORMAT_VERSION_V2: u32 = 2;
 /// The day index of a segment whose day is not in the list.
 pub const NO_DAY: u16 = u16::MAX;
-/// The speed band of a segment whose line has no mean speed.
-pub const NO_BAND: u8 = u8::MAX;
-/// The speed (m/s) at the top of the phone's speed ramp (`TTRoute.speedScaleTop`).
-pub const SPEED_SCALE_TOP: f64 = 36.0;
-/// Stops on the phone's speed ramp (`TTRoute.speedStops`); bands are 0 to `SPEED_STOPS - 1`.
-pub const SPEED_STOPS: u8 = 5;
+/// The speed bin of a segment whose line has no mean speed.
+pub const NO_SPEED: u8 = u8::MAX;
+/// The speed (m/s) at the top of bin 0: bin `b` holds speeds from `SPEED_BIN_BASE * 2^(b / 16)`.
+pub const SPEED_BIN_BASE: f64 = 0.25;
+/// Speed bins per doubling of speed: each bin is about 4.4 percent wide.
+pub const SPEED_BINS_PER_DOUBLING: f64 = 16.0;
+/// The highest speed bin (about 7 900 m/s); faster speeds share it.
+pub const MAX_SPEED_BIN: u8 = 239;
 const DAY_BYTES: usize = 10;
 const SEGMENT_V2_BYTES: usize = 12;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
-/// Most segment draws accumulated for one tile, a repeat of a known segment included: the build
-/// stops at this cap (the caller feeds the newest days first, so the newest routes win), so a
-/// route repeated on every day costs no more than as many distinct segments.
-pub const MAX_SEGMENTS_PER_TILE: usize = 200_000;
+/// Most distinct segments in one payload: a tile with more keeps the heaviest (by weight, then the
+/// newest day), so a dense home tile stays drawable on the phone (12 bytes a segment, 768 KiB).
+pub const MAX_SEGMENTS_PER_TILE: usize = 65_536;
+/// Most distinct segments held while building: past it a new segment is not added, while repeats
+/// of held ones still count (memory bound, about 6 MiB).
+pub const MAX_DISTINCT_WHILE_BUILDING: usize = 4 * MAX_SEGMENTS_PER_TILE;
+/// Most segment draws one build takes, repeats included (work bound): the build stops there. The
+/// days come in [`spread_order`], so what was drawn by then samples every age.
+pub const MAX_DRAWS_PER_TILE: usize = 4_000_000;
 /// Pixels around the tile a drawn segment is clipped to, so every coordinate fits i16.
 pub const CLIP_MARGIN: f64 = 1024.0;
 /// Segments longer than this are not drawn (the donor's rule; a gap, not a route).
@@ -71,6 +87,22 @@ pub fn level_for_zoom(z: u8) -> u8 {
     }
 }
 
+/// The order a build reads `n` days in, as offsets from the newest (0 is the newest, `n - 1` the
+/// oldest): the bit-reversed counting order, so every prefix is spread evenly over the whole
+/// history (newest, oldest half's start, the quarters, and so on).
+pub fn spread_order(n: usize) -> impl Iterator<Item = usize> {
+    let bits = usize::BITS - n.saturating_sub(1).leading_zeros();
+    (0..(1usize << bits))
+        .map(move |i| {
+            if bits == 0 {
+                i
+            } else {
+                i.reverse_bits() >> (usize::BITS - bits)
+            }
+        })
+        .filter(move |&i| i < n)
+}
+
 /// One segment in tile pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SegmentKey {
@@ -83,34 +115,41 @@ pub struct SegmentKey {
 /// Segment weights of one tile: how many times each segment was drawn.
 pub type SegmentWeights = BTreeMap<SegmentKey, u32>;
 
-/// The day and speed band of a segment (payload v2): those of the first, newest, line that drew it.
+/// The day, speed bin and weight of a segment (payload v2): the day and bin of the newest line
+/// that drew it, and how many draws it took (saturating at 255 in the payload).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentMeta {
     pub day: u16,
-    pub band: u8,
+    pub speed: u8,
+    pub weight: u8,
 }
 
-/// The segments of one tile being built and the draws it took (repeats included), which the cap
-/// bounds, with the day list and each segment's day and band for payload v2.
+#[derive(Clone, Copy, Debug)]
+struct Entry {
+    weight: u32,
+    day: u16,
+    speed: u8,
+}
+
+/// The segments of one tile being built and the draws it took (repeats included), with the day
+/// list and each segment's newest day and speed bin for payload v2.
 #[derive(Debug)]
 pub struct TileSegments {
-    weights: SegmentWeights,
-    meta: BTreeMap<SegmentKey, SegmentMeta>,
+    entries: HashMap<SegmentKey, Entry>,
     days: Vec<String>,
     /// The day the next lines belong to, and its index once one of its segments was drawn.
     current_day: Option<(String, Option<u16>)>,
-    current_band: u8,
+    current_speed: u8,
     drawn: usize,
 }
 
 impl Default for TileSegments {
     fn default() -> Self {
         Self {
-            weights: SegmentWeights::new(),
-            meta: BTreeMap::new(),
+            entries: HashMap::new(),
             days: Vec::new(),
             current_day: None,
-            current_band: NO_BAND,
+            current_speed: NO_SPEED,
             drawn: 0,
         }
     }
@@ -122,19 +161,20 @@ impl TileSegments {
     }
 
     /// The lines added next belong to `day` (`YYYY-MM-DD`); it joins the day list when one of its
-    /// segments is the first draw of a segment. The caller feeds the newest day first.
+    /// segments is drawn. Days may come in any order ([`spread_order`]); a segment keeps the newest.
     pub fn begin_day(&mut self, day: &str) {
         self.current_day = Some((day.to_owned(), None));
     }
 
-    /// The days referenced by segments, in the order they were first used.
-    pub fn days(&self) -> &[String] {
-        &self.days
+    /// The days referenced by segments, newest first, as the payload lists them.
+    pub fn days(&self) -> Vec<String> {
+        self.payload_parts().0
     }
 
-    /// The day and band of each distinct segment.
-    pub fn meta(&self) -> &BTreeMap<SegmentKey, SegmentMeta> {
-        &self.meta
+    /// The day and speed bin of each distinct segment, with its weight (as the payload carries
+    /// them, before thinning).
+    pub fn meta(&self) -> BTreeMap<SegmentKey, SegmentMeta> {
+        self.payload_parts_unthinned().1.into_iter().collect()
     }
 
     /// The day index of the current day, adding it to the list on first use.
@@ -156,9 +196,19 @@ impl TileSegments {
         i
     }
 
-    /// The distinct segments and their weights.
-    pub fn weights(&self) -> &SegmentWeights {
-        &self.weights
+    /// The distinct segments and their weights, sorted.
+    pub fn weights(&self) -> SegmentWeights {
+        self.entries.iter().map(|(k, e)| (*k, e.weight)).collect()
+    }
+
+    /// Distinct segments held.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True without a segment.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Draws taken so far, repeats included.
@@ -166,13 +216,122 @@ impl TileSegments {
         self.drawn
     }
 
-    /// Whether the build reached [`MAX_SEGMENTS_PER_TILE`] draws.
+    /// Whether the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws).
     pub fn is_full(&self) -> bool {
-        self.drawn >= MAX_SEGMENTS_PER_TILE
+        self.drawn >= MAX_DRAWS_PER_TILE
     }
 
     pub fn into_weights(self) -> SegmentWeights {
-        self.weights
+        self.weights()
+    }
+
+    /// Records one draw of `key` by the current day and line.
+    fn draw(&mut self, key: SegmentKey) {
+        self.drawn += 1;
+        let speed = self.current_speed;
+        if let Some(entry) = self.entries.get(&key) {
+            let entry = *entry;
+            let newer = match (&self.current_day, entry.day) {
+                (Some((day, _)), held) if held != NO_DAY => {
+                    day.as_str() > self.days[usize::from(held)].as_str()
+                }
+                (Some(_), _) => true,
+                (None, _) => false,
+            };
+            let day = if newer {
+                self.current_day_index()
+            } else {
+                entry.day
+            };
+            let e = self.entries.get_mut(&key).expect("held");
+            e.weight = e.weight.saturating_add(1);
+            if newer && day != NO_DAY {
+                e.day = day;
+                e.speed = speed;
+            }
+            return;
+        }
+        if self.entries.len() >= MAX_DISTINCT_WHILE_BUILDING {
+            return;
+        }
+        let day = self.current_day_index();
+        self.entries.insert(
+            key,
+            Entry {
+                weight: 1,
+                day,
+                speed,
+            },
+        );
+    }
+
+    /// Every segment with its payload meta (days re-indexed newest first), sorted by key, and the
+    /// day list; not thinned.
+    fn payload_parts_unthinned(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
+        let picked: Vec<(SegmentKey, Entry)> = self.entries.iter().map(|(k, e)| (*k, *e)).collect();
+        self.reindex(picked)
+    }
+
+    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], the heaviest (then
+    /// the newest day, then the lowest key) when there are more, sorted by key.
+    fn payload_parts(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
+        let mut picked: Vec<(SegmentKey, Entry)> =
+            self.entries.iter().map(|(k, e)| (*k, *e)).collect();
+        if picked.len() > MAX_SEGMENTS_PER_TILE {
+            let day_of =
+                |e: &Entry| (e.day != NO_DAY).then(|| self.days[usize::from(e.day)].as_str());
+            picked.select_nth_unstable_by(MAX_SEGMENTS_PER_TILE - 1, |a, b| {
+                b.1.weight
+                    .cmp(&a.1.weight)
+                    .then_with(|| day_of(&b.1).cmp(&day_of(&a.1)))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            picked.truncate(MAX_SEGMENTS_PER_TILE);
+        }
+        self.reindex(picked)
+    }
+
+    fn reindex(
+        &self,
+        mut picked: Vec<(SegmentKey, Entry)>,
+    ) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
+        picked.sort_unstable_by_key(|(k, _)| *k);
+        let mut used: Vec<u16> = picked
+            .iter()
+            .map(|(_, e)| e.day)
+            .filter(|&d| d != NO_DAY)
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        used.sort_unstable_by(|a, b| self.days[usize::from(*b)].cmp(&self.days[usize::from(*a)]));
+        let mut index = vec![NO_DAY; self.days.len()];
+        for (new, &old) in used.iter().enumerate() {
+            index[usize::from(old)] = u16::try_from(new).expect("below NO_DAY");
+        }
+        let days = used
+            .iter()
+            .map(|&d| self.days[usize::from(d)].clone())
+            .collect();
+        let segments = picked
+            .into_iter()
+            .map(|(k, e)| {
+                let day = if e.day == NO_DAY {
+                    NO_DAY
+                } else {
+                    index[usize::from(e.day)]
+                };
+                let weight = u8::try_from(e.weight.min(255)).expect("clamped");
+                (
+                    k,
+                    SegmentMeta {
+                        day,
+                        speed: e.speed,
+                        weight,
+                    },
+                )
+            })
+            .collect();
+        (days, segments)
     }
 }
 
@@ -215,48 +374,70 @@ pub fn box_meets_tile(b: [f64; 4], z: u8, x: u32, y: u32) -> bool {
         && north <= f64::from(y + 1) / n + margin
 }
 
-/// The phone's speed band of a mean speed: the nearest stop of its ramp, whose position is the
-/// square root of the speed over [`SPEED_SCALE_TOP`], clamped to 0..1 (`TTRoute.speedPosition`,
-/// `DayStats.speedBand`); [`NO_BAND`] when unknown or negative.
-pub fn speed_band(metres_per_second: Option<f64>) -> u8 {
+/// The speed bin of a mean speed: `floor(16 * log2(v / 0.25))` clamped to 0..=[`MAX_SPEED_BIN`]
+/// (bin 0 holds everything below about 0.26 m/s), [`NO_SPEED`] when unknown, negative or NaN.
+/// The phone reads a bin back as [`speed_of_bin`] and maps that to its own colour scale.
+pub fn speed_bin(metres_per_second: Option<f64>) -> u8 {
     match metres_per_second {
         Some(v) if v >= 0.0 => {
-            let position = if v.is_finite() {
-                (v / SPEED_SCALE_TOP).clamp(0.0, 1.0).sqrt()
+            if v <= SPEED_BIN_BASE {
+                return 0;
+            }
+            let bin = (SPEED_BINS_PER_DOUBLING * (v / SPEED_BIN_BASE).log2()).floor();
+            if bin >= f64::from(MAX_SPEED_BIN) {
+                MAX_SPEED_BIN
             } else {
-                0.0
-            };
-            (position * f64::from(SPEED_STOPS - 1)).round() as u8
+                bin as u8
+            }
         }
-        _ => NO_BAND,
+        _ => NO_SPEED,
     }
 }
 
+/// The speed (m/s) a bin stands for: the geometric middle of its range; `None` for [`NO_SPEED`]
+/// or a bin past [`MAX_SPEED_BIN`]. Mirrored by the phone's `RouteTilePayload.speed(ofBin:)`.
+pub fn speed_of_bin(bin: u8) -> Option<f64> {
+    (bin <= MAX_SPEED_BIN)
+        .then(|| SPEED_BIN_BASE * ((f64::from(bin) + 0.5) / SPEED_BINS_PER_DOUBLING).exp2())
+}
+
 /// Adds every segment of `lines` that crosses tile `z/x/y` to `segments`, and returns false as
-/// soon as the tile is full ([`MAX_SEGMENTS_PER_TILE`] draws), without reading further.
+/// soon as the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws), without reading
+/// further. A vertex in the same world pixel as the last drawn vertex of its line is skipped, so a
+/// run of sub-pixel steps draws one segment once it has moved a pixel; a gap or an antimeridian
+/// hop between two consecutive vertices ([`renderable_segment`]) still breaks the line.
 pub fn add_lines(segments: &mut TileSegments, lines: &[Line], z: u8, x: u32, y: u32) -> bool {
     let scale = f64::from(1_u32 << z) * f64::from(TILE_SIZE);
     for line in lines {
-        segments.current_band = speed_band(line.mean_speed_mps);
+        segments.current_speed = speed_bin(line.mean_speed_mps);
         let mut previous: Option<ProjectedPoint> = None;
+        let mut anchor: Option<ProjectedPoint> = None;
         for &[lon, lat] in &line.coordinates {
             let Some((nx, ny)) = normalised(lat, lon) else {
                 previous = None;
+                anchor = None;
                 continue;
             };
             let point = ProjectedPoint { lat, lon, nx, ny };
-            if let Some(start) = previous
-                && renderable_segment(start, point)
-                && !add_world_segment(
-                    segments,
-                    (z, x, y),
-                    (start.nx * scale, start.ny * scale),
-                    (point.nx * scale, point.ny * scale),
-                )
-            {
+            let joined = previous.is_some_and(|p| renderable_segment(p, point));
+            previous = Some(point);
+            let Some(start) = anchor.filter(|_| joined) else {
+                anchor = Some(point);
+                continue;
+            };
+            let pixel = |p: ProjectedPoint| ((p.nx * scale).round(), (p.ny * scale).round());
+            if pixel(start) == pixel(point) {
+                continue;
+            }
+            anchor = Some(point);
+            if !add_world_segment(
+                segments,
+                (z, x, y),
+                (start.nx * scale, start.ny * scale),
+                (point.nx * scale, point.ny * scale),
+            ) {
                 return false;
             }
-            previous = Some(point);
         }
     }
     !segments.is_full()
@@ -265,7 +446,7 @@ pub fn add_lines(segments: &mut TileSegments, lines: &[Line], z: u8, x: u32, y: 
 /// The payload of tile `z/x/y` with its segments; the empty payload when there are none.
 pub fn encode(z: u8, x: u32, y: u32, weights: SegmentWeights) -> Vec<u8> {
     // Accumulation stops at the cap, so the keys (sorted) are the payload.
-    let selected: Vec<SegmentKey> = weights.into_keys().take(MAX_SEGMENTS_PER_TILE).collect();
+    let selected: Vec<SegmentKey> = weights.into_keys().collect();
     if selected.is_empty() {
         return empty_payload();
     }
@@ -278,7 +459,7 @@ pub fn encode(z: u8, x: u32, y: u32, weights: SegmentWeights) -> Vec<u8> {
     push_u32(&mut out, y);
     push_u32(
         &mut out,
-        u32::try_from(blob_len).expect("at most 200 000 segments"),
+        u32::try_from(blob_len).expect("a tile's segments fit u32"),
     );
     for s in selected {
         for v in [s.x1, s.y1, s.x2, s.y2] {
@@ -301,53 +482,42 @@ pub fn empty_payload_version(version: u32) -> Vec<u8> {
     out
 }
 
-/// The payload v2 of tile `z/x/y` with its segments, days and bands; the empty v2 payload when
-/// there are none. Only the days a segment refers to are listed.
+/// The payload v2 of tile `z/x/y` with its segments, days, speed bins and weights; the empty v2
+/// payload when there are none. Only the days a segment refers to are listed, newest first; past
+/// [`MAX_SEGMENTS_PER_TILE`] distinct segments only the heaviest are kept.
 pub fn encode_v2(z: u8, x: u32, y: u32, segments: &TileSegments) -> Vec<u8> {
-    let keys: Vec<SegmentKey> = segments
-        .weights
-        .keys()
-        .copied()
-        .take(MAX_SEGMENTS_PER_TILE)
-        .collect();
-    if keys.is_empty() {
+    let (days, picked) = segments.payload_parts();
+    if picked.is_empty() {
         return empty_payload_version(FORMAT_VERSION_V2);
     }
     let mut out = Vec::with_capacity(
-        TILE_HEADER_BYTES + 20 + segments.days.len() * DAY_BYTES + keys.len() * SEGMENT_V2_BYTES,
+        TILE_HEADER_BYTES + 20 + days.len() * DAY_BYTES + picked.len() * SEGMENT_V2_BYTES,
     );
     push_u32(&mut out, FORMAT_VERSION_V2);
     push_u32(&mut out, 1);
     push_u32(&mut out, u32::from(z));
     push_u32(&mut out, x);
     push_u32(&mut out, y);
-    push_u32(
-        &mut out,
-        u32::try_from(segments.days.len()).expect("below NO_DAY"),
-    );
-    for day in &segments.days {
+    push_u32(&mut out, u32::try_from(days.len()).expect("below NO_DAY"));
+    for day in &days {
         out.extend_from_slice(day.as_bytes());
     }
     push_u32(
         &mut out,
-        u32::try_from(keys.len()).expect("at most 200 000 segments"),
+        u32::try_from(picked.len()).expect("at most MAX_SEGMENTS_PER_TILE"),
     );
-    for key in keys {
-        let meta = segments.meta.get(&key).copied().unwrap_or(SegmentMeta {
-            day: NO_DAY,
-            band: NO_BAND,
-        });
+    for (key, meta) in picked {
         for v in [key.x1, key.y1, key.x2, key.y2] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&meta.day.to_le_bytes());
-        out.push(meta.band);
-        out.push(0);
+        out.push(meta.speed);
+        out.push(meta.weight);
     }
     out
 }
 
-/// A decoded payload v2: the day list and each segment with its day index and band.
+/// A decoded payload v2: the day list and each segment with its day index, speed bin and weight.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedV2 {
     pub days: Vec<String>,
@@ -355,8 +525,8 @@ pub struct DecodedV2 {
 }
 
 /// Decodes a payload v2; `None` when malformed (a day index past the list other than
-/// [`NO_DAY`], a band above the ramp other than [`NO_BAND`], a non-zero pad byte or trailing
-/// bytes included).
+/// [`NO_DAY`], a speed bin above [`MAX_SPEED_BIN`] other than [`NO_SPEED`], a zero weight or
+/// trailing bytes included).
 pub fn decode_v2(payload: &[u8]) -> Option<DecodedV2> {
     let u32_at = |i: usize| -> Option<u32> {
         Some(u32::from_le_bytes(payload.get(i..i + 4)?.try_into().ok()?))
@@ -388,10 +558,10 @@ pub fn decode_v2(payload: &[u8]) -> Option<DecodedV2> {
             let mut segments = Vec::with_capacity(count);
             for c in blob.as_chunks::<SEGMENT_V2_BYTES>().0 {
                 let day = u16::from_le_bytes([c[8], c[9]]);
-                let band = c[10];
+                let (speed, weight) = (c[10], c[11]);
                 if (day != NO_DAY && usize::from(day) >= days.len())
-                    || (band != NO_BAND && band >= SPEED_STOPS)
-                    || c[11] != 0
+                    || (speed != NO_SPEED && speed > MAX_SPEED_BIN)
+                    || weight == 0
                 {
                     return None;
                 }
@@ -402,7 +572,7 @@ pub fn decode_v2(payload: &[u8]) -> Option<DecodedV2> {
                         x2: i16_at(c, 4),
                         y2: i16_at(c, 6),
                     },
-                    SegmentMeta { day, band },
+                    SegmentMeta { day, speed, weight },
                 ));
             }
             Some(DecodedV2 { days, segments })
@@ -482,7 +652,7 @@ fn push_u32(output: &mut Vec<u8>, value: u32) {
 
 /// Adds the segment to the target tile when the donor's tile walk visits that tile, clipped to
 /// [`CLIP_MARGIN`] around it. A cheap rectangle test first skips segments nowhere near it. Every
-/// draw, a repeat included, counts towards the cap; returns false when the tile is full.
+/// draw, a repeat included, counts towards the work budget; returns false when it is reached.
 fn add_world_segment(
     output: &mut TileSegments,
     (z, tx, ty): (u8, u32, u32),
@@ -529,15 +699,7 @@ fn add_world_segment(
     ) else {
         return true;
     };
-    let key = SegmentKey { x1, y1, x2, y2 };
-    let w = output.weights.entry(key).or_insert(0);
-    *w = w.saturating_add(1);
-    if *w == 1 {
-        let band = output.current_band;
-        let day = output.current_day_index();
-        output.meta.insert(key, SegmentMeta { day, band });
-    }
-    output.drawn += 1;
+    output.draw(SegmentKey { x1, y1, x2, y2 });
     !output.is_full()
 }
 
@@ -844,79 +1006,227 @@ mod tests {
         assert_eq!(w.weights().len(), 1);
     }
 
-    #[test]
-    fn tiles_stop_accumulating_at_the_cap() {
-        let tile = (16u8, 100u32, 100u32);
+    /// One draw of a unit segment number `i` inside tile 16/100/100, on the current day.
+    fn draw_unit(w: &mut TileSegments, i: usize) -> bool {
         let (left, top) = (100.0 * 512.0, 100.0 * 512.0);
-        let mut w = TileSegments::new();
-        let seg = |i: usize| {
-            let (a, b) = ((i % 500) as f64, (i / 500) as f64);
-            ((left + a, top + b), (left + a + 1.0, top + b))
-        };
-        for i in 0..MAX_SEGMENTS_PER_TILE - 1 {
-            let (a, b) = seg(i);
-            assert!(add_world_segment(&mut w, tile, a, b));
-        }
-        let (a, b) = seg(MAX_SEGMENTS_PER_TILE - 1);
-        assert!(
-            !add_world_segment(&mut w, tile, a, b),
-            "the last draw fills it"
-        );
-        assert_eq!(w.weights().len(), MAX_SEGMENTS_PER_TILE);
-        for i in [MAX_SEGMENTS_PER_TILE + 1, 0] {
-            let (a, b) = seg(i);
-            assert!(!add_world_segment(&mut w, tile, a, b), "refused when full");
-        }
-        assert_eq!(w.drawn(), MAX_SEGMENTS_PER_TILE);
-        assert_eq!(w.weights().values().max(), Some(&1));
-        let payload = encode(tile.0, tile.1, tile.2, w.into_weights());
-        assert_eq!(decode(&payload).unwrap().len(), MAX_SEGMENTS_PER_TILE);
+        let (a, b) = ((i % 500) as f64, ((i / 500) % 500) as f64);
+        let dy = (i / 250_000) as f64;
+        add_world_segment(
+            w,
+            (16, 100, 100),
+            (left + a, top + b),
+            (left + a + 1.0, top + b + dy),
+        )
     }
 
     #[test]
-    fn tiles_repeats_count_towards_the_cap_and_the_scan_stops_there() {
-        // Review input: an identical dense route repeated on every day never added a new segment,
-        // so the build never saw a full tile and kept reading days. A line after the cap is not
-        // read.
+    fn tiles_stop_at_the_work_budget_not_at_the_payload_cap() {
+        // Review input (9B): the build used to stop at 200 000 draws, newest day first, so on a
+        // dense tile the oldest days were never read. Now the payload cap thins and only the work
+        // budget stops the build.
+        let mut w = TileSegments::new();
+        for i in 0..MAX_SEGMENTS_PER_TILE + 10 {
+            assert!(draw_unit(&mut w, i), "below the work budget");
+        }
+        assert_eq!(w.len(), MAX_SEGMENTS_PER_TILE + 10, "held while building");
+        let mut i = 0;
+        while draw_unit(&mut w, i % 1000) {
+            i += 1;
+        }
+        assert_eq!(w.drawn(), MAX_DRAWS_PER_TILE);
+        assert!(!draw_unit(&mut w, 0), "refused once the budget is spent");
+        assert!(!add_lines(
+            &mut w,
+            &[line(vec![[0.0, 0.0], [0.002, 0.0]])],
+            13,
+            4_096,
+            4_096
+        ));
+    }
+
+    #[test]
+    fn tiles_hold_a_bounded_number_of_distinct_segments_while_building() {
+        let mut w = TileSegments::new();
+        for i in 0..MAX_DISTINCT_WHILE_BUILDING + 100 {
+            draw_unit(&mut w, i);
+        }
+        assert_eq!(w.len(), MAX_DISTINCT_WHILE_BUILDING);
+        // A held segment still gains weight.
+        draw_unit(&mut w, 0);
+        assert_eq!(w.weights()[&w.weights().keys().next().copied().unwrap()], 2);
+    }
+
+    #[test]
+    fn tiles_thin_by_weight_never_by_age() {
+        // More distinct segments than the payload holds: the heaviest stay, whatever their day.
+        let mut w = TileSegments::new();
+        w.begin_day("2026-06-14");
+        for i in 0..MAX_SEGMENTS_PER_TILE {
+            draw_unit(&mut w, i);
+        }
+        // The oldest day draws 100 segments of its own three times each.
+        w.begin_day("2016-01-01");
+        for _ in 0..3 {
+            for i in MAX_SEGMENTS_PER_TILE..MAX_SEGMENTS_PER_TILE + 100 {
+                draw_unit(&mut w, i);
+            }
+        }
+        let payload = encode_v2(16, 100, 100, &w);
+        let decoded = decode_v2(&payload).unwrap();
+        assert_eq!(decoded.segments.len(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(decoded.days, ["2026-06-14", "2016-01-01"]);
+        let old: Vec<_> = decoded
+            .segments
+            .iter()
+            .filter(|(_, m)| m.day == 1)
+            .collect();
+        assert_eq!(old.len(), 100, "the old, heavier segments are all kept");
+        assert!(old.iter().all(|(_, m)| m.weight == 3));
+        let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
+        assert!(keys.windows(2).all(|p| p[0] < p[1]), "sorted, distinct");
+    }
+
+    #[test]
+    fn tiles_weight_counts_draws_and_saturates() {
         let route = line(vec![[0.0, 0.0], [0.002, 0.0]]);
-        let other = line(vec![[0.0, 0.001], [0.002, 0.001]]);
-        let mut lines = vec![route; MAX_SEGMENTS_PER_TILE];
-        lines.push(other.clone());
         let mut w = TileSegments::new();
-        assert!(!add_lines(&mut w, &lines, 13, 4_096, 4_096), "full");
-        assert_eq!(w.drawn(), MAX_SEGMENTS_PER_TILE);
-        assert_eq!(w.weights().len(), 1, "the line after the cap was not drawn");
-        assert!(!add_lines(&mut w, &[other], 13, 4_096, 4_096));
-        assert_eq!(w.weights().len(), 1);
+        w.begin_day("2026-01-01");
+        for _ in 0..300 {
+            add_lines(&mut w, std::slice::from_ref(&route), 13, 4_096, 4_096);
+        }
+        let decoded = decode_v2(&encode_v2(13, 4_096, 4_096, &w)).unwrap();
+        assert_eq!(decoded.segments.len(), 1);
+        assert_eq!(decoded.segments[0].1.weight, 255);
+        let mut once = TileSegments::new();
+        add_lines(&mut once, &[route], 13, 4_096, 4_096);
+        let decoded = decode_v2(&encode_v2(13, 4_096, 4_096, &once)).unwrap();
+        assert_eq!(decoded.segments[0].1.weight, 1);
     }
 
     #[test]
-    fn tiles_speed_band_is_the_phones_nearest_ramp_stop() {
-        // Position sqrt(v / 36) on five stops; band k from ((k - 0.5) / 4)^2 * 36 m/s: 0.5625,
-        // 5.0625, 14.0625 and 27.5625.
-        assert_eq!(speed_band(None), NO_BAND);
-        assert_eq!(speed_band(Some(-1.0)), NO_BAND);
-        assert_eq!(speed_band(Some(f64::NAN)), NO_BAND);
-        assert_eq!(speed_band(Some(f64::INFINITY)), 0);
-        for (v, band) in [
-            (0.0, 0),
-            (0.56, 0),
-            (0.57, 1),
-            (5.06, 1),
-            (5.07, 2),
-            (14.06, 2),
-            (14.07, 3),
-            (27.56, 3),
-            (27.57, 4),
-            (36.0, 4),
-            (100.0, 4),
-        ] {
-            assert_eq!(speed_band(Some(v)), band, "{v} m/s");
+    fn tiles_draw_runs_of_sub_pixel_steps_once_they_move_a_pixel() {
+        // Review input (9B): at overview zooms every step of a level 3 line was shorter than a
+        // pixel, rounded to a point and was dropped, so the tile lost the route. A walk of 200
+        // steps of 50 m east at z7 (0.14 degrees, about 25.5 pixels) now draws.
+        let coords: Vec<[f64; 2]> = (0..200)
+            .map(|i| [10.0 + f64::from(i) * 0.000_7, 50.0])
+            .collect();
+        let z = 7;
+        let (x, y) = tile_of(50.0, 10.07, z);
+        let mut w = TileSegments::new();
+        add_lines(&mut w, &[line(coords)], z, x, y);
+        let weights = w.weights();
+        assert!(!weights.is_empty(), "the route is drawn");
+        let pixels: i32 = weights.keys().map(|s| i32::from(s.x2 - s.x1).abs()).sum();
+        assert!(
+            (25..=26).contains(&pixels),
+            "about 25.5 pixels long: {pixels}"
+        );
+        // A gap still breaks the line: the sub-pixel run is not joined across it.
+        let gapped = line(vec![
+            [10.0, 50.0],
+            [10.000_1, 50.0],
+            [10.2, 50.0],
+            [10.200_1, 50.0],
+        ]);
+        let mut g = TileSegments::new();
+        add_lines(&mut g, &[gapped], z, x, y);
+        assert!(g.is_empty(), "{g:?}");
+    }
+
+    #[test]
+    fn tiles_spread_order_reads_every_age_early() {
+        assert_eq!(spread_order(0).count(), 0);
+        assert_eq!(spread_order(1).collect::<Vec<_>>(), [0]);
+        assert_eq!(spread_order(5).collect::<Vec<_>>(), [0, 4, 2, 1, 3]);
+        for n in [2usize, 3, 7, 8, 1000, 3650] {
+            let mut order: Vec<usize> = spread_order(n).collect();
+            // The first four reads already reach every quarter of the history, the oldest included.
+            if n >= 8 {
+                let mut quarters: Vec<usize> = order[..4].iter().map(|&i| i * 4 / n).collect();
+                quarters.sort_unstable();
+                assert_eq!(quarters, [0, 1, 2, 3], "{n}");
+            }
+            order.sort_unstable();
+            assert_eq!(order, (0..n).collect::<Vec<_>>(), "a permutation of {n}");
         }
     }
 
     #[test]
-    fn tiles_v2_carries_the_first_days_and_bands_and_v1_is_its_segments() {
+    fn tiles_a_segment_keeps_its_newest_day_whatever_the_order() {
+        let walk = Line {
+            source: "phone".into(),
+            mean_speed_mps: Some(1.4),
+            coordinates: vec![[10.0, 50.0], [10.0014, 50.0]],
+        };
+        let drive = Line {
+            mean_speed_mps: Some(20.0),
+            ..walk.clone()
+        };
+        let z = 14;
+        let (x, y) = tile_of(50.0, 10.0007, z);
+        let mut w = TileSegments::new();
+        w.begin_day("2020-01-01");
+        add_lines(&mut w, std::slice::from_ref(&walk), z, x, y);
+        w.begin_day("2026-01-01");
+        add_lines(&mut w, &[drive], z, x, y);
+        w.begin_day("2023-01-01");
+        add_lines(&mut w, &[walk], z, x, y);
+        let decoded = decode_v2(&encode_v2(z, x, y, &w)).unwrap();
+        assert_eq!(decoded.days, ["2026-01-01"]);
+        assert!(
+            decoded
+                .segments
+                .iter()
+                .all(|(_, m)| m.day == 0 && m.speed == speed_bin(Some(20.0)) && m.weight == 3)
+        );
+    }
+
+    /// The speed-to-bin contract, mirrored in Tests/TrackexCoreTests/Codec/RouteTilePayloadTests.swift
+    /// (`speedBinContract`): change both together.
+    const SPEED_BIN_CONTRACT: [(f64, u8); 14] = [
+        (0.0, 0),
+        (0.25, 0),
+        (0.2611, 1),
+        (0.5, 16),
+        (1.0, 32),
+        (1.4, 39),
+        (1.9444, 47),
+        (4.1667, 64),
+        (9.7222, 84),
+        (13.9, 92),
+        (25.0, 106),
+        (36.0, 114),
+        (250.0, 159),
+        (1.0e6, 239),
+    ];
+
+    #[test]
+    fn tiles_speed_bin_is_a_fine_log_bin_and_reads_back_inside_it() {
+        assert_eq!(speed_bin(None), NO_SPEED);
+        assert_eq!(speed_bin(Some(-1.0)), NO_SPEED);
+        assert_eq!(speed_bin(Some(f64::NAN)), NO_SPEED);
+        assert_eq!(speed_bin(Some(f64::INFINITY)), MAX_SPEED_BIN);
+        for (v, bin) in SPEED_BIN_CONTRACT {
+            assert_eq!(speed_bin(Some(v)), bin, "{v} m/s");
+        }
+        assert_eq!(speed_of_bin(NO_SPEED), None);
+        assert_eq!(speed_of_bin(MAX_SPEED_BIN + 1), None);
+        for bin in 1..MAX_SPEED_BIN {
+            let v = speed_of_bin(bin).unwrap();
+            assert_eq!(
+                speed_bin(Some(v)),
+                bin,
+                "bin {bin} reads back inside itself"
+            );
+        }
+        // Each bin is under 4.5 percent wide.
+        let ratio = speed_of_bin(101).unwrap() / speed_of_bin(100).unwrap();
+        assert!(ratio > 1.04 && ratio < 1.045, "{ratio}");
+    }
+
+    #[test]
+    fn tiles_v2_carries_the_newest_days_bins_and_weights_and_v1_is_its_segments() {
         let walk = Line {
             source: "phone".into(),
             mean_speed_mps: Some(1.4),
@@ -937,7 +1247,7 @@ mod tests {
         let mut w = TileSegments::new();
         w.begin_day("2026-06-14");
         add_lines(&mut w, &[walk.clone(), unknown], z, x, y);
-        // A day that draws nothing new is not listed; the walk keeps the newer day.
+        // A day whose every segment is also drawn by a newer day is not listed.
         w.begin_day("2026-06-13");
         add_lines(&mut w, std::slice::from_ref(&walk), z, x, y);
         w.begin_day("2026-06-12");
@@ -947,15 +1257,19 @@ mod tests {
         assert_eq!(&payload[..8], &[2, 0, 0, 0, 1, 0, 0, 0]);
         let decoded = decode_v2(&payload).unwrap();
         assert_eq!(decoded.days, w.days());
-        let bands: BTreeMap<u8, u16> = decoded
+        let bins: BTreeMap<u8, (u16, u8)> = decoded
             .segments
             .iter()
-            .map(|(_, m)| (m.band, m.day))
+            .map(|(_, m)| (m.speed, (m.day, m.weight)))
             .collect();
         assert_eq!(
-            bands,
-            BTreeMap::from([(1, 0), (3, 1), (NO_BAND, 0)]),
-            "walk and unknown on the first day, the drive on the third"
+            bins,
+            BTreeMap::from([
+                (speed_bin(Some(1.4)), (0, 3)),
+                (speed_bin(Some(20.0)), (1, 1)),
+                (NO_SPEED, (0, 1))
+            ]),
+            "walk (three draws) and unknown on the first day, the drive on the third"
         );
         let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
         assert_eq!(keys, w.weights().keys().copied().collect::<Vec<_>>());
@@ -967,13 +1281,16 @@ mod tests {
         assert_eq!(v1_from_v2(&empty_payload_version(2)), Some(empty_payload()));
         assert!(decode_v2(&payload[..payload.len() - 1]).is_none());
         assert!(decode_v2(&empty_payload()).is_none());
-        let mut bad_day = payload.clone();
         let first = payload.len() - keys.len() * 12;
+        let mut bad_day = payload.clone();
         bad_day[first + 8..first + 10].copy_from_slice(&7u16.to_le_bytes());
         assert!(decode_v2(&bad_day).is_none());
-        let mut bad_band = payload.clone();
-        bad_band[first + 10] = 5;
-        assert!(decode_v2(&bad_band).is_none());
+        let mut bad_speed = payload.clone();
+        bad_speed[first + 10] = MAX_SPEED_BIN + 1;
+        assert!(decode_v2(&bad_speed).is_none());
+        let mut no_weight = payload.clone();
+        no_weight[first + 11] = 0;
+        assert!(decode_v2(&no_weight).is_none());
     }
 
     #[test]

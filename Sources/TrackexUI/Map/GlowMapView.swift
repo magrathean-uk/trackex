@@ -126,14 +126,18 @@ public struct GlowMapView: UIViewRepresentable {
         func refresh(_ mapView: MKMapView) {
             if glowRenderer.revision != model.contentRevision || model.contentRevision == 0 {
                 let tiled = model.drawsFromTiles
+                let clipCircles = model.clipCircles
+                // With tiles on, the glow overlay gets today and the pending points only, never the history.
                 let content = GlowOverlayContent(
-                    days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: model.clipCircles,
+                    days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: clipCircles,
                     revision: model.contentRevision)
                 glowRenderer.show(content)
-                tileRenderer?.show(enabled: tiled, clipCircles: model.clipCircles, revision: model.contentRevision)
-                routeBounds = tiled
-                    ? GlowOverlayContent(days: model.allDays + model.visiblePending, clipCircles: [], revision: 0).bounds
-                    : content.bounds
+                tileRenderer?.show(enabled: tiled, clipCircles: clipCircles, revision: model.contentRevision)
+                // The bounds only serve the one-off fit; with tiles on they are walked without an index.
+                if !didFitRoutes {
+                    routeBounds = tiled
+                        ? GlowOverlayContent.bounds(of: model.allDays + model.visiblePending) : content.bounds
+                }
             }
             fitRoutesOnce(on: mapView)
         }

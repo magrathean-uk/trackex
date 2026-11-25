@@ -379,7 +379,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         assert_eq!(revalidated.status, 304);
     }
 
-    let tiles = tile_passes(&hub, reps).await;
+    let tiles = tile_passes(&hub, reps, dump_dir).await;
 
     // The days list over the whole span (the map's distance bars).
     let sampler = Sampler::start();
@@ -453,7 +453,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
 async fn read_tiles(hub: &Hub, tiles: &[(u8, u32, u32)], tags: Option<&[String]>) -> TilePass {
     let mut pass = TilePass::default();
     for (i, (z, x, y)) in tiles.iter().enumerate() {
-        let path = format!("/v1/tiles/{z}/{x}/{y}");
+        let path = format!("/v1/tiles/{z}/{x}/{y}?v=2");
         let headers: Vec<(&str, &str)> = tags
             .map(|t| vec![("If-None-Match", t[i].as_str())])
             .unwrap_or_default();
@@ -464,6 +464,7 @@ async fn read_tiles(hub: &Hub, tiles: &[(u8, u32, u32)], tags: Option<&[String]>
         pass.bytes += reply.2.len();
         pass.max_bytes = pass.max_bytes.max(reply.2.len());
         pass.tags.push(reply.1);
+        pass.bodies.push(reply.2);
     }
     pass
 }
@@ -474,6 +475,7 @@ struct TilePass {
     secs: f64,
     max_bytes: usize,
     tags: Vec<String>,
+    bodies: Vec<Vec<u8>>,
 }
 
 /// A GET returning status, ETag and body.
@@ -509,9 +511,9 @@ async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, S
 /// in one go, the work the background warmer spreads over its steps), the whole history at
 /// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
 /// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
-async fn tile_passes(hub: &Hub, reps: usize) -> String {
+async fn tile_passes(hub: &Hub, reps: usize, dump_dir: Option<&Path>) -> String {
     let started = Instant::now();
-    let first = http_tagged(hub, "/v1/tiles/2/0/0", &[]).await;
+    let first = http_tagged(hub, "/v1/tiles/2/0/0?v=2", &[]).await;
     assert_eq!(first.0, 200);
     let first_secs = started.elapsed().as_secs_f64();
     let (min_lon, max_lon, min_lat, max_lat): (f64, f64, f64, f64) = hub
@@ -573,8 +575,38 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
     let mut out = format!(
         r#"{{{cold_start},"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#
     );
-    for (name, set) in [("overview", &overview), ("city_z13_3x3", &city)] {
+    // The home tile at z16 too: the densest draw tile the phone asks for at street level.
+    let street: Vec<(u8, u32, u32)> = vec![(16u8, cx * 8 + 4, cy * 8 + 4)];
+    for (name, set) in [
+        ("overview", &overview),
+        ("city_z13_3x3", &city),
+        ("street_z16", &street),
+    ] {
+        let sampler = Sampler::start();
         let cold = read_tiles(hub, set, None).await;
+        let cold_peak = sampler.stop();
+        // 9B: each tile's day list keeps the oldest day that touches it (thinned by weight, never
+        // by age), and the payload stays within the segment cap.
+        let mut oldest_kept = 0;
+        let mut max_segments = 0;
+        let mut days_listed = 0;
+        for ((z, x, y), body) in set.iter().zip(&cold.bodies) {
+            let decoded = hub::geo::tiles::decode_v2(body).expect("payload v2");
+            max_segments = max_segments.max(decoded.segments.len());
+            days_listed = days_listed.max(decoded.days.len());
+            let touching = hub::store::tiles::touching(&hub.db(), *z, *x, *y).unwrap();
+            if touching
+                .first()
+                .is_none_or(|(d, _)| decoded.days.contains(d))
+            {
+                oldest_kept += 1;
+            }
+            if let Some(dir) = dump_dir {
+                let tiles_dir = dir.join("tiles");
+                std::fs::create_dir_all(&tiles_dir).unwrap();
+                std::fs::write(tiles_dir.join(format!("{name}-{z}-{x}-{y}.bin")), body).unwrap();
+            }
+        }
         let mut warm = f64::MAX;
         let mut revalidate = f64::MAX;
         for _ in 0..reps {
@@ -582,14 +614,17 @@ async fn tile_passes(hub: &Hub, reps: usize) -> String {
             revalidate = revalidate.min(read_tiles(hub, set, Some(&cold.tags)).await.secs);
         }
         eprintln!(
-            "  tiles {name}: {} tiles, {:.2} MiB, cold {:.3} s, warm {warm:.3} s, 304 {revalidate:.3} s",
+            "  tiles {name}: {} tiles, {:.2} MiB (largest {} B, {max_segments} segments, {days_listed} days), \
+             oldest day kept in {oldest_kept} of {}, cold {:.3} s (peak RSS {cold_peak:.0} MiB), warm {warm:.3} s, 304 {revalidate:.3} s",
             set.len(),
             mib(cold.bytes),
+            cold.max_bytes,
+            set.len(),
             cold.secs
         );
         write!(
             out,
-            r#","{name}":{{"tiles":{},"bytes":{},"max_tile_bytes":{},"cold_secs":{:.3},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
+            r#","{name}":{{"tiles":{},"bytes":{},"max_tile_bytes":{},"max_segments":{max_segments},"max_days":{days_listed},"oldest_day_kept":{oldest_kept},"cold_secs":{:.3},"cold_peak_mib":{cold_peak:.0},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
             set.len(),
             cold.bytes,
             cold.max_bytes,

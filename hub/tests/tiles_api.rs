@@ -7,8 +7,8 @@ mod synth;
 
 use hub::geo::format_utc_ms;
 use hub::geo::tiles::{
-    CLIP_MARGIN, NO_BAND, SegmentKey, decode, decode_v2, empty_payload, empty_payload_version,
-    level_for_zoom, normalised, speed_band, tile_pixel,
+    CLIP_MARGIN, NO_SPEED, SegmentKey, decode, decode_v2, empty_payload, empty_payload_version,
+    level_for_zoom, normalised, speed_bin, tile_pixel,
 };
 use synth::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -736,7 +736,7 @@ fn paced_track(lat: f64, n: i64, step_s: i64, days_before: i64) -> Vec<Point> {
 }
 
 #[tokio::test]
-async fn tiles_v2_carries_the_newest_day_and_speed_band_per_segment_and_v1_stays() {
+async fn tiles_v2_carries_the_newest_day_speed_bin_and_weight_per_segment_and_v1_stays() {
     let hub = Hub::start("tiles-v2").await;
     // `DAY` fast (75 m in 4 s) on the south line, the day before slow (75 m in 20 s) on a line
     // 0.002 degrees north, and the day before that again on the south line, slower still: the
@@ -766,13 +766,15 @@ async fn tiles_v2_carries_the_newest_day_and_speed_band_per_segment_and_v1_stays
             (1, metres / 20.0)
         };
         assert_eq!(meta.day, day, "{key:?}");
-        assert_eq!(meta.band, speed_band(Some(speed)), "{key:?}");
-        assert_ne!(meta.band, NO_BAND);
+        assert_eq!(meta.speed, speed_bin(Some(speed)), "{key:?}");
+        assert_ne!(meta.speed, NO_SPEED);
+        // The south line was drawn on two days, the north one on one.
+        assert_eq!(meta.weight, if on_south { 2 } else { 1 }, "{key:?}");
     }
     assert!(decoded.segments.iter().any(|(_, m)| m.day == 1));
     assert_ne!(
-        speed_band(Some(metres / 4.0)),
-        speed_band(Some(metres / 20.0))
+        speed_bin(Some(metres / 4.0)),
+        speed_bin(Some(metres / 20.0))
     );
 
     // v1 is the same segments alone, with its own tag; each tag revalidates only its version.

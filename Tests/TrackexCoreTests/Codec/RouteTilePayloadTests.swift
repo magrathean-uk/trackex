@@ -93,9 +93,10 @@ import Testing
         #expect(try !RouteTilePayload.decode(Self.payload(key, Array(full.dropLast())), for: key).isSaturated)
     }
 
-    @Test func payloadV2FromTheHubsBuilderCarriesDaysAndSpeedBands() throws {
-        // hub/tests/route_tile_fixture.rs: 2026-06-14 a walk at 1.4 m/s (band 1); 2026-06-13 a drive at
-        // 20 m/s (band 3) and the walk again (kept on 2026-06-14); 2026-06-12 a line of unknown speed.
+    @Test func payloadV2FromTheHubsBuilderCarriesDaysSpeedBinsAndWeights() throws {
+        // hub/tests/route_tile_fixture.rs: 2026-06-14 a walk at 1.4 m/s (bin 39); 2026-06-13 a drive at
+        // 20 m/s (bin 101) and the walk again (kept on 2026-06-14, weight 2); 2026-06-12 a line of unknown
+        // speed.
         let data = try Self.fixture("route-tile-v2.bin")
         let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
         #expect(tile.hasDetail)
@@ -108,11 +109,11 @@ import Testing
             let s = tile.segment(index)
             let key = [s.x1, s.y1, s.x2, s.y2]
             if walk.contains(key) {
-                #expect(tile.day(index) == LocalDay("2026-06-14") && tile.band(index) == 1)
+                #expect(tile.day(index) == LocalDay("2026-06-14") && tile.speedBin(index) == 39 && tile.weight(index) == 2)
             } else if drive.contains(key) {
-                #expect(tile.day(index) == LocalDay("2026-06-13") && tile.band(index) == 3)
+                #expect(tile.day(index) == LocalDay("2026-06-13") && tile.speedBin(index) == 101 && tile.weight(index) == 1)
             } else {
-                #expect(tile.day(index) == LocalDay("2026-06-12") && tile.band(index) == nil)
+                #expect(tile.day(index) == LocalDay("2026-06-12") && tile.speedBin(index) == nil && tile.weight(index) == 1)
                 west.append(key)
             }
         }
@@ -122,8 +123,8 @@ import Testing
         #expect((0..<v1.segmentCount).allSatisfy { all.contains(v1.segment($0)) })
         // Layout: 24-byte head, three 10-byte days, the u32 count, 12 bytes a segment.
         #expect(data.count == 24 + 30 + 4 + tile.segmentCount * 12)
-        // A v1 tile has neither days nor bands.
-        #expect(!v1.hasDetail && v1.day(0) == nil && v1.band(0) == nil)
+        // A v1 tile has neither days nor speeds, and every segment weighs one visit.
+        #expect(!v1.hasDetail && v1.day(0) == nil && v1.speedBin(0) == nil && v1.weight(0) == 1)
     }
 
     @Test func payloadV2IsRefusedWhenCutShortOrOutOfRange() throws {
@@ -137,9 +138,12 @@ import Testing
         var badDay = data
         badDay[first + 8] = 3
         #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badDay, for: Self.fixtureKey) }
-        var badBand = data
-        badBand[first + 10] = 5
-        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badBand, for: Self.fixtureKey) }
+        var badBin = data
+        badBin[first + 10] = UInt8(RouteTilePayload.maxSpeedBin + 1)
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(badBin, for: Self.fixtureKey) }
+        var noWeight = data
+        noWeight[first + 11] = 0
+        #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(noWeight, for: Self.fixtureKey) }
         var badDate = data
         badDate[24 + 5] = UInt8(ascii: "1")
         badDate[24 + 6] = UInt8(ascii: "3")
@@ -154,11 +158,33 @@ import Testing
         u32(1)
         for v: Int16 in [0, 0, 10, 10] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
         withUnsafeBytes(of: UInt16(65_534).littleEndian) { data.append(contentsOf: $0) }
-        data.append(contentsOf: [1, 0])
+        // Speed bin 1, weight 1.
+        data.append(contentsOf: [1, 1])
         let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
         #expect(tile.days.count == 65_535)
         #expect(tile.day(0) == LocalDay("2026-06-14"))
         #expect(data.count <= RouteTilePayload.maxPayloadBytes)
+    }
+
+    /// The speed-to-bin contract, mirrored in hub/src/geo/tiles.rs (`SPEED_BIN_CONTRACT`): change both together.
+    static let speedBinContract: [(Double, Int)] = [
+        (0.0, 0), (0.25, 0), (0.2611, 1), (0.5, 16), (1.0, 32), (1.4, 39), (1.9444, 47), (4.1667, 64),
+        (9.7222, 84), (13.9, 92), (25.0, 106), (36.0, 114), (250.0, 159), (1.0e6, 239)
+    ]
+
+    @Test func speedBinsFollowTheHubsContract() {
+        for (speed, bin) in Self.speedBinContract {
+            #expect(RouteTilePayload.speedBin(metresPerSecond: speed) == bin, "\(speed) m/s")
+        }
+        #expect(RouteTilePayload.speedBin(metresPerSecond: nil) == nil)
+        #expect(RouteTilePayload.speedBin(metresPerSecond: -1) == nil)
+        #expect(RouteTilePayload.speedBin(metresPerSecond: .infinity) == RouteTilePayload.maxSpeedBin)
+        #expect(RouteTilePayload.speed(ofBin: -1) == nil)
+        #expect(RouteTilePayload.speed(ofBin: RouteTilePayload.maxSpeedBin + 1) == nil)
+        for bin in 1..<RouteTilePayload.maxSpeedBin {
+            let speed = RouteTilePayload.speed(ofBin: bin) ?? 0
+            #expect(RouteTilePayload.speedBin(metresPerSecond: speed) == bin, "bin \(bin)")
+        }
     }
 
     @Test func keysStayInTheHubsRangeAndFindTheirAncestors() {
@@ -167,6 +193,9 @@ import Testing
         #expect(RouteTileKey(z: 2, x: 4, y: 0) == nil)
         #expect(RouteTileKey(z: 16, x: 65_535, y: 65_535) != nil)
         let key = RouteTileKey(z: 13, x: 4_097, y: 2_051)!
+        #expect(key.children.count == 4)
+        #expect(key.children.allSatisfy { $0.ancestor(levels: 1) == key })
+        #expect(RouteTileKey(z: 16, x: 0, y: 0)!.children.isEmpty)
         #expect(key.ancestor(levels: 1) == RouteTileKey(z: 12, x: 2_048, y: 1_025))
         #expect(key.ancestor(levels: 11) == RouteTileKey(z: 2, x: 2, y: 1))
         #expect(key.ancestor(levels: 12) == nil)

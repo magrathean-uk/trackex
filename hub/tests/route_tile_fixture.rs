@@ -29,10 +29,10 @@ fn line(points: &[(f64, f64)], speed: Option<f64>) -> Line {
     }
 }
 
-/// Tile `(x, y)` with payload v1 and v2. Newest day first, as the hub reads them: on 2026-06-14 a
-/// walk north (1.4 m/s, band 1); on 2026-06-13 a drive east with a bend (20 m/s, band 3) and the
-/// walk again (drawn twice, stored once, keeps 2026-06-14); on 2026-06-12 a line west of unknown
-/// speed.
+/// Tile `(x, y)` with payload v1 and v2. Newest day first, as the hub's spread order starts: on
+/// 2026-06-14 a walk north (1.4 m/s, speed bin 39); on 2026-06-13 a drive east with a bend (20 m/s,
+/// bin 101) and the walk again (drawn twice, stored once with weight 2, keeps 2026-06-14); on
+/// 2026-06-12 a line west of unknown speed.
 fn drive_again() -> Line {
     line(
         &[(0.0, 0.0), (0.0, 1500.0), (800.0, 3000.0), (800.0, 4500.0)],
@@ -85,13 +85,13 @@ fn route_tile_fixture_matches_the_builder() {
     assert!(segments.len() >= 4, "{} segments", segments.len());
     let decoded = decode_v2(&v2).expect("decodes v2");
     assert_eq!(decoded.days, ["2026-06-14", "2026-06-13", "2026-06-12"]);
-    let bands: Vec<(u16, u8)> = decoded
+    let meta: Vec<(u16, u8, u8)> = decoded
         .segments
         .iter()
-        .map(|(_, m)| (m.day, m.band))
+        .map(|(_, m)| (m.day, m.speed, m.weight))
         .collect();
-    for want in [(0, 1), (1, 3), (2, 255)] {
-        assert!(bands.contains(&want), "{want:?} in {bands:?}");
+    for want in [(0, 39, 2), (1, 101, 1), (2, 255, 1)] {
+        assert!(meta.contains(&want), "{want:?} in {meta:?}");
     }
     let v1_of_v2 = decode(&v1_from_v2(&v2).expect("v1 of v2")).expect("decodes");
     assert!(segments.iter().all(|s| v1_of_v2.contains(s)));
