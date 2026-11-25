@@ -1,0 +1,179 @@
+import Foundation
+import Testing
+@testable import Trackex
+
+/// The first-run flow (docs/design/DESIGN.md, "First run"): eight pages, Back on 2 to 7, "Set up later" on 4 and
+/// 5, "Already paired" on a Back to Connect, the saved page reconciled with the live facts on resume.
+@Suite struct OnboardingFlowStateTests {
+    private let fresh = OnboardingFacts(locationAnswered: false, paired: false, zonesSettled: false, healthAvailable: true)
+    private var paired: OnboardingFacts {
+        OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: false, healthAvailable: true)
+    }
+
+    private func flow(at page: OnboardingPageID, facts: OnboardingFacts) -> OnboardingFlowState {
+        OnboardingFlowState(saved: OnboardingFlowState.Saved(page: page, hubDeferred: false), facts: facts)
+    }
+
+    @Test func aFirstLaunchStartsOnWelcomeWithOneOfEightSegments() {
+        let state = OnboardingFlowState(saved: nil, facts: fresh)
+        #expect(state.page == .welcome)
+        #expect(state.progress == OnboardingProgress(index: 1, count: 8))
+        #expect(state.progress.accessibilityLabel == "Step 1 of 8")
+        #expect(OnboardingPageID.allCases.count == 8)
+    }
+
+    @Test func forwardWalksEveryPageInOrderOnceThePairingAndZonesAllowIt() {
+        var state = OnboardingFlowState(saved: nil, facts: fresh)
+        var order = [state.page]
+        for _ in 0..<3 {
+            state.advance()
+            order.append(state.page)
+        }
+        #expect(order == [.welcome, .tracking, .privacy, .hubSetup])
+        state.advance()
+        #expect(state.page == .connect)
+        // Connect holds until the pairing exists.
+        state.advance()
+        #expect(state.page == .connect)
+        state.update(paired)
+        state.advance()
+        #expect(state.page == .connectionTest && state.progress.accessibilityLabel == "Step 6 of 8")
+        state.advance()
+        #expect(state.page == .health)
+        // Page 7 holds until the zones are settled.
+        state.advance()
+        #expect(state.page == .health)
+        var settled = paired
+        settled.zonesSettled = true
+        state.update(settled)
+        state.advance()
+        #expect(state.page == .loading && state.direction == .forward)
+        // Nothing follows Loading: finishing is the shell's.
+        state.advance()
+        #expect(state.page == .loading)
+    }
+
+    @Test func backIsOfferedOnPagesTwoToSevenOnly() {
+        let everything = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: true, healthAvailable: true)
+        let offered = OnboardingPageID.allCases.filter { page in
+            var state = OnboardingFlowState(saved: nil, facts: fresh)
+            state.update(everything)
+            while state.page != page { state.advance() }
+            return state.canGoBack
+        }
+        #expect(offered == [.tracking, .privacy, .hubSetup, .connect, .connectionTest, .health])
+
+        var welcome = OnboardingFlowState(saved: nil, facts: fresh)
+        welcome.goBack()
+        #expect(welcome.page == .welcome)
+        var loading = flow(at: .loading, facts: everything)
+        loading.goBack()
+        #expect(loading.page == .loading)
+        var privacy = flow(at: .privacy, facts: fresh)
+        privacy.goBack()
+        #expect(privacy.page == .tracking && privacy.direction == .back)
+    }
+
+    @Test func setUpLaterOnHubSetupOrConnectGoesToTheHandOffOnly() {
+        for page in [OnboardingPageID.hubSetup, .connect] {
+            var state = flow(at: page, facts: fresh)
+            #expect(state.offersSetUpLater)
+            state.setUpLater()
+            #expect(state.page == .loading && state.hubDeferred && !state.canGoBack)
+            #expect(state.saved == .init(page: .loading, hubDeferred: true))
+        }
+        var privacy = flow(at: .privacy, facts: fresh)
+        #expect(!privacy.offersSetUpLater)
+        privacy.setUpLater()
+        #expect(privacy.page == .privacy && !privacy.hubDeferred)
+        // The deferral survives a relaunch while still unpaired.
+        let resumed = OnboardingFlowState(saved: OnboardingFlowState.Saved(page: .loading, hubDeferred: true), facts: fresh)
+        #expect(resumed.page == .loading && resumed.hubDeferred)
+    }
+
+    @Test func backToConnectAfterPairingShowsAlreadyPaired() {
+        var state = flow(at: .connectionTest, facts: paired)
+        #expect(!state.showsAlreadyPaired)
+        state.goBack()
+        #expect(state.page == .connect && state.showsAlreadyPaired)
+        // Continue goes on to the test again rather than pairing a second time.
+        state.advance()
+        #expect(state.page == .connectionTest)
+        // Unpaired, Connect is the pairing page.
+        #expect(!flow(at: .connect, facts: fresh).showsAlreadyPaired)
+    }
+
+    @Test func resumeRaisesTheSavedPageToTheFloorTheFactsProve() {
+        // An install from before the saved page, already paired: straight to the connection test.
+        #expect(OnboardingFlowState(saved: nil, facts: paired).page == .connectionTest)
+        // Location answered: past Tracking.
+        let located = OnboardingFacts(locationAnswered: true, paired: false, zonesSettled: false, healthAvailable: true)
+        #expect(OnboardingFlowState(saved: nil, facts: located).page == .privacy)
+        #expect(flow(at: .tracking, facts: located).page == .privacy)
+        // A later saved page stays.
+        #expect(flow(at: .connect, facts: located).page == .connect)
+    }
+
+    @Test func resumeCapsTheSavedPageAtTheCeilingTheFactsAllow() {
+        // The pairing went away: back to Connect.
+        #expect(flow(at: .health, facts: fresh).page == .connect)
+        #expect(flow(at: .loading, facts: fresh).page == .connect)
+        // Zones still to settle: page 7, not Loading.
+        #expect(flow(at: .loading, facts: paired).page == .health)
+        // A pairing lost while running also returns to Connect.
+        var running = flow(at: .connectionTest, facts: paired)
+        running.update(fresh)
+        #expect(running.page == .connect && running.direction == .back)
+        // Back is not undone by the floor while running: Tracking stays reachable after a Location answer.
+        var back = flow(at: .privacy, facts: paired.with(paired: false))
+        back.goBack()
+        back.update(paired.with(paired: false))
+        #expect(back.page == .tracking)
+    }
+
+    @Test func healthIsSkippedWithoutHealthUnlessTheZonesStillNeedSettling() {
+        let noHealth = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: true, healthAvailable: false)
+        var state = flow(at: .connectionTest, facts: noHealth)
+        state.advance()
+        #expect(state.page == .loading)
+        #expect(flow(at: .health, facts: noHealth).page == .loading)
+
+        // The zone gate still applies without Health.
+        let gated = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: false, healthAvailable: false)
+        var waiting = flow(at: .connectionTest, facts: gated)
+        #expect(waiting.showsHealthPage)
+        waiting.advance()
+        #expect(waiting.page == .health)
+    }
+
+    @Test func returnToPairingShowsConnectToPairAgain() {
+        var state = flow(at: .connectionTest, facts: paired)
+        state.update(paired.with(paired: false))
+        state.returnToPairing()
+        #expect(state.page == .connect && !state.showsAlreadyPaired)
+    }
+}
+
+private extension OnboardingFacts {
+    func with(paired: Bool) -> OnboardingFacts {
+        var copy = self
+        copy.paired = paired
+        return copy
+    }
+}
+
+/// The saved page outlives a relaunch and is cleared when first run ends.
+@Suite @MainActor struct OnboardingSavedPageTests {
+    @Test func theSavedPageSurvivesARelaunchAndFinishingClearsIt() {
+        let defaults = freshDefaults()
+        let router = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
+        #expect(router.savedOnboarding == nil)
+        router.saveOnboarding(OnboardingFlowState.Saved(page: .connect, hubDeferred: false))
+        let relaunched = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
+        #expect(relaunched.savedOnboarding == OnboardingFlowState.Saved(page: .connect, hubDeferred: false))
+        relaunched.saveOnboarding(OnboardingFlowState.Saved(page: .loading, hubDeferred: true))
+        #expect(relaunched.savedOnboarding?.hubDeferred == true)
+        relaunched.finishOnboarding()
+        #expect(relaunched.savedOnboarding == nil && relaunched.onboardingFinished)
+    }
+}

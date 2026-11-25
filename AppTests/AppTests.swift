@@ -103,31 +103,6 @@ private let paired = PairingState.paired(credential)
     }
 }
 
-@Suite struct OnboardingStepTests {
-    private let nothing = PermissionFacts(location: .notAsked, notifications: .notAsked)
-
-    @Test func asksLocationNotificationsThenPairsThenImports() {
-        var facts = nothing
-        var step = OnboardingStep.first(facts: facts, paired: false)
-        var order = [step]
-        facts.location = .granted
-        step = step.next(facts: facts, paired: false); order.append(step)
-        facts.notifications = .refused
-        step = step.next(facts: facts, paired: false); order.append(step)
-        step = step.next(facts: facts, paired: true); order.append(step)
-        #expect(order == [.location, .notifications, .pairing, .importHistory])
-        #expect(OnboardingStep.allCases.count == 4)
-    }
-
-    @Test func aRefusalMovesOnAndAnsweredStepsAreSkipped() {
-        let answered = PermissionFacts(location: .limited, notifications: .refused)
-        #expect(OnboardingStep.first(facts: answered, paired: false) == .pairing)
-        #expect(OnboardingStep.first(facts: answered, paired: true) == .importHistory)
-        #expect(OnboardingStep.location.next(facts: nothing, paired: false) == .notifications)
-        #expect(OnboardingStep.importHistory.next(facts: answered, paired: true) == .importHistory)
-    }
-}
-
 @Suite struct InvitationInputTests {
     private let line = #"{"hub_url":"https://10.8.0.1:8443","tls_pin":""#
         + String(repeating: "9f", count: 32) + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#

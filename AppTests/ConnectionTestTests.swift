@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import Trackex
+
+/// A hub whose days read answers from a script (one entry per read; the last repeats): nil is success.
+/// Everything else fails as not paired.
+private final class ReadScriptHub: HubAPI, @unchecked Sendable {
+    private let lock = NSLock()
+    private var script: [HubError?]
+    private var reads = 0
+    let state: PairingState
+
+    init(_ script: [HubError?], host: String = "hub.example") {
+        self.script = script
+        state = .paired(HubCredential(
+            hubURL: URL(string: "https://\(host):8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
+            expiresAt: Date(timeIntervalSince1970: 1_900_000_000)))
+    }
+
+    var readCount: Int { lock.withLock { reads } }
+
+    func pairingState() async -> PairingState { state }
+    func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage> {
+        let outcome = lock.withLock {
+            defer { reads += 1 }
+            return script[min(reads, script.count - 1)]
+        }
+        if let outcome { throw outcome }
+        return .fresh(DaysPage(days: [], cursor: nil), etag: nil)
+    }
+
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
+    func rotate() async throws -> HubCredential { throw HubError.notPaired }
+    func revoke() async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
+        throw HubError.notPaired
+    }
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage> { throw HubError.notPaired }
+    func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
+}
+
+@Suite @MainActor struct ConnectionTestTests {
+    private func test(
+        _ hub: ReadScriptHub, denied: Bool = false, probed: Locked<Int> = Locked(0)
+    ) -> ConnectionTest {
+        ConnectionTest(
+            hub: hub, retry: .init(attempts: 2, delay: .zero), pace: .zero,
+            localNetworkDenied: { probed.mutate { $0 += 1 }; return denied }, sleep: { _ in })
+    }
+
+    @Test func everyCheckPassesInOrderOnASuccessfulRead() async {
+        let hub = ReadScriptHub([nil])
+        let run = test(hub)
+        #expect(run.phase == .idle)
+        await run.run()
+        #expect(run.states == [.passed, .passed, .passed] && run.phase == .passed && run.failure == nil)
+        #expect(hub.readCount == 1 && run.hubHost == "hub.example")
+    }
+
+    @Test func eachErrorMapsToItsCauseAndTheCheckItBelongsTo() {
+        let rejected = HubError.rejected(status: 400, code: "invalid_query", message: "bad")
+        let cases: [(HubError, ConnectionFailure)] = [
+            (.unreachable, .hubUnreachable),
+            (.pinMismatch, .pinMismatch),
+            (.unauthorized, .pairingRejected),
+            (.notPaired, .pairingRejected),
+            (.rejected(status: 401, code: "unauthorized", message: ""), .pairingRejected),
+            (rejected, .historyUnreadable),
+            (.server(status: 503, code: nil), .historyUnreadable),
+            (.malformedReply, .historyUnreadable)
+        ]
+        for (error, failure) in cases {
+            #expect(ConnectionTest.classify(error) == failure, "\(error)")
+        }
+        #expect(ConnectionFailure.hubUnreachable.check == .reachable && ConnectionFailure.localNetworkDenied.check == .reachable)
+        #expect(ConnectionFailure.pinMismatch.check == .reachable && ConnectionFailure.pairingRejected.check == .accepted)
+        #expect(ConnectionFailure.historyUnreadable.check == .readable)
+        #expect(ConnectionTest.classify(URLError(.badServerResponse)) == .historyUnreadable)
+    }
+
+    @Test func aFailureStopsAtItsCheckAndLeavesTheLaterOnesWaiting() async {
+        let reachable = test(ReadScriptHub([.pinMismatch]))
+        await reachable.run()
+        #expect(reachable.states == [.failed(.pinMismatch), .pending, .pending] && reachable.phase == .failed(.pinMismatch))
+
+        let accepted = test(ReadScriptHub([.unauthorized]))
+        await accepted.run()
+        #expect(accepted.states == [.passed, .failed(.pairingRejected), .pending])
+
+        let readable = test(ReadScriptHub([.malformedReply]))
+        await readable.run()
+        #expect(readable.states == [.passed, .passed, .failed(.historyUnreadable)])
+    }
+
+    @Test func aTransientErrorIsTriedOnceMoreAndAnAnswerIsNot() async {
+        let flaky = ReadScriptHub([.unreachable, nil])
+        let recovered = test(flaky)
+        await recovered.run()
+        #expect(recovered.phase == .passed && flaky.readCount == 2)
+
+        let down = ReadScriptHub([.unreachable])
+        let unreachable = test(down)
+        await unreachable.run()
+        #expect(unreachable.failure == .hubUnreachable && down.readCount == 2)
+
+        let busy = ReadScriptHub([.server(status: 503, code: nil), nil])
+        let retried = test(busy)
+        await retried.run()
+        #expect(retried.phase == .passed && busy.readCount == 2)
+
+        for error in [HubError.pinMismatch, .unauthorized, .rejected(status: 400, code: "x", message: "")] {
+            let answered = ReadScriptHub([error, nil])
+            await test(answered).run()
+            #expect(answered.readCount == 1, "\(error) must not be retried")
+        }
+    }
+
+    @Test func tryingAgainRerunsFromTheStartAndClearsTheFailure() async {
+        let hub = ReadScriptHub([.unreachable, .unreachable, nil])
+        let run = test(hub)
+        await run.run()
+        #expect(run.failure == .hubUnreachable)
+        await run.run()
+        #expect(run.phase == .passed && run.states == [.passed, .passed, .passed])
+    }
+
+    @Test func aLocalNetworkDenialIsAskedOnlyForAnUnreachableHubOnTheLocalNetwork() async {
+        let asked = Locked(0)
+        let local = test(ReadScriptHub([.unreachable], host: "192.168.1.20"), denied: true, probed: asked)
+        await local.run()
+        #expect(local.failure == .localNetworkDenied && local.hubIsLocal && asked.value == 1)
+
+        // Asked, but the platform did not report a denial: a sleeping hub.
+        let quiet = test(ReadScriptHub([.unreachable], host: "hub.local"), denied: false, probed: asked)
+        await quiet.run()
+        #expect(quiet.failure == .hubUnreachable && asked.value == 2)
+
+        // A public or tunnel-free host is never subject to Local Network access, so the probe is not asked.
+        let far = test(ReadScriptHub([.unreachable], host: "hub.example"), denied: true, probed: asked)
+        await far.run()
+        #expect(far.failure == .hubUnreachable && !far.hubIsLocal && asked.value == 2)
+
+        // Another failure on a local host is not a denial either.
+        let refused = test(ReadScriptHub([.unauthorized], host: "192.168.1.20"), denied: true, probed: asked)
+        await refused.run()
+        #expect(refused.failure == .pairingRejected && asked.value == 2)
+    }
+
+    @Test func localNetworkHostsAreTheLanOnes() {
+        for host in ["192.168.0.5", "10.0.0.2", "172.16.4.1", "172.31.255.1", "169.254.1.1", "hub.local", "nas", "[fd12::1]", "fe80::1"] {
+            #expect(ConnectionTest.isLocalNetworkHost(host), "\(host)")
+        }
+        for host in ["hub.example", "172.32.0.1", "100.64.0.2", "8.8.8.8", "2001:db8::1", "192.169.0.1"] {
+            #expect(!ConnectionTest.isLocalNetworkHost(host), "\(host)")
+        }
+    }
+
+    @Test func onlyAMismatchOrALostPairingOffersNothingButANewPairing() {
+        let newPairing: [ConnectionFailure] = [.pinMismatch, .pairingRejected]
+        for failure in [ConnectionFailure.hubUnreachable, .localNetworkDenied, .pinMismatch, .pairingRejected, .historyUnreadable] {
+            #expect(failure.needsNewPairing == newPairing.contains(failure))
+        }
+        #expect(ConnectionFailure.localNetworkDenied.title == "Local Network is off")
+        #expect(ConnectionFailure.hubUnreachable.message(hubIsLocal: true).contains("Local Network")
+            && !ConnectionFailure.hubUnreachable.message(hubIsLocal: false).contains("Local Network"))
+    }
+
+    @Test func aCancelledRunPutsTheChecksBackToWaiting() async {
+        let hub = ReadScriptHub([.unreachable])
+        let run = ConnectionTest(
+            hub: hub, retry: .init(attempts: 2, delay: .zero), pace: .zero,
+            localNetworkDenied: { false }, sleep: { _ in throw CancellationError() })
+        let task = Task { await run.run() }
+        task.cancel()
+        await task.value
+        #expect(run.states == [.pending, .pending, .pending] && run.phase == .idle)
+    }
+}

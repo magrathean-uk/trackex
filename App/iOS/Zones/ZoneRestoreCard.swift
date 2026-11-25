@@ -59,4 +59,24 @@ enum ZoneRestoreText {
     static let doneAddingZones = "Done adding zones"
     static let startWithoutZones = "Start without zones"
     static let noZonesToRestore = "No zones to restore"
+
+    // First run, page 7 ("Places to leave out"): the same choices in the onboarding design's words.
+    static let choosePlaces = "Choose places"
+    static let addZone = "Add a zone"
+    static let editZones = "Add or edit zones"
+    static let noZonesYet = "No zones yet"
+    static let noZonesYetDetail = "Add one on the map, or go back to start without zones."
+    static let unnamedZone = "Unnamed zone"
+
+    /// A zone's radius for a review row: "150 m", "1.5 km" (at most two decimals, none when whole).
+    static func radius(_ metres: Double) -> String {
+        guard metres >= 1000 else { return "\(Int(metres.rounded())) m" }
+        return "\((metres / 1000).formatted(.number.precision(.fractionLength(0...2)))) km"
+    }
+
+    /// A zone's name for a review row; a blank name reads as "Unnamed zone".
+    static func displayName(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? unnamedZone : trimmed
+    }
 }
