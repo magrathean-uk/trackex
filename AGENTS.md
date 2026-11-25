@@ -9,11 +9,7 @@ All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_D
 - One test: `scripts/swift-test.sh <TestTarget> --filter <pattern>`; full suite: `scripts/swift-test.sh`; hub tests: `cargo test --manifest-path hub/Cargo.toml`.
 - Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, exact Swift pins); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
 
-## Conventions
-- Only what differs from the language and framework defaults.
-
 ## Project rules
-- Approved targets follow `~/AGENTS.md`: reviewed integration/pushes and existing preview/test deployment; production remains reserved.
 - Local gates only: no hosted CI service is referenced anywhere. GitHub is a private repository used as storage only.
 - The hub is deployed only in the infra-service shape approved in Q17: native service under its own service user, a port registered in the infra `ports.tsv` and bound to the WireGuard address only, its SQLite database in the nightly backup, and no DNS, resolver, WireGuard or network configuration touched.
 - Never: reference a hosted CI service, write build output outside `$CLEAN_DEV_BUILDS/trackex`, or commit pilot logs, exported zones or coordinates.
