@@ -39,7 +39,8 @@ final class DaysModel {
     private let zones: (any ZoneStoring)?
     private let deletions: (any DeletionCoordinator)?
     private let isOffline: @MainActor () -> Bool
-    private let today: @MainActor () -> LocalDay
+    private let indexReader: DaysIndexReader
+    private let log: (any DiagnosticsLog)?
     private var loading = false
     private var refreshQueued = false
     /// Days deleted here, and whether an area was, since the running read began: that read's reply may have
@@ -55,13 +56,15 @@ final class DaysModel {
     init(
         history: any HistoryReading, zones: (any ZoneStoring)?, deletions: (any DeletionCoordinator)? = nil,
         isOffline: @escaping @MainActor () -> Bool = { NetworkPath.shared.isOffline },
-        today: @escaping @MainActor () -> LocalDay = { DaysSummary.today() }
+        today: @escaping @MainActor () -> LocalDay = { DaysSummary.today() },
+        indexRange: DaysIndexRange? = nil, log: (any DiagnosticsLog)? = nil
     ) {
+        indexReader = DaysIndexReader(history: history, range: indexRange ?? .shared, today: today)
+        self.log = log
         self.history = history
         self.zones = zones
         self.deletions = deletions
         self.isOffline = isOffline
-        self.today = today
     }
 
     var months: [DaysMonth] { DaysMonth.groups(days) }
@@ -69,18 +72,6 @@ final class DaysModel {
     func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary { DaysSummary(days: days, today: today) }
 
     var isSaved: Bool { origin == .cache }
-
-    /// The whole day index in one read and one saved copy, so a new year or decade never needs a window
-    /// that was not saved. Every `LocalDay` lies in it.
-    static let wholeIndex = (LocalDay(year: 1, month: 1, day: 1)!, LocalDay(year: 9999, month: 12, day: 31)!)
-
-    /// For a hub from before whole-range reads (it refuses more than 3660 days): ten-year windows from 1970
-    /// through the end of next year.
-    static func olderHubWindows(today: LocalDay) -> [(LocalDay, LocalDay)] {
-        guard let first = LocalDay(year: 1970, month: 1, day: 1), let last = LocalDay(year: today.year + 1, month: 12, day: 31)
-        else { return [] }
-        return DayRangeWindows.windows(from: first, to: last)
-    }
 
     /// Reads the day index, the tracks and the clip circles. One read runs at a time; a call during a read
     /// queues one more read after it, because that read may have started before the change that asked.
@@ -138,6 +129,9 @@ final class DaysModel {
 
     // MARK: Reading
 
+    /// Rows first: a saved copy (when nothing is shown yet) and then the index are published as they arrive;
+    /// the tracks, read alongside, only add thumbnails. Pending deletions are read after each reply, so a
+    /// deletion made while it was out still applies, and one made while the tracks are out has left the rows.
     private func readOnce() async {
         defer {
             // Read when the result arrives, so the wording matches the connection at that moment.
@@ -146,60 +140,76 @@ final class DaysModel {
         }
         deletedDuringRead = []
         areaDeletedDuringRead = false
-        let index = await readIndex()
-        let trackSet = try? await history.tracks(period: .all, level: MapSimplification.coarsest)
-        // Read last, after every reply: a deletion made while they were out still applies.
+        let clock = ContinuousClock()
+        let started = clock.now
+        async let trackRead = Self.readTracks(history)
+        var saved: HistoryValue<[DaySummary]>?
+        if phase != .ready, let copy = await indexReader.readSaved(), !copy.value.isEmpty {
+            let pending = await pendingDeletions()
+            publishRows(copy.value, gone: pending.days.union(deletedDuringRead), areaPending: pending.area || areaDeletedDuringRead)
+            saved = copy
+        }
+        let index = await indexReader.read()
+        let indexTime = clock.now - started
         let pending = await pendingDeletions()
         let gone = pending.days.union(deletedDuringRead)
         let areaPending = pending.area || areaDeletedDuringRead
-        guard let index else {
+        if let index {
+            publishRows(index.value, gone: gone, areaPending: areaPending)
+            origin = index.origin
+            cacheCause = index.origin == .cache ? (index.cacheCause ?? .unreachable) : nil
+            fetchedAt = index.fetchedAt
+        } else {
             remove(gone)
             if areaPending { days = days.map(Self.updating) }
+            if let saved, origin == nil {
+                // Only the saved copy could be shown: say so.
+                origin = .cache
+                cacheCause = .unreachable
+                fetchedAt = saved.fetchedAt
+            }
             if phase != .ready { phase = .failed }
-            rebuildThumbnails()
-            return
         }
-        days = index.value.filter { !gone.contains($0.date) }.map { areaPending ? Self.updating($0) : $0 }
+        let (trackSet, tracksTime) = await trackRead
+        // Only for the days listed now: a deletion made while the tracks were out has left the rows.
         let shown = Set(days.map(\.date))
-        if let trackSet {
+        if index != nil, let trackSet {
             setTracks(Dictionary(trackSet.value.days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
                 .filter { shown.contains($0.key) })
         } else {
             // The thumbnails already known stay, for the days still listed.
             setTracks(tracks.filter { shown.contains($0.key) })
         }
-        origin = index.origin
-        cacheCause = index.origin == .cache ? (index.cacheCause ?? .unreachable) : nil
-        fetchedAt = index.fetchedAt
-        phase = .ready
         // The circles may have changed with the history (a deletion confirmed, a zone saved elsewhere).
         rebuildThumbnails()
+        let source = index.map { $0.origin == .cache ? "saved" : "hub" } ?? "failed"
+        log?.record(DiagnosticsEvent(kind: .session, fields: [
+            "event": .string("days_load"), "index_ms": .int(Self.milliseconds(indexTime)),
+            "tracks_ms": .int(Self.milliseconds(tracksTime)), "rows": .int(days.count), "index_from": .string(source),
+            "saved_first": .bool(saved != nil), "windows": .bool(indexReader.range.refusesWhole), "tracks_ok": .bool(trackSet != nil)
+        ]))
     }
 
-    /// The whole index in one read; a hub that refuses the whole range is read in windows. Nil when any
-    /// part failed: a missing window would make partial records.
-    private func readIndex() async -> HistoryValue<[DaySummary]>? {
-        do {
-            return try await history.days(from: Self.wholeIndex.0, to: Self.wholeIndex.1)
-        } catch HubError.rejected(let status, _, _) where status == 400 {
-            var summaries: [DaySummary] = []
-            var fetched: Date?
-            var cause: HistoryCacheCause?
-            var fromCache = false
-            for (start, end) in Self.olderHubWindows(today: today()) {
-                guard let value = try? await history.days(from: start, to: end) else { return nil }
-                summaries += value.value
-                fetched = min(fetched ?? value.fetchedAt, value.fetchedAt)
-                if value.origin == .cache {
-                    fromCache = true
-                    cause = cause ?? value.cacheCause
-                }
-            }
-            return HistoryValue(
-                value: summaries, origin: fromCache ? .cache : .hub, fetchedAt: fetched ?? Date(), cacheCause: cause)
-        } catch {
-            return nil
-        }
+    /// The rows of an index, without the deleted days and with every figure updating while an area deletion is
+    /// unconfirmed; the thumbnails already known stay for the days still listed.
+    private func publishRows(_ index: [DaySummary], gone: Set<LocalDay>, areaPending: Bool) {
+        days = index.filter { !gone.contains($0.date) }.map { areaPending ? Self.updating($0) : $0 }
+        let shown = Set(days.map(\.date))
+        setTracks(tracks.filter { shown.contains($0.key) })
+        phase = .ready
+    }
+
+    /// Every route of the history at the coarsest level, only for the thumbnails, with how long the read took.
+    nonisolated private static func readTracks(_ history: any HistoryReading) async -> (HistoryValue<TrackSet>?, Duration) {
+        let clock = ContinuousClock()
+        let started = clock.now
+        let value = try? await history.tracks(period: .all, level: MapSimplification.coarsest)
+        return (value, clock.now - started)
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Int {
+        let (seconds, attoseconds) = duration.components
+        return Int(seconds) * 1000 + Int(attoseconds / 1_000_000_000_000_000)
     }
 
     /// Days with a deletion not yet confirmed, and whether any area deletion is unconfirmed.

@@ -90,6 +90,8 @@ extension DaysModel {
     /// The app's Days data: its history (or the UI tests' stand-in), zones and deletions.
     convenience init(model: AppModel) {
         let environment = model.environment
-        self.init(history: DaysUITest.history(environment.history), zones: environment.zones, deletions: environment.deletions)
+        self.init(
+            history: DaysUITest.history(environment.history), zones: environment.zones, deletions: environment.deletions,
+            log: environment.diagnostics)
     }
 }
