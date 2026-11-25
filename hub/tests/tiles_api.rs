@@ -834,9 +834,20 @@ async fn tiles_v2_carries_the_newest_day_speed_bin_and_weight_per_segment_and_v1
 #[derive(serde::Deserialize)]
 struct Summary {
     revision: String,
-    days: Vec<String>,
+    deletions: u64,
+    days: Option<DayBits>,
+    day_count: u64,
     vertices: u64,
+    points: u64,
+    cold: u64,
     bounds: Option<Bounds>,
+}
+
+#[derive(serde::Deserialize)]
+struct DayBits {
+    first: String,
+    span: usize,
+    bits: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -852,8 +863,69 @@ fn summary_of(r: &Raw) -> Summary {
     axum::Json::<Summary>::from_bytes(&r.body).unwrap().0
 }
 
-/// B3b: the tile summary gives a tile-mode client the day list, the level-3 vertex count, a revision
-/// and the bounds in a small reply, so it never reads the whole-history tracks.
+/// Standard base64 with padding, decoded.
+fn unbase64(s: &str) -> Vec<u8> {
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => panic!("not base64: {}", c as char),
+    };
+    assert_eq!(s.len() % 4, 0, "padded");
+    let mut out = Vec::new();
+    for chunk in s.as_bytes().chunks(4) {
+        let pad = chunk.iter().filter(|&&c| c == b'=').count();
+        let n = chunk[..4 - pad]
+            .iter()
+            .fold(0u32, |n, &c| n << 6 | u32::from(value(c)))
+            << (6 * pad);
+        for i in 0..3 - pad {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    out
+}
+
+/// The listed days of a summary, ascending: bit `i` (byte `i / 8`, least significant bit first)
+/// is day `first + i`.
+fn listed_days(v: &Summary) -> Vec<String> {
+    let Some(d) = &v.days else {
+        return Vec::new();
+    };
+    let bytes = unbase64(&d.bits);
+    assert_eq!(bytes.len(), d.span.div_ceil(8));
+    let first = hub::geo::parse_date(&d.first).unwrap();
+    (0..d.span)
+        .filter(|i| bytes[i / 8] >> (i % 8) & 1 == 1)
+        .map(|i| format_utc_ms((first + i as i64) * 86_400_000)[..10].to_owned())
+        .collect()
+}
+
+/// One point on each of `days` (UTC days since 1970) straight into the database, at `(lat, lon)`.
+fn insert_days(hub: &Hub, days: impl Iterator<Item = i64>, lat: f64, lon: f64) {
+    let mut conn = hub.db();
+    let tx = conn.transaction().unwrap();
+    {
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                 horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('d', ?1, 0, ?2, ?3, ?4, 5.0, 5.0, -1.0, 'phone', 0, 0, 0)",
+            )
+            .unwrap();
+        for d in days {
+            let ts = d * 86_400_000 + 43_200_000;
+            stmt.execute(rusqlite::params![ts, &format_utc_ms(ts)[..10], lat, lon])
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+/// B3b and B3 final: the tile summary gives a tile-mode client the day bitmap, the counts, a
+/// revision and the bounds in a small reply, so it never reads the whole-history tracks.
 #[tokio::test]
 async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_ingest() {
     let hub = Hub::start("tiles-summary").await;
@@ -862,23 +934,38 @@ async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_in
     let r = send(&hub, "GET", "/v1/tiles/summary?v=2", true, &[]).await;
     assert_eq!(r.status, 400);
 
-    // No points: no days, no vertices, no bounds.
+    // No points: no days, no counts, no bounds.
     let empty = summary_of(&send(&hub, "GET", "/v1/tiles/summary", true, &[]).await);
-    assert!(empty.days.is_empty());
-    assert_eq!(empty.vertices, 0);
+    assert!(empty.days.is_none());
+    assert_eq!(
+        (empty.day_count, empty.vertices, empty.points, empty.cold),
+        (0, 0, 0, 0)
+    );
+    assert_eq!(empty.deletions, 0);
     assert!(empty.bounds.is_none());
     assert_eq!(empty.revision.len(), 32);
 
     hub.ingest(&features(&track("phone", LAT, LON, 30), None))
         .await;
+    // Cold: the day is listed with no vertices yet, and counted cold.
+    let cold = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    let c = summary_of(&cold);
+    assert_eq!((c.day_count, c.vertices, c.points, c.cold), (1, 0, 30, 1));
     hub.warm();
     let first = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    assert_eq!(
+        first.cache_control, None,
+        "a summary is a plain validated reply"
+    );
     let v = summary_of(&first);
-    assert_eq!(v.days, [DAY]);
+    assert_eq!(listed_days(&v), [DAY]);
+    let days = v.days.as_ref().unwrap();
+    assert_eq!((days.first.as_str(), days.span), (DAY, 1));
+    assert_eq!((v.day_count, v.points, v.cold, v.deletions), (1, 30, 0, 0));
     let level3 = day_vertices(&hub, 3).await.len() as u64;
     assert!(level3 > 0);
     assert_eq!(v.vertices, level3);
-    let b = v.bounds.unwrap();
+    let b = v.bounds.as_ref().unwrap();
     assert!(
         b.west <= LON && b.east >= LON + 0.029,
         "{} {}",
@@ -891,6 +978,9 @@ async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_in
         "a box around the points, not the world"
     );
     assert_ne!(v.revision, empty.revision);
+    // The warmer building geometry moves the ETag but not the revision, which follows the data.
+    assert_eq!(v.revision, c.revision);
+    assert_ne!(first.etag, cold.etag);
     let tag = first.etag.clone().unwrap();
 
     // Unchanged: a 304. A new point on the day moves the revision and the tag.
@@ -902,7 +992,10 @@ async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_in
         &[("If-None-Match", &tag)],
     )
     .await;
-    assert_eq!((r.status, r.body.len()), (304, 0));
+    assert_eq!(
+        (r.status, r.body.len(), r.etag.as_deref()),
+        (304, 0, Some(tag.as_str()))
+    );
     let more: Vec<Point> = (0..2)
         .map(|i| {
             phone_point(
@@ -925,5 +1018,167 @@ async fn tiles_summary_lists_days_vertices_bounds_and_a_revision_that_follows_in
     assert!(second.body.len() < 1024);
     let v2 = summary_of(&second);
     assert_ne!(v2.revision, v.revision);
-    assert_eq!(v2.days, [DAY]);
+    assert_eq!(listed_days(&v2), [DAY]);
+    assert_eq!(v2.points, 32);
+}
+
+/// B3 final (blocker 5): the deletion counter only rises, whatever removes the points, and every
+/// removal moves the revision and the tag.
+#[tokio::test]
+async fn tiles_summary_deletions_rise_with_every_removal_of_points() {
+    let hub = Hub::start("tiles-summary-deletions").await;
+    hub.ingest(&features(&track("phone", LAT, LON, 30), None))
+        .await;
+    hub.warm();
+    let before = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    let b = summary_of(&before);
+    assert_eq!(b.deletions, 0);
+    let r = send(&hub, "DELETE", &format!("/v1/days/{DAY}"), true, &[]).await;
+    assert_eq!(r.status, 200);
+    let after = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    let a = summary_of(&after);
+    assert!(a.deletions >= 30, "{}", a.deletions);
+    assert_ne!(a.revision, b.revision);
+    assert_ne!(after.etag, before.etag);
+    assert!(a.days.is_none() && a.bounds.is_none());
+    assert_eq!(a.day_count, 0);
+    assert_eq!(a.points, 0);
+}
+
+/// B3 final (blocker 6): a long history (20 000 days, one point each, every other day) gives a
+/// small body whose bitmap decodes back to exactly the listed days.
+#[tokio::test]
+async fn tiles_summary_of_twenty_thousand_days_is_small_and_decodes_exactly() {
+    let hub = Hub::start("tiles-summary-days").await;
+    // 1970-01-01 plus 2 * i days (about 110 years of every other day), and a lone day apart.
+    let days: Vec<i64> = (0..20_000i64).map(|i| 2 * i + 3).collect();
+    insert_days(&hub, days.iter().copied(), LAT, LON);
+    let r = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    assert!(r.body.len() < 16 * 1024, "{} bytes", r.body.len());
+    let v = summary_of(&r);
+    assert_eq!((v.day_count, v.points, v.cold), (20_000, 20_000, 20_000));
+    let expected: Vec<String> = days
+        .iter()
+        .map(|d| format_utc_ms(d * 86_400_000)[..10].to_owned())
+        .collect();
+    assert_eq!(listed_days(&v), expected);
+    assert_eq!(v.days.as_ref().unwrap().span, 39_999);
+}
+
+/// B3 final (blocker 6): the widest span the store holds (0000-01-01 to 9999-12-31) stays under
+/// the 1 MiB cap and decodes to its two days.
+#[tokio::test]
+async fn tiles_summary_at_the_widest_span_stays_under_one_mebibyte() {
+    let hub = Hub::start("tiles-summary-extreme").await;
+    hub.db()
+        .execute_batch(
+            "INSERT INTO day_index (day, point_count, generation)
+             VALUES ('0000-01-01', 1, 1), ('9999-12-31', 1, 1), ('2026-06-14', 1, 1)",
+        )
+        .unwrap();
+    let r = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
+    assert!(r.body.len() < 1 << 20, "{} bytes", r.body.len());
+    let v = summary_of(&r);
+    let span = hub::geo::parse_date("9999-12-31").unwrap()
+        - hub::geo::parse_date("0000-01-01").unwrap()
+        + 1;
+    assert_eq!(v.days.as_ref().unwrap().span as i64, span);
+    assert_eq!(v.days.as_ref().unwrap().first, "0000-01-01");
+    assert_eq!(v.day_count, 3);
+    let bytes = unbase64(&v.days.as_ref().unwrap().bits);
+    assert_eq!(bytes.iter().map(|b| b.count_ones()).sum::<u32>(), 3);
+    assert_eq!(bytes[0] & 1, 1);
+}
+
+/// B3 final (blocker 7, hub part): a tracks read rebuilds cold days only within a per-request
+/// point budget; a day past it is left out and the reply is partial (no ETag, `no-store`).
+#[tokio::test]
+async fn tracks_read_builds_cold_days_only_within_the_point_budget() {
+    let hub = Hub::start("tracks-sync-budget").await;
+    let days = ["2026-06-10", "2026-06-11", "2026-06-12"];
+    for (i, day) in days.iter().enumerate() {
+        let p: Vec<Point> = (0..4)
+            .map(|k| {
+                phone_point(
+                    hub::geo::parse_date(day).unwrap() * 86_400_000 + 43_200_000 + k * 20_000,
+                    LAT,
+                    LON + i as f64 * 0.5 + k as f64 * 0.001,
+                )
+            })
+            .collect();
+        insert_direct(&mut hub.db(), &p, DEVICE);
+    }
+    // The day index counts 60 000 points on the later two: the first cold day (small) is built,
+    // the second fits no more of the 100 000, and so does the third.
+    hub.db()
+        .execute(
+            "UPDATE day_index SET point_count = 60000 WHERE day IN ('2026-06-11', '2026-06-12')",
+            [],
+        )
+        .unwrap();
+    let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(r.etag, None, "a partial reply carries no validator");
+    assert_eq!(r.cache_control.as_deref(), Some("no-store"));
+    let t = axum::Json::<Tracks>::from_bytes(&r.body).unwrap().0;
+    let dates: Vec<&str> = t
+        .features
+        .iter()
+        .map(|f| f.properties.date.as_str())
+        .collect();
+    assert!(dates.iter().all(|d| *d != "2026-06-12"), "{dates:?}");
+    let built = |day: &str| {
+        count(
+            &hub,
+            &format!("SELECT count(*) FROM day_geometry WHERE day = '{day}'"),
+        )
+    };
+    assert_eq!(built("2026-06-10"), 4);
+    assert_eq!(
+        built("2026-06-11") + built("2026-06-12"),
+        4,
+        "one more day fits, not both"
+    );
+
+    // A single cold day larger than the whole budget is never built on a read.
+    hub.db()
+        .execute(
+            "UPDATE day_index SET point_count = 200000 WHERE day = '2026-06-12'",
+            [],
+        )
+        .unwrap();
+    hub.db().execute("DELETE FROM day_geometry", []).unwrap();
+    let r = send(
+        &hub,
+        "GET",
+        "/v1/tracks?period=day&at=2026-06-12&level=3",
+        true,
+        &[],
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.etag, r.cache_control.as_deref()),
+        (200, None, Some("no-store"))
+    );
+    assert_eq!(built("2026-06-12"), 0);
+
+    // Warm (the background warmer's work): complete, with its validator, as before.
+    hub.warm();
+    let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
+    assert_eq!(r.status, 200);
+    assert!(r.etag.is_some() && r.cache_control.is_none());
+    let t = axum::Json::<Tracks>::from_bytes(&r.body).unwrap().0;
+    assert_eq!(t.features.len(), 3);
+}
+
+/// B3 final: a small cold history is still built on the read and keeps its validator.
+#[tokio::test]
+async fn tracks_read_of_a_small_cold_history_keeps_its_validator() {
+    let hub = Hub::start("tracks-small-cold").await;
+    hub.ingest(&features(&track("phone", LAT, LON, 30), None))
+        .await;
+    let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
+    assert_eq!(r.status, 200);
+    assert!(r.etag.is_some() && r.cache_control.is_none());
+    assert!(String::from_utf8_lossy(&r.body).contains(DAY));
 }

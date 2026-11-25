@@ -139,6 +139,75 @@ pub fn day_boxes(conn: &Connection, day: &str) -> Result<Vec<Bounds>, StoreError
     Ok(out)
 }
 
+/// The query of [`root_bounds`]: the R*Tree's root node, one row by its key.
+pub const ROOT_NODE_SQL: &str = "SELECT data FROM day_bounds_node WHERE nodeno = 1";
+
+/// The bounds of every box in `day_bounds`, read from the R*Tree's root node alone (one row of
+/// its `_node` shadow table, never a scan of the boxes). SQLite keeps each parent cell the tight
+/// union of its children on insert and on delete, so the union of the root's cells is the bound of
+/// every row; `None` for an empty tree. A node that cannot be read as a root node also gives
+/// `None` (logged once on stderr), never a scan.
+pub fn root_bounds(conn: &Connection) -> Result<Option<Bounds>, StoreError> {
+    let node: Option<Vec<u8>> = conn
+        .prepare_cached(ROOT_NODE_SQL)?
+        .query_row([], |r| r.get(0))
+        .optional()?;
+    let Some(node) = node else {
+        return Ok(None);
+    };
+    match parse_root_node(&node) {
+        Some(bounds) => Ok(bounds),
+        None => {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| {
+                crate::api::log_stderr("trackex-hub: day_bounds root node is not readable");
+            });
+            Ok(None)
+        }
+    }
+}
+
+/// The union of the cells of an R*Tree root node: a 2-byte big-endian depth, a 2-byte big-endian
+/// cell count, then per cell an 8-byte big-endian rowid and `min_lon, max_lon, min_lat, max_lat`
+/// as 4-byte big-endian IEEE f32. `Some(None)` for no cell; `None` for a node too short for its
+/// cell count or holding a non-finite coordinate.
+fn parse_root_node(node: &[u8]) -> Option<Option<Bounds>> {
+    const CELL: usize = 8 + 4 * 4;
+    let count = usize::from(u16::from_be_bytes(node.get(2..4)?.try_into().ok()?));
+    let cells = node.get(4..)?.get(..count.checked_mul(CELL)?)?;
+    let mut union: Option<Bounds> = None;
+    for cell in cells.as_chunks::<CELL>().0 {
+        let f = |i: usize| {
+            let at = 8 + 4 * i;
+            f64::from(f32::from_be_bytes(
+                cell[at..at + 4].try_into().expect("4 bytes"),
+            ))
+        };
+        let b = Bounds {
+            min_lon: f(0),
+            max_lon: f(1),
+            min_lat: f(2),
+            max_lat: f(3),
+        };
+        if ![b.min_lon, b.max_lon, b.min_lat, b.max_lat]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        union = Some(match union {
+            None => b,
+            Some(u) => Bounds {
+                min_lon: u.min_lon.min(b.min_lon),
+                max_lon: u.max_lon.max(b.max_lon),
+                min_lat: u.min_lat.min(b.min_lat),
+                max_lat: u.max_lat.max(b.max_lat),
+            },
+        });
+    }
+    Some(union)
+}
+
 /// The query of [`touching`]: an R*Tree range search for the boxes that touch the tile, then the
 /// generation of each distinct day.
 pub const TOUCHING_SQL: &str = "SELECT d.day, d.generation FROM day_index d
@@ -242,5 +311,105 @@ mod tests {
                 "{z}/{x}/{y}"
             );
         }
+    }
+
+    fn node(cells: &[(i64, [f32; 4])]) -> Vec<u8> {
+        let mut n = vec![0, 1];
+        n.extend((cells.len() as u16).to_be_bytes());
+        for (id, b) in cells {
+            n.extend(id.to_be_bytes());
+            for v in b {
+                n.extend(v.to_be_bytes());
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn tiles_root_node_unions_its_cells() {
+        let n = node(&[(1, [1.0, 2.0, 10.0, 11.0]), (2, [-3.5, 0.5, 9.0, 12.5])]);
+        let b = parse_root_node(&n).unwrap().unwrap();
+        assert_eq!(
+            (b.min_lon, b.max_lon, b.min_lat, b.max_lat),
+            (-3.5, 2.0, 9.0, 12.5)
+        );
+        assert_eq!(parse_root_node(&node(&[])), Some(None));
+    }
+
+    #[test]
+    fn tiles_root_node_that_is_short_or_not_finite_is_unreadable() {
+        let n = node(&[(1, [1.0, 2.0, 10.0, 11.0])]);
+        assert_eq!(parse_root_node(&n[..n.len() - 1]), None);
+        assert_eq!(parse_root_node(&n[..3]), None);
+        assert_eq!(parse_root_node(&[]), None);
+        assert_eq!(
+            parse_root_node(&node(&[(1, [f32::NAN, 2.0, 10.0, 11.0])])),
+            None
+        );
+    }
+
+    #[test]
+    fn tiles_root_bounds_equal_the_scan_after_inserts_and_after_a_day_is_retaken() {
+        // Review input (B5): the bounds come from the R*Tree root node, which SQLite keeps the
+        // tight union of the rows on insert and on delete.
+        let dir = std::env::temp_dir().join(format!("trackex-root-bounds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("hub.sqlite")).unwrap();
+        let conn = store.conn();
+        assert_eq!(root_bounds(conn).unwrap(), None);
+        let insert = |day: &str, lat: f64, lon: f64, ts: i64| {
+            conn.execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                 horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('d', ?1, 0, ?2, ?3, ?4, 5.0, 5.0, -1.0, 'phone', 0, 0, 0)",
+                params![ts, day, lat, lon],
+            )
+            .unwrap();
+        };
+        let scan = || -> Bounds {
+            conn.query_row(
+                "SELECT min(min_lon), max(max_lon), min(min_lat), max(max_lat) FROM day_bounds",
+                [],
+                |r| {
+                    Ok(Bounds {
+                        min_lon: r.get(0)?,
+                        max_lon: r.get(1)?,
+                        min_lat: r.get(2)?,
+                        max_lat: r.get(3)?,
+                    })
+                },
+            )
+            .unwrap()
+        };
+        let depth = || -> u16 {
+            let d: Vec<u8> = conn.query_row(ROOT_NODE_SQL, [], |r| r.get(0)).unwrap();
+            u16::from_be_bytes([d[0], d[1]])
+        };
+        // A grid of 1/8-degree cells on one day, in a pseudo-random order.
+        for i in 0..6_000i64 {
+            let j = (i * 7_919) % 6_000;
+            insert(
+                "2026-06-10",
+                -30.0 + (j / 100) as f64 * 0.125 + 0.01,
+                -20.0 + (j % 100) as f64 * 0.125 + 0.01,
+                1_000 + i,
+            );
+        }
+        assert!(depth() >= 2, "tree depth {}", depth());
+        assert_eq!(root_bounds(conn).unwrap(), Some(scan()));
+        // The outermost day: far from the grid in both directions.
+        insert("2026-06-11", 70.0, 150.0, 99_000);
+        let wide = root_bounds(conn).unwrap().unwrap();
+        assert_eq!(Some(wide), Some(scan()));
+        assert!(wide.max_lon > 150.0 && wide.max_lat > 70.0);
+        conn.execute("DELETE FROM points WHERE day = '2026-06-11'", [])
+            .unwrap();
+        retake_bounds(conn, "2026-06-11").unwrap();
+        let narrow = root_bounds(conn).unwrap().unwrap();
+        assert_eq!(narrow, scan());
+        assert!(narrow.max_lon < 0.0 && narrow.max_lat < 10.0, "{narrow:?}");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

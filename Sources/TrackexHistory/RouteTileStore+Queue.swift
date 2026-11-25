@@ -5,6 +5,16 @@ import TrackexCore
 /// The download queue of `RouteTileStore`, shared by every draw: at most `maxDownloads` requests at once,
 /// the most recently asked-for key first, a key no longer asked for within `queueLifetime` dropped.
 extension RouteTileStore {
+    public func retryDate(for keys: [RouteTileKey]) -> Date? {
+        let deferred = deferredRevalidationDate()
+        return state.withLock { state in
+            let partial = keys.compactMap { state.memory[$0]?.retryAt }.min()
+            // A summary revision held back by the cap: the drawn tiles are asked for again when it ends.
+            let held = deferred.flatMap { date in keys.contains { state.memory[$0] != nil } ? date : nil }
+            return [partial, held].compactMap(\.self).min()
+        }
+    }
+
     public func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
         let collected = Mutex<[RouteTileKey]>([])
         await load(keys) { changed in collected.withLock { $0 += changed } }
@@ -19,6 +29,7 @@ extension RouteTileStore {
     /// whether the hub serves tiles: unless a draw asks for the same key, its reply is not kept.
     private func run(_ keys: [RouteTileKey], probe: Bool, onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
         let now = clock()
+        applyDeferredRevalidation(now: now)
         let excess: [RouteTileKey] = state.withLock { state in
             Self.markProbe(keys, probe: probe, &state)
             for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {

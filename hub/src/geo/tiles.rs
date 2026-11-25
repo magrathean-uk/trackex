@@ -36,7 +36,7 @@
 //! is a sample of every age rather than the newest days; a tile with more distinct segments than
 //! [`MAX_SEGMENTS_PER_TILE`] keeps the heaviest ones (thinned by weight, never by age).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::day::Line;
 
@@ -144,6 +144,8 @@ pub struct TileSegments {
     current_day: Option<(String, Option<u16>)>,
     current_speed: u8,
     drawn: usize,
+    /// Draws after which [`TileSegments::is_full`] holds.
+    draw_limit: usize,
 }
 
 impl Default for TileSegments {
@@ -154,6 +156,7 @@ impl Default for TileSegments {
             current_day: None,
             current_speed: NO_SPEED,
             drawn: 0,
+            draw_limit: MAX_DRAWS_PER_TILE,
         }
     }
 }
@@ -161,6 +164,14 @@ impl Default for TileSegments {
 impl TileSegments {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A build that stops after `draw_limit` draws instead of [`MAX_DRAWS_PER_TILE`].
+    pub fn with_draw_limit(draw_limit: usize) -> Self {
+        Self {
+            draw_limit,
+            ..Self::default()
+        }
     }
 
     /// The lines added next belong to `day` (`YYYY-MM-DD`); it joins the day list when one of its
@@ -221,7 +232,7 @@ impl TileSegments {
 
     /// Whether the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws).
     pub fn is_full(&self) -> bool {
-        self.drawn >= MAX_DRAWS_PER_TILE
+        self.drawn >= self.draw_limit
     }
 
     pub fn into_weights(self) -> SegmentWeights {
@@ -275,21 +286,46 @@ impl TileSegments {
         self.reindex(picked)
     }
 
-    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], the heaviest when
-    /// there are more, equal weights by a fixed hash of the segment (an even sample over place and
+    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], each day's best
+    /// segment first (so no day vanishes), then the heaviest when there are more, equal weights by a fixed hash of the segment (an even sample over place and
     /// age: a street tile of GPS noise is nearly all weight 1, and a newest-first tie-break would
     /// thin it by age), sorted by key.
     fn payload_parts(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
         let mut picked: Vec<(SegmentKey, Entry)> =
             self.entries.iter().map(|(k, e)| (*k, *e)).collect();
         if picked.len() > MAX_SEGMENTS_PER_TILE {
-            picked.select_nth_unstable_by(MAX_SEGMENTS_PER_TILE - 1, |a, b| {
+            let order = |a: &(SegmentKey, Entry), b: &(SegmentKey, Entry)| {
                 b.1.weight
                     .cmp(&a.1.weight)
                     .then_with(|| key_hash(a.0).cmp(&key_hash(b.0)))
                     .then_with(|| a.0.cmp(&b.0))
-            });
-            picked.truncate(MAX_SEGMENTS_PER_TILE);
+            };
+            // Every day keeps its best segment first (the newest days when there are more days
+            // than the cap), so thinning never drops a day from the tile or its day list.
+            let mut best: HashMap<u16, (SegmentKey, Entry)> = HashMap::new();
+            for p in picked.iter().filter(|p| p.1.day != NO_DAY) {
+                let slot = best.entry(p.1.day).or_insert(*p);
+                if order(p, slot).is_lt() {
+                    *slot = *p;
+                }
+            }
+            let mut kept: Vec<(SegmentKey, Entry)> = best.into_values().collect();
+            if kept.len() > MAX_SEGMENTS_PER_TILE {
+                kept.sort_unstable_by(|a, b| {
+                    self.days[usize::from(b.1.day)].cmp(&self.days[usize::from(a.1.day)])
+                });
+                kept.truncate(MAX_SEGMENTS_PER_TILE);
+            }
+            let held: HashSet<SegmentKey> = kept.iter().map(|p| p.0).collect();
+            picked.retain(|p| !held.contains(&p.0));
+            let room = MAX_SEGMENTS_PER_TILE - kept.len();
+            if room == 0 {
+                picked.clear();
+            } else if picked.len() > room {
+                picked.select_nth_unstable_by(room - 1, order);
+                picked.truncate(room);
+            }
+            picked.extend(kept);
         }
         self.reindex(picked)
     }
@@ -1115,6 +1151,68 @@ mod tests {
         assert!(old.iter().all(|(_, m)| m.weight == 3));
         let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
         assert!(keys.windows(2).all(|p| p[0] < p[1]), "sorted, distinct");
+    }
+
+    #[test]
+    fn tiles_thinning_keeps_every_day_with_its_best_segment() {
+        // Review input (B3 medium 9): a day with one weight-1 segment whose hash sorts after the
+        // 16 384 segments of another day used to vanish from the tile and its day list.
+        let mut w = TileSegments::new();
+        w.begin_day("2026-06-14");
+        for i in 0..MAX_SEGMENTS_PER_TILE {
+            draw_unit(&mut w, i);
+        }
+        let last = (0..MAX_SEGMENTS_PER_TILE)
+            .max_by_key(|&i| {
+                let mut one = TileSegments::new();
+                draw_unit(&mut one, i);
+                key_hash(*one.entries.keys().next().unwrap())
+            })
+            .unwrap();
+        // The lone segment of the older day is a new key whose hash is above every other.
+        let mut probe = MAX_SEGMENTS_PER_TILE;
+        let lone = loop {
+            let mut one = TileSegments::new();
+            draw_unit(&mut one, probe);
+            let k = *one.entries.keys().next().unwrap();
+            let mut top = TileSegments::new();
+            draw_unit(&mut top, last);
+            if key_hash(k) > key_hash(*top.entries.keys().next().unwrap()) {
+                break probe;
+            }
+            probe += 1;
+        };
+        w.begin_day("2016-01-01");
+        draw_unit(&mut w, lone);
+        let decoded = decode_v2(&encode_v2(16, 100, 100, &w)).unwrap();
+        assert_eq!(decoded.segments.len(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(decoded.days, ["2026-06-14", "2016-01-01"]);
+        assert_eq!(
+            decoded.segments.iter().filter(|(_, m)| m.day == 1).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn tiles_thinning_keeps_the_newest_days_when_days_outnumber_the_cap() {
+        let mut w = TileSegments::new();
+        let day = |i: usize| {
+            format!(
+                "{:04}-{:02}-{:02}",
+                1000 + i / 360,
+                1 + (i / 30) % 12,
+                1 + i % 30
+            )
+        };
+        for i in 0..MAX_SEGMENTS_PER_TILE + 50 {
+            w.begin_day(&day(i));
+            draw_unit(&mut w, i);
+        }
+        let decoded = decode_v2(&encode_v2(16, 100, 100, &w)).unwrap();
+        assert_eq!(decoded.segments.len(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(decoded.days.len(), MAX_SEGMENTS_PER_TILE);
+        assert_eq!(decoded.days[0], day(MAX_SEGMENTS_PER_TILE + 49));
+        assert!(!decoded.days.contains(&day(0)), "the oldest days go first");
     }
 
     #[test]

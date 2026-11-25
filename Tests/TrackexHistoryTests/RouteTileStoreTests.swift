@@ -21,6 +21,13 @@ actor TileHub: HubTileFetching {
     /// The tile summary body (its `ETag` is the revision); nil answers 404, as a hub built before it.
     var summaryRevision: String?
     private(set) var summaryRequests: [String?] = []
+    /// The summary's days and hub deletion sequence.
+    var summaryDays = ["2025-06-01"]
+    var summaryDeletions: Int64 = 0
+    /// Tile requests alone fail as unreachable (the summary still answers).
+    var tilesUnreachable = false
+    /// Runs once inside the next summary request, which then fails as unreachable (a deletion made while it waited).
+    var summaryHook: (@Sendable () -> Void)?
 
     func set(_ key: RouteTileKey, segments: Int, etag: String) {
         partial[key] = nil
@@ -34,22 +41,32 @@ actor TileHub: HubTileFetching {
     func setReachable(_ value: Bool) { reachable = value }
     func setWithoutTiles(_ value: Bool) { withoutTiles = value }
     func setFailingStatus(_ value: Int?) { failingStatus = value }
-    func setSummary(revision: String?) { summaryRevision = revision }
+    func setSummary(revision: String?, days: [String]? = nil, deletions: Int64? = nil) {
+        summaryRevision = revision
+        if let days { summaryDays = days }
+        if let deletions { summaryDeletions = deletions }
+    }
+
+    func setTilesUnreachable(_ value: Bool) { tilesUnreachable = value }
+    func setSummaryHook(_ hook: (@Sendable () -> Void)?) { summaryHook = hook }
 
     func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
         summaryRequests.append(ifNoneMatch)
+        if let hook = summaryHook {
+            summaryHook = nil
+            hook()
+            throw HubError.unreachable
+        }
         guard reachable else { throw HubError.unreachable }
         guard let revision = summaryRevision else { throw HubError.rejected(status: 404, code: "not_found", message: "") }
-        let tag = "\"\(revision)\""
+        let tag = "\"\(revision)|\(summaryDeletions)\""
         if tag == ifNoneMatch { return .notModified }
-        let bounds = #"{"west":0,"south":51,"east":0.1,"north":51.1}"#
-        let body = #"{"revision":"\#(revision)","days":["2025-06-01"],"vertices":30000,"bounds":\#(bounds)}"#
-        return .fresh(Data(body.utf8), etag: tag)
+        return .fresh(Data(summaryBody(revision: revision, days: summaryDays, deletions: summaryDeletions).utf8), etag: tag)
     }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
         if key == RouteTileStore.probeKey { probes += 1 } else { requests.append((key, ifNoneMatch)) }
-        guard reachable else { throw HubError.unreachable }
+        guard reachable, !tilesUnreachable else { throw HubError.unreachable }
         if withoutTiles { throw HubError.rejected(status: 404, code: "not_found", message: "") }
         if let failingStatus { throw HubError.server(status: failingStatus, code: nil) }
         if let payload = partial[key] { return .fresh(payload, etag: nil) }

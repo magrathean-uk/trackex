@@ -384,8 +384,10 @@ pub fn warm_lines_in_tile(
             return Ok(None);
         }
         let wanted: Vec<LineBox> = boxes
-            .chunks_exact(LINE_BOX_BYTES)
-            .map(LineBox::decode)
+            .as_chunks::<LINE_BOX_BYTES>()
+            .0
+            .iter()
+            .map(|record| LineBox::decode(record))
             .filter(|b| b.bbox.iter().all(|v| v.is_finite()) && box_meets_tile(b.bbox, z, x, y))
             .collect();
         if wanted.is_empty() {

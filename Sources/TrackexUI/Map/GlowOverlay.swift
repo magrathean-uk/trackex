@@ -160,6 +160,15 @@ struct MapPointProjection: GlowProjection {
         return CGFloat(MKMapSize.world.width / (2 * .pi * Contract.earthRadiusMetres * cosine) * Self.clipSafety)
     }
 
+    /// The scale at the zone's poleward edge, the largest across it (Mercator's scale grows with latitude), raised
+    /// by `clipSafety`: a point of the zone projects at most its distance times that scale from the centre, so
+    /// the drawn circle holds the whole zone also near the latitude limit, where the centre's scale falls short.
+    func unitsPerMetre(across circle: ZoneCircle) -> CGFloat {
+        let reach = abs(circle.radiusMetres) / Contract.earthRadiusMetres * 180 / .pi
+        let edge = min(abs(circle.centre.latitude) + reach, 89.999)
+        return unitsPerMetre(at: Coordinate(latitude: edge, longitude: circle.centre.longitude))
+    }
+
     static let clipSafety = 1.0025
 }
 #endif

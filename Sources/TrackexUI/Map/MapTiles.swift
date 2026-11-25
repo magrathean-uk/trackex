@@ -13,6 +13,14 @@ import TrackexCore
 public enum MapTileMode {
     /// Vertices of the coarsest level's days from which tiles are drawn.
     public static let minimumVertices = 25_000
+    /// Hub points from which tiles are drawn whatever the summary's vertices say (about 25,000 level-3
+    /// vertices' worth): a history the hub is still warming (just migrated) counts few vertices but is large.
+    public static let minimumPoints = 350_000
+    /// The most level-3 vertices of whole history the map reads to draw locally while tiles are off for a large
+    /// history (a deletion the hub has not confirmed): about 16 MiB on the wire. Past it only the current year
+    /// is read until tiles return. Estimated from the summary as the larger of its vertices and its points / 14
+    /// (level 3 keeps about one vertex in 14 points).
+    public static let maxLocalVertices = 1_000_000
 
     /// True when `days` (the coarsest level's) hold at least `minimumVertices` vertices.
     public static func isLarge(_ days: [DayTrack]) -> Bool {
@@ -60,13 +68,35 @@ extension MapModel {
     /// Whether the history is large enough for tiles: from the hub's tile summary (its level-3 vertices) when
     /// known, otherwise from the coarsest level (`coarsestIsLarge`). The same at every zoom either way.
     var historyIsLarge: Bool {
-        if let summary = tileRefresh.summary { return summary.vertices >= MapTileMode.minimumVertices }
+        if let summary = tileRefresh.summary {
+            return summary.vertices >= MapTileMode.minimumVertices || summary.points >= MapTileMode.minimumPoints
+        }
         return coarsestIsLarge
     }
 
+    /// True while a hub with tiles and the summary has a large history but tiles are off (a deletion the hub has
+    /// not confirmed): the map then draws locally from the coarsest level only, never a finer whole-history
+    /// level, and only the current year when the whole history is past `MapTileMode.maxLocalVertices`.
+    var boundsLocalHistory: Bool {
+        guard routeTiles != nil, tileRefresh.summary != nil, !drawsFromTiles else { return false }
+        return historyIsLarge
+    }
+
+    /// The level to draw from: the coarsest while tiles draw the routes (a finer whole-history level
+    /// would cost memory and main-actor time for nothing) or are off for a large history (`boundsLocalHistory`),
+    /// otherwise the level the zoom asks for. Read
+    /// again after every await that follows its use, because the tile answer can change meanwhile.
+    var wantedLevel: Int { drawsFromTiles || boundsLocalHistory ? MapSimplification.coarsest : requestedLevel }
+
     /// The period to read at `wantedLevel`: only today while tiles draw the routes and the tile summary is
-    /// known (it gives the decision and the fit, and tiles give the rest), otherwise the whole history.
+    /// known (it gives the decision and the fit, and tiles give the rest); the current year while tiles are off
+    /// for a history past `MapTileMode.maxLocalVertices`; otherwise the whole history.
     var wantedPeriod: TrackPeriod {
+        if boundsLocalHistory, let summary = tileRefresh.summary,
+           max(summary.vertices, summary.points / 14) > MapTileMode.maxLocalVertices,
+           let today = MapTileMode.today(now: now()) {
+            return .year(today.year)
+        }
         guard drawsFromTiles, tileRefresh.summary != nil, let today = MapTileMode.today(now: now()) else { return .all }
         return .day(today)
     }
@@ -118,5 +148,13 @@ extension MapModel {
             ?? RouteTileHitTest.day(
                 at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
             ?? MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: allDays, clipCircles: clipCircles)
+    }
+
+    /// Opens the day of the line under a tap, if there is one.
+    @discardableResult
+    public func open(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
+        let day = tappedDay(at: coordinate, toleranceMetres: toleranceMetres)
+        if let day { openedDay = day }
+        return day
     }
 }

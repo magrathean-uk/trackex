@@ -95,6 +95,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         /// The hub's days the cache was filled under; nil until read from disk.
         var knownDays: Set<LocalDay>?
         var didReadKnownDays = false
+        /// The hub's deletion sequence the cache was filled under (`RouteTileSummary.deletions`); nil until read.
+        var hubDeletions: Int64?
+        var didReadHubDeletions = false
         /// The hub answered a tile request since launch.
         var tilesServed = false
         /// The hub answered the tile route with 404 or 400 since the last successful tile reply.
@@ -219,19 +222,19 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         let read = try? await pendingPoints()
         let pending = read.map { PendingTracks.days(from: $0.points) } ?? []
         let paired = await isPaired()
-        let summary = paired ? await readSummary() : nil
+        var summary = paired ? await readSummary() : nil
         revalidateIfDue(revision: summary?.revision)
         if paired { await probeTileRoute() }
+        // The permission is decided on the deletions as they are after every wait above: a day deleted while the
+        // summary or the probe was asked for has dropped the cache and the summary, and holds tiles back.
+        guard let settled = await readDeletions() else { return .none }
+        if settled.fingerprint != deletions.fingerprint { summary = nil }
         let unsupported = state.withLock { $0.tilesUnsupported }
         let diskBytes = countedDiskBytes()
         let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
         return RouteTileRefresh(
-            tilesAllowed: paired && !deletions.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache,
+            tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache,
             deletionSequence: read?.deletionSequence ?? 0, summary: summary)
-    }
-
-    public func retryDate(for keys: [RouteTileKey]) -> Date? {
-        state.withLock { state in keys.compactMap { state.memory[$0]?.retryAt }.min() }
     }
 
     public func trimMemory() {

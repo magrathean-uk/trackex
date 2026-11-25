@@ -6,14 +6,14 @@ use std::collections::HashMap;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension};
 
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::{Line, cached_lines, push_coordinates, vertex_count};
+use crate::geo::day::{Line, push_coordinates, rebuild_day, warm_lines};
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::summary;
 use crate::geo::visits::VisitCache;
@@ -28,6 +28,10 @@ pub const DAYS_PER_PAGE: usize = 366;
 pub const POINTS_PER_PAGE: usize = 5000;
 /// Vertices per `GET /v1/tracks` page (a page always holds at least one day).
 pub const VERTICES_PER_PAGE: u64 = 50_000;
+/// Points a `GET /v1/tracks` request may rebuild cold days from, summed over the days it builds
+/// (a day with more points is never built on a read). Past it a cold day is skipped and the reply
+/// is partial: the background warmer builds the rest.
+pub const SYNC_BUILD_POINTS: i64 = 100_000;
 
 /// `GET /v1/days?from=&to=`.
 pub async fn days(
@@ -134,7 +138,22 @@ pub async fn tracks(
             .await
     }
     .await;
-    respond(reply, &headers)
+    match reply {
+        Ok(page) if page.partial => {
+            state.nudge_warmer(page.unreadable);
+            (
+                StatusCode::OK,
+                [
+                    (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+                    (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                ],
+                page.body,
+            )
+                .into_response()
+        }
+        Ok(page) => respond(Ok(page.body), &headers),
+        Err(e) => respond(Err(e), &headers),
+    }
 }
 
 fn days_page(
@@ -331,24 +350,72 @@ struct TracksQuery<'a> {
     key: &'a str,
 }
 
+/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out.
+struct TracksReply {
+    body: String,
+    partial: bool,
+    /// Skipped days whose rows exist but cannot be read (the warmer finds missing rows itself).
+    unreadable: Vec<String>,
+}
+
+/// Rebuilds the cold `day` when its points fit the rest of the request's `budget` (and takes
+/// them off it); false, with nothing built, when they do not.
+fn build_within(conn: &Connection, day: &str, budget: &mut i64) -> Result<bool, StoreError> {
+    let points: i64 = conn
+        .prepare_cached("SELECT point_count FROM day_index WHERE day = ?1")?
+        .query_row([day], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    if points > *budget {
+        return Ok(false);
+    }
+    *budget -= points;
+    rebuild_day(conn, day)?;
+    Ok(true)
+}
+
 fn tracks_page(
     conn: &Connection,
     cache: &VisitCache,
     q: &TracksQuery<'_>,
     cursor: Option<&str>,
-) -> Result<String, StoreError> {
+) -> Result<TracksReply, StoreError> {
     let mut after = cursor.map(str::to_owned);
     let mut features: Vec<(String, Vec<Line>)> = Vec::new();
     let mut total = 0u64;
     let mut next = None;
+    let mut budget = SYNC_BUILD_POINTS;
+    let mut unreadable = Vec::new();
+    let mut partial = false;
     while let Some(day) = geometry::next_day(conn, q.lo, q.hi, after.as_deref())? {
-        let count = u64::from(vertex_count(conn, &day, q.level)?);
+        let mut count = geometry::vertex_count(conn, &day, q.level)?;
+        if count.is_none() {
+            // Cold: built here only within the request's point budget.
+            if !build_within(conn, &day, &mut budget)? {
+                partial = true;
+                after = Some(day);
+                continue;
+            }
+            count = Some(geometry::vertex_count(conn, &day, q.level)?.unwrap_or(0));
+        }
+        let count = u64::from(count.unwrap_or(0));
         if count > 0 {
             if !features.is_empty() && total + count > VERTICES_PER_PAGE {
                 next = after;
                 break;
             }
-            let (lines, _) = cached_lines(conn, &day, q.level)?;
+            let lines = match warm_lines(conn, &day, q.level)? {
+                Some(lines) => lines,
+                None if build_within(conn, &day, &mut budget)? => {
+                    warm_lines(conn, &day, q.level)?.unwrap_or_default()
+                }
+                None => {
+                    partial = true;
+                    unreadable.push(day.clone());
+                    after = Some(day);
+                    continue;
+                }
+            };
             features.push((day.clone(), lines));
             total += count;
         }
@@ -395,7 +462,11 @@ fn tracks_page(
     s.push_str("],\"cursor\":");
     push_cursor(&mut s, q.key, next);
     s.push('}');
-    Ok(s)
+    Ok(TracksReply {
+        body: s,
+        partial,
+        unreadable,
+    })
 }
 
 /// A 200 JSON reply with a strong `ETag`, or 304 when `If-None-Match` holds that tag.

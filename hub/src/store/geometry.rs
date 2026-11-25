@@ -42,6 +42,18 @@ pub fn has(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> 
         .exists(params![day, level])?)
 }
 
+/// True when `day` has geometry and line boxes at `level` (what a tile read needs); reads
+/// neither the text nor the boxes.
+pub fn is_warm(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM day_geometry g
+             JOIN day_line_boxes b ON b.day = g.day AND b.level = g.level
+             WHERE g.day = ?1 AND g.level = ?2",
+        )?
+        .exists(params![day, level])?)
+}
+
 /// Replaces the line boxes of `day` at `level` (migration 0007 has the layout).
 pub fn put_boxes(conn: &Connection, day: &str, level: u8, boxes: &[u8]) -> Result<(), StoreError> {
     conn.execute(

@@ -58,6 +58,8 @@ public final class MapModel {
     /// zoom; it survives a trim that drops the coarsest level. Not observed: `contentRevision` carries every
     /// change. The tile summary overrides it (`historyIsLarge`).
     @ObservationIgnored private(set) var coarsestIsLarge = false
+    /// Deletion checks that refused tiles; a tile refresh that waited across one does not turn them back on.
+    @ObservationIgnored private var tilesRefused = 0
     private var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
@@ -147,6 +149,9 @@ public final class MapModel {
     public func reload() async {
         guard !isReloading else {
             refreshQueued = true
+            // A deletion asks for this reload: it leaves the drawing now, not after the running read's wait.
+            await loadDayDeletions()
+            await checkTileDeletions()
             return
         }
         isReloading = true
@@ -259,11 +264,6 @@ public final class MapModel {
         if refreshQueued, !isReloading { await reload() }
     }
 
-    /// The level to draw from: the coarsest while tiles draw the routes (a finer whole-history level
-    /// would cost memory and main-actor time for nothing), otherwise the level the zoom asks for. Read
-    /// again after every await that follows its use, because the tile answer can change meanwhile.
-    var wantedLevel: Int { drawsFromTiles ? MapSimplification.coarsest : requestedLevel }
-
     /// Shows the wanted level and period, fetching it first when it is not loaded yet. It also covers the
     /// tiles turning off while zoomed in (the requested level is fetched then) and on again (the coarsest
     /// level, or today alone, is shown again). `skipping` leaves out a fetch of what the caller has just tried.
@@ -275,15 +275,6 @@ public final class MapModel {
             await fetch(slot.level, period: slot.period)
         }
     }
-
-    /// Opens the day of the line under a tap, if there is one.
-    @discardableResult
-    public func open(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
-        let day = tappedDay(at: coordinate, toleranceMetres: toleranceMetres)
-        if let day { openedDay = day }
-        return day
-    }
-
 }
 
 // MARK: Loading
@@ -311,7 +302,7 @@ extension MapModel {
             }
         } catch {
             guard displayedLevel == nil else { return }
-            guard period != .all else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
+            guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
             // Today alone is unreadable and not saved: tiles in the cache still draw; without them the caller's
             // `showWantedLevel` reads the whole history's saved copy.
             isStale = true
@@ -358,15 +349,21 @@ extension MapModel {
     private func checkTileDeletions() async {
         guard let routeTiles, tileRefresh.tilesAllowed else { return }
         let allowed = await routeTiles.checkDeletions()
-        guard !allowed, tileRefresh.tilesAllowed else { return }
+        guard !allowed else { return }
+        tilesRefused += 1
+        guard tileRefresh.tilesAllowed else { return }
         tileRefresh.tilesAllowed = false
         contentRevision += 1
     }
 
-    /// Asks the tile source whether tiles may be drawn and what is pending upload; redraws on a change.
+    /// Asks the tile source whether tiles may be drawn and what is pending upload; redraws on a change. A
+    /// deletion check that refused tiles while the source was asked wins over its answer, which may have been
+    /// decided before that deletion: tiles stay off until the reload queued for it.
     private func refreshTiles() async {
         guard let routeTiles else { return }
-        let next = await routeTiles.refresh()
+        let refused = tilesRefused
+        var next = await routeTiles.refresh()
+        if tilesRefused != refused { next.tilesAllowed = false }
         guard next != tileRefresh else { return }
         tileRefresh = next
         contentRevision += 1

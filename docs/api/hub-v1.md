@@ -162,6 +162,8 @@ Full-resolution points of every source with their flags, in the order of interfa
 
 A page holds whole days and at most 50 000 vertices (always at least one day). The all-time level 3 reply, summed over every page, stays within the vertex budget M02 tests.
 
+A read builds the geometry of cold days (cleared by an ingest, a deletion or a migration) only within a budget of 100 000 points per request, counted over the cold days it builds; a cold day that does not fit (always one of more than 100 000 points) is left out. Such a reply is partial: `200` with the days it could read, no `ETag` and `Cache-Control: no-store`, and the background warmer is woken to build the rest. The client may draw it but must not keep it as final, and reads again later; a client that ignores the missing `ETag` simply gets no 304 for it. With every day warm, or cold days within the budget, the reply is complete and tagged as before.
+
 First line of `fixtures/history/valid/tracks--zone-day-level3.json` (segment A: start, the two `keep` points before zone Z and the synthetic edge point):
 
 ```json
@@ -183,17 +185,19 @@ One 512-pixel Web Mercator route tile of the all-time map, for zooms 2 to 16 (`x
 
 ### `GET /v1/tiles/summary` (v1.1, additive)
 
-What a client drawing the all-time map from tiles needs instead of the whole-history `tracks` read. Bearer required; any query is 400 `invalid_query`. A hub without it answers 404, and the phone then reads `tracks` level 3 as before. JSON with a strong `ETag` (a hash of the body; `If-None-Match` with it gives 304):
+What a client drawing the all-time map from tiles needs instead of the whole-history `tracks` read. Bearer required; any query is 400 `invalid_query`. A hub without it answers 404, and the phone then reads `tracks` level 3 as before. JSON with a strong `ETag` and `If-None-Match` support (a match is 304):
 
 ```
-{"revision":"<32 hex>","days":["YYYY-MM-DD",...],"vertices":<n>,"bounds":{"west":<deg>,"south":<deg>,"east":<deg>,"north":<deg>}|null}
+{"revision":"<32 hex>","deletions":<n>,"days":{"first":"YYYY-MM-DD","span":<n>,"bits":"<base64>"}|null,"day_count":<n>,"vertices":<n>,"points":<n>,"cold":<n>,"bounds":{"west":<deg>,"south":<deg>,"east":<deg>,"north":<deg>}|null}
 ```
 
-- `revision`: a hash of the tile builder revision and every day's generation. It moves whenever any tile validator can move, so a client revalidates its cached tiles only when it changed (the phone also waits at least a minute between revalidations).
-- `days`: the days with points, ascending, less any whose level-3 geometry is built and empty: the day list a `tracks` reply gives. A day that disappears from it was deleted, so a client drops tiles cached under it.
-- `vertices`: the level-3 vertices of the built days (a day the warmer has not built yet counts none). The phone draws from tiles at 25 000 or more.
-- `bounds`: a box around every day's point boxes (the 1/8-degree cells kept for tiles, padded by up to 0.6 degrees), clamped to the globe; null with no points. Only the first fit of the map uses it.
-- Read from indexes alone (`day_index`, `day_geometry` counts, `day_bounds`): no geometry is built or read. About 13 bytes a day, so ten years is about 50 KB.
+- `ETag`: a hash of the builder revision and three hub counters (the data revision, the geometry revision and the deletion count), kept by triggers in one row (migration 8). A 304 reads that row and nothing else. The tag moves with any change of the data, of the built geometry (the warmer building a day) or a deletion.
+- `revision`: a hash of the builder revision and the data revision alone. It moves whenever any tile validator can move because points changed, not when only the warmer builds geometry, so a client revalidates its cached tiles only when it changed (the phone also waits at least a minute between revalidations).
+- `deletions`: the hub's deletion sequence, the number of points ever removed. It never falls, so a client that saw a lower value knows something was deleted and drops tiles it cannot vouch for.
+- `days`: the listed days (days with points, less any whose level-3 geometry is built and empty, the day list a `tracks` reply gives) as a bitmap: `first` the earliest listed day, `span` the days from `first` to the last listed day inclusive, `bits` standard base64 (with padding) of `ceil(span / 8)` bytes in which day `first + i` is listed when bit `i % 8` of byte `i / 8` is set, least significant bit first. `null` (and `day_count` 0) with no listed day. A day that disappears from it was deleted or emptied, so a client drops tiles cached under it.
+- `day_count`: the number of listed days. `vertices`: the level-3 vertices of the built days (a day the warmer has not built yet counts none; the phone draws from tiles at 25 000 or more). `points`: the stored points. `cold`: the days with points and no level-3 geometry yet.
+- `bounds`: a box around every day's point boxes (the 1/8-degree cells kept for tiles, padded by up to 0.6 degrees), clamped to the globe; null with no points. Taken from the root node of the box index, so it costs one row however many boxes there are. Only the first fit of the map uses it.
+- Cost: a 304 reads one row. A 200 reads the day index once (index only, O(days)) and one index node; it never reads the point boxes or any geometry text, and builds nothing. The body is about one sixth of a byte per day of span and never more than 1 MiB (the widest span the store holds, 0000-01-01 to 9999-12-31, is about 0.6 MB); the hub answers 500 `internal` rather than send more.
 
 ### The hand-computed day (`fixtures/history/valid/`)
 

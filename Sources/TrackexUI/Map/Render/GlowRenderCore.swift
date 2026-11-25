@@ -62,7 +62,7 @@ public struct GlowRenderCore: GlowRendering {
         // One clip per circle: the intersection of the outsides is the outside of the union.
         let bounds = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
         for circle in clipCircles {
-            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(at: circle.centre))
+            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(across: circle))
             guard radius.isFinite, radius > 0 else { continue }
             let centre = projection.point(for: circle.centre)
             guard centre.x.isFinite, centre.y.isFinite else { continue }

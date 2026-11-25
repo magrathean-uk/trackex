@@ -174,10 +174,10 @@ struct MapTileZoomTests {
 
     // MARK: B3b: the hub's tile summary replaces the whole-history read
 
-    private func summary(vertices: Int, days: [LocalDay] = [], revision: String = "r1") -> RouteTileSummary {
+    private func summary(vertices: Int, days: [LocalDay] = [], revision: String = "r1", points: Int = 0) -> RouteTileSummary {
         RouteTileSummary(
             revision: revision, days: days, vertices: vertices,
-            bounds: .init(west: -0.5, south: 50.5, east: 0.5, north: 51.5))
+            bounds: .init(west: -0.5, south: 50.5, east: 0.5, north: 51.5), points: points)
     }
 
     /// A large history whose last day is today, so the today read has something to stroke.
@@ -220,7 +220,9 @@ struct MapTileZoomTests {
         #expect(rig.model.tileSummaryBounds == nil)
     }
 
-    @Test func tilesTurningOffWithTheSummaryReadTheWholeHistoryAgain() async {
+    @Test func tilesTurningOffWithTheSummaryReadTheWholeHistoryAtTheCoarsestLevelOnly() async {
+        // Blocker 7 (review of d436696): tiles off for a large history (a deletion the hub has not confirmed) read
+        // the zoom's level of the whole history, every level-0 page of a 20M-point hub.
         let (history, today) = historyEndingToday()
         let large = summary(vertices: 1_000_000)
         let rig = await spyModel(
@@ -230,8 +232,9 @@ struct MapTileZoomTests {
         rig.tiles.answer.withLock { $0 = .init(tilesAllowed: false, pending: [], summary: large) }
         await model.reload()
         #expect(!model.drawsFromTiles)
-        #expect(model.displayedLevel == 0)
+        #expect(model.displayedLevel == MapSimplification.coarsest)
         #expect(model.allDays.count == history.count)
+        for metresPerPoint in zoomsCoarseToFine { await model.zoomChanged(metresPerPoint: metresPerPoint) }
         // On again: today alone is read and shown at the coarsest level.
         rig.tiles.answer.withLock { $0 = .init(tilesAllowed: true, pending: [], summary: large) }
         await model.reload()
@@ -239,7 +242,50 @@ struct MapTileZoomTests {
         #expect(model.allDays.map(\.date) == [today])
         let calls = await rig.spy.trackCalls
         #expect(calls.map(\.period) == [.day(today), .all, .day(today)])
-        #expect(calls.map(\.level) == [3, 0, 3])
+        #expect(calls.map(\.level) == [3, 3, 3])
+    }
+
+    @Test func tilesOffForAHistoryPastTheLocalCapReadTheCurrentYearOnly() async {
+        let (history, today) = historyEndingToday()
+        for large in [summary(vertices: 2_000_000), summary(vertices: 0, points: 20_000_000)] {
+            let rig = await spyModel(
+                levels: [3: history, 0: history], answer: .init(tilesAllowed: false, pending: [], summary: large))
+            await rig.model.zoomChanged(metresPerPoint: 1)
+            await rig.model.reload()
+            let calls = await rig.spy.trackCalls
+            #expect(!calls.contains { $0.period == .all })
+            #expect(calls.allSatisfy { $0.period == .year(today.year) && $0.level == MapSimplification.coarsest })
+        }
+    }
+
+    @Test func aColdSummaryOfALargeHistoryStillDrawsFromTiles() async {
+        // Blocker 7: just after migration the hub counts no vertices; its points decide.
+        let (history, today) = historyEndingToday()
+        let cold = summary(vertices: 0, points: 20_000_000)
+        let rig = await spyModel(levels: [3: history], answer: .init(tilesAllowed: true, pending: [], summary: cold))
+        #expect(rig.model.drawsFromTiles)
+        #expect(await rig.spy.trackCalls.map(\.period) == [.day(today)])
+    }
+
+    @Test func aDeletionDuringAReloadTurnsTilesOffBeforeTheRunningReadEnds() async {
+        // Blocker 1: the reload a deletion asks for was queued behind the running read, and tiles kept drawing.
+        let (history, today) = historyEndingToday()
+        let rig = await spyModel(
+            levels: [3: history], answer: .init(tilesAllowed: true, pending: [], summary: summary(vertices: 1_000_000)))
+        let model = rig.model
+        #expect(model.drawsFromTiles)
+        await rig.spy.holdNextTracks()
+        let running = Task { await model.reload() }
+        let deadline = Date().addingTimeInterval(5)
+        while await !rig.spy.isHolding, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await rig.spy.isHolding)
+        await rig.spy.deleteDay(today)
+        rig.tiles.deletionsAllow.withLock { $0 = false }
+        await model.reload()
+        #expect(!model.drawsFromTiles, "tiles are off while the running read still waits")
+        await rig.spy.release()
+        await running.value
+        #expect(!model.drawsFromTiles)
     }
 
     @Test func offlineWithCachedTilesAndNoSavedTodayTheMapIsReady() async {

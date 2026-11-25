@@ -13,10 +13,46 @@ extension RouteTileStore {
     func readDeletions() async -> RouteTileDeletionState? {
         guard let deletions = try? await deletionState() else { return nil }
         if knownFingerprint() != deletions.fingerprint {
+            // The summary first: its days and box may hold the deleted day (it was saved under the old print).
+            dropSummary()
             clear()
             writeFingerprint(deletions.fingerprint)
         }
         return deletions
+    }
+
+    /// Checks a hub summary against the cache before it is used or saved: a hub deletion sequence other than the
+    /// one the cache was filled under (a deletion on the hub, from any client, including an area purge that
+    /// leaves its day listed) drops every tile, as does a cache whose sequence is unknown; then the day rule of
+    /// `noteHubDays`. The new sequence is written after the drop, so a crash between them drops again.
+    func noteHubSummary(_ summary: RouteTileSummary) async {
+        let known = knownHubDeletions()
+        let filled = state.withLock { !$0.memory.isEmpty } || countedDiskBytes() > 0
+        if known != summary.deletions, known != nil || filled { clear() }
+        if known != summary.deletions { writeHubDeletions(summary.deletions) }
+        await noteHubDays(Set(summary.days))
+    }
+
+    private var hubDeletionsFile: URL { directory.appendingPathComponent("hub-deletions.txt") }
+
+    private func knownHubDeletions() -> Int64? {
+        if let known = state.withLock({ $0.didReadHubDeletions ? Optional($0.hubDeletions) : nil }) { return known }
+        let stored = (try? Data(contentsOf: hubDeletionsFile)).flatMap { String(data: $0, encoding: .utf8) }
+            .flatMap { Int64($0) }
+        state.withLock { state in
+            state.hubDeletions = stored
+            state.didReadHubDeletions = true
+        }
+        return stored
+    }
+
+    private func writeHubDeletions(_ sequence: Int64) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? Data(String(sequence).utf8).write(to: hubDeletionsFile, options: .atomic)
+        state.withLock { state in
+            state.hubDeletions = sequence
+            state.didReadHubDeletions = true
+        }
     }
 
     public func noteHubDays(_ days: Set<LocalDay>) async {

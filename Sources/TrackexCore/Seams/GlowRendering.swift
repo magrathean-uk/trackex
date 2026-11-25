@@ -5,6 +5,13 @@ public protocol GlowProjection: Sendable {
     func point(for coordinate: Coordinate) -> CGPoint
     /// Drawing units per metre at a coordinate, for clip circles.
     func unitsPerMetre(at coordinate: Coordinate) -> CGFloat
+    /// Drawing units per metre to scale `circle`'s radius by so the drawn circle holds every point of the zone:
+    /// the largest scale across it. Defaults to the centre's (a projection whose scale does not vary).
+    func unitsPerMetre(across circle: ZoneCircle) -> CGFloat
+}
+
+extension GlowProjection {
+    public func unitsPerMetre(across circle: ZoneCircle) -> CGFloat { unitsPerMetre(at: circle.centre) }
 }
 
 public struct GlowStyle: Sendable, Hashable {
