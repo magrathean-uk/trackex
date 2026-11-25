@@ -1,8 +1,13 @@
 //! Command line: `trackex-hub [--config <path>] <command>`.
 //!
-//! Commands: `serve`, `invite`, `devices`, `revoke <device-id>`, `migrate` and
-//! `backup --out <dir>`. `serve` runs HTTPS with the hub's self-signed certificate (created on
-//! first start) and also answers `GET /readyz` with database readiness.
+//! Commands: `init`, `serve`, `invite [--qr] [--minutes <n>]`, `status`, `devices`,
+//! `revoke <device-id>`, `migrate`, `backup --out <dir>` and `--version`. `serve` runs HTTPS
+//! with the hub's self-signed certificate (created on first start) and also answers
+//! `GET /readyz` with database readiness.
+//!
+//! The commands packaging relies on: `init` (writes a LAN-mode config for a public install),
+//! `serve`, `invite --qr` (or `invite --minutes 15` for an app that draws its own QR code from
+//! the JSON line), `status` (one JSON line) and `--version`.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -23,37 +28,96 @@ use serde::Serialize;
 
 use crate::api::{self, ApiState};
 use crate::auth::{self, token};
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
-/// The configuration file read when `--config` is not given.
+/// The configuration file read on Linux when `--config` is not given.
 pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
+
+/// The directory a per-user macOS install keeps its config, database and certificate in,
+/// below the home directory.
+pub const MACOS_DATA_DIR: &str = "Library/Application Support/Trackex Hub";
+
+/// The port `init` configures when `--port` is not given.
+pub const DEFAULT_PORT: u16 = 8443;
+
+/// Longest `invite --minutes`.
+pub const MAX_INVITE_MINUTES: u32 = 1440;
+
+/// The platform's default configuration file: `/etc/trackex-hub/config.toml` on Linux and other
+/// Unix systems, `~/Library/Application Support/Trackex Hub/config.toml` on macOS.
+pub fn default_config() -> PathBuf {
+    match macos_data_dir() {
+        Some(dir) => dir.join("config.toml"),
+        None => PathBuf::from(DEFAULT_CONFIG),
+    }
+}
+
+/// The platform's default database for `init`: [`config::DEFAULT_DATABASE`] on Linux,
+/// `trackex.sqlite` in the macOS data directory on macOS.
+pub fn default_database() -> PathBuf {
+    match macos_data_dir() {
+        Some(dir) => dir.join("trackex.sqlite"),
+        None => PathBuf::from(config::DEFAULT_DATABASE),
+    }
+}
+
+fn macos_data_dir() -> Option<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    Some(PathBuf::from(home).join(MACOS_DATA_DIR))
+}
 
 /// Usage text printed by `--help` and after a usage error.
 pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
+       trackex-hub --version
 
 commands:
+  init [--port <n>] [--advertise-host <host>] [--database <path>]
+                        write a LAN config for a public install (listens on all
+                        interfaces, serves private source addresses only)
   serve                 run the HTTPS server (migrates the database first)
-  invite                print a single-use pairing invitation
+  invite [--qr] [--minutes <n>]
+                        print a single-use pairing invitation; --qr also draws it
+                        as a QR code for the phone's scanner (default expiry
+                        60 minutes, 15 with --qr, at most 1440)
+  status                print the hub's state as one JSON line
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
   migrate               apply pending schema migrations (needs the configured
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
 
-The configuration defaults to /etc/trackex-hub/config.toml.";
+The configuration defaults to /etc/trackex-hub/config.toml on Linux and to
+~/Library/Application Support/Trackex Hub/config.toml on macOS.";
 
 /// A parsed subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help,
+    Version,
+    Init {
+        port: u16,
+        advertise_host: Option<String>,
+        database: Option<PathBuf>,
+    },
     Serve,
-    Invite,
+    Invite {
+        qr: bool,
+        minutes: Option<u32>,
+    },
+    Status,
     Devices,
-    Revoke { device_id: String },
+    Revoke {
+        device_id: String,
+    },
     Migrate,
-    Backup { out: PathBuf },
+    Backup {
+        out: PathBuf,
+    },
 }
 
 /// A parsed command line.
@@ -82,6 +146,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             Some("-h" | "--help" | "help") => {
                 break "help".to_owned();
             }
+            Some("-V" | "--version" | "version") => {
+                break "version".to_owned();
+            }
             Some(name) => break name.to_owned(),
             None => return Err("command is not UTF-8".to_owned()),
         }
@@ -89,8 +156,11 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
     let rest: Vec<OsString> = args.collect();
     let command = match (name.as_str(), rest.as_slice()) {
         ("help", []) => Command::Help,
+        ("version", []) => Command::Version,
         ("serve", []) => Command::Serve,
-        ("invite", []) => Command::Invite,
+        ("invite", rest) => parse_invite(rest)?,
+        ("init", rest) => parse_init(rest)?,
+        ("status", []) => Command::Status,
         ("devices", []) => Command::Devices,
         ("migrate", []) => Command::Migrate,
         ("revoke", [id]) => {
@@ -107,14 +177,86 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             out: PathBuf::from(dir),
         },
         ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
-        ("help" | "serve" | "invite" | "devices" | "migrate", _) => {
+        ("help" | "version" | "serve" | "status" | "devices" | "migrate", _) => {
             return Err(format!("{name} takes no arguments"));
         }
         _ => return Err(format!("unknown command {name:?}")),
     };
     Ok(Invocation {
-        config: config.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG)),
+        config: config.unwrap_or_else(default_config),
         command,
+    })
+}
+
+/// The value after a flag, as UTF-8.
+fn flag_value<'a>(
+    flag: &str,
+    rest: &mut impl Iterator<Item = &'a OsString>,
+) -> Result<&'a str, String> {
+    rest.next()
+        .ok_or_else(|| format!("{flag} needs a value"))?
+        .to_str()
+        .filter(|value| !value.is_empty() && !value.starts_with('-'))
+        .ok_or_else(|| format!("{flag} needs a value"))
+}
+
+fn parse_invite(rest: &[OsString]) -> Result<Command, String> {
+    let (mut qr, mut minutes) = (false, None);
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--qr") if !qr => qr = true,
+            Some("--minutes") if minutes.is_none() => {
+                let value = flag_value("--minutes", &mut args)?;
+                let value = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|m| (1..=MAX_INVITE_MINUTES).contains(m))
+                    .ok_or_else(|| {
+                        format!("--minutes must be 1 to {MAX_INVITE_MINUTES}, not {value:?}")
+                    })?;
+                minutes = Some(value);
+            }
+            _ => return Err(format!("invite does not take {arg:?}")),
+        }
+    }
+    Ok(Command::Invite { qr, minutes })
+}
+
+fn parse_init(rest: &[OsString]) -> Result<Command, String> {
+    let (mut port, mut advertise_host, mut database) = (None, None, None);
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--port") if port.is_none() => {
+                let value = flag_value("--port", &mut args)?;
+                port = Some(
+                    value
+                        .parse::<u16>()
+                        .ok()
+                        .filter(|p| *p != 0)
+                        .ok_or_else(|| format!("--port must be 1 to 65535, not {value:?}"))?,
+                );
+            }
+            Some("--advertise-host") if advertise_host.is_none() => {
+                let value = flag_value("--advertise-host", &mut args)?;
+                if !config::is_valid_host(value) {
+                    return Err(format!(
+                        "--advertise-host must be a host name or an IP address, not {value:?}"
+                    ));
+                }
+                advertise_host = Some(value.to_owned());
+            }
+            Some("--database") if database.is_none() => {
+                database = Some(PathBuf::from(flag_value("--database", &mut args)?));
+            }
+            _ => return Err(format!("init does not take {arg:?}")),
+        }
+    }
+    Ok(Command::Init {
+        port: port.unwrap_or(DEFAULT_PORT),
+        advertise_host,
+        database,
     })
 }
 
@@ -149,18 +291,38 @@ cli_error_from!(
     std::io::Error
 );
 
-/// Runs a parsed command; `Help` prints the usage and needs no config.
+/// Runs a parsed command; `Help`, `Version` and `Init` need no existing config.
 pub fn run(invocation: &Invocation) -> Result<(), CliError> {
-    if invocation.command == Command::Help {
-        println!("{USAGE}");
-        return Ok(());
+    match &invocation.command {
+        Command::Help => {
+            println!("{USAGE}");
+            return Ok(());
+        }
+        Command::Version => {
+            println!("trackex-hub {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Command::Init {
+            port,
+            advertise_host,
+            database,
+        } => {
+            let host = match advertise_host {
+                Some(host) => host.clone(),
+                None => detect_lan_address()?.to_string(),
+            };
+            let database = database.clone().unwrap_or_else(default_database);
+            return init(&invocation.config, *port, &host, &database);
+        }
+        _ => {}
     }
     let config = Config::load(&invocation.config)
         .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
     match &invocation.command {
-        Command::Help => Ok(()),
+        Command::Help | Command::Version | Command::Init { .. } => Ok(()),
         Command::Serve => serve(&config),
-        Command::Invite => invite(&config),
+        Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
+        Command::Status => status(&invocation.config, &config),
         Command::Devices => devices(&config),
         Command::Revoke { device_id } => revoke(&config, device_id),
         Command::Migrate => migrate(&config),
@@ -309,6 +471,29 @@ fn reserve_listener(bind: SocketAddr) -> Result<TcpListener, CliError> {
     })
 }
 
+/// With `backup_before_upgrade`, snapshots an existing database that this build would migrate
+/// into `pre-upgrade/` beside it, before anything changes it. Runs under [`DatabaseLock`].
+fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
+    if !config.backup_before_upgrade || !config.database.exists() {
+        return Ok(());
+    }
+    let version = migrations::version(&open_existing(&config.database)?)?;
+    if version == 0 || version >= migrations::LATEST {
+        return Ok(());
+    }
+    let dir = match config.database.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
+        _ => PathBuf::from("pre-upgrade"),
+    };
+    let path = backup::snapshot_file(&config.database, &dir, now_ms())?;
+    eprintln!(
+        "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
+        migrations::LATEST,
+        path.display()
+    );
+    Ok(())
+}
+
 fn migrate(config: &Config) -> Result<(), CliError> {
     let _lock = lock_database(&config.database)?;
     let _listener = reserve_listener(config.bind)?;
@@ -317,6 +502,7 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     } else {
         0
     };
+    backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
     let after = migrations::version(store.conn())?;
     println!(
@@ -382,28 +568,302 @@ fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
     }
 }
 
-/// The URL devices use for a hub bound to `bind`.
+/// The URL devices use: `advertise_host` (or the bind address) and the bind port.
 fn hub_url(config: &Config) -> String {
-    format!("https://{}", config.bind)
+    config.hub_url()
+}
+
+/// The invitation line (`invitation.schema.json`). Every value is a URL built from a validated
+/// host, hex, URL-safe base64 or a timestamp, so none needs JSON escaping.
+fn invitation_line(hub_url: &str, pin: &str, code: &str, expires_ms: i64) -> String {
+    format!(
+        r#"{{"hub_url":"{hub_url}","tls_pin":"{pin}","code":"{code}","expires_at":"{}"}}"#,
+        auth::iso_utc_ms(expires_ms)
+    )
+}
+
+/// The invitation's lifetime: `--minutes`, else 15 minutes for a QR code and an hour otherwise.
+pub fn invitation_lifetime_ms(qr: bool, minutes: Option<u32>) -> i64 {
+    match minutes {
+        Some(minutes) => i64::from(minutes) * 60_000,
+        None if qr => auth::QR_INVITATION_LIFETIME_MS,
+        None => auth::INVITATION_LIFETIME_MS,
+    }
 }
 
 /// Prints one JSON line (`invitation.schema.json`): hub URL, certificate pin, a single-use code
-/// stored only as its hash, and the code's expiry.
-fn invite(config: &Config) -> Result<(), CliError> {
+/// stored only as its hash, and the code's expiry. With `qr`, the same line is first drawn as a
+/// QR code (the phone's scanner reads exactly that line); a terminal too narrow for it is
+/// refused before any invitation is written.
+fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
     let conn = open_existing(&config.database)?;
     let code = token::new_secret();
     let now = now_ms();
-    let expires = now.saturating_add(auth::INVITATION_LIFETIME_MS);
+    let expires = now.saturating_add(invitation_lifetime_ms(qr, minutes));
+    let line = invitation_line(&hub_url(config), &identity.pin(), &code, expires);
+    let drawing = if qr {
+        let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let drawing = qr_text(&line, terminal)?;
+        let columns = terminal.then(terminal_columns).flatten();
+        check_qr_fits(qr_width(&line)?, columns)?;
+        Some(drawing)
+    } else {
+        None
+    };
     invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), now, expires)?;
-    // Every value is URL-safe, hex or a timestamp, so none needs JSON escaping.
+    if let Some(drawing) = drawing {
+        println!("{drawing}");
+        eprintln!(
+            "trackex-hub: scan with trackex on the phone; single use, expires {}",
+            auth::iso_utc_ms(expires)
+        );
+    }
+    println!("{line}");
+    Ok(())
+}
+
+/// Modules of quiet zone the QR drawing keeps on each side.
+const QR_QUIET_ZONE: usize = 4;
+
+fn qr_code(line: &str) -> Result<qrcode::QrCode, CliError> {
+    qrcode::QrCode::with_error_correction_level(line.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| CliError(format!("cannot draw the QR code: {e}")))
+}
+
+/// Terminal columns the QR drawing of `line` needs (one column per module, quiet zone included).
+pub fn qr_width(line: &str) -> Result<usize, CliError> {
+    Ok(qr_code(line)?.width() + 2 * QR_QUIET_ZONE)
+}
+
+/// Refuses a QR code wider than a terminal of `columns` (unknown: not checked).
+pub fn check_qr_fits(width: usize, columns: Option<usize>) -> Result<(), CliError> {
+    match columns {
+        Some(columns) if columns < width => Err(CliError(format!(
+            "the terminal is {columns} columns wide and the QR code needs {width}: widen it, \
+             or run `trackex-hub invite` and paste the line on the phone"
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// `line` as a QR code drawn with half-block characters, two modules per character row. On a
+/// terminal every row is drawn black on white with ANSI colours, so it scans the same on dark
+/// and light themes; otherwise it is plain text, dark modules as blocks.
+pub fn qr_text(line: &str, ansi: bool) -> Result<String, CliError> {
+    use qrcode::render::unicode::Dense1x2;
+    let drawing = qr_code(line)?
+        .render::<Dense1x2>()
+        .quiet_zone(true)
+        .dark_color(Dense1x2::Dark)
+        .light_color(Dense1x2::Light)
+        .build();
+    if !ansi {
+        return Ok(drawing);
+    }
+    Ok(drawing
+        .lines()
+        .map(|row| format!("\x1b[30;107m{row}\x1b[0m"))
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// The terminal's width from `COLUMNS`, or from the terminal itself on Unix.
+fn terminal_columns() -> Option<usize> {
+    if let Some(columns) = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|c| c.trim().parse::<usize>().ok())
+        .filter(|c| *c > 0)
+    {
+        return Some(columns);
+    }
+    tty_columns()
+}
+
+#[cfg(unix)]
+fn tty_columns() -> Option<usize> {
+    use std::os::fd::AsRawFd;
+    let stdout = std::io::stdout();
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    // SAFETY: TIOCGWINSZ writes one `winsize` into `size`, which lives for the whole call; the
+    // descriptor is stdout's, held open by the `stdout` handle.
+    let status = unsafe { libc::ioctl(stdout.as_raw_fd(), libc::TIOCGWINSZ, &raw mut size) };
+    (status == 0 && size.ws_col > 0).then_some(usize::from(size.ws_col))
+}
+
+#[cfg(not(unix))]
+fn tty_columns() -> Option<usize> {
+    None
+}
+
+/// This machine's address on its LAN: the source address the system would use for a route
+/// towards the internet (a UDP `connect` sends nothing), accepted only when it is private.
+pub fn detect_lan_address() -> Result<std::net::IpAddr, CliError> {
+    let failed = || {
+        CliError(
+            "cannot find this machine's LAN address: pass --advertise-host <host name or address>"
+                .to_owned(),
+        )
+    };
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").map_err(|_| failed())?;
+    socket.connect("192.0.2.1:9").map_err(|_| failed())?;
+    let ip = socket.local_addr().map_err(|_| failed())?.ip();
+    if ip.is_loopback() || !config::is_allowed_bind(ip) {
+        return Err(failed());
+    }
+    Ok(ip)
+}
+
+/// The TOML `init` writes.
+#[derive(Serialize)]
+struct InitConfig<'a> {
+    bind: String,
+    lan: bool,
+    advertise_host: &'a str,
+    database: &'a str,
+    backup_before_upgrade: bool,
+}
+
+/// Writes a LAN-mode config for a public install at `path` (never over an existing file), with
+/// the database directory created private to the user. The TLS identity is created by the
+/// first `serve`.
+pub fn init(path: &Path, port: u16, host: &str, database: &Path) -> Result<(), CliError> {
+    let database_text = database
+        .to_str()
+        .ok_or_else(|| CliError(format!("{} is not UTF-8", database.display())))?;
+    let text = toml::to_string(&InitConfig {
+        bind: SocketAddr::from(([0, 0, 0, 0], port)).to_string(),
+        lan: true,
+        advertise_host: host,
+        database: database_text,
+        backup_before_upgrade: true,
+    })
+    .map_err(|e| CliError(format!("cannot write the config: {e}")))?;
+    let config = Config::from_toml(&text)?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| CliError(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    if let Some(dir) = config
+        .database
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+            .create(dir)
+            .map_err(|e| CliError(format!("cannot create {}: {e}", dir.display())))?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            ErrorKind::AlreadyExists => CliError(format!(
+                "{} already exists; init never replaces a config",
+                path.display()
+            )),
+            _ => CliError(format!("cannot write {}: {e}", path.display())),
+        })?;
+    std::io::Write::write_all(&mut file, text.as_bytes())?;
+    file.sync_all()?;
+    println!("wrote {}", path.display());
+    println!("hub address for phones: {}", config.hub_url());
     println!(
-        r#"{{"hub_url":"{}","tls_pin":"{}","code":"{code}","expires_at":"{}"}}"#,
-        hub_url(config),
-        identity.pin(),
-        auth::iso_utc_ms(expires)
+        "next: trackex-hub --config '{}' serve, then in another terminal \
+         trackex-hub --config '{}' invite --qr",
+        path.display(),
+        path.display()
     );
+    Ok(())
+}
+
+/// `status` output: one JSON line.
+#[derive(Serialize)]
+struct Status {
+    version: &'static str,
+    config: String,
+    database: String,
+    hub_url: String,
+    lan: bool,
+    /// Whether something accepts connections on the configured port.
+    running: bool,
+    schema_version: Option<u32>,
+    schema_latest: u32,
+    tls_pin: Option<String>,
+    /// Whether the certificate names the advertised host (null without a certificate).
+    certificate_names_host: Option<bool>,
+    devices_active: Option<u64>,
+}
+
+/// The loopback address of the bind address's family for an all-interfaces bind, else the bind.
+fn probe_address(bind: SocketAddr) -> SocketAddr {
+    match bind.ip() {
+        std::net::IpAddr::V4(v4) if v4.is_unspecified() => {
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, bind.port()))
+        }
+        std::net::IpAddr::V6(v6) if v6.is_unspecified() => {
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, bind.port()))
+        }
+        _ => bind,
+    }
+}
+
+/// Prints the hub's state as one JSON line. It takes no lock and changes nothing, so it is
+/// safe beside a running hub: `running` is a TCP connect to the configured port.
+fn status(path: &Path, config: &Config) -> Result<(), CliError> {
+    let running =
+        std::net::TcpStream::connect_timeout(&probe_address(config.bind), Duration::from_secs(1))
+            .is_ok();
+    let (schema_version, devices_active) = if config.database.exists() {
+        let conn = Connection::open_with_flags(
+            &config.database,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|e| CliError(format!("cannot open {}: {e}", config.database.display())))?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        let version = migrations::version(&conn)?;
+        let active = conn
+            .query_row(
+                "SELECT count(*) FROM devices WHERE revoked_ms IS NULL",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|n| u64::try_from(n).ok());
+        (Some(version), active)
+    } else {
+        (None, None)
+    };
+    let (cert, key) = tls::paths_for(&config.database);
+    let identity = cert.exists().then(|| tls::load(&cert, &key)).transpose()?;
+    let report = Status {
+        version: env!("CARGO_PKG_VERSION"),
+        config: path.display().to_string(),
+        database: config.database.display().to_string(),
+        hub_url: hub_url(config),
+        lan: config.lan,
+        running,
+        schema_version,
+        schema_latest: migrations::LATEST,
+        tls_pin: identity.as_ref().map(tls::Identity::pin),
+        certificate_names_host: identity.as_ref().map(|i| i.names_host(&config.host())),
+        devices_active,
+    };
+    let line = serde_json::to_string(&report)
+        .map_err(|e| CliError(format!("cannot write the status: {e}")))?;
+    println!("{line}");
     Ok(())
 }
 
@@ -442,19 +902,40 @@ fn serve(config: &Config) -> Result<(), CliError> {
     let _lock = lock_database(&config.database)?;
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
-    let identity = tls::load_or_create(&cert, &key, config.bind.ip())?;
+    let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
     let tls_config = identity.server_config()?;
+    if let Some(host) = &config.advertise_host
+        && !identity.names_host(host)
+    {
+        eprintln!(
+            "trackex-hub: the certificate does not name advertise_host {host}; phones pin the \
+             certificate itself, so pairing still works (a new certificate would change the pin \
+             and every phone would have to pair again)"
+        );
+    }
+    backup_before_upgrade(config)?;
     drop(Store::open(&config.database)?);
+    let peers = if config.filters_peers() {
+        server::Peers::Only(config::is_private_peer)
+    } else {
+        server::Peers::All
+    };
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         eprintln!(
-            "trackex-hub: listening on {} (tls_pin {})",
+            "trackex-hub: listening on {} (tls_pin {}){}",
             hub_url(config),
-            identity.pin()
+            identity.pin(),
+            if config.filters_peers() {
+                ", LAN mode: private source addresses only"
+            } else {
+                ""
+            }
         );
         server::serve_tls(
             listener,
             tls_config,
+            peers,
             app_warming(config.database.clone()),
             shutdown_signal(),
         )

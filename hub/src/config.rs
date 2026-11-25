@@ -1,12 +1,31 @@
 //! Hub configuration, read from a TOML file.
 //!
-//! Unknown keys are refused, and the bind address must be loopback or a
-//! private address (the hub is bound to the WireGuard address only).
+//! Unknown keys are refused. Two shapes are accepted:
 //!
-//! ```toml
-//! bind = "10.8.0.1:8443"
-//! database = "/var/lib/trackex-hub/trackex.sqlite"   # optional, this is the default
-//! ```
+//! - The private-network shape (G's VPS, the default): the bind address must be loopback or a
+//!   private address (the WireGuard address only), and every peer that reaches it is served.
+//!
+//!   ```toml
+//!   bind = "10.8.0.1:8443"
+//!   database = "/var/lib/trackex-hub/trackex.sqlite"   # optional, this is the default
+//!   ```
+//!
+//! - The LAN shape of a public install (`lan = true`, written by `trackex-hub init`): the bind
+//!   address may also be all interfaces (`0.0.0.0` or `::`), but then `advertise_host` is
+//!   required, and every connection from an address outside the private ranges
+//!   ([`is_private_peer`]) is closed before the TLS handshake.
+//!
+//!   ```toml
+//!   bind = "0.0.0.0:8443"
+//!   lan = true
+//!   advertise_host = "192.168.1.20"
+//!   database = "/home/me/.local/share/trackex-hub/trackex.sqlite"
+//!   backup_before_upgrade = true
+//!   ```
+//!
+//! `advertise_host` (a host name or an IP address, no scheme or port) is the host devices are
+//! told to connect to (`trackex-hub invite`); it is also named in the hub's certificate when the
+//! certificate is first created.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -23,6 +42,16 @@ pub struct Config {
     /// SQLite database file; created and migrated by `serve` and `migrate`.
     #[serde(default = "default_database")]
     pub database: PathBuf,
+    /// LAN mode: allows an all-interfaces bind and serves private source addresses only.
+    #[serde(default)]
+    pub lan: bool,
+    /// The host name or IP address devices connect to; defaults to the bind address.
+    #[serde(default)]
+    pub advertise_host: Option<String>,
+    /// Snapshot the database into `<database dir>/pre-upgrade/` before `serve` or `migrate`
+    /// applies a schema migration to an existing database.
+    #[serde(default)]
+    pub backup_before_upgrade: bool,
 }
 
 /// The database path used when the configuration names none.
@@ -41,6 +70,10 @@ pub enum ConfigError {
     Parse(toml::de::Error),
     /// The bind address is reachable from outside a private network.
     PublicBind(IpAddr),
+    /// An all-interfaces bind in LAN mode without `advertise_host`.
+    MissingAdvertiseHost,
+    /// `advertise_host` is not a host name or an IP address.
+    InvalidAdvertiseHost(String),
 }
 
 impl fmt::Display for ConfigError {
@@ -48,9 +81,23 @@ impl fmt::Display for ConfigError {
         match self {
             Self::Io(e) => write!(f, "cannot read config: {e}"),
             Self::Parse(e) => write!(f, "invalid config: {e}"),
+            Self::PublicBind(ip) if ip.is_unspecified() => write!(
+                f,
+                "refusing bind address {ip}: all interfaces are allowed only with `lan = true`"
+            ),
             Self::PublicBind(ip) => write!(
                 f,
                 "refusing bind address {ip}: only loopback or private addresses are allowed"
+            ),
+            Self::MissingAdvertiseHost => write!(
+                f,
+                "`advertise_host` is required when the hub listens on all interfaces: \
+                 set it to the host name or LAN address phones connect to"
+            ),
+            Self::InvalidAdvertiseHost(host) => write!(
+                f,
+                "invalid advertise_host {host:?}: give a host name or an IP address, \
+                 without a scheme, port or path"
             ),
         }
     }
@@ -74,12 +121,89 @@ impl Config {
 
     fn validate(&self) -> Result<(), ConfigError> {
         let ip = self.bind.ip();
+        if let Some(host) = &self.advertise_host
+            && !is_valid_host(host)
+        {
+            return Err(ConfigError::InvalidAdvertiseHost(host.clone()));
+        }
         if is_allowed_bind(ip) {
-            Ok(())
-        } else {
-            Err(ConfigError::PublicBind(ip))
+            return Ok(());
+        }
+        if self.lan && ip.is_unspecified() {
+            return if self.advertise_host.is_some() {
+                Ok(())
+            } else {
+                Err(ConfigError::MissingAdvertiseHost)
+            };
+        }
+        Err(ConfigError::PublicBind(ip))
+    }
+
+    /// The host devices connect to: `advertise_host`, or the bind address.
+    pub fn host(&self) -> String {
+        match &self.advertise_host {
+            Some(host) => host.clone(),
+            None => self.bind.ip().to_string(),
         }
     }
+
+    /// The URL devices use: `https://<host>:<port>`, with an IPv6 literal in brackets.
+    pub fn hub_url(&self) -> String {
+        let host = self.host();
+        let port = self.bind.port();
+        if host.parse::<Ipv6Addr>().is_ok() {
+            format!("https://[{host}]:{port}")
+        } else {
+            format!("https://{host}:{port}")
+        }
+    }
+
+    /// The names the certificate is created with: the bind address unless it is all
+    /// interfaces, and `advertise_host` when it differs.
+    pub fn certificate_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        let ip = self.bind.ip();
+        if !ip.is_unspecified() {
+            names.push(ip.to_string());
+        }
+        if let Some(host) = &self.advertise_host
+            && !names.contains(host)
+        {
+            names.push(host.clone());
+        }
+        names
+    }
+
+    /// Whether `serve` closes connections from addresses outside the private ranges.
+    pub fn filters_peers(&self) -> bool {
+        self.lan
+    }
+}
+
+/// True for an IP address literal or an RFC 1123 host name (letters, digits and hyphens in
+/// dot-separated labels of 1 to 63 characters, at most 253 in all, not starting or ending a
+/// label with a hyphen, and not all digits in the last label).
+pub fn is_valid_host(host: &str) -> bool {
+    if host.parse::<IpAddr>().is_ok() {
+        return true;
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    if name.is_empty() || name.len() > 253 {
+        return false;
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    let label_ok = |label: &&str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    labels.iter().all(label_ok)
+        && !labels
+            .last()
+            .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// True for loopback and private addresses; false for public, unspecified
@@ -92,6 +216,24 @@ pub fn is_allowed_bind(ip: IpAddr) -> bool {
             None => allowed_v6(v6),
         },
     }
+}
+
+/// True for a source address a LAN-mode hub serves: loopback, the private ranges (RFC 1918,
+/// the shared range 100.64.0.0/10 that Tailscale uses, IPv6 unique local addresses) and
+/// link-local addresses, which are never routed, so the peer is on the same link. Anything
+/// else, including a port-forwarded connection from the internet, is closed.
+pub fn is_private_peer(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => private_peer_v4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => private_peer_v4(v4),
+            None => allowed_v6(v6) || v6.is_unicast_link_local(),
+        },
+    }
+}
+
+fn private_peer_v4(ip: Ipv4Addr) -> bool {
+    allowed_v4(ip) || ip.is_link_local()
 }
 
 fn allowed_v4(ip: Ipv4Addr) -> bool {

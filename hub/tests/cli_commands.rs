@@ -69,9 +69,56 @@ fn add_device(db: &Path, id: &str) {
 
 #[test]
 fn cli_parses_every_subcommand() {
-    let cases: [(&[&str], Cmd); 6] = [
+    let cases: [(&[&str], Cmd); 13] = [
         (&["serve"], Cmd::Serve),
-        (&["invite"], Cmd::Invite),
+        (
+            &["invite"],
+            Cmd::Invite {
+                qr: false,
+                minutes: None,
+            },
+        ),
+        (
+            &["invite", "--qr"],
+            Cmd::Invite {
+                qr: true,
+                minutes: None,
+            },
+        ),
+        (
+            &["invite", "--minutes", "5", "--qr"],
+            Cmd::Invite {
+                qr: true,
+                minutes: Some(5),
+            },
+        ),
+        (&["status"], Cmd::Status),
+        (&["--version"], Cmd::Version),
+        (&["version"], Cmd::Version),
+        (
+            &["init"],
+            Cmd::Init {
+                port: cli::DEFAULT_PORT,
+                advertise_host: None,
+                database: None,
+            },
+        ),
+        (
+            &[
+                "init",
+                "--advertise-host",
+                "hub.local",
+                "--port",
+                "9443",
+                "--database",
+                "/srv/t.sqlite",
+            ],
+            Cmd::Init {
+                port: 9443,
+                advertise_host: Some("hub.local".to_owned()),
+                database: Some(PathBuf::from("/srv/t.sqlite")),
+            },
+        ),
         (&["devices"], Cmd::Devices),
         (&["migrate"], Cmd::Migrate),
         (
@@ -90,7 +137,7 @@ fn cli_parses_every_subcommand() {
     for (args, command) in cases {
         let parsed = parse(args).unwrap();
         assert_eq!(parsed.command, command, "{args:?}");
-        assert_eq!(parsed.config, PathBuf::from(cli::DEFAULT_CONFIG));
+        assert_eq!(parsed.config, cli::default_config());
     }
     let with_config = parse(&["--config", "/tmp/h.toml", "serve"]).unwrap();
     assert_eq!(with_config.config, PathBuf::from("/tmp/h.toml"));
@@ -113,6 +160,20 @@ fn cli_refuses_bad_arguments() {
         &["backup", "--out"],
         &["backup", "--out", ""],
         &["backup", "--into", "/x"],
+        &["invite", "--qr", "--qr"],
+        &["invite", "--minutes"],
+        &["invite", "--minutes", "0"],
+        &["invite", "--minutes", "1441"],
+        &["invite", "--minutes", "-5"],
+        &["invite", "--png"],
+        &["status", "extra"],
+        &["--version", "extra"],
+        &["init", "--port", "0"],
+        &["init", "--port", "70000"],
+        &["init", "--advertise-host", "https://hub.local"],
+        &["init", "--advertise-host", "hub.local:8443"],
+        &["init", "--database"],
+        &["init", "--lan"],
     ] {
         assert!(parse(args).is_err(), "accepted {args:?}");
     }
@@ -552,4 +613,194 @@ fn readiness_reads_a_bounded_part_of_the_points() {
     let read = cache_misses(&conn) - before;
     assert!(read < 20, "readiness read {read} pages");
     assert_eq!(cli::database_ready(&hub.db()), Ok(()));
+}
+
+#[test]
+fn cli_version_prints_the_package_version_without_a_config() {
+    let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(["--config", "/nonexistent/hub.toml", "--version"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "trackex-hub 1.0.0\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn default_paths_are_per_user_on_macos() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let dir = home.join("Library/Application Support/Trackex Hub");
+    assert_eq!(cli::default_config(), dir.join("config.toml"));
+    assert_eq!(cli::default_database(), dir.join("trackex.sqlite"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn default_paths_are_the_system_service_paths_elsewhere() {
+    assert_eq!(cli::default_config(), PathBuf::from(cli::DEFAULT_CONFIG));
+    assert_eq!(
+        cli::default_database(),
+        PathBuf::from(hub::config::DEFAULT_DATABASE)
+    );
+}
+
+#[test]
+fn cli_init_writes_a_lan_config_once() {
+    let hub = Hub::new("init");
+    let config = hub.dir.join("new").join("hub.toml");
+    let db = hub.dir.join("data").join("hub.sqlite");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(&config)
+            .args(["init", "--advertise-host", "hub.local", "--port", "9443"])
+            .arg("--database")
+            .arg(&db)
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("https://hub.local:9443"),
+        "{}",
+        text(&out.stdout)
+    );
+    let loaded = hub::config::Config::load(&config).unwrap();
+    assert_eq!(loaded.bind, "0.0.0.0:9443".parse().unwrap());
+    assert!(loaded.lan);
+    assert!(loaded.backup_before_upgrade);
+    assert_eq!(loaded.advertise_host.as_deref(), Some("hub.local"));
+    assert_eq!(loaded.database, db);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(db.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    let before = std::fs::read(&config).unwrap();
+    let again = run();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(text(&again.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+}
+
+#[test]
+fn cli_status_reports_one_json_line_without_changing_anything() {
+    let hub = Hub::new("status");
+    let fresh = hub.run(&["status"]);
+    assert!(fresh.status.success(), "{}", text(&fresh.stderr));
+    let line = text(&fresh.stdout);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["version"], "1.0.0");
+    assert_eq!(value["lan"], false);
+    assert_eq!(value["schema_version"], serde_json::Value::Null);
+    assert_eq!(value["tls_pin"], serde_json::Value::Null);
+    assert_eq!(value["schema_latest"], hub::store::migrations::LATEST);
+    assert!(value["running"].is_boolean());
+    assert!(!hub.db().exists(), "status created the database");
+
+    assert!(hub.run(&["migrate"]).status.success());
+    add_device(&hub.db(), "phone-1");
+    let migrated: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(migrated["schema_version"], hub::store::migrations::LATEST);
+    assert_eq!(migrated["devices_active"], 1);
+}
+
+#[test]
+fn cli_status_sees_a_listening_hub() {
+    let hub = Hub::new("status-running");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = listener.local_addr().unwrap();
+    let config = format!("bind = \"{bind}\"\ndatabase = \"{}\"\n", hub.db().display());
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(value["running"], true);
+    assert_eq!(value["hub_url"], format!("https://{bind}"));
+    drop(listener);
+    let value: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(value["running"], false);
+}
+
+fn pre_upgrade_snapshots(hub: &Hub) -> usize {
+    std::fs::read_dir(hub.dir.join("pre-upgrade")).map_or(0, |dir| dir.count())
+}
+
+#[test]
+fn cli_migrate_snapshots_an_older_database_only_when_configured() {
+    for (flag, expected) in [(false, 0), (true, 1)] {
+        let hub = Hub::new(&format!("pre-upgrade-{flag}"));
+        let config = format!(
+            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = {flag}\n",
+            hub.db().display()
+        );
+        std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+        let previous = previous_schema(&hub.db());
+        let out = hub.run(&["migrate"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(pre_upgrade_snapshots(&hub), expected, "flag {flag}");
+        if flag {
+            let snapshot = std::fs::read_dir(hub.dir.join("pre-upgrade"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(schema_version(&snapshot), previous);
+            assert!(text(&out.stderr).contains("snapshot at"));
+        }
+        assert_eq!(schema_version(&hub.db()), hub::store::migrations::LATEST);
+        // A current database is left alone.
+        assert!(hub.run(&["migrate"]).status.success());
+        assert_eq!(pre_upgrade_snapshots(&hub), expected);
+    }
+    // A database created from nothing is not an upgrade either.
+    let fresh = Hub::new("pre-upgrade-fresh");
+    let config = format!(
+        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        fresh.db().display()
+    );
+    std::fs::write(fresh.dir.join("hub.toml"), config).unwrap();
+    assert!(fresh.run(&["migrate"]).status.success());
+    assert_eq!(pre_upgrade_snapshots(&fresh), 0);
+}
+
+#[test]
+fn invitation_lifetimes_default_to_an_hour_and_fifteen_minutes_for_a_qr_code() {
+    assert_eq!(cli::invitation_lifetime_ms(false, None), 3_600_000);
+    assert_eq!(cli::invitation_lifetime_ms(true, None), 900_000);
+    assert_eq!(cli::invitation_lifetime_ms(true, Some(5)), 300_000);
+    assert_eq!(cli::invitation_lifetime_ms(false, Some(1440)), 86_400_000);
+}
+
+const SAMPLE_INVITATION: &str = r#"{"hub_url":"https://192.168.100.200:8443","tls_pin":"9f2c0000000000000000000000000000000000000000000000000000000000f0d1","code":"Q2hhbmdlTWVJbkFUZXN0MDFRMmhoYm1kbFRXVkpi","expires_at":"2026-06-16T11:00:00Z"}"#;
+
+#[test]
+fn qr_drawing_fits_its_measured_width_and_is_checked_against_the_terminal() {
+    let width = cli::qr_width(SAMPLE_INVITATION).unwrap();
+    // A full invitation stays a small code: at most version 13 (69 modules) plus the quiet zone.
+    assert!(width <= 77, "{width}");
+    let plain = cli::qr_text(SAMPLE_INVITATION, false).unwrap();
+    let rows: Vec<&str> = plain.lines().collect();
+    assert!(rows.iter().all(|row| row.chars().count() == width));
+    assert_eq!(rows.len(), width.div_ceil(2));
+    assert!(!plain.contains('\x1b'));
+    let ansi = cli::qr_text(SAMPLE_INVITATION, true).unwrap();
+    assert!(
+        ansi.lines()
+            .all(|row| row.starts_with("\x1b[30;107m") && row.ends_with("\x1b[0m"))
+    );
+
+    assert!(cli::check_qr_fits(width, None).is_ok());
+    assert!(cli::check_qr_fits(width, Some(width)).is_ok());
+    let narrow = cli::check_qr_fits(width, Some(width - 1)).unwrap_err();
+    assert!(narrow.to_string().contains("widen it"), "{narrow}");
 }
