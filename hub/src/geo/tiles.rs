@@ -58,8 +58,8 @@ const DAY_BYTES: usize = 10;
 const SEGMENT_V2_BYTES: usize = 12;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
-/// Most distinct segments in one payload: a tile with more keeps the heaviest (by weight, then the
-/// newest day), so a dense home tile stays drawable on the phone (12 bytes a segment, 768 KiB).
+/// Most distinct segments in one payload: a tile with more keeps the heaviest (by weight, then a
+/// fixed hash of the segment), so a dense home tile stays drawable on the phone (12 bytes a segment, 768 KiB).
 pub const MAX_SEGMENTS_PER_TILE: usize = 65_536;
 /// Most distinct segments held while building: past it a new segment is not added, while repeats
 /// of held ones still count (memory bound, about 6 MiB).
@@ -272,18 +272,18 @@ impl TileSegments {
         self.reindex(picked)
     }
 
-    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], the heaviest (then
-    /// the newest day, then the lowest key) when there are more, sorted by key.
+    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], the heaviest when
+    /// there are more, equal weights by a fixed hash of the segment (an even sample over place and
+    /// age: a street tile of GPS noise is nearly all weight 1, and a newest-first tie-break would
+    /// thin it by age), sorted by key.
     fn payload_parts(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
         let mut picked: Vec<(SegmentKey, Entry)> =
             self.entries.iter().map(|(k, e)| (*k, *e)).collect();
         if picked.len() > MAX_SEGMENTS_PER_TILE {
-            let day_of =
-                |e: &Entry| (e.day != NO_DAY).then(|| self.days[usize::from(e.day)].as_str());
             picked.select_nth_unstable_by(MAX_SEGMENTS_PER_TILE - 1, |a, b| {
                 b.1.weight
                     .cmp(&a.1.weight)
-                    .then_with(|| day_of(&b.1).cmp(&day_of(&a.1)))
+                    .then_with(|| key_hash(a.0).cmp(&key_hash(b.0)))
                     .then_with(|| a.0.cmp(&b.0))
             });
             picked.truncate(MAX_SEGMENTS_PER_TILE);
@@ -333,6 +333,17 @@ impl TileSegments {
             .collect();
         (days, segments)
     }
+}
+
+/// A fixed mix of a segment's pixels (splitmix64), the thinning tie-break.
+fn key_hash(k: SegmentKey) -> u64 {
+    let packed = [k.x1, k.y1, k.x2, k.y2]
+        .iter()
+        .fold(0u64, |a, &v| (a << 16) | u64::from(v as u16));
+    let mut z = packed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 #[derive(Clone, Copy)]
@@ -1084,6 +1095,27 @@ mod tests {
         assert!(old.iter().all(|(_, m)| m.weight == 3));
         let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
         assert!(keys.windows(2).all(|p| p[0] < p[1]), "sorted, distinct");
+    }
+
+    #[test]
+    fn tiles_thin_equal_weights_evenly_over_age() {
+        // Review input (20M bench): a z16 tile of GPS noise is nearly all weight 1; a newest-day
+        // tie-break kept only the newest years. Two days, each drawing as many distinct segments
+        // as the payload holds: both keep about half.
+        let mut w = TileSegments::new();
+        w.begin_day("2016-01-04");
+        for i in 0..MAX_SEGMENTS_PER_TILE {
+            draw_unit(&mut w, i);
+        }
+        w.begin_day("2025-12-31");
+        for i in MAX_SEGMENTS_PER_TILE..2 * MAX_SEGMENTS_PER_TILE {
+            draw_unit(&mut w, i);
+        }
+        let decoded = decode_v2(&encode_v2(16, 100, 100, &w)).unwrap();
+        assert_eq!(decoded.segments.len(), MAX_SEGMENTS_PER_TILE);
+        let newest = decoded.segments.iter().filter(|(_, m)| m.day == 0).count();
+        let share = newest as f64 / MAX_SEGMENTS_PER_TILE as f64;
+        assert!((0.45..0.55).contains(&share), "newest day share {share}");
     }
 
     #[test]
