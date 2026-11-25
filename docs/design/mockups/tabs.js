@@ -3,14 +3,24 @@ const icon = (name, size = '') =>
   `<svg aria-hidden="true" class="i ${size}"><use href="#i-${name}"/></svg>`;
 
 const specimens = {
-  map: ['Map', 'All-time history. The speed ramp is always on.'],
+  map: ['Map', 'Tap Route speed to read the five bands.'],
   badge: ['Map', 'Same camera and routes. Open badged Settings to find the cause.'],
+  key: ['Map', 'Expanded key. Tap the heading to collapse it.'],
+  miles: ['Map', 'UK system units. Boundaries are rounded for display.'],
+  'key-ax5': ['Map', 'AX5 and Reduce Transparency. Scroll the key to read each band.'],
+  unpaired: ['Map', 'Set up later opens Map with a way back to pairing.'],
+  sample: ['Map', 'Fictional history. Settings offers Connect your own hub.'],
+  'sample-days': ['Days', 'Fictional dates and routes from sample data.'],
+  'sample-settings': ['Settings', 'Leave sample history and return to hub setup.'],
+  choose: ['Settings', 'Choosing a date opens Day. Deletion requires separate confirmation.'],
+  export: ['Settings', 'The same index serves the export chooser.'],
+  watch: ['Settings', 'The last report is the last state update. Any inbound contact updates Last heard from watch.'],
   days: ['Days', 'Scroll the list for earlier months. Records cover all recorded days.'],
   empty: ['Days', 'The hub has returned an empty history.'],
   offline: ['Days', 'Known disconnection. The saved summary and day rows remain readable.'],
   unreachable: ['Days', 'The hub could not be reached and this iPhone has no saved days.'],
   loading: ['Days', 'First read. Counts and records appear when the history is available.'],
-  settings: ['Settings', 'Scroll for Data, Units, Advanced and About.'],
+  settings: ['Settings', 'Scroll for Data and About.'],
   sleeping: ['Settings', 'A zone sleep is healthy. Recording resumes on exit.'],
   stopped: ['Settings', 'Location access needs attention. Scroll for the independent held-back upload.'],
   ax5: ['Settings', 'AX5 specimen. Scroll through the wrapped cause, full-width Fix and stacked row values.']
@@ -23,7 +33,7 @@ const days = [
   { date: 'Monday 23 November', month: 'November 2026', km: 32.6, duration: '1 h 12 min', speed: 62,
     segments: [['M9 33L16 29L20 34L28 28L37 30L44 22', 3], ['M39 17L33 11L24 14', 1]] },
   { date: 'Friday 30 October', month: 'October 2026', km: 47.8, duration: '1 h 8 min', speed: 86,
-    segments: [['M8 39L14 32L19 29L24 21L33 20', 4], ['M37 17L42 11', 2]] },
+    segments: [['M8 39L14 32L19 29L24 21L33 20', 3], ['M37 17L42 11', 2]] },
   { date: 'Thursday 29 October', month: 'October 2026', km: 12.3, duration: '55 min', speed: 24,
     segments: [['M8 24L14 16L23 18L27 28L33 25L37 35L44 32', 2]] },
   { date: 'Wednesday 28 October', month: 'October 2026', km: 6.9, duration: '1 h 4 min', speed: 12,
@@ -70,10 +80,15 @@ function daysBody(state) {
     <div class="group">${days.filter(day => day.month === month).map(dayRow).join('')}</div></section>`).join('');
 }
 
+const rowLinks = { Watch: '#watch', Licences: 'licences.html', 'Delete a day': '#choose', 'Export GPX': '#export',
+  'Connect your own hub': 'onboarding.html#setup' };
+
 function settingRow(label, glyph, value = '', link = true, tint = '') {
-  return `<div class="setting-row"><span class="icon-column"><span class="tile ${tint}">${icon(glyph)}</span></span>
+  const dest = rowLinks[label];
+  const tag = dest ? 'a' : 'div';
+  return `<${tag} class="setting-row" ${dest ? `href="${dest}"` : ''}><span class="icon-column"><span class="tile ${tint}">${icon(glyph)}</span></span>
     <div class="row-copy t-rowTitle"><span>${label}</span><span class="setting-value t-label">${value}</span></div>
-    ${link ? icon(link === 'picker' ? 'chev-down' : 'chev-r', 'sm') : ''}</div>`;
+    ${link ? icon('chev-r', 'sm') : ''}</${tag}>`;
 }
 
 function settingsBody(state) {
@@ -86,19 +101,46 @@ function settingsBody(state) {
   const card = `<section class="tracking-card"><span class="${tone}">${icon(stateGlyph, 'lg')}</span>
     <div class="track-copy"><h3 class="t-section">${stateTitle}</h3><p class="t-footnote">${cause}</p></div>
     ${stop ? '<span class="fix-label t-cardTitle">Fix</span>' : ''}</section>`;
+  if (state === 'sample-settings') {
+    return `<section class="tracking-card">${icon('map','lg')}<div class="track-copy"><h3 class="t-section">Sample data</h3>
+      <p class="t-footnote">Explore fictional routes. Recording and uploads are off.</p></div></section>
+      <section><h3 class="t-cardTitle">Hub</h3><div class="group">${settingRow('Connect your own hub', 'hub')}</div></section>
+      <section><h3 class="t-cardTitle">About</h3><div class="group">${settingRow('Licences','doc')}</div></section>`;
+  }
   const groups = [
-    ['Tracking', [['Watch', 'watch', 'Armed · 09:32'], ['Zones', 'zones', '2 zones'], ['Stop alerts', 'bell', 'Allowed']]],
+    ['Tracking', [['Watch', 'watch', 'Armed'], ['Zones', 'zones', '2 zones'], ...(stop ? [['Stop alerts', 'bell-slash', 'Off']] : sleep ? [['Stop alerts', 'bell', 'Not requested']] : [])]],
     ['Sync and hub', [['Waiting', 'up-circle', '0 points', false], ['Held back', 'warn', stop ? '3 points' : '0 points', false, stop ? 'fault' : ''],
       ['Deletions', 'trash', '0 pending', false], ['Last upload', 'clock', '09:36', false],
       ['Hub', 'link', 'Paired until 24 Dec'], ['Upload details', stop ? 'warn' : 'check-circle',
-        stop ? '3 points held back' : 'Everything is on the hub', true, stop ? 'fault' : 'healthy']]],
+        stop ? 'Held back' : 'Up to date', true, stop ? 'fault' : 'healthy']]],
     ['Data', [['Import Health', 'heart'], ['Import GPX', 'import'], ['Export GPX', 'share'], ['Delete a day', 'trash', '', true, 'neutral']]],
-    ['Units', [['Distance units', 'ruler', 'System', 'picker']]],
-    ['Advanced', [['Diagnostics', 'chart']]],
-    ['About', [['Build', 'number', '13', false], ['Licences', 'doc'], ['About the map', 'map']]]
+    ['About', [['Build', 'number', '1.0', false], ['Licences', 'doc'], ['Privacy', 'lock'], ['Support', 'link'], ['Source code', 'doc']]]
   ];
   return card + groups.map(([heading, rows]) => `<section><h3 class="t-cardTitle">${heading}</h3>
     <div class="group">${rows.map(row => settingRow(...row)).join('')}</div></section>`).join('');
+}
+
+function speedKey(state) {
+  const miles = state === 'miles';
+  const expanded = ['key', 'key-ax5', 'miles'].includes(state);
+  return `<details class="map-key floating" ${expanded ? 'open' : ''}>
+    <summary aria-label="Route speed, ${miles ? 'miles' : 'kilometres'} per hour">
+      <span class="key-heading t-mapPill">Route speed <small class="t-caption">${miles ? 'mph' : 'km/h'}</small>${icon('chev-up', 'sm')}</span>
+      ${Trackex.scale(miles)}
+    </summary><div class="key-scroll"><p class="t-footnote c-secondary">Typical speeds</p>${Trackex.bandList(miles)}
+      <div class="key-row t-label"><b class="unknown-line"></b>No speed recorded</div>
+      <p class="t-footnote c-secondary">Brighter routes have more visits.</p></div></details>`;
+}
+
+function chooser(state) {
+  return `<a class="back-link t-label" href="#settings">${icon('chev-l')} Settings</a>
+    <h2 class="t-pageTitle">${state === 'choose' ? 'Delete' : 'Export'} a day</h2>` +
+    [...new Set(days.map(day => day.month))].map(month => `<h3 class="t-cardTitle">${month}</h3><div class="group">` +
+      days.filter(day => day.month === month).map(day => {
+        const params = new URLSearchParams({ from:state, date:day.date+' 2026', km:day.km, duration:day.duration, max:day.speed });
+        return `<a href="day.html?${params}#details" class="choose-row t-rowTitle">
+        <span>${day.date}</span><span class="t-label">${day.km} km</span>${icon('chev-r','sm')}</a>`;
+      }).join('') + '</div>').join('');
 }
 
 function renderSpecimen() {
@@ -111,17 +153,25 @@ function renderSpecimen() {
     else a.removeAttribute('aria-current');
   });
   document.querySelector('#caption').textContent = caption;
-  document.querySelector('#device').classList.toggle('ax5', state === 'ax5');
+  document.querySelector('#device').classList.toggle('ax5', state === 'ax5' || state === 'key-ax5');
   const scene = document.querySelector('#scene');
   if (tab === 'Map') {
-    scene.innerHTML = '<canvas class="map" data-mode="speed" aria-label="All-time route map"></canvas><span class="map-credit t-stripLabel">Maps · Legal</span>';
+    scene.innerHTML = `<canvas class="map" data-mode="speed" data-period="${state === 'unpaired' ? 'none' : 'all'}" aria-label="All-time route map"></canvas><span class="map-credit t-stripLabel">Maps · Legal</span>${speedKey(state)}
+      ${state === 'sample' ? '<div class="sample-chip t-caption">Sample data</div>' : ''}
+      ${state === 'unpaired' ? '<div class="pair-card group"><h3 class="t-cardTitle">Pair with your hub</h3><p class="t-label">Connect to see your history here.</p><a href="onboarding.html#setup">Set up hub</a></div>' : ''}`;
     Trackex.renderAll();
+  } else if (['choose', 'export', 'watch'].includes(state)) {
+    const watch = state === 'watch';
+    scene.innerHTML = `<section class="list-window">${watch ? `<a class="back-link" href="#settings">${icon('chev-l')} Settings</a>
+      <h2 class="t-pageTitle">Watch</h2><div class="group">${settingRow('State','watch','Armed',false)}
+      ${settingRow('Last report','clock','Yesterday, 17:21',false)}${settingRow('Last heard from watch','link','09:32',false)}
+      ${settingRow('Sent, not yet saved','up-circle','0 groups',false)}</div>` : chooser(state)}</section>`;
   } else {
     scene.innerHTML = `<section tabindex="0" class="list-window" aria-label="${tab}">
       <h2 class="t-pageTitle">${tab}</h2>${tab === 'Days' ? daysBody(state) : settingsBody(state)}</section>`;
   }
-  const destinations = [['Map', 'map', badged ? 'badge' : 'map'], ['Days', 'calendar', badged ? 'days-badge' : 'days'],
-    ['Settings', 'gear', badged ? 'stopped' : 'settings']];
+  const destinations = [['Map', 'map', state.startsWith('sample') ? 'sample' : badged ? 'badge' : 'map'], ['Days', 'calendar', state.startsWith('sample') ? 'sample-days' : badged ? 'days-badge' : 'days'],
+    ['Settings', 'gear', state.startsWith('sample') ? 'sample-settings' : badged ? 'stopped' : 'settings']];
   document.querySelector('#tabs').innerHTML = destinations.map(([title, glyph, dest]) => {
     const badge = title === 'Settings' && badged;
     return `<a href="#${dest}" ${tab === title ? 'aria-current="page"' : ''} ${badge ? 'aria-label="Settings, tracking stopped"' : ''}>
