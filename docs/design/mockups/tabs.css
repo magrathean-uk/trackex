@@ -86,3 +86,36 @@
   .states section { margin-bottom: 4px; }
 }
 .tile.healthy { color: var(--statusOK); }
+.setting-row, .choose-row { color: var(--textPrimary); }
+.row-copy { justify-content: flex-start; }
+.row-copy > span:first-child { flex: 1 0 auto; }
+.row-copy .setting-value { margin-left: 0; }
+.row-copy > span { max-width: 100%; }
+.row-copy .setting-value { white-space: nowrap; }
+.ax5 .setting-value { white-space: normal; }
+.back-link { display: inline-flex; gap: 4px; align-items: center; min-height: 44px; }
+.choose-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 52px; padding: 10px 16px; }
+.choose-row + .choose-row { border-top: 1px solid var(--hairline); }
+.choose-row span:nth-child(2) { margin-left: auto; color: var(--textSecondary); }
+.choose-row svg { color: var(--textTertiary); }
+.map-key { position: absolute; bottom: 136px; left: 12px; width: 174px; padding: 8px 12px 4px; border-radius: var(--radiusFloating); }
+.map-key summary { cursor: pointer; list-style: none; min-height: 44px; }
+.map-key summary::-webkit-details-marker { display: none; }
+.key-heading { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; }
+.key-heading svg { margin-left: auto; }
+.key-heading small { color: var(--textSecondary); }
+.map-key[open] { width: min(292px, calc(100% - 24px)); padding: 12px; }
+.map-key[open] summary svg { transform: rotate(180deg); }
+.key-scroll { overflow: auto; max-height: 405px; border-top: 1px solid var(--hairline); }
+.key-scroll p { margin: 8px 0; }
+.ax5 .map-key, .ax5 .key-scroll { background: var(--surfaceRaised); }
+.ax5 .map-key { width: calc(100% - 24px); }
+.ax5 .map-key .key-heading, .ax5 .key-row, .ax5 .key-scroll p { font: var(--axValue); flex-wrap: wrap; }
+.ax5 .map-key .key-heading small, .ax5 .band-ticks { font: var(--axValue); }
+.ax5 .band-ticks { height: 44px; }
+.ax5 .key-row { padding: 8px 0; }
+.ax5 .key-row > span:last-child { width: 100%; margin-left: 28px; }
+@media (prefers-reduced-transparency: reduce) { .map-key { background: var(--surfaceRaised); backdrop-filter: none; } }
+.sample-chip, .pair-card { position: absolute; top: 65px; left: 16px; background: var(--surfaceRaised); padding: 8px 12px; border-radius: var(--radiusFloating); }
+.pair-card { right: 16px; padding: 16px; }
+.pair-card h3, .pair-card p { margin: 0 0 8px; }

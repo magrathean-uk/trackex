@@ -31,11 +31,11 @@
   --statusOK: #5FD49B;
 
   /* Speed ramp */
-  --speedRamp0: #7A45C8;
-  --speedRamp1: #C04BAF;
-  --speedRamp2: #E2486A;
-  --speedRamp3: #FA8E3F;
-  --speedRamp4: #FCE68E;
+  --speedRamp0: #92A2FF;
+  --speedRamp1: #F29BBF;
+  --speedRamp2: #45D593;
+  --speedRamp3: #AEDEFF;
+  --speedRamp4: #D8F47B;
 
   /* Opacity */
   --opSubtle: 0.08;
@@ -323,3 +323,15 @@ nav.top a { min-height: 44px; display: inline-flex; align-items: center; }
 .screen:has(.compact-sheet.medium) > .attribution { bottom: calc(50% + 8px); }
 .screen .list-link .value svg.i { vertical-align: middle; color: var(--statusError); }
 .screen .list-link.action { justify-content: flex-start; }
+
+/* Fixed speed bands shared by the map, component index and Day details. */
+.band-strip { height: 7px; border-radius: 4px; background: linear-gradient(to right,
+  var(--speedRamp0) 0 20%, var(--speedRamp1) 20% 40%, var(--speedRamp2) 40% 60%,
+  var(--speedRamp3) 60% 80%, var(--speedRamp4) 80% 100%); }
+.band-ticks { position: relative; height: 16px; margin-top: 3px; color: var(--textSecondary); }
+.band-ticks span { position: absolute; transform: translateX(-50%); }
+.key-row { display: flex; align-items: center; gap: 10px; min-height: 36px; }
+.key-row > span:last-child { margin-left: auto; color: var(--textSecondary); font-variant-numeric: tabular-nums; }
+.mode-symbol { color: var(--ink); display: inline-flex; }
+.day-key { margin: 10px 0; }
+.unknown-line { width: 18px; height: 4px; border-radius: 2px; background: var(--routeGlow); }

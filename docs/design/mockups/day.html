@@ -14,7 +14,7 @@
       </header>
       <nav class="top">
         <a href="index.html">Overview and tokens</a><a href="tabs.html#map">Map</a><a href="tabs.html#days">Days</a><a class="here" aria-current="page" href="day.html">Day</a><a href="tabs.html#settings">Settings</a>
-        <a href="zones.html">Zones</a><a href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a>
+        <a href="zones.html">Zones</a><a href="screens.html">Import and pairing</a><a href="watch.html">Watch</a>
       </nav>
       <div class="row">
         <figure class="shot" id="collapsed">
@@ -85,9 +85,7 @@
                     <span>Speed, km/h</span><span>Drag across the chart to read it</span>
                   </div>
                   <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
-                  <div class="chart-scale t-stripLabel c-secondary">
-                    Slow<i></i>Fast
-                  </div>
+                  <div class="day-key" aria-label="Typical speeds in kilometres per hour"></div>
                 </section>
                 <div class="link-group">
                   <div class="list-link action t-rowTitle">
@@ -147,9 +145,7 @@
                     <span>Speed, km/h</span><span>Drag across the chart to read it</span>
                   </div>
                   <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
-                  <div class="chart-scale t-stripLabel c-secondary">
-                    Slow<i></i>Fast
-                  </div>
+                  <div class="day-key" aria-label="Typical speeds in kilometres per hour"></div>
                 </section>
                 <div class="link-group">
                   <div class="list-link action t-rowTitle">
@@ -232,9 +228,7 @@
                     <span>Speed, km/h</span><span>Drag across the chart to read it</span>
                   </div>
                   <svg class="speedchart" role="img" aria-label="Speed over time"></svg>
-                  <div class="chart-scale t-stripLabel c-secondary">
-                    Slow<i></i>Fast
-                  </div>
+                  <div class="day-key" aria-label="Typical speeds in kilometres per hour"></div>
                 </section>
                 <div class="link-group">
                   <div class="list-link action t-rowTitle">
@@ -259,5 +253,25 @@
         </figure>
       </div>
     </main>
-  </body>
+  <script>
+  const selected = new URLSearchParams(location.search);
+  const origin = selected.get('from');
+  if (['choose', 'export'].includes(origin)) {
+    const date = selected.get('date');
+    const duration = selected.get('duration');
+    const distance = selected.get('km') + ' km';
+    const maxSpeed = selected.get('max') + ' km/h';
+    document.querySelectorAll('.day-nav .date').forEach(label => { label.textContent = date; });
+    document.querySelectorAll('.day-nav a').forEach(back => {
+      back.href = 'tabs.html#' + origin;
+      back.setAttribute('aria-label', 'Back to ' + (origin === 'choose' ? 'Delete a day' : 'Export a day'));
+    });
+    document.querySelectorAll('.day-summary').forEach(label => { label.textContent = [distance, duration, 'Max ' + maxSpeed].join(' · '); });
+    document.querySelectorAll('.day-metrics').forEach(card => {
+      const metrics = card.querySelectorAll('.t-metricSecondaryValue');
+      [distance, duration, maxSpeed, 'Unavailable'].forEach((value, i) => { metrics[i].textContent = value; });
+    });
+  }
+</script>
+</body>
 </html>

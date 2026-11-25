@@ -20,9 +20,6 @@
   .onb .glyph svg.i { width: 48px; height: 48px; }
   .onb p { color: var(--textSecondary); margin: 12px 0 0; font-size: 17px; line-height: 23px; }
   .onb .bottom { margin-top: auto; width: 100%; display: flex; flex-direction: column; gap: 18px; align-items: center; }
-  .dots { display: flex; gap: 8px; }
-  .dots i { width: 7px; height: 7px; border-radius: 50%; background: var(--surfaceControl); display: block; }
-  .dots i.on { background: var(--trackexAccent); }
   .notif { margin: 12px 0 0; background: var(--surfaceRaised); border-radius: var(--radiusCard); padding: 12px 14px; display: flex; gap: 12px; }
   .notif .t-footnote { color: var(--textSecondary); margin: 2px 0 8px; }
   .codefield { background: var(--surfaceRaised); border-radius: var(--radiusCard); padding: 14px; min-height: 96px; color: var(--textSecondary); word-break: break-all; }
@@ -31,10 +28,10 @@
 <body>
 <div class="page">
   <header>
-    <h1>Import, pairing and onboarding</h1>
+    <h1>Import and pairing</h1>
     <p>Secondary screens keep the system grouped-list structure they have now, dark only, with accent buttons and status colours used only where a status is reported. Behaviour and rows are unchanged.</p>
   </header>
-  <nav class="top"><a href="index.html">Overview and tokens</a><a href="tabs.html#map">Map</a><a href="tabs.html#days">Days</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="tabs.html#settings">Settings</a><a class="here" href="screens.html">Import, pairing and onboarding</a><a href="watch.html">Watch</a></nav>
+  <nav class="top"><a href="onboarding.html">First run</a><a href="index.html">Overview and tokens</a><a href="tabs.html#map">Map</a><a href="tabs.html#days">Days</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="tabs.html#settings">Settings</a><a class="here" href="screens.html">Import and pairing</a><a href="watch.html">Watch</a></nav>
 
   <div class="row">
     <figure class="shot">
@@ -73,21 +70,6 @@
 
     <figure class="shot">
       <div class="phone"><div class="screen">
-        <div class="onb">
-          <div class="glyph"><svg class="i fill"><use href="#i-loc-fill"/></svg></div>
-          <div class="t-pageTitle">Always on, quietly</div>
-          <p>Trackex records where you move, all day, and keeps it on your own hub. Choose Always so it can keep going when the app is closed.</p>
-          <div class="bottom">
-            <span class="capsule accent big">Allow Location</span>
-            <div class="dots"><i class="on"></i><i></i><i></i><i></i></div>
-          </div>
-        </div>
-      </div></div>
-      <figcaption><b>Onboarding.</b> One dark page per step (Location, notifications, pairing, then zones and Health import), a large glyph in a soft amber tile, one accent button.</figcaption>
-    </figure>
-
-    <figure class="shot">
-      <div class="phone"><div class="screen">
         <div class="onb" style="padding-top:150px;text-align:left;align-items:stretch">
           <div class="glyph" style="align-self:center"><svg class="i"><use href="#i-link"/></svg></div>
           <div class="t-pageTitle" style="text-align:center">Pair with your hub</div>
@@ -96,7 +78,6 @@
           <div style="display:flex;gap:10px;margin-top:12px"><span class="capsule control" style="flex:1">Paste</span><span class="capsule control" style="flex:1">Scan</span><span class="capsule control" style="flex:1">Picture</span></div>
           <div class="bottom">
             <span class="capsule accent big">Pair</span>
-            <div class="dots"><i></i><i></i><i class="on"></i><i></i></div>
           </div>
         </div>
       </div></div>
