@@ -3,12 +3,15 @@
 
 pub mod token;
 
+use std::collections::HashMap;
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::body::{Body, Bytes};
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -21,6 +24,120 @@ pub const PAIR_BODY_LIMIT: usize = 4096;
 
 /// How long an invitation from `trackex-hub invite` can be redeemed.
 pub const INVITATION_LIFETIME_MS: i64 = 3_600_000;
+
+/// How long an invitation from `trackex-hub invite --qr` can be redeemed.
+pub const QR_INVITATION_LIFETIME_MS: i64 = 900_000;
+
+/// Failed pairings a source may make before it is answered 429.
+pub const PAIR_FREE_ATTEMPTS: u32 = 5;
+/// The first wait, doubled by every further failure.
+pub const PAIR_FIRST_BACKOFF: Duration = Duration::from_secs(1);
+/// The longest wait.
+pub const PAIR_MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// Sources tracked one by one; past this, sources not waiting are forgotten and, if the table
+/// is still full, new sources share one entry (which keeps its own back-off).
+pub const PAIR_TRACKED_SOURCES: usize = 1024;
+
+/// The `/v1/pair` failure back-off (DEC, 25 Nov: back-off on pairing only, no wider rate
+/// limiting). Codes are 128-bit, so guessing is not the threat; the back-off only quiets a
+/// noisy caller. Every well-formed request is checked against the invitation table first, so a
+/// correct, unused invitation always pairs (and clears its source). A failure counts against
+/// its source: after [`PAIR_FREE_ATTEMPTS`] failures the source waits [`PAIR_FIRST_BACKOFF`],
+/// doubling per further failure up to [`PAIR_MAX_BACKOFF`], and a failure that arrives while it
+/// waits is answered 429 `too_many_attempts` with `Retry-After` instead of 401. A source is the
+/// peer's exact address (IPv4-mapped IPv6 as IPv4); requests without a peer address share one
+/// entry. Deadlines are on the monotonic clock, so a wall clock change never stretches a wait.
+/// The table is in memory: a restart clears it.
+#[derive(Debug, Default)]
+pub struct PairThrottle {
+    sources: HashMap<Source, Attempts>,
+}
+
+/// A back-off table key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Source {
+    Peer(IpAddr),
+    /// Requests without a peer address, and new sources while the table is full.
+    Shared,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct Attempts {
+    failures: u32,
+    blocked_until: Option<Instant>,
+}
+
+impl Attempts {
+    fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.blocked_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|wait| !wait.is_zero())
+    }
+}
+
+impl PairThrottle {
+    /// Records a failed pairing from `peer` at `now`. Returns the wait now due when the source
+    /// was already waiting (answer 429 with it), `None` otherwise (answer 401).
+    pub fn failed(&mut self, peer: Option<IpAddr>, now: Instant) -> Option<Duration> {
+        let source = self.slot(peer, now);
+        let attempts = self.sources.entry(source).or_default();
+        let was_waiting = attempts.remaining(now).is_some();
+        attempts.failures = attempts.failures.saturating_add(1);
+        if attempts.failures >= PAIR_FREE_ATTEMPTS {
+            let doublings = (attempts.failures - PAIR_FREE_ATTEMPTS).min(20);
+            let wait = PAIR_FIRST_BACKOFF
+                .saturating_mul(1_u32 << doublings)
+                .min(PAIR_MAX_BACKOFF);
+            attempts.blocked_until = Some(now + wait);
+        }
+        if was_waiting {
+            attempts.remaining(now)
+        } else {
+            None
+        }
+    }
+
+    /// A pairing from `peer` succeeded: its own source starts afresh (a shared entry is kept).
+    pub fn succeeded(&mut self, peer: Option<IpAddr>) {
+        if let Some(ip) = peer {
+            self.sources.remove(&Source::Peer(ip.to_canonical()));
+        }
+    }
+
+    /// The table entry for `peer`, making room when the table is full.
+    fn slot(&mut self, peer: Option<IpAddr>, now: Instant) -> Source {
+        let Some(ip) = peer else {
+            return Source::Shared;
+        };
+        let source = Source::Peer(ip.to_canonical());
+        if self.sources.contains_key(&source) || self.sources.len() < PAIR_TRACKED_SOURCES {
+            return source;
+        }
+        self.sources
+            .retain(|key, attempts| *key == Source::Shared || attempts.remaining(now).is_some());
+        if self.sources.len() < PAIR_TRACKED_SOURCES {
+            source
+        } else {
+            Source::Shared
+        }
+    }
+}
+
+/// 429 `too_many_attempts` with `Retry-After` in whole seconds, rounded up.
+fn too_many_attempts(wait: Duration) -> Response {
+    let seconds = wait.as_millis().div_ceil(1000);
+    let seconds = u64::try_from(seconds).unwrap_or(u64::MAX);
+    let mut response = ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "too_many_attempts",
+        format!("too many pairing attempts; retry in {seconds} s"),
+    )
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds.max(1)));
+    response
+}
 
 /// The device behind a request that passed [`require_bearer`].
 #[derive(Clone)]
@@ -130,8 +247,14 @@ fn valid_device_name(name: &str) -> bool {
     (1..=128).contains(&name.chars().count()) && !name.chars().any(char::is_control)
 }
 
-/// `POST /v1/pair`: redeems a single-use invitation for a device bearer.
-pub async fn pair(State(state): State<ApiState>, body: Body) -> Result<Response, ApiError> {
+/// `POST /v1/pair`: redeems a single-use invitation for a device bearer; failures count against
+/// the caller's source address in [`PairThrottle`].
+pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Response, ApiError> {
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let body = request.into_body();
     let bytes = axum::body::to_bytes(body, PAIR_BODY_LIMIT)
         .await
         .map_err(|_| {
@@ -161,11 +284,11 @@ pub async fn pair(State(state): State<ApiState>, body: Body) -> Result<Response,
             "device_name must be 1 to 128 characters without control characters",
         ));
     }
+    let now = state.now_ms();
     let code_hash = token::sha256(request.code.as_bytes());
     let device_id = token::new_uuid();
     let bearer = token::new_secret();
     let bearer_hash = token::sha256(bearer.as_bytes());
-    let now = state.now_ms();
     let id = device_id.clone();
     let paired = state
         .with_store(move |store| {
@@ -178,12 +301,18 @@ pub async fn pair(State(state): State<ApiState>, body: Body) -> Result<Response,
         })
         .await?;
     let Some(expires_ms) = paired else {
+        // Counted only once the code has been checked, so a valid invitation is never refused.
+        let held = state.pair_throttle(|throttle| throttle.failed(peer, Instant::now()));
+        if let Some(wait) = held {
+            return Ok(too_many_attempts(wait));
+        }
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,
             "invitation_invalid",
             "pairing code used, expired or unknown",
         ));
     };
+    state.pair_throttle(|throttle| throttle.succeeded(peer));
     Ok(Json(Credential {
         device_id,
         token: bearer,
@@ -314,6 +443,103 @@ mod tests {
         assert_eq!(iso_utc_ms(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso_utc_ms(951_782_400_000), "2000-02-29T00:00:00Z");
         assert_eq!(iso_utc_ms(1_781_434_800_250), "2026-06-14T11:00:00.250Z");
+    }
+
+    fn lan(last: u8) -> Option<IpAddr> {
+        Some(IpAddr::from([192, 168, 1, last]))
+    }
+
+    fn secs(n: u64) -> Duration {
+        Duration::from_secs(n)
+    }
+
+    /// Fails `n` times from `peer` at `now`, each answered 401.
+    fn fail_freely(throttle: &mut PairThrottle, peer: Option<IpAddr>, now: Instant, n: u32) {
+        for _ in 0..n {
+            assert_eq!(throttle.failed(peer, now), None);
+        }
+    }
+
+    #[test]
+    fn pair_throttle_answers_429_only_to_failures_while_waiting_and_doubles() {
+        let t = Instant::now();
+        let mut throttle = PairThrottle::default();
+        fail_freely(&mut throttle, lan(2), t, PAIR_FREE_ATTEMPTS);
+        // Waiting 1 s: the next failure is 429 and doubles the wait.
+        assert_eq!(throttle.failed(lan(2), t), Some(secs(2)));
+        assert_eq!(
+            throttle.failed(lan(2), t + Duration::from_millis(400)),
+            Some(secs(4))
+        );
+        // Another source is not held up.
+        assert_eq!(throttle.failed(lan(3), t), None);
+        // After the wait one failure is a plain 401 again, and starts a longer wait.
+        assert_eq!(throttle.failed(lan(2), t + secs(10)), None);
+        assert_eq!(throttle.failed(lan(2), t + secs(10)), Some(secs(16)));
+    }
+
+    #[test]
+    fn pair_throttle_caps_the_wait_and_forgets_a_source_that_paired() {
+        let t = Instant::now();
+        let mut throttle = PairThrottle::default();
+        for _ in 0..40 {
+            if let Some(wait) = throttle.failed(lan(2), t) {
+                assert!(wait <= PAIR_MAX_BACKOFF, "{wait:?}");
+            }
+        }
+        assert_eq!(throttle.failed(lan(2), t), Some(PAIR_MAX_BACKOFF));
+        throttle.succeeded(lan(2));
+        fail_freely(&mut throttle, lan(2), t, PAIR_FREE_ATTEMPTS);
+    }
+
+    #[test]
+    fn pair_throttle_keys_by_exact_address_and_mapped_ipv4_as_ipv4() {
+        let t = Instant::now();
+        let mut throttle = PairThrottle::default();
+        let noisy: IpAddr = "fd00:1:2:3::1".parse().unwrap();
+        fail_freely(&mut throttle, Some(noisy), t, PAIR_FREE_ATTEMPTS);
+        assert!(throttle.failed(Some(noisy), t).is_some());
+        // An owner in the same /64 is never answered 429 for the noisy host's failures.
+        let owner: IpAddr = "fd00:1:2:3::2".parse().unwrap();
+        fail_freely(&mut throttle, Some(owner), t, PAIR_FREE_ATTEMPTS);
+
+        fail_freely(&mut throttle, lan(7), t, PAIR_FREE_ATTEMPTS);
+        let mapped: IpAddr = "::ffff:192.168.1.7".parse().unwrap();
+        assert!(throttle.failed(Some(mapped), t).is_some());
+    }
+
+    #[test]
+    fn pair_throttle_overflow_entry_keeps_its_back_off() {
+        let t = Instant::now();
+        let mut throttle = PairThrottle::default();
+        for n in 0..PAIR_TRACKED_SOURCES as u32 {
+            let ip = IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + n));
+            fail_freely(&mut throttle, Some(ip), t, PAIR_FREE_ATTEMPTS);
+        }
+        assert_eq!(throttle.sources.len(), PAIR_TRACKED_SOURCES);
+        // Every tracked source is waiting, so new sources share the overflow entry.
+        let newcomer = |n: u32| Some(IpAddr::from(std::net::Ipv4Addr::from(0x0b00_0000 + n)));
+        for n in 0..PAIR_FREE_ATTEMPTS {
+            assert_eq!(throttle.failed(newcomer(n), t), None);
+        }
+        // The shared entry is waiting now: a further new source is answered 429.
+        assert_eq!(throttle.failed(newcomer(99), t), Some(secs(2)));
+        assert!(throttle.sources.len() <= PAIR_TRACKED_SOURCES + 1);
+        // Once the waits are over, unblocked sources are forgotten to make room.
+        let later = t + PAIR_MAX_BACKOFF;
+        assert_eq!(throttle.failed(newcomer(100), later), None);
+        assert!(throttle.sources.len() <= 3, "{}", throttle.sources.len());
+    }
+
+    #[test]
+    fn too_many_attempts_rounds_retry_after_up() {
+        let response = too_many_attempts(Duration::from_millis(1_200));
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "2");
+        assert_eq!(
+            too_many_attempts(Duration::from_millis(1)).headers()[header::RETRY_AFTER],
+            "1"
+        );
     }
 
     #[test]

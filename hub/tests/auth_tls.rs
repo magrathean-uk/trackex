@@ -23,6 +23,12 @@ fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("trackex-tls-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // `serve` refuses a state directory other users can open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     dir
 }
 
@@ -114,7 +120,7 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
     assert!(missing.contains("start the hub once"), "{missing}");
 
     let ip = IpAddr::V4(Ipv4Addr::new(10, 8, 0, 1));
-    let first = tls::load_or_create(&cert, &key, ip).unwrap();
+    let first = tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
     let pin = first.pin();
     assert_eq!(pin.len(), 64);
     assert!(
@@ -130,7 +136,7 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
     }
     first.server_config().unwrap();
     // A later start reuses the identity, so the pin devices hold stays valid.
-    let again = tls::load_or_create(&cert, &key, ip).unwrap();
+    let again = tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
     assert_eq!(again.pin(), pin);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -159,7 +165,7 @@ fn auth_tls_concurrent_initialisers_wait_and_share_one_identity() {
         threads.push(thread::spawn(move || {
             started.send(()).unwrap();
             let identity =
-                tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+                tls::load_or_create(&cert, &key, &[Ipv4Addr::LOCALHOST.to_string()]).unwrap();
             finished.send(identity.pin()).unwrap();
         }));
     }
@@ -199,7 +205,7 @@ fn auth_tls_existing_private_key_permissions_are_enforced() {
 
     let dir = scratch("key-permissions");
     let (cert, key) = tls::paths_for(&dir.join("hub.sqlite"));
-    tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST)).unwrap();
+    tls::load_or_create(&cert, &key, &[Ipv4Addr::LOCALHOST.to_string()]).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o640)).unwrap();
     let error = tls::load(&cert, &key).unwrap_err().to_string();
     assert!(error.contains("permissions 0640"), "{error}");
@@ -218,7 +224,7 @@ fn auth_tls_corrupt_identity_is_refused() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    let err = tls::load_or_create(&cert, &key, IpAddr::V4(Ipv4Addr::LOCALHOST))
+    let err = tls::load_or_create(&cert, &key, &[Ipv4Addr::LOCALHOST.to_string()])
         .unwrap_err()
         .to_string();
     assert!(err.contains("invalid PEM"), "{err}");
@@ -234,8 +240,8 @@ fn auth_tls_invite_refuses_a_mismatched_key_before_writing_an_invitation() {
     let (cert, key) = tls::paths_for(&db);
     let (other_cert, other_key) = tls::paths_for(&other.join("hub.sqlite"));
     let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    tls::load_or_create(&cert, &key, ip).unwrap();
-    tls::load_or_create(&other_cert, &other_key, ip).unwrap();
+    tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
+    tls::load_or_create(&other_cert, &other_key, &[ip.to_string()]).unwrap();
     std::fs::copy(&other_key, &key).unwrap();
     std::fs::write(
         dir.join("hub.toml"),
@@ -269,6 +275,11 @@ struct Served {
 
 impl Served {
     fn start(tag: &str) -> Self {
+        Self::start_with(tag, "")
+    }
+
+    /// Starts `serve` on a free loopback port with `extra` appended to the config.
+    fn start_with(tag: &str, extra: &str) -> Self {
         let dir = scratch(tag);
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -279,7 +290,7 @@ impl Served {
         std::fs::write(
             dir.join("hub.toml"),
             format!(
-                "bind = \"{addr}\"\ndatabase = \"{}\"\n",
+                "bind = \"{addr}\"\ndatabase = \"{}\"\n{extra}",
                 dir.join("hub.sqlite").display()
             ),
         )
@@ -412,4 +423,192 @@ fn auth_tls_serve_invite_and_pair_over_pinned_https() {
     let second = String::from_utf8(hub.run(&["invite"]).stdout).unwrap();
     assert_ne!(member(&second, "code"), code);
     assert_eq!(member(&second, "tls_pin"), pin);
+}
+
+fn reply_status(reply: &str) -> u16 {
+    reply[9..12].parse().unwrap()
+}
+
+#[test]
+fn auth_tls_lan_mode_advertises_its_host_in_the_invitation_and_the_certificate() {
+    let hub = Served::start_with(
+        "lan",
+        "lan = true\nadvertise_host = \"hub.example.lan\"\nbackup_before_upgrade = true\n",
+    );
+    let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
+    let identity = tls::load(&cert, &key).unwrap();
+    assert!(identity.names_host("hub.example.lan"));
+    assert!(identity.names_host("127.0.0.1"));
+    assert!(!identity.names_host("other.example.lan"));
+
+    let out = hub.run(&["invite"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        member(&line, "hub_url"),
+        format!("https://hub.example.lan:{}", hub.addr.port())
+    );
+
+    let status = hub.run(&["status"]);
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["running"], true);
+    assert_eq!(status["lan"], true);
+    assert_eq!(status["certificate_names_host"], true);
+    assert_eq!(status["tls_pin"], identity.pin());
+
+    // A loopback peer is private, so LAN mode serves it.
+    let body = format!(
+        r#"{{"code":"{}","device_name":"G iPhone"}}"#,
+        member(&line, "code")
+    );
+    let paired = https(hub.addr, &identity.pin(), &post("/v1/pair", None, &body)).unwrap();
+    assert!(paired.starts_with("HTTP/1.1 200"), "{paired}");
+}
+
+#[test]
+fn auth_tls_invite_qr_draws_the_invitation_line_and_expires_in_fifteen_minutes() {
+    let hub = Served::start("invite-qr");
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let out = hub.run(&["invite", "--qr"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let line = stdout.lines().last().unwrap();
+    assert!(line.starts_with("{\"hub_url\":"), "{stdout}");
+    // Not a terminal here: the drawing is plain, and exactly the one the line encodes.
+    let drawing = hub::cli::qr_text(line, false).unwrap();
+    assert!(stdout.starts_with(&drawing), "{stdout}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("single use"));
+    let expires = member(line, "expires_at");
+    let minutes = expiry_minutes_after(&expires, before);
+    assert!((14..=16).contains(&minutes), "{expires}: {minutes}");
+
+    let out = hub.run(&["invite", "--minutes", "5"]);
+    let line = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(line.lines().count(), 1, "{line}");
+    let minutes = expiry_minutes_after(&member(&line, "expires_at"), before);
+    assert!((4..=6).contains(&minutes), "{minutes}");
+}
+
+/// Whole minutes from `start` (Unix seconds) to an expiry printed as `YYYY-MM-DDTHH:MM:SSZ`.
+fn expiry_minutes_after(expires: &str, start: u64) -> i64 {
+    let at = |range: std::ops::Range<usize>| expires[range].parse::<i64>().unwrap();
+    let (y, mo, d) = (at(0..4), at(5..7), at(8..10));
+    let (h, mi, s) = (at(11..13), at(14..16), at(17..19));
+    // Days from civil (Howard Hinnant).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + h * 3600 + mi * 60 + s;
+    (secs - i64::try_from(start).unwrap()) / 60
+}
+
+#[test]
+fn auth_tls_pair_back_off_never_refuses_a_valid_invitation() {
+    let hub = Served::start("pair-backoff");
+    let pin = {
+        let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
+        tls::load(&cert, &key).unwrap().pin()
+    };
+    let out = hub.run(&["invite"]);
+    let code = member(&String::from_utf8(out.stdout).unwrap(), "code");
+    let guess = |code: &str| {
+        let body = format!(r#"{{"code":"{code}","device_name":"G iPhone"}}"#);
+        https(hub.addr, &pin, &post("/v1/pair", None, &body)).unwrap()
+    };
+    for _ in 0..hub::auth::PAIR_FREE_ATTEMPTS {
+        let reply = guess(&token::new_secret());
+        assert_eq!(reply_status(&reply), 401, "{reply}");
+    }
+    // Waiting now: a further failure is 429 with Retry-After.
+    let held = guess(&token::new_secret());
+    assert_eq!(reply_status(&held), 429, "{held}");
+    assert!(
+        held.contains(r#"{"error":{"code":"too_many_attempts""#),
+        "{held}"
+    );
+    assert!(
+        held.to_ascii_lowercase().contains("retry-after: 2\r\n"),
+        "{held}"
+    );
+    // A correct, unused invitation is never refused by the back-off.
+    let paired = guess(&code);
+    assert_eq!(reply_status(&paired), 200, "{paired}");
+    // A success clears the source: wrong codes get plain 401s again.
+    let after = guess(&token::new_secret());
+    assert_eq!(reply_status(&after), 401, "{after}");
+}
+
+/// Serves the hub's app on a loopback listener with `peers`, on its own runtime thread.
+fn serve_in_process(tag: &str, peers: hub::server::Peers) -> (SocketAddr, String, PathBuf) {
+    let dir = scratch(tag);
+    let db = dir.join("hub.sqlite");
+    let (cert, key) = tls::paths_for(&db);
+    let identity = tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
+    let pin = identity.pin();
+    let config = identity.server_config().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async move {
+            hub::server::serve_tls(
+                listener,
+                config,
+                peers,
+                hub::cli::app(db),
+                std::future::pending::<()>(),
+            )
+            .await
+            .unwrap();
+        });
+    });
+    (addr, pin, dir)
+}
+
+#[test]
+fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
+    const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\r\n";
+    let (addr, pin, dir) = serve_in_process(
+        "peer-private",
+        hub::server::Peers::Only(hub::config::is_private_peer),
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let reply = loop {
+        match https(addr, &pin, HEALTH) {
+            Ok(reply) => break reply,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    fn nobody(_: IpAddr) -> bool {
+        false
+    }
+    let (addr, pin, dir) = serve_in_process("peer-refused", hub::server::Peers::Only(nobody));
+    // The listener is bound before the thread starts, so a refusal is the filter's.
+    for _ in 0..3 {
+        assert!(
+            https(addr, &pin, HEALTH).is_err(),
+            "a refused peer was served"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

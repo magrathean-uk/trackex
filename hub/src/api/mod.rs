@@ -74,6 +74,7 @@ struct Inner {
     clock: Clock,
     visits: Arc<VisitCache>,
     warmer: Option<warm::Warmer>,
+    pair_throttle: Mutex<auth::PairThrottle>,
 }
 
 impl ApiState {
@@ -100,6 +101,7 @@ impl ApiState {
                 clock,
                 visits: Arc::default(),
                 warmer: warmer.then(warm::Warmer::default),
+                pair_throttle: Mutex::default(),
             }),
         }
     }
@@ -120,6 +122,16 @@ impl ApiState {
     /// The current time in UTC milliseconds.
     pub fn now_ms(&self) -> i64 {
         (self.inner.clock)()
+    }
+
+    /// Runs `f` on the `/v1/pair` failure back-off (in memory, never held across an await).
+    pub fn pair_throttle<T>(&self, f: impl FnOnce(&mut auth::PairThrottle) -> T) -> T {
+        let mut throttle = self
+            .inner
+            .pair_throttle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        f(&mut throttle)
     }
 
     /// The `visits` index cache of the history API.

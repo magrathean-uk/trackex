@@ -21,6 +21,8 @@ impl Hub {
         let dir = std::env::temp_dir().join(format!("trackex-cli-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        // `serve` and `migrate` refuse a state directory other users can open.
+        set_mode(&dir, 0o700);
         let config = format!(
             "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n",
             dir.join("hub.sqlite").display()
@@ -69,9 +71,56 @@ fn add_device(db: &Path, id: &str) {
 
 #[test]
 fn cli_parses_every_subcommand() {
-    let cases: [(&[&str], Cmd); 6] = [
+    let cases: [(&[&str], Cmd); 13] = [
         (&["serve"], Cmd::Serve),
-        (&["invite"], Cmd::Invite),
+        (
+            &["invite"],
+            Cmd::Invite {
+                qr: false,
+                minutes: None,
+            },
+        ),
+        (
+            &["invite", "--qr"],
+            Cmd::Invite {
+                qr: true,
+                minutes: None,
+            },
+        ),
+        (
+            &["invite", "--minutes", "5", "--qr"],
+            Cmd::Invite {
+                qr: true,
+                minutes: Some(5),
+            },
+        ),
+        (&["status"], Cmd::Status),
+        (&["--version"], Cmd::Version),
+        (&["version"], Cmd::Version),
+        (
+            &["init"],
+            Cmd::Init {
+                port: cli::DEFAULT_PORT,
+                advertise_host: None,
+                database: None,
+            },
+        ),
+        (
+            &[
+                "init",
+                "--advertise-host",
+                "hub.local",
+                "--port",
+                "9443",
+                "--database",
+                "/srv/t.sqlite",
+            ],
+            Cmd::Init {
+                port: 9443,
+                advertise_host: Some("hub.local".to_owned()),
+                database: Some(PathBuf::from("/srv/t.sqlite")),
+            },
+        ),
         (&["devices"], Cmd::Devices),
         (&["migrate"], Cmd::Migrate),
         (
@@ -90,7 +139,7 @@ fn cli_parses_every_subcommand() {
     for (args, command) in cases {
         let parsed = parse(args).unwrap();
         assert_eq!(parsed.command, command, "{args:?}");
-        assert_eq!(parsed.config, PathBuf::from(cli::DEFAULT_CONFIG));
+        assert_eq!(parsed.config, cli::default_config());
     }
     let with_config = parse(&["--config", "/tmp/h.toml", "serve"]).unwrap();
     assert_eq!(with_config.config, PathBuf::from("/tmp/h.toml"));
@@ -113,6 +162,20 @@ fn cli_refuses_bad_arguments() {
         &["backup", "--out"],
         &["backup", "--out", ""],
         &["backup", "--into", "/x"],
+        &["invite", "--qr", "--qr"],
+        &["invite", "--minutes"],
+        &["invite", "--minutes", "0"],
+        &["invite", "--minutes", "1441"],
+        &["invite", "--minutes", "-5"],
+        &["invite", "--png"],
+        &["status", "extra"],
+        &["--version", "extra"],
+        &["init", "--port", "0"],
+        &["init", "--port", "70000"],
+        &["init", "--advertise-host", "https://hub.local"],
+        &["init", "--advertise-host", "hub.local:8443"],
+        &["init", "--database"],
+        &["init", "--lan"],
     ] {
         assert!(parse(args).is_err(), "accepted {args:?}");
     }
@@ -322,7 +385,36 @@ fn previous_schema(db: &Path) -> u32 {
         conn.execute_batch(sql).unwrap();
     }
     conn.pragma_update(None, "user_version", previous).unwrap();
+    set_mode(db, 0o600);
     previous
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
+#[cfg(unix)]
+fn mode_of(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+}
+
+/// The binary run with a umask of 022 (the macOS and Linux default for a login shell).
+#[cfg(unix)]
+fn run_with_umask_022(args: &[&std::ffi::OsStr]) -> Output {
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg("umask 022; exec \"$0\" \"$@\"")
+        .arg(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(args)
+        .output()
+        .unwrap()
 }
 
 fn schema_version(db: &Path) -> u32 {
@@ -552,4 +644,374 @@ fn readiness_reads_a_bounded_part_of_the_points() {
     let read = cache_misses(&conn) - before;
     assert!(read < 20, "readiness read {read} pages");
     assert_eq!(cli::database_ready(&hub.db()), Ok(()));
+}
+
+#[test]
+fn cli_version_prints_the_package_version_without_a_config() {
+    let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(["--config", "/nonexistent/hub.toml", "--version"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "trackex-hub 1.0.0\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn default_paths_are_per_user_on_macos() {
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let dir = home.join("Library/Application Support/Trackex Hub");
+    assert_eq!(cli::default_config(), dir.join("config.toml"));
+    assert_eq!(cli::default_database(), dir.join("trackex.sqlite"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn default_paths_are_the_system_service_paths_elsewhere() {
+    assert_eq!(cli::default_config(), PathBuf::from(cli::DEFAULT_CONFIG));
+    assert_eq!(
+        cli::default_database(),
+        PathBuf::from(hub::config::DEFAULT_DATABASE)
+    );
+}
+
+#[test]
+fn cli_init_writes_a_lan_config_once() {
+    let hub = Hub::new("init");
+    let config = hub.dir.join("new").join("hub.toml");
+    let db = hub.dir.join("data").join("hub.sqlite");
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(&config)
+            .args(["init", "--advertise-host", "hub.local", "--port", "9443"])
+            .arg("--database")
+            .arg(&db)
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("https://hub.local:9443"),
+        "{}",
+        text(&out.stdout)
+    );
+    let loaded = hub::config::Config::load(&config).unwrap();
+    assert_eq!(loaded.bind, "0.0.0.0:9443".parse().unwrap());
+    assert!(loaded.lan);
+    assert!(loaded.backup_before_upgrade);
+    assert_eq!(loaded.advertise_host.as_deref(), Some("hub.local"));
+    assert_eq!(loaded.database, db);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(db.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    let before = std::fs::read(&config).unwrap();
+    let again = run();
+    assert_eq!(again.status.code(), Some(1));
+    assert!(text(&again.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&config).unwrap(), before);
+}
+
+#[test]
+fn cli_status_reports_one_json_line_without_changing_anything() {
+    let hub = Hub::new("status");
+    let fresh = hub.run(&["status"]);
+    assert!(fresh.status.success(), "{}", text(&fresh.stderr));
+    let line = text(&fresh.stdout);
+    assert_eq!(line.lines().count(), 1, "{line}");
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["version"], "1.0.0");
+    assert_eq!(value["lan"], false);
+    assert_eq!(value["schema_version"], serde_json::Value::Null);
+    assert_eq!(value["tls_pin"], serde_json::Value::Null);
+    assert_eq!(value["schema_latest"], hub::store::migrations::LATEST);
+    assert!(value["running"].is_boolean());
+    assert!(!hub.db().exists(), "status created the database");
+
+    assert!(hub.run(&["migrate"]).status.success());
+    add_device(&hub.db(), "phone-1");
+    let migrated: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(migrated["schema_version"], hub::store::migrations::LATEST);
+    assert_eq!(migrated["devices_active"], 1);
+}
+
+#[test]
+fn cli_status_sees_a_listening_hub() {
+    let hub = Hub::new("status-running");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = listener.local_addr().unwrap();
+    let config = format!("bind = \"{bind}\"\ndatabase = \"{}\"\n", hub.db().display());
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(value["running"], true);
+    assert_eq!(value["hub_url"], format!("https://{bind}"));
+    drop(listener);
+    let value: serde_json::Value =
+        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
+    assert_eq!(value["running"], false);
+}
+
+fn pre_upgrade_snapshots(hub: &Hub) -> usize {
+    std::fs::read_dir(hub.dir.join("pre-upgrade")).map_or(0, |dir| dir.count())
+}
+
+#[test]
+fn cli_migrate_snapshots_an_older_database_only_when_configured() {
+    for (flag, expected) in [(false, 0), (true, 1)] {
+        let hub = Hub::new(&format!("pre-upgrade-{flag}"));
+        let config = format!(
+            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = {flag}\n",
+            hub.db().display()
+        );
+        std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+        let previous = previous_schema(&hub.db());
+        let out = hub.run(&["migrate"]);
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert_eq!(pre_upgrade_snapshots(&hub), expected, "flag {flag}");
+        if flag {
+            let snapshot = std::fs::read_dir(hub.dir.join("pre-upgrade"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert_eq!(schema_version(&snapshot), previous);
+            assert!(text(&out.stderr).contains("snapshot at"));
+        }
+        assert_eq!(schema_version(&hub.db()), hub::store::migrations::LATEST);
+        // A current database is left alone.
+        assert!(hub.run(&["migrate"]).status.success());
+        assert_eq!(pre_upgrade_snapshots(&hub), expected);
+    }
+    // A database created from nothing is not an upgrade either.
+    let fresh = Hub::new("pre-upgrade-fresh");
+    let config = format!(
+        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        fresh.db().display()
+    );
+    std::fs::write(fresh.dir.join("hub.toml"), config).unwrap();
+    assert!(fresh.run(&["migrate"]).status.success());
+    assert_eq!(pre_upgrade_snapshots(&fresh), 0);
+}
+
+#[test]
+fn invitation_lifetimes_default_to_an_hour_and_fifteen_minutes_for_a_qr_code() {
+    assert_eq!(cli::invitation_lifetime_ms(false, None), 3_600_000);
+    assert_eq!(cli::invitation_lifetime_ms(true, None), 900_000);
+    assert_eq!(cli::invitation_lifetime_ms(true, Some(5)), 300_000);
+    assert_eq!(cli::invitation_lifetime_ms(false, Some(1440)), 86_400_000);
+}
+
+const SAMPLE_INVITATION: &str = r#"{"hub_url":"https://192.168.100.200:8443","tls_pin":"9f2c0000000000000000000000000000000000000000000000000000000000f0d1","code":"Q2hhbmdlTWVJbkFUZXN0MDFRMmhoYm1kbFRXVkpi","expires_at":"2026-06-16T11:00:00Z"}"#;
+
+#[test]
+fn qr_drawing_fits_its_measured_width_and_is_checked_against_the_terminal() {
+    let width = cli::qr_width(SAMPLE_INVITATION).unwrap();
+    // A full invitation stays a small code: at most version 13 (69 modules) plus the quiet zone.
+    assert!(width <= 77, "{width}");
+    let plain = cli::qr_text(SAMPLE_INVITATION, false).unwrap();
+    let rows: Vec<&str> = plain.lines().collect();
+    assert!(rows.iter().all(|row| row.chars().count() == width));
+    assert_eq!(rows.len(), width.div_ceil(2));
+    assert!(!plain.contains('\x1b'));
+    let ansi = cli::qr_text(SAMPLE_INVITATION, true).unwrap();
+    assert!(
+        ansi.lines()
+            .all(|row| row.starts_with("\x1b[30;107m") && row.ends_with("\x1b[0m"))
+    );
+
+    assert!(cli::check_qr_fits(width, None).is_ok());
+    assert!(cli::check_qr_fits(width, Some(width)).is_ok());
+    let narrow = cli::check_qr_fits(width, Some(width - 1)).unwrap_err();
+    assert!(narrow.to_string().contains("widen it"), "{narrow}");
+}
+
+/// Review blocker: the macOS shape keeps the config and the database in one directory, which
+/// must come out private even when the config directory is created first under umask 022.
+#[cfg(unix)]
+#[test]
+fn cli_init_makes_a_shared_config_and_state_directory_private_under_umask_022() {
+    let hub = Hub::new("init-umask");
+    let data = hub.dir.join("Library").join("Trackex Hub");
+    let config = data.join("config.toml");
+    let db = data.join("trackex.sqlite");
+    let out = run_with_umask_022(&[
+        "--config".as_ref(),
+        config.as_os_str(),
+        "init".as_ref(),
+        "--advertise-host".as_ref(),
+        "hub.local".as_ref(),
+        "--database".as_ref(),
+        db.as_os_str(),
+    ]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(mode_of(&data), 0o700);
+}
+
+/// Review blocker: a database created under umask 022 is private, and the hub refuses a state
+/// directory or database other users can open.
+#[cfg(unix)]
+#[test]
+fn cli_database_is_private_and_serve_refuses_one_others_can_read() {
+    let hub = Hub::new("db-private");
+    let config = hub.dir.join("hub.toml");
+    let out = run_with_umask_022(&["--config".as_ref(), config.as_os_str(), "migrate".as_ref()]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(mode_of(&hub.db()), 0o600);
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = PathBuf::from(format!("{}{suffix}", hub.db().display()));
+        if sidecar.exists() {
+            assert_eq!(mode_of(&sidecar), 0o600, "{suffix}");
+        }
+    }
+    // A leftover readable -wal is made private by the next open.
+    let wal = PathBuf::from(format!("{}-wal", hub.db().display()));
+    std::fs::write(&wal, b"").unwrap();
+    set_mode(&wal, 0o644);
+    drop(Store::open(&hub.db()).unwrap());
+    if wal.exists() {
+        assert_eq!(mode_of(&wal), 0o600);
+    }
+
+    set_mode(&hub.db(), 0o644);
+    for command in ["serve", "migrate"] {
+        let refused = hub.run(&[command]);
+        assert_eq!(refused.status.code(), Some(1), "{command}");
+        let stderr = text(&refused.stderr);
+        assert!(stderr.contains("refusing to start"), "{stderr}");
+        assert!(stderr.contains("chmod 600"), "{stderr}");
+    }
+    set_mode(&hub.db(), 0o600);
+    set_mode(&hub.dir, 0o755);
+    let refused = hub.run(&["serve"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("chmod 700"),
+        "{}",
+        text(&refused.stderr)
+    );
+    set_mode(&hub.dir, 0o700);
+}
+
+/// Review blocker: an IPv6 advertised host gets an IPv6 listener, a local private address is
+/// bound itself rather than all interfaces, and a host name keeps an IPv4 wildcard.
+#[test]
+fn init_binds_the_advertised_address_or_a_wildcard_of_its_family() {
+    let local = |_: std::net::IpAddr| true;
+    let remote = |_: std::net::IpAddr| false;
+    let bind = |host: &str, is_local: &dyn Fn(std::net::IpAddr) -> bool| {
+        cli::init_bind(host, 8443, is_local).to_string()
+    };
+    assert_eq!(bind("192.168.1.20", &local), "192.168.1.20:8443");
+    assert_eq!(bind("fd00::20", &local), "[fd00::20]:8443");
+    assert_eq!(bind("fd00::20", &remote), "[::]:8443");
+    assert_eq!(bind("192.168.1.20", &remote), "0.0.0.0:8443");
+    assert_eq!(bind("203.0.113.7", &local), "0.0.0.0:8443");
+    assert_eq!(bind("2001:db8::7", &local), "[::]:8443");
+    assert_eq!(bind("hub.local", &local), "0.0.0.0:8443");
+    // Every one of these writes a config that loads.
+    for host in [
+        "192.168.1.20",
+        "fd00::20",
+        "203.0.113.7",
+        "2001:db8::7",
+        "hub.local",
+    ] {
+        for is_local in [&local as &dyn Fn(std::net::IpAddr) -> bool, &remote] {
+            let text = format!(
+                "bind = \"{}\"\nlan = true\nadvertise_host = \"{host}\"\n",
+                bind(host, is_local)
+            );
+            hub::config::Config::from_toml(&text).unwrap_or_else(|e| panic!("{host}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn cli_init_with_an_ipv6_loopback_host_listens_on_it() {
+    let hub = Hub::new("init-v6");
+    let config = hub.dir.join("v6").join("hub.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .arg("--config")
+        .arg(&config)
+        .args(["init", "--advertise-host", "::1", "--port", "9443"])
+        .arg("--database")
+        .arg(hub.dir.join("v6").join("hub.sqlite"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let loaded = hub::config::Config::load(&config).unwrap();
+    assert_eq!(loaded.bind, "[::1]:9443".parse().unwrap());
+    assert_eq!(loaded.hub_url(), "https://[::1]:9443");
+    // A bound address needs no wildcard warning.
+    assert!(cli::wildcard_warning(&loaded).is_none());
+}
+
+/// Review blocker (proxy and Docker): `serve` warns about a LAN-mode wildcard listener.
+#[test]
+fn serve_warns_about_a_lan_wildcard_listener_only() {
+    let load = |text: &str| hub::config::Config::from_toml(text).unwrap();
+    let wildcard = load("bind = \"0.0.0.0:8443\"\nlan = true\nadvertise_host = \"hub.local\"\n");
+    let warning = cli::wildcard_warning(&wildcard).unwrap();
+    assert!(warning.contains("proxy"), "{warning}");
+    assert!(warning.contains("Docker"), "{warning}");
+    assert!(cli::wildcard_warning(&load("bind = \"10.8.0.1:8443\"\n")).is_none());
+    assert!(
+        cli::wildcard_warning(&load(
+            "bind = \"192.168.1.20:8443\"\nlan = true\nadvertise_host = \"192.168.1.20\"\n"
+        ))
+        .is_none()
+    );
+}
+
+#[test]
+fn cli_init_strips_a_trailing_dot_from_the_advertised_host() {
+    let parsed = parse(&["init", "--advertise-host", "hub.local."]).unwrap();
+    assert!(
+        matches!(&parsed.command, Cmd::Init { advertise_host: Some(host), .. } if host == "hub.local"),
+        "{parsed:?}"
+    );
+}
+
+/// Review medium: a restart loop of failed upgrades keeps at most three snapshots.
+#[test]
+fn cli_pre_upgrade_keeps_at_most_three_snapshots() {
+    let hub = Hub::new("pre-upgrade-keep");
+    let config = format!(
+        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        hub.db().display()
+    );
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    let dir = hub.dir.join("pre-upgrade");
+    std::fs::create_dir_all(&dir).unwrap();
+    for stamp in [
+        "20260101T000000Z",
+        "20260102T000000Z",
+        "20260103T000000Z",
+        "20260104T000000Z",
+    ] {
+        std::fs::write(dir.join(format!("trackex-{stamp}.sqlite")), b"old").unwrap();
+    }
+    previous_schema(&hub.db());
+    let out = hub.run(&["migrate"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names.len(), cli::PRE_UPGRADE_KEPT, "{names:?}");
+    assert_eq!(names[0], "trackex-20260103T000000Z.sqlite");
+    assert_eq!(names[1], "trackex-20260104T000000Z.sqlite");
+    assert_ne!(std::fs::read(dir.join(&names[2])).unwrap(), b"old");
 }

@@ -143,3 +143,32 @@ fn backup_stamp_is_utc() {
         "trackex-20260614T070250Z.sqlite"
     );
 }
+
+/// Review medium: a snapshot stages in a file of its own, so another writer's staging file at
+/// the old shared name (`.trackex-<stamp>.sqlite.partial`) is never removed or reused.
+#[test]
+fn snapshot_leaves_another_writers_staging_file_alone() {
+    let dir = TempDir::new("staging");
+    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
+    let out = dir.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let now = 1_781_420_570_000;
+    let other = out.join(format!(".{}.partial", backup::snapshot_name(now)));
+    std::fs::write(&other, b"another writer").unwrap();
+    let snap = backup::snapshot(store.conn(), &out, now).unwrap();
+    assert!(snap.exists());
+    assert_eq!(std::fs::read(&other).unwrap(), b"another writer");
+}
+
+#[test]
+fn prune_keeps_the_newest_snapshots_only() {
+    let dir = TempDir::new("prune");
+    for stamp in ["20260101T000000Z", "20260103T000000Z", "20260102T000000Z"] {
+        std::fs::write(dir.0.join(format!("trackex-{stamp}.sqlite")), b"x").unwrap();
+    }
+    std::fs::write(dir.0.join("notes.txt"), b"x").unwrap();
+    let removed = backup::prune(&dir.0, 2).unwrap();
+    assert_eq!(removed, [dir.0.join("trackex-20260101T000000Z.sqlite")]);
+    assert!(dir.0.join("notes.txt").exists());
+    assert!(backup::prune(&dir.0, 2).unwrap().is_empty());
+}

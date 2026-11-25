@@ -8,13 +8,15 @@
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::ServerConfig;
+use rustls::client::verify_server_name;
+use rustls::pki_types::ServerName;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::ParsedCertificate;
 
 use crate::auth::token;
 
@@ -83,6 +85,17 @@ impl Identity {
         token::hex(&token::sha256(&self.cert))
     }
 
+    /// Whether the certificate names `host` (a host name or an IP address) as a subject
+    /// alternative name. Devices pin the certificate itself, so a certificate that does not
+    /// name the advertised host still pairs; `serve` and `status` report it.
+    pub fn names_host(&self, host: &str) -> bool {
+        let Ok(name) = ServerName::try_from(host) else {
+            return false;
+        };
+        ParsedCertificate::try_from(&self.cert)
+            .is_ok_and(|parsed| verify_server_name(&parsed, &name).is_ok())
+    }
+
     /// A rustls server configuration (ring provider, TLS 1.2 and 1.3, no client auth).
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
         let mut config =
@@ -116,15 +129,17 @@ pub fn load(cert: &Path, key: &Path) -> Result<Identity, TlsError> {
 }
 
 /// Loads the identity, creating it first when the certificate does not exist. The certificate
-/// names `ip` (the bind address) as its subject alternative name.
+/// names `names` (the bind address and the advertised host, see
+/// `Config::certificate_names`) as its subject alternative names; an existing certificate is
+/// kept as it is, because a new one would change the pin every paired device holds.
 ///
 /// The key is written before the certificate and each file is renamed into place, so the
 /// certificate's presence marks a complete identity; a start interrupted before that simply
 /// creates a new one.
-pub fn load_or_create(cert: &Path, key: &Path, ip: IpAddr) -> Result<Identity, TlsError> {
+pub fn load_or_create(cert: &Path, key: &Path, names: &[String]) -> Result<Identity, TlsError> {
     let _lock = identity_lock(cert)?;
     if !cert.exists() {
-        create(cert, key, ip)?;
+        create(cert, key, names)?;
     }
     load(cert, key)
 }
@@ -162,10 +177,15 @@ fn private_key_permissions(_key: &Path) -> Result<(), TlsError> {
     Ok(())
 }
 
-fn create(cert: &Path, key: &Path, ip: IpAddr) -> Result<(), TlsError> {
+fn create(cert: &Path, key: &Path, names: &[String]) -> Result<(), TlsError> {
     let key_pair = rcgen::KeyPair::generate().map_err(TlsError::Generate)?;
-    let mut params =
-        rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(TlsError::Generate)?;
+    let names = if names.is_empty() {
+        vec!["trackex-hub".to_owned()]
+    } else {
+        names.to_vec()
+    };
+    // rcgen makes an IP address SAN for a name that parses as an address, a DNS name otherwise.
+    let mut params = rcgen::CertificateParams::new(names).map_err(TlsError::Generate)?;
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "trackex-hub");

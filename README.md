@@ -35,11 +35,14 @@ scripts/lint.sh                             # swiftlint, cargo fmt, markdown che
 scripts/gate.sh                             # the whole local gate
 ```
 
-There is no hosted CI. `scripts/gate.sh` is the gate: Swift tests, app builds, lint, design lint, dependency audit, secret scan, provenance, contract and third-party licence checks.
+There is no hosted CI. `scripts/gate.sh` is the gate: Swift tests, app builds, lint, design lint, dependency audit, secret scan, provenance, contract and third-party licence checks, and the hub release and package checks.
 
 ## The hub
 
-The hub runs as a native service under its own user, bound to a private address, with its database in a nightly backup. See `hub/packaging/` and `docs/api/hub-v1.md`. Install instructions for the public hub package will be added with it.
+The hub runs on a computer you own on your home network and serves only private addresses. Install it as a Mac menu-bar app (DMG), a Debian or Ubuntu package (amd64 or arm64) or a Docker container, then pair your phone with a one-time QR code. Away from home the phone reaches it through Tailscale or WireGuard; never put a proxy in front of it.
+
+- Install, pairing, away from home, upgrade, backup and uninstall: [docs/hub/](docs/hub/README.md).
+- Building and releasing the hub: [hub/README.md](hub/README.md). The API: [docs/api/hub-v1.md](docs/api/hub-v1.md).
 
 ## Privacy
 
