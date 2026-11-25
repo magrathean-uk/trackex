@@ -81,7 +81,7 @@ struct MapRoot: View {
         case .loading: return "Loading history"
         case .failed: return "History could not be loaded"
         case .ready:
-            let count = model.allDays.count
+            let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
             return model.isStale ? "\(days), saved history" : days
