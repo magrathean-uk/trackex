@@ -1,0 +1,3843 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.5.schema.json",
+  "bomFormat": "CycloneDX",
+  "components": [
+    {
+      "bom-ref": "pkg:cargo/arc-swap@1.9.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/vorner/arc-swap"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "arc-swap",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; ff3f1cd12af8866d9bde961d6cc40df774cd131d484de31d3170c4b02b21a7b5"
+        }
+      ],
+      "purl": "pkg:cargo/arc-swap@1.9.5",
+      "type": "library",
+      "version": "1.9.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/asn1-rs@0.7.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusticata/asn1-rs.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "asn1-rs",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+        }
+      ],
+      "purl": "pkg:cargo/asn1-rs@0.7.2",
+      "type": "library",
+      "version": "0.7.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/atomic-waker@1.1.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/smol-rs/atomic-waker"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "atomic-waker",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT; LICENSE-THIRD-PARTY"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3; 6226d0632e2e1a80c23597e964da9812ae193c535fe058154afb034e94167aa5"
+        }
+      ],
+      "purl": "pkg:cargo/atomic-waker@1.1.2",
+      "type": "library",
+      "version": "1.1.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/axum@0.8.9",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/axum"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "axum",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "6a13bc24a100a6812f053879ec51b126b103af7cda6dbf48c4188722da44da9f"
+        }
+      ],
+      "purl": "pkg:cargo/axum@0.8.9",
+      "type": "library",
+      "version": "0.8.9"
+    },
+    {
+      "bom-ref": "pkg:cargo/axum-core@0.5.6",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/axum"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "axum-core",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "008c87afcd2e626eaf564093250bed06dd7efb5732113264bba3dda8f1c556a1"
+        }
+      ],
+      "purl": "pkg:cargo/axum-core@0.5.6",
+      "type": "library",
+      "version": "0.5.6"
+    },
+    {
+      "bom-ref": "pkg:cargo/axum-server@0.8.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/programatik29/axum-server"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "axum-server",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "ab743bd126625ce52db59a09cc55931a68f0fd57fb1cf3355743cb5199f6cb8d"
+        }
+      ],
+      "purl": "pkg:cargo/axum-server@0.8.0",
+      "type": "library",
+      "version": "0.8.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/base64@0.22.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/marshallpierce/rust-base64"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "base64",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7"
+        }
+      ],
+      "purl": "pkg:cargo/base64@0.22.1",
+      "type": "library",
+      "version": "0.22.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/bitflags@2.13.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/bitflags/bitflags"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "bitflags",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "purl": "pkg:cargo/bitflags@2.13.2",
+      "type": "library",
+      "version": "2.13.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/block-buffer@0.12.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/utils"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "block-buffer",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; 98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01"
+        }
+      ],
+      "purl": "pkg:cargo/block-buffer@0.12.1",
+      "type": "library",
+      "version": "0.12.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/bytes@1.12.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/bytes"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "bytes",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42"
+        }
+      ],
+      "purl": "pkg:cargo/bytes@1.12.1",
+      "type": "library",
+      "version": "1.12.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/cfg-if@1.0.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/cfg-if"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "cfg-if",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "purl": "pkg:cargo/cfg-if@1.0.5",
+      "type": "library",
+      "version": "1.0.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/const-oid@0.10.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/formats"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "const-oid",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "purl": "pkg:cargo/const-oid@0.10.3",
+      "type": "library",
+      "version": "0.10.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/cpufeatures@0.3.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/utils"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "cpufeatures",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; 73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa"
+        }
+      ],
+      "purl": "pkg:cargo/cpufeatures@0.3.1",
+      "type": "library",
+      "version": "0.3.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/crypto-common@0.2.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/traits"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "crypto-common",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963"
+        }
+      ],
+      "purl": "pkg:cargo/crypto-common@0.2.2",
+      "type": "library",
+      "version": "0.2.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/data-encoding@2.11.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ia0/data-encoding"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "data-encoding",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b68ad1a3367b825447089e1f8d6829b97f47a89eb78d2f4ebaef4672f5606186"
+        }
+      ],
+      "purl": "pkg:cargo/data-encoding@2.11.1",
+      "type": "library",
+      "version": "2.11.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/der-parser@10.0.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusticata/der-parser.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "der-parser",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+        }
+      ],
+      "purl": "pkg:cargo/der-parser@10.0.0",
+      "type": "library",
+      "version": "10.0.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/deranged@0.5.9",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/jhpratt/deranged"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "deranged",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-Apache; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "edd65bdd88957a205c47d53fa499eed8865a70320f0f03f6391668cb304ea376; 231c837c45eb53f108fb48929e488965bc4fcc14e9ea21d35f50e6b99d98685b"
+        }
+      ],
+      "purl": "pkg:cargo/deranged@0.5.9",
+      "type": "library",
+      "version": "0.5.9"
+    },
+    {
+      "bom-ref": "pkg:cargo/digest@0.11.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/traits"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "digest",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad"
+        }
+      ],
+      "purl": "pkg:cargo/digest@0.11.3",
+      "type": "library",
+      "version": "0.11.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/either@1.19.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rayon-rs/either"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "either",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+        }
+      ],
+      "purl": "pkg:cargo/either@1.19.0",
+      "type": "library",
+      "version": "1.19.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/equivalent@1.0.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/indexmap-rs/equivalent"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "equivalent",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 7365cc8878a1d7ce155a58c4ca09c3d7a6be413efa5334a80ea842912b669349"
+        }
+      ],
+      "purl": "pkg:cargo/equivalent@1.0.3",
+      "type": "library",
+      "version": "1.0.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/errno@0.3.15",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/lambda-fairy/rust-errno"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "errno",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2"
+        }
+      ],
+      "purl": "pkg:cargo/errno@0.3.15",
+      "type": "library",
+      "version": "0.3.15"
+    },
+    {
+      "bom-ref": "pkg:cargo/fallible-iterator@0.3.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sfackler/rust-fallible-iterator"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT/Apache-2.0"
+          }
+        }
+      ],
+      "name": "fallible-iterator",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08; 0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb"
+        }
+      ],
+      "purl": "pkg:cargo/fallible-iterator@0.3.0",
+      "type": "library",
+      "version": "0.3.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/fallible-streaming-iterator@0.1.9",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/sfackler/fallible-streaming-iterator"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT/Apache-2.0"
+          }
+        }
+      ],
+      "name": "fallible-streaming-iterator",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08; 8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0"
+        }
+      ],
+      "purl": "pkg:cargo/fallible-streaming-iterator@0.1.9",
+      "type": "library",
+      "version": "0.1.9"
+    },
+    {
+      "bom-ref": "pkg:cargo/fnv@1.0.7",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/servo/rust-fnv"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 / MIT"
+          }
+        }
+      ],
+      "name": "fnv",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 65fdb6c76cd61612070c066eec9ecdb30ee74fb27859d0d9af58b9f499fd0c3e"
+        }
+      ],
+      "purl": "pkg:cargo/fnv@1.0.7",
+      "type": "library",
+      "version": "1.0.7"
+    },
+    {
+      "bom-ref": "pkg:cargo/foldhash@0.2.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/orlp/foldhash"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Zlib"
+          }
+        }
+      ],
+      "name": "foldhash",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744"
+        }
+      ],
+      "purl": "pkg:cargo/foldhash@0.2.0",
+      "type": "library",
+      "version": "0.2.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/fs-err@3.3.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/andrewhickman/fs-err"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "fs-err",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "7cfd738c53d61c79f07e348f622bf7707c9084237054d37fbe07788a75f5881c; 36516aefdc84c5d5a1e7485425913a22dbda69eb1930c5e84d6ae4972b5194b9"
+        }
+      ],
+      "purl": "pkg:cargo/fs-err@3.3.2",
+      "type": "library",
+      "version": "3.3.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/futures-channel@0.3.34",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/futures-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "futures-channel",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427; 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ],
+      "purl": "pkg:cargo/futures-channel@0.3.34",
+      "type": "library",
+      "version": "0.3.34"
+    },
+    {
+      "bom-ref": "pkg:cargo/futures-core@0.3.34",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/futures-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "futures-core",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427; 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ],
+      "purl": "pkg:cargo/futures-core@0.3.34",
+      "type": "library",
+      "version": "0.3.34"
+    },
+    {
+      "bom-ref": "pkg:cargo/futures-sink@0.3.34",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/futures-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "futures-sink",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427; 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ],
+      "purl": "pkg:cargo/futures-sink@0.3.34",
+      "type": "library",
+      "version": "0.3.34"
+    },
+    {
+      "bom-ref": "pkg:cargo/futures-task@0.3.34",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/futures-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "futures-task",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427; 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ],
+      "purl": "pkg:cargo/futures-task@0.3.34",
+      "type": "library",
+      "version": "0.3.34"
+    },
+    {
+      "bom-ref": "pkg:cargo/futures-util@0.3.34",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/futures-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "futures-util",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427; 6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd"
+        }
+      ],
+      "purl": "pkg:cargo/futures-util@0.3.34",
+      "type": "library",
+      "version": "0.3.34"
+    },
+    {
+      "bom-ref": "pkg:cargo/getrandom@0.2.17",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-random/getrandom"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "getrandom",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf; 42fa16951ce7f24b5a467a40e5b449a1d41e662f97ca779864f053f39e097737"
+        }
+      ],
+      "purl": "pkg:cargo/getrandom@0.2.17",
+      "type": "library",
+      "version": "0.2.17"
+    },
+    {
+      "bom-ref": "pkg:cargo/h2@0.4.20",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/h2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "h2",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b21623012e6c453d944b0342c515b631cfcbf30704c2621b291526b69c10724d"
+        }
+      ],
+      "purl": "pkg:cargo/h2@0.4.20",
+      "type": "library",
+      "version": "0.4.20"
+    },
+    {
+      "bom-ref": "pkg:cargo/hashbrown@0.17.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/hashbrown"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "hashbrown",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2"
+        }
+      ],
+      "purl": "pkg:cargo/hashbrown@0.17.1",
+      "type": "library",
+      "version": "0.17.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/hashlink@0.12.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/djc/hashlink"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "hashlink",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b; e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c"
+        }
+      ],
+      "purl": "pkg:cargo/hashlink@0.12.2",
+      "type": "library",
+      "version": "0.12.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/http@1.5.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/http"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "http",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "8bb1b50b0e5c9399ae33bd35fab2769010fa6c14e8860c729a52295d84896b7a; dc91f8200e4b2a1f9261035d4c18c33c246911a6c0f7b543d75347e61b249cff"
+        }
+      ],
+      "purl": "pkg:cargo/http@1.5.0",
+      "type": "library",
+      "version": "1.5.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/http-body@1.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/http-body"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "http-body",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab"
+        }
+      ],
+      "purl": "pkg:cargo/http-body@1.1.0",
+      "type": "library",
+      "version": "1.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/http-body-util@0.1.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/http-body"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "http-body-util",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab"
+        }
+      ],
+      "purl": "pkg:cargo/http-body-util@0.1.5",
+      "type": "library",
+      "version": "0.1.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/httparse@1.10.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/seanmonstar/httparse"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "httparse",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3"
+        }
+      ],
+      "purl": "pkg:cargo/httparse@1.10.1",
+      "type": "library",
+      "version": "1.10.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/httpdate@1.0.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/pyfisch/httpdate"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "httpdate",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "4d10fe5f3aa176b05b229a248866bad70b834c173f1252a814ff4748d8a13837; 934887691e05d69d7c86ad3f2c360980fa30c15b035e351f3c9865e99da4debc"
+        }
+      ],
+      "purl": "pkg:cargo/httpdate@1.0.3",
+      "type": "library",
+      "version": "1.0.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/hybrid-array@0.4.15",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/hybrid-array"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "hybrid-array",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; 70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9"
+        }
+      ],
+      "purl": "pkg:cargo/hybrid-array@0.4.15",
+      "type": "library",
+      "version": "0.4.15"
+    },
+    {
+      "bom-ref": "pkg:cargo/hyper@1.12.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/hyper"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "hyper",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89"
+        }
+      ],
+      "purl": "pkg:cargo/hyper@1.12.0",
+      "type": "library",
+      "version": "1.12.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/hyper-util@0.1.21",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/hyper-util"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "hyper-util",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1"
+        }
+      ],
+      "purl": "pkg:cargo/hyper-util@0.1.21",
+      "type": "library",
+      "version": "0.1.21"
+    },
+    {
+      "bom-ref": "pkg:cargo/indexmap@2.14.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/indexmap-rs/indexmap"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "indexmap",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055"
+        }
+      ],
+      "purl": "pkg:cargo/indexmap@2.14.2",
+      "type": "library",
+      "version": "2.14.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/itoa@1.0.19",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/itoa"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "itoa",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/itoa@1.0.19",
+      "type": "library",
+      "version": "1.0.19"
+    },
+    {
+      "bom-ref": "pkg:cargo/lazy_static@1.5.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang-nursery/lazy-static.rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "lazy_static",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/lazy_static@1.5.1",
+      "type": "library",
+      "version": "1.5.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/libc@0.2.191",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/libc"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "libc",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e"
+        }
+      ],
+      "purl": "pkg:cargo/libc@0.2.191",
+      "type": "library",
+      "version": "0.2.191"
+    },
+    {
+      "bom-ref": "pkg:cargo/libsqlite3-sys@0.40.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusqlite/rusqlite"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "libsqlite3-sys",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
+        }
+      ],
+      "purl": "pkg:cargo/libsqlite3-sys@0.40.0",
+      "type": "library",
+      "version": "0.40.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/log@0.4.35",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/log"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "log",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "purl": "pkg:cargo/log@0.4.35",
+      "type": "library",
+      "version": "0.4.35"
+    },
+    {
+      "bom-ref": "pkg:cargo/matchit@0.8.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ibraheemdev/matchit"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT AND BSD-3-Clause"
+          }
+        }
+      ],
+      "name": "matchit",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE; LICENSE.httprouter"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "de701d0618d694feb1af90f02181a1763d9b0bdeb70a3a592781e529077dba65; 162ce11ad71338d0a0c6ebaf5c48af72c6ae237b468859d3656fe2d9ed3f3a85"
+        }
+      ],
+      "purl": "pkg:cargo/matchit@0.8.4",
+      "type": "library",
+      "version": "0.8.4"
+    },
+    {
+      "bom-ref": "pkg:cargo/memchr@2.8.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/BurntSushi/memchr"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Unlicense OR MIT"
+          }
+        }
+      ],
+      "name": "memchr",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "COPYING; LICENSE-MIT; UNLICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f; 0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f; 7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+        }
+      ],
+      "purl": "pkg:cargo/memchr@2.8.3",
+      "type": "library",
+      "version": "2.8.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/mime@0.3.18",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/hyperium/mime"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "mime",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; df9cfd06d8a44d9a671eadd39ffd97f166481da015a30f45dfd27886209c5922"
+        }
+      ],
+      "purl": "pkg:cargo/mime@0.3.18",
+      "type": "library",
+      "version": "0.3.18"
+    },
+    {
+      "bom-ref": "pkg:cargo/minimal-lexical@0.2.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/Alexhuszagh/minimal-lexical"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT/Apache-2.0"
+          }
+        }
+      ],
+      "name": "minimal-lexical",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT; LICENSE.md"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3; dbe1fff0fb1314b6af94f161511406275cf01c5a32441fbf24528a57a051d599"
+        }
+      ],
+      "purl": "pkg:cargo/minimal-lexical@0.2.1",
+      "type": "library",
+      "version": "0.2.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/mio@1.2.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/mio"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "mio",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b"
+        }
+      ],
+      "purl": "pkg:cargo/mio@1.2.4",
+      "type": "library",
+      "version": "1.2.4"
+    },
+    {
+      "bom-ref": "pkg:cargo/nom@7.1.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/Geal/nom"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "nom",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "4dbda04344456f09a7a588140455413a9ac59b6b26a1ef7cdf9c800c012d87f0"
+        }
+      ],
+      "purl": "pkg:cargo/nom@7.1.3",
+      "type": "library",
+      "version": "7.1.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/num-bigint@0.4.8",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-num/num-bigint"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "num-bigint",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "purl": "pkg:cargo/num-bigint@0.4.8",
+      "type": "library",
+      "version": "0.4.8"
+    },
+    {
+      "bom-ref": "pkg:cargo/num-conv@0.2.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/jhpratt/num-conv"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "num-conv",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-Apache; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594; e2e245f2b566d0bfafb0f6a04c16b82d710c4e6e7d799e39bb4ef6e541b85b98"
+        }
+      ],
+      "purl": "pkg:cargo/num-conv@0.2.2",
+      "type": "library",
+      "version": "0.2.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/num-integer@0.1.47",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-num/num-integer"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "num-integer",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "purl": "pkg:cargo/num-integer@0.1.47",
+      "type": "library",
+      "version": "0.1.47"
+    },
+    {
+      "bom-ref": "pkg:cargo/num-traits@0.2.19",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-num/num-traits"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "num-traits",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ],
+      "purl": "pkg:cargo/num-traits@0.2.19",
+      "type": "library",
+      "version": "0.2.19"
+    },
+    {
+      "bom-ref": "pkg:cargo/oid-registry@0.8.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusticata/oid-registry.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "oid-registry",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+        }
+      ],
+      "purl": "pkg:cargo/oid-registry@0.8.1",
+      "type": "library",
+      "version": "0.8.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/once_cell@1.21.4",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/matklad/once_cell"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "once_cell",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/once_cell@1.21.4",
+      "type": "library",
+      "version": "1.21.4"
+    },
+    {
+      "bom-ref": "pkg:cargo/pem@3.0.6",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/jcreekmore/pem-rs.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "pem",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE.md"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b7c76ff4466a3aeb6a7d903e81b651335e97d64ecb857e2ee9812a36c6fd1acf"
+        }
+      ],
+      "purl": "pkg:cargo/pem@3.0.6",
+      "type": "library",
+      "version": "3.0.6"
+    },
+    {
+      "bom-ref": "pkg:cargo/percent-encoding@2.3.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/servo/rust-url/"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "percent-encoding",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5"
+        }
+      ],
+      "purl": "pkg:cargo/percent-encoding@2.3.2",
+      "type": "library",
+      "version": "2.3.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/pin-project-lite@0.2.17",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/taiki-e/pin-project-lite"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "pin-project-lite",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/pin-project-lite@0.2.17",
+      "type": "library",
+      "version": "0.2.17"
+    },
+    {
+      "bom-ref": "pkg:cargo/powerfmt@0.2.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/jhpratt/powerfmt"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "powerfmt",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-Apache; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "155420c6403d4e0fca34105e3c03fdd6939b64c393c7ec6f95f5b72c5474eab0; 070dbc7dda03a29296f2d58bdb9b7331af90f2abc9f31df22875d1eabaf29852"
+        }
+      ],
+      "purl": "pkg:cargo/powerfmt@0.2.1",
+      "type": "library",
+      "version": "0.2.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/proc-macro2@1.0.107",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/proc-macro2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "proc-macro2",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/proc-macro2@1.0.107",
+      "type": "library",
+      "version": "1.0.107"
+    },
+    {
+      "bom-ref": "pkg:cargo/quote@1.0.47",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/quote"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "quote",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/quote@1.0.47",
+      "type": "library",
+      "version": "1.0.47"
+    },
+    {
+      "bom-ref": "pkg:cargo/rcgen@0.14.7",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustls/rcgen"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "rcgen",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "debe6fed7ac143217c7f533759c54b14f18cd01d5fe195c51d83c2ae2d136cb4"
+        }
+      ],
+      "purl": "pkg:cargo/rcgen@0.14.7",
+      "type": "library",
+      "version": "0.14.7"
+    },
+    {
+      "bom-ref": "pkg:cargo/ring@0.17.14",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/briansmith/ring"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 AND ISC"
+          }
+        }
+      ],
+      "name": "ring",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE; LICENSE-BoringSSL; LICENSE-other-bits"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b3d734001a94efff3579978d953391aa7115f877657d25eb54037a43875d078a; 005fc765ddc5115da796cca915baa9557abae13ff35e0a47c47affc56f6c414d; f025ccfb7dfb6bdfedc75ca0f67acc69e6fb4998143d834f7c2f38a29989680f"
+        }
+      ],
+      "purl": "pkg:cargo/ring@0.17.14",
+      "type": "library",
+      "version": "0.17.14"
+    },
+    {
+      "bom-ref": "pkg:cargo/rusqlite@0.42.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusqlite/rusqlite"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "rusqlite",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
+        }
+      ],
+      "purl": "pkg:cargo/rusqlite@0.42.0",
+      "type": "library",
+      "version": "0.42.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/rusticata-macros@4.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusticata/rusticata-macros.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT/Apache-2.0"
+          }
+        }
+      ],
+      "name": "rusticata-macros",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+        }
+      ],
+      "purl": "pkg:cargo/rusticata-macros@4.1.0",
+      "type": "library",
+      "version": "4.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/rustls@0.23.46",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustls/rustls"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR ISC OR MIT"
+          }
+        }
+      ],
+      "name": "rustls",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-ISC; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 7cfafc877eccc46c0e346ccbaa5c51bb6b894d2b818e617d970211e232785ad4; 709e3175b4212f7b13aa93971c9f62ff8c69ec45ad8c6532a7e0c41d7a7d6f8c"
+        }
+      ],
+      "purl": "pkg:cargo/rustls@0.23.46",
+      "type": "library",
+      "version": "0.23.46"
+    },
+    {
+      "bom-ref": "pkg:cargo/rustls-pki-types@1.16.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustls/pki-types"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "rustls-pki-types",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "45fd05c4865e7c350b98ad7ac50e1b15462d49af4a91e9b0c9dd933dc9a69742; 9117d922e667125508dde62b02c1f57ed22f5ad21eb536aa2e2d99e1c796e639"
+        }
+      ],
+      "purl": "pkg:cargo/rustls-pki-types@1.16.0",
+      "type": "library",
+      "version": "1.16.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/rustls-webpki@0.103.17",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustls/webpki"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "name": "rustls-webpki",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "5b698ca13897be3afdb7174256fa1574f8c6892b8bea1a66dd6469d3fe27885a"
+        }
+      ],
+      "purl": "pkg:cargo/rustls-webpki@0.103.17",
+      "type": "library",
+      "version": "0.103.17"
+    },
+    {
+      "bom-ref": "pkg:cargo/serde@1.0.229",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/serde-rs/serde"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "serde",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/serde@1.0.229",
+      "type": "library",
+      "version": "1.0.229"
+    },
+    {
+      "bom-ref": "pkg:cargo/serde_core@1.0.229",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/serde-rs/serde"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "serde_core",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/serde_core@1.0.229",
+      "type": "library",
+      "version": "1.0.229"
+    },
+    {
+      "bom-ref": "pkg:cargo/serde_json@1.0.154",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/serde-rs/json"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "serde_json",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/serde_json@1.0.154",
+      "type": "library",
+      "version": "1.0.154"
+    },
+    {
+      "bom-ref": "pkg:cargo/serde_path_to_error@0.1.20",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/path-to-error"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "serde_path_to_error",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/serde_path_to_error@0.1.20",
+      "type": "library",
+      "version": "0.1.20"
+    },
+    {
+      "bom-ref": "pkg:cargo/serde_spanned@1.1.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/toml-rs/toml"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "serde_spanned",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe; 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ],
+      "purl": "pkg:cargo/serde_spanned@1.1.3",
+      "type": "library",
+      "version": "1.1.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/sha2@0.11.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/hashes"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "sha2",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5; 831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25"
+        }
+      ],
+      "purl": "pkg:cargo/sha2@0.11.0",
+      "type": "library",
+      "version": "0.11.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/signal-hook-registry@1.4.8",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/vorner/signal-hook"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "signal-hook-registry",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c"
+        }
+      ],
+      "purl": "pkg:cargo/signal-hook-registry@1.4.8",
+      "type": "library",
+      "version": "1.4.8"
+    },
+    {
+      "bom-ref": "pkg:cargo/slab@0.4.12",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/slab"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "slab",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18"
+        }
+      ],
+      "purl": "pkg:cargo/slab@0.4.12",
+      "type": "library",
+      "version": "0.4.12"
+    },
+    {
+      "bom-ref": "pkg:cargo/smallvec@1.16.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/servo/rust-smallvec"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "smallvec",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9"
+        }
+      ],
+      "purl": "pkg:cargo/smallvec@1.16.5",
+      "type": "library",
+      "version": "1.16.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/socket2@0.6.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rust-lang/socket2"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "socket2",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397"
+        }
+      ],
+      "purl": "pkg:cargo/socket2@0.6.5",
+      "type": "library",
+      "version": "0.6.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/subtle@2.6.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dalek-cryptography/subtle"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "BSD-3-Clause"
+          }
+        }
+      ],
+      "name": "subtle",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "d1fc1bc0d155df60b2e7705b6b2ae02a05c96f948e1cec6e2fb86360b09f346b"
+        }
+      ],
+      "purl": "pkg:cargo/subtle@2.6.1",
+      "type": "library",
+      "version": "2.6.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/syn@2.0.119",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/syn"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "syn",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/syn@2.0.119",
+      "type": "library",
+      "version": "2.0.119"
+    },
+    {
+      "bom-ref": "pkg:cargo/syn@3.0.10",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/syn"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "syn",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/syn@3.0.10",
+      "type": "library",
+      "version": "3.0.10"
+    },
+    {
+      "bom-ref": "pkg:cargo/sync_wrapper@1.0.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/Actyx/sync_wrapper"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0"
+          }
+        }
+      ],
+      "name": "sync_wrapper",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        }
+      ],
+      "purl": "pkg:cargo/sync_wrapper@1.0.2",
+      "type": "library",
+      "version": "1.0.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/synstructure@0.13.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/mystor/synstructure"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "synstructure",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "219920e865eee70b7dcfc948a86b099e7f4fe2de01bcca2ca9a20c0a033f2b59"
+        }
+      ],
+      "purl": "pkg:cargo/synstructure@0.13.2",
+      "type": "library",
+      "version": "0.13.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/thiserror@2.0.21",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/thiserror"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "thiserror",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/thiserror@2.0.21",
+      "type": "library",
+      "version": "2.0.21"
+    },
+    {
+      "bom-ref": "pkg:cargo/time@0.3.55",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/time-rs/time"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "time",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-Apache; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594; 2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+        }
+      ],
+      "purl": "pkg:cargo/time@0.3.55",
+      "type": "library",
+      "version": "0.3.55"
+    },
+    {
+      "bom-ref": "pkg:cargo/time-core@0.1.9",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/time-rs/time"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "time-core",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-Apache; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594; 2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+        }
+      ],
+      "purl": "pkg:cargo/time-core@0.1.9",
+      "type": "library",
+      "version": "0.1.9"
+    },
+    {
+      "bom-ref": "pkg:cargo/tokio@1.54.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/tokio"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tokio",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552"
+        }
+      ],
+      "purl": "pkg:cargo/tokio@1.54.1",
+      "type": "library",
+      "version": "1.54.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/tokio-rustls@0.26.6",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rustls/tokio-rustls"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "tokio-rustls",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "cc117d90b498b32b11a886f279b359da16a73c3b01efbb2f5cc004b20262334e; e20fa2b8e0a2565f24a792b94b4bf4b6c2b9d36f781d8a9516e218a036e6677a"
+        }
+      ],
+      "purl": "pkg:cargo/tokio-rustls@0.26.6",
+      "type": "library",
+      "version": "0.26.6"
+    },
+    {
+      "bom-ref": "pkg:cargo/tokio-util@0.7.20",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/tokio"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tokio-util",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552"
+        }
+      ],
+      "purl": "pkg:cargo/tokio-util@0.7.20",
+      "type": "library",
+      "version": "0.7.20"
+    },
+    {
+      "bom-ref": "pkg:cargo/toml@1.2.1+spec-1.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/toml-rs/toml"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "toml",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe; 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ],
+      "purl": "pkg:cargo/toml@1.2.1+spec-1.1.0",
+      "type": "library",
+      "version": "1.2.1+spec-1.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/toml_datetime@1.1.3+spec-1.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/toml-rs/toml"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "toml_datetime",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe; 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ],
+      "purl": "pkg:cargo/toml_datetime@1.1.3+spec-1.1.0",
+      "type": "library",
+      "version": "1.1.3+spec-1.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/toml_parser@1.1.5+spec-1.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/toml-rs/toml"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "toml_parser",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe; 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ],
+      "purl": "pkg:cargo/toml_parser@1.1.5+spec-1.1.0",
+      "type": "library",
+      "version": "1.1.5+spec-1.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/toml_writer@1.2.0+spec-1.1.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/toml-rs/toml"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "toml_writer",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "249fdb6694467dd615b259f7ddde07be3f8ae5a72cecebb0e24f6629af4215fe; 6efb0476a1cc085077ed49357026d8c173bf33017278ef440f222fb9cbcb66e6"
+        }
+      ],
+      "purl": "pkg:cargo/toml_writer@1.2.0+spec-1.1.0",
+      "type": "library",
+      "version": "1.2.0+spec-1.1.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/tower@0.5.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tower-rs/tower"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tower",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ],
+      "purl": "pkg:cargo/tower@0.5.3",
+      "type": "library",
+      "version": "0.5.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/tower-layer@0.3.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tower-rs/tower"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tower-layer",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ],
+      "purl": "pkg:cargo/tower-layer@0.3.3",
+      "type": "library",
+      "version": "0.3.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/tower-service@0.3.3",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tower-rs/tower"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tower-service",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482"
+        }
+      ],
+      "purl": "pkg:cargo/tower-service@0.3.3",
+      "type": "library",
+      "version": "0.3.3"
+    },
+    {
+      "bom-ref": "pkg:cargo/tracing@0.1.44",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/tracing"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tracing",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
+        }
+      ],
+      "purl": "pkg:cargo/tracing@0.1.44",
+      "type": "library",
+      "version": "0.1.44"
+    },
+    {
+      "bom-ref": "pkg:cargo/tracing-core@0.1.36",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/tokio-rs/tracing"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "tracing-core",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "898b1ae9821e98daf8964c8d6c7f61641f5f5aa78ad500020771c0939ee0dea1"
+        }
+      ],
+      "purl": "pkg:cargo/tracing-core@0.1.36",
+      "type": "library",
+      "version": "0.1.36"
+    },
+    {
+      "bom-ref": "pkg:cargo/typenum@1.20.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/paholg/typenum"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "typenum",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE; LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a; 516b24e051bf5630880ebbd55c40a25ce9552ebaf8970a53e8976eb70e522406; a825bd853ab71619a4923d7b4311221427848070ff44d990da39b0b274c1683f"
+        }
+      ],
+      "purl": "pkg:cargo/typenum@1.20.1",
+      "type": "library",
+      "version": "1.20.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/unicode-ident@1.0.27",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/unicode-ident"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "(MIT OR Apache-2.0) AND Unicode-3.0"
+          }
+        }
+      ],
+      "name": "unicode-ident",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT; LICENSE-UNICODE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3; f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1"
+        }
+      ],
+      "purl": "pkg:cargo/unicode-ident@1.0.27",
+      "type": "library",
+      "version": "1.0.27"
+    },
+    {
+      "bom-ref": "pkg:cargo/untrusted@0.9.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/briansmith/untrusted"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "name": "untrusted",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE.txt"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "7abd9b6960dcf7d4d0a48606a5b71bfe37d472db68d70637f3a58a56785f1621"
+        }
+      ],
+      "purl": "pkg:cargo/untrusted@0.9.0",
+      "type": "library",
+      "version": "0.9.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/winnow@1.0.5",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/winnow-rs/winnow"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "winnow",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "cb5aedb296c5246d1f22e9099f925a65146f9f0d6b4eebba97fd27a6cdbbab2d"
+        }
+      ],
+      "purl": "pkg:cargo/winnow@1.0.5",
+      "type": "library",
+      "version": "1.0.5"
+    },
+    {
+      "bom-ref": "pkg:cargo/x509-parser@0.18.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/rusticata/x509-parser.git"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "x509-parser",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; a5c61b93b6ee1d104af9920cf020ff3c7efe818e31fe562c72261847a728f513"
+        }
+      ],
+      "purl": "pkg:cargo/x509-parser@0.18.1",
+      "type": "library",
+      "version": "0.18.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/yasna@0.5.2",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/qnighy/yasna.rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "yasna",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSES/Apache-2.0.txt (Apache-2.0 elected from MIT OR Apache-2.0; the crate ships no licence file)"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ],
+      "purl": "pkg:cargo/yasna@0.5.2",
+      "type": "library",
+      "version": "0.5.2"
+    },
+    {
+      "bom-ref": "pkg:cargo/zeroize@1.9.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/RustCrypto/utils"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "Apache-2.0 OR MIT"
+          }
+        }
+      ],
+      "name": "zeroize",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE; LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30; 8c7516d4b27b1e495be5e38b612298b63de48d05f49cdac94f70f3cd70f8864b"
+        }
+      ],
+      "purl": "pkg:cargo/zeroize@1.9.1",
+      "type": "library",
+      "version": "1.9.1"
+    },
+    {
+      "bom-ref": "pkg:cargo/zmij@1.0.23",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/dtolnay/zmij"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT"
+          }
+        }
+      ],
+      "name": "zmij",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-MIT"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ],
+      "purl": "pkg:cargo/zmij@1.0.23",
+      "type": "library",
+      "version": "1.0.23"
+    }
+  ],
+  "metadata": {
+    "component": {
+      "licenses": [
+        {
+          "license": {
+            "id": "AGPL-3.0-only"
+          }
+        }
+      ],
+      "name": "Trackex hub",
+      "type": "application"
+    },
+    "properties": [
+      {
+        "name": "trackex:scope",
+        "value": "normal dependency closure of trackex-hub for aarch64-apple-darwin, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl, x86_64-apple-darwin, x86_64-unknown-linux-gnu, x86_64-unknown-linux-musl"
+      },
+      {
+        "name": "trackex:cargo-lock-sha256",
+        "value": "c58b811bdd087fe274f5d5bc0c570b389204cf815a453177b7f58c1d5080b797"
+      },
+      {
+        "name": "trackex:generator",
+        "value": "scripts/generate-third-party-legal.py"
+      }
+    ]
+  },
+  "specVersion": "1.5",
+  "version": 1
+}

@@ -1,17 +1,32 @@
 # Provenance
 
-Trackex is AGPL-3.0-only. Donors come from the PLAN-v1 evidence; `NOTICE` is the machine-read list.
+Trackex is AGPL-3.0-only, copyright Magrathean UK Ltd. `NOTICE` is the machine-read list of donors whose code was copied in.
 
-| Donor | Licence | Use |
+## Donors with copied code
+
+| Donor | Licence | What came from it |
 |---|---|---|
-| teslatlas-service, unsaid, Codexex, Termex, infra | AGPL-3.0-only (own code) | copied or used as a pattern |
-| CodyBontecou/whereday | AGPL-3.0-only | copied |
-| pka/owntrack-rs | AGPL-3.0-only | copied into the hub |
-| lenilsonjr/pulso | MIT | copied |
-| sobri909/LocoKit2 | MPL-2.0 | selected files copied; each stays MPL-2.0 |
-| traccar/traccar-client-ios, aaronpk/Overland-iOS | Apache-2.0 | copied |
-| groue/GRDB.swift, vincentneo/CoreGPX, ts95/WatchConnectivitySwift | MIT | dependencies |
-| georust/geo, georust/gpx, georust/geojson | MIT OR Apache-2.0 | dependencies |
+| teslatlas-service | AGPL-3.0-only (own code) | design system (`Sources/TrackexUI/DesignSystem/`), map view (`GlowMapView.swift`), hub client transport and Keychain (`Sources/TrackexHubClient/Client/`), the third-party legal generator |
+| Termex | AGPL-3.0-only (own code) | release script pattern (`tools/release/testflight.sh`) |
+
+Each copied file names its donor in a `Source:` header.
+
+## Removed on 25 November 2026
+
+The PLAN-v1 donor list named more projects than were ever used. `git log -S` over every branch found no copied code and no `Source:` header for these, so they left `NOTICE`:
+
+- Own-code patterns with no copied code: unsaid (project setup), Codexex, infra (service template; the hub unit follows the teslatlas hub unit instead).
+- Third-party projects never copied: CodyBontecou/whereday, pka/owntrack-rs, lenilsonjr/pulso, sobri909/LocoKit2 (MPL-2.0), traccar/traccar-client-ios, aaronpk/Overland-iOS. The hub accepts Overland's documented JSON format; no Overland code is used.
+- Listed as dependencies but never dependencies: georust/geo, georust/gpx, georust/geojson, ts95/WatchConnectivitySwift. The app uses Apple's WatchConnectivity framework.
+
+## Dependencies
+
+Dependencies are not donors. They are listed, with their licence texts, by `scripts/generate-third-party-legal.py`:
+
+- App: the SwiftPM pins in `Package.resolved` (GRDB.swift and CoreGPX, both MIT), into `Sources/TrackexUI/Resources/ThirdPartyNotices.md` and `ThirdPartySBOM.json`.
+- Hub: the normal dependency closure of `hub/Cargo.lock`, into `docs/legal/hub-third-party-notices.md` and `hub-third-party-sbom.json`.
+
+`scripts/gate.sh` runs the generator with `--check`, so a dependency change without regenerated files fails the gate.
 
 Not reusable: the Dawarich iOS app, tess1o/geopulse, mixpeek/amux, LocoKit version 1.
 
