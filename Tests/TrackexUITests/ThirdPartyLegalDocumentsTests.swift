@@ -81,3 +81,90 @@ import Testing
         #expect(bare.sourceURL == nil)
     }
 }
+
+/// The Licences screens' text shaping, background loading and Trackex's own links (B5b).
+@Suite struct LicencesScreenSupportTests {
+    @Test func proseReflowsIntoParagraphsWithoutLosingWords() {
+        #expect(ThirdPartyLegalDocuments.paragraphs("").isEmpty)
+        #expect(ThirdPartyLegalDocuments.paragraphs("\n \n").isEmpty)
+        let text = "MIT License\n\nCopyright (c) 2018 Someone\n\nPermission is hereby granted,\n  free of charge,\r\n"
+            + "to any person\n\n\n  0. Definitions.  \n"
+        #expect(ThirdPartyLegalDocuments.paragraphs(text) == [
+            "MIT License",
+            "Copyright (c) 2018 Someone",
+            "Permission is hereby granted, free of charge, to any person",
+            "0. Definitions."
+        ])
+    }
+
+    @Test func theBundledPackageLicencesReflow() throws {
+        guard case let .content(components) = ThirdPartyLegalDocuments.loadSoftwareInventory() else {
+            Issue.record("bundled inventory unavailable")
+            return
+        }
+        for component in components {
+            let text = try #require(component.licenceText, "\(component.name) carries its licence text")
+            let paragraphs = ThirdPartyLegalDocuments.paragraphs(text)
+            #expect(paragraphs.contains { $0.hasPrefix("Copyright") }, "\(component.name) keeps its own copyright line")
+            #expect(paragraphs.allSatisfy { !$0.contains("\n") })
+            let words = { (string: String) in string.split { $0.isWhitespace } }
+            #expect(paragraphs.flatMap(words) == words(text), "\(component.name): every word kept, in order")
+        }
+    }
+
+    @Test func repositoryNamesComeFromTheSourceURL() throws {
+        func component(_ url: String?) throws -> ThirdPartySoftwareComponent {
+            let refs = url.map { #","externalReferences":[{"type":"vcs","url":"\#($0)"}]"# } ?? ""
+            let json = #"{"name":"x","version":"1"\#(refs)}"#
+            return try JSONDecoder().decode(ThirdPartySoftwareComponent.self, from: Data(json.utf8))
+        }
+        #expect(try component("https://github.com/groue/GRDB.swift").repositoryName == "groue/GRDB.swift")
+        #expect(try component("https://github.com/vincentneo/CoreGPX.git/").repositoryName == "vincentneo/CoreGPX")
+        #expect(try component("https://example.org").repositoryName == "example.org")
+        #expect(try component(nil).repositoryName == nil)
+    }
+
+    @Test func textLoadsInTheBackgroundInEitherStyle() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let licence = "Preamble line one\nline two\n\nSecond paragraph\n"
+        try licence.write(to: folder.appendingPathComponent("LICENSE"), atomically: true, encoding: .utf8)
+        let bundle = try #require(Bundle(url: folder))
+
+        let prose = await ThirdPartyLegalDocuments.loadTextInBackground(.trackexLicence, style: .prose, bundle: bundle)
+        #expect(prose == .content(["Preamble line one line two", "Second paragraph"]))
+        let exact = await ThirdPartyLegalDocuments.loadTextInBackground(.trackexLicence, style: .exact, bundle: bundle)
+        guard case let .content(blocks) = exact else {
+            Issue.record("exact text unavailable")
+            return
+        }
+        #expect(blocks.joined(separator: "\n") == licence)
+        let missing = await ThirdPartyLegalDocuments.loadTextInBackground(.attribution, style: .exact, bundle: bundle)
+        #expect(missing == .unavailable(ThirdPartyLegalDocument.attribution.unavailableMessage))
+    }
+
+    @Test func inventoryLoadsInTheBackground() async {
+        let loaded = await ThirdPartyLegalDocuments.loadSoftwareInventoryInBackground()
+        #expect(loaded == ThirdPartyLegalDocuments.loadSoftwareInventory())
+        guard case let .content(components) = loaded else {
+            Issue.record("bundled inventory unavailable")
+            return
+        }
+        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift"])
+    }
+
+    /// The About rows open the pages App Store Connect lists, and the card's copyright matches NOTICE.
+    @Test func trackexLinksMatchTheLegalRecords() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let urls = try String(contentsOf: root.appendingPathComponent("docs/legal/app-store-urls.md"), encoding: .utf8)
+        #expect(urls.contains("| Privacy Policy URL | \(TrackexLegal.privacyURL.absoluteString) |"))
+        #expect(urls.contains("| Support URL | \(TrackexLegal.supportURL.absoluteString) |"))
+        let notice = try String(contentsOf: root.appendingPathComponent("NOTICE"), encoding: .utf8)
+        #expect(notice.contains("Copyright (C) 2026 Magrathean UK Ltd"))
+        #expect(TrackexLegal.copyrightLine == "\u{00A9} 2026 Magrathean UK Ltd")
+        #expect(notice.contains("Trackex is licensed under \(TrackexLegal.spdx)"))
+        #expect(TrackexLegal.sourceCodeURL.scheme == "mailto")
+        #expect(notice.contains(TrackexLegal.sourceCodeURL.absoluteString.dropFirst("mailto:".count).prefix { $0 != "?" }))
+    }
+}

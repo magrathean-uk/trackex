@@ -6,6 +6,8 @@ import TrackexWatchSync
 /// A destination on the Settings stack.
 enum SettingsPage: Hashable {
     case upload, hub, watch, zones, diagnostics, licences
+    /// A page below Licences: the Trackex licence, the components and one package, or the notices.
+    case licence(LicencesPage)
     /// The Import view, scrolled to Apple Health or Files.
     case importData(ImportFocus)
     /// "Choose a day" for Export GPX or Delete a day.
@@ -34,6 +36,7 @@ struct SettingsRoot: View {
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var zoneCount: Int?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     private var stopCause: MapStopCause? {
         MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
@@ -235,6 +238,19 @@ struct SettingsRoot: View {
             SettingsDivider()
             SettingsRow(symbol: "doc.text", title: "Licences", value: nil) { path.append(.licences) }
                 .accessibilityIdentifier("settings.licences")
+            SettingsDivider()
+            // The published pages (docs/legal/app-store-urls.md) and the NOTICE source offer.
+            SettingsRow(symbol: "lock", title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
+                .accessibilityHint("Opens the privacy notice in Safari")
+                .accessibilityIdentifier("settings.privacy")
+            SettingsDivider()
+            SettingsRow(symbol: "link", title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
+                .accessibilityHint("Opens the support page in Safari")
+                .accessibilityIdentifier("settings.support")
+            SettingsDivider()
+            SettingsRow(symbol: "doc", title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
+                .accessibilityHint("Writes an email asking for the source code")
+                .accessibilityIdentifier("settings.sourceCode")
         }
     }
 
@@ -251,6 +267,7 @@ struct SettingsRoot: View {
         switch page {
         case .diagnostics: if DiagnosticsAccess.isAvailable { DiagnosticsScreen(model: model) }
         case .licences: LicencesScreen()
+        case let .licence(page): LicencesDestination(page: page)
         case let .importData(focus):
             FeatureHost.entry(ImportFeature.self, model.environment).environment(\.importFocus, focus)
         default: EmptyView()
@@ -266,7 +283,7 @@ struct SettingsRoot: View {
             FeatureHost.entry(ZonesFeature.self, model.environment)
                 .toolbar(.hidden, for: .tabBar)
                 .onDisappear { Task { await readZoneCount() } }
-        case .diagnostics, .licences, .importData: plainDestination(page)
+        case .diagnostics, .licences, .licence, .importData: plainDestination(page)
         case let .chooseDay(purpose):
             ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0)) }
         case let .day(date):
