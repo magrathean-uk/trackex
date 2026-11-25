@@ -66,19 +66,21 @@ final class TrackexMapZoomUITests: XCTestCase {
         }
     }
 
-    /// Rendering settled: the route pixel count of the clear map area is the same on two polls in a row; the
+    /// Rendering settled: the route pixel count of the clear map area is the same on three polls in a row; the
     /// wait ends on that condition (or the timeout), not on a fixed delay. The last screenshot is attached.
     private func settledRoute(_ app: XCUIApplication, map: XCUIElement, window: XCUIElement,
                               name: String) -> (count: Int, centre: CGPoint) {
         var screenshot = app.screenshot()
         let controls = controlFrames(app)
         var glow = glowPixels(in: screenshot, region: mapRegion(of: window), excluding: controls)
-        var previous = -1
+        var previous = -1, repeats = 0
         let settled = NSPredicate { _, _ in
             screenshot = app.screenshot()
             glow = self.glowPixels(in: screenshot, region: self.mapRegion(of: window), excluding: controls)
-            defer { previous = glow.count }
-            return glow.count > 0 && glow.count == previous
+            repeats = glow.count == previous ? repeats + 1 : 0
+            previous = glow.count
+            // Three equal polls in a row: on a loaded host a half-drawn tile can hold still for one poll.
+            return glow.count > 0 && repeats >= 2
         }
         let wait = XCTWaiter().wait(for: [expectation(for: settled, evaluatedWith: map)], timeout: 15)
         let shot = XCTAttachment(data: screenshot.pngRepresentation, uniformTypeIdentifier: "public.png")

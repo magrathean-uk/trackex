@@ -30,9 +30,12 @@ extension TrackexAppUITests {
         }
         designShot(app, "design-day-details-large-text")
         let delete = app.buttons["day.delete"]
-        // B4 put the five speed bands above the actions, so at this size they sit several screens down.
+        // B4 put the five speed bands above the actions, so at this size they sit several screens down. The
+        // swipe starts in the margin beside the cards: on the speed chart a drag reads the chart, not scrolls.
+        let window = app.windows.firstMatch
         for _ in 0..<14 where !screen.contains(delete.frame) {
-            app.swipeUp()
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.8))
+                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.985, dy: 0.3)))
             sleep(1)
         }
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is reachable at the largest text size")
