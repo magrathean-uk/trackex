@@ -170,12 +170,12 @@ struct ImportView: View {
         guard let p = model.healthProgress, p.total > 0 else { return nil }
         return Fraction(
             done: p.done, total: p.total,
-            caption: "\(p.done.formatted()) of \(p.total.formatted()) workouts, \(p.pointsRead.formatted()) points")
+            caption: HealthOfferContent.runningCaption(done: p.done, total: p.total, points: p.pointsRead))
     }
 
     private var healthCheckFraction: Fraction? {
         guard let p = model.previews.healthProgress, p.total > 0 else { return nil }
-        return Fraction(done: p.done, total: p.total, caption: "\(p.done.formatted()) of \(p.total.formatted()) routes read")
+        return Fraction(done: p.done, total: p.total, caption: HealthOfferContent.checkingCaption(done: p.done, total: p.total))
     }
 
     private var fileFraction: Fraction? {
@@ -313,25 +313,7 @@ extension ImportView {
 extension ImportView {
     private var healthSection: some View {
         Section {
-            if !model.healthAvailable {
-                Text("Health is not available on this device.")
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textSecondary)
-            } else if !model.healthAsked {
-                Text("Trackex can add the routes of your Health workouts to your history. It only reads them.")
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textPrimary)
-                Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
-                    .buttonStyle(CapsuleButtonStyle())
-                    .disabled(model.healthBlocked || !model.zonesSettled)
-            } else {
-                accentButton("Import Health routes now", busy: model.healthBlocked || !model.zonesSettled) {
-                    Task { await model.previewHealth() }
-                }
-            }
-            if let note = model.healthNote {
-                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
-            }
+            HealthOfferContent(model: model)
         } header: {
             TTListSectionHeader("Apple Health")
         } footer: {

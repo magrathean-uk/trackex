@@ -6,9 +6,9 @@ import TrackexHubClient
 import TrackexTracking
 import UIKit
 
-/// Decides the root: onboarding until its last step (`ImportFeature`) was finished, then always the main
-/// stack. A pairing lost after that does not send G back to onboarding: `pairingLoss` says why, for a card
-/// or sheet over the cached map.
+/// Decides the root: onboarding until its last page (Loading, or "Set up later") was finished, then always the
+/// main stack; the page reached is saved meanwhile (`savedOnboarding`). A pairing lost after that does not
+/// send G back to onboarding: `pairingLoss` says why, for a card or sheet over the cached map.
 @MainActor @Observable
 final class ShellRouter {
     static let finishedKey = "shell.onboardingFinished"
@@ -16,7 +16,7 @@ final class ShellRouter {
     static let certificateChangedKey = "shell.certificateChangedPin"
 
     @ObservationIgnored private let readConnection: @Sendable () async -> HubConnectionState
-    @ObservationIgnored nonisolated(unsafe) private let defaults: UserDefaults
+    @ObservationIgnored nonisolated(unsafe) let defaults: UserDefaults
     private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
     private var certificateChangedPin: String?
@@ -94,6 +94,7 @@ final class ShellRouter {
 
     func finishOnboarding() {
         defaults.set(true, forKey: Self.finishedKey)
+        clearSavedOnboarding()
         onboardingFinished = true
     }
 
@@ -354,8 +355,6 @@ final class AppModel {
         await router.refresh()
         return nil
     }
-
-    func finishOnboarding() { router.finishOnboarding() }
 
     static func message(for error: any Error) -> String {
         PairingMessage.text(for: error)

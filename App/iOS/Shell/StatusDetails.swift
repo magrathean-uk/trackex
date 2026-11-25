@@ -72,6 +72,9 @@ struct StatusHubDetail: View {
     @State private var showPairing = false
     @State private var confirmPairAgain = false
     @State private var pairingError: String?
+    /// "Test connection": the run in progress or finished, and a counter that starts the next one.
+    @State private var connectionTest: ConnectionTest?
+    @State private var testRun = 0
 
     var body: some View {
         ScrollView {
@@ -98,6 +101,13 @@ struct StatusHubDetail: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("settings.pairAgain")
+                    if model.router.isPaired {
+                        StatusDivider()
+                        testConnectionButton
+                    }
+                }
+                if let connectionTest {
+                    connectionResult(connectionTest)
                 }
             }
             .padding(.horizontal, TTSpace.l)
@@ -116,6 +126,55 @@ struct StatusHubDetail: View {
         }
         .pairingSheet(isPresented: $showPairing, model: model)
         .task { await model.router.refresh() }
+        // The same three checks as first run, started by the row and cancelled when this page goes away.
+        .task(id: testRun) {
+            guard testRun > 0, let connectionTest else { return }
+            await connectionTest.run()
+        }
+    }
+
+    private var testRunning: Bool { connectionTest?.phase == .running }
+
+    private var testConnectionButton: some View {
+        Button {
+            connectionTest = ConnectionTest(hub: model.services.hub)
+            testRun += 1
+        } label: {
+            Text("Test connection")
+                .font(TTType.rowTitle)
+                .foregroundStyle(testRunning ? Color.textTertiary : Color.trackexAccent)
+                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                .padding(.horizontal, TTSpace.m)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(testRunning)
+        .accessibilityIdentifier("settings.testConnection")
+    }
+
+    /// The checks as rows (waiting, checking, passed or the failure), then what to do about a failure.
+    private func connectionResult(_ test: ConnectionTest) -> some View {
+        let failure = test.failure
+        return StatusGroup(
+            notes: [failure.map { $0.message(hubIsLocal: test.hubIsLocal) }]
+        ) {
+            ForEach(ConnectionCheck.allCases, id: \.rawValue) { check in
+                if check.rawValue > 0 { StatusDivider() }
+                let state = test.states[check.rawValue]
+                StatusValueRow(
+                    title: state == .passed ? check.passedTitle : check.title, value: state.summary,
+                    tint: Self.tint(state))
+            }
+        }
+        .accessibilityIdentifier("settings.connectionTest")
+    }
+
+    private static func tint(_ state: ConnectionCheckState) -> Color? {
+        switch state {
+        case .failed: .statusError
+        case .passed: .statusOK
+        default: nil
+        }
     }
 
     private func pairAgain() async {
