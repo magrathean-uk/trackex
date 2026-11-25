@@ -39,7 +39,7 @@ There is no hosted CI. `scripts/gate.sh` is the gate: Swift tests, app builds, l
 
 ## The hub
 
-The hub runs on a computer you own on your home network and serves only private addresses. Install it as a Mac menu-bar app (DMG), a Debian or Ubuntu package (amd64 or arm64) or a Docker container, then pair your phone with a one-time QR code. Away from home the phone reaches it through Tailscale or WireGuard; never put a proxy in front of it.
+The hub runs on a computer you own on your home network and serves only private addresses. Install it with `pipx install trackex-hub` and `trackex-hub setup` on macOS, Linux or WSL2, or as a Mac menu-bar app (DMG), a Debian or Ubuntu package (amd64 or arm64) or a Docker container, then pair your phone with a one-time QR code. Away from home the phone reaches it through Tailscale or WireGuard; never put a proxy in front of it.
 
 - Install, pairing, away from home, upgrade, backup and uninstall: [docs/hub/](docs/hub/README.md).
 - Building and releasing the hub: [hub/README.md](hub/README.md). The API: [docs/api/hub-v1.md](docs/api/hub-v1.md).

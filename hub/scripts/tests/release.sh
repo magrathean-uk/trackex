@@ -79,6 +79,16 @@ echo "build-deb $*" >> "$STUB_CALLS"
 mkdir -p "$CLEAN_DEV_BUILDS/trackex/hub-deb"
 echo "deb $1" > "$CLEAN_DEV_BUILDS/trackex/hub-deb/trackex-hub_${STUB_VERSION}_$1.deb"
 EOF
+cat > "$scripts/build-wheels.sh" <<'EOF'
+#!/bin/sh
+echo "build-wheels $*" >> "$STUB_CALLS"
+out="$2" v="$STUB_VERSION"
+mkdir -p "$out"
+for f in "trackex_hub-$v-py3-none-macosx_13_0_arm64.macosx_13_0_universal2.macosx_13_0_x86_64.whl" \
+  "trackex_hub-$v-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl" \
+  "trackex_hub-$v-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl" \
+  "trackex_hub-$v.tar.gz"; do echo "$f" > "$out/$f"; done
+EOF
 cat > "$stubs/docker" <<'EOF'
 #!/bin/sh
 case "$1" in
@@ -134,7 +144,11 @@ sums_cover_all() { # <dir>: SHA256SUMS verifies and lists every file but itself
 }
 common=(LICENSE NOTICE THIRD-PARTY-NOTICES.md third-party-sbom.json RELEASE.txt
   "trackex-hub_${version}_amd64.deb" "trackex-hub_${version}_arm64.deb"
-  "trackex-hub-docker-$version.tar.gz" "trackex-hub-image_${version}_arm64.tar.gz")
+  "trackex-hub-docker-$version.tar.gz" "trackex-hub-image_${version}_arm64.tar.gz"
+  "trackex_hub-$version-py3-none-macosx_13_0_arm64.macosx_13_0_universal2.macosx_13_0_x86_64.whl"
+  "trackex_hub-$version-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl"
+  "trackex_hub-$version-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl"
+  "trackex_hub-$version.tar.gz")
 
 # 4a. No Developer ID: everything else is built and checksummed, the one step is named, exit 3.
 rel="$tmp/rel"
@@ -154,7 +168,10 @@ grep -q '^status: incomplete' "$rel/RELEASE.txt" || fail "no Developer ID: RELEA
 grep -q '^commit: 0123456789abcdef0123456789abcdef01234567$' "$rel/RELEASE.txt" || fail "RELEASE.txt does not name the commit"
 cmp -s "$rel/THIRD-PARTY-NOTICES.md" "$repo_dir/docs/legal/hub-third-party-notices.md" || fail "third-party notices differ"
 grep -q '^build-deb amd64$' "$tmp/calls" && grep -q '^build-deb arm64$' "$tmp/calls" || fail "both Debian packages not built"
-pass "no Developer ID: Debian, Docker and notices built and checksummed; the step for G named; exit 3"
+grep -q "^build-wheels --out $rel/.work.[A-Za-z0-9]*/pypi$" "$tmp/calls" || fail "the PyPI wheels were not built"
+grep -q "uv publish $rel/trackex_hub-$version\\*" "$tmp/log" || fail "the PyPI upload command is not printed"
+grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not name the PyPI files"
+pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
 # The Docker kit holds the build context, compose, the guides and the notices, and was built.
 tar -tzf "$rel/trackex-hub-docker-$version.tar.gz" | sed "s|^trackex-hub-docker-$version/||" > "$tmp/kit"

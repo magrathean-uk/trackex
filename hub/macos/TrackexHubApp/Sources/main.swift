@@ -47,7 +47,8 @@ enum HeadlessCommand {
             "installed": service.isInstalled,
             "loaded": service.isLoaded,
             "keep_awake": service.keepAwakeInstalled,
-            "hub_binary": service.env.hubBinary.path
+            "hub_binary": service.env.hubBinary.path,
+            "foreign_owner": service.foreignOwner() ?? NSNull()
         ]
         if let line = service.statusLine(),
            let hub = try? JSONSerialization.jsonObject(with: Data(line.utf8)) {

@@ -6,6 +6,7 @@ Pairing gives your phone the hub's address, the hub's certificate fingerprint (w
 
 | Hub | How |
 | --- | --- |
+| pipx | `trackex-hub invite --qr` (`trackex-hub setup` also ends with a code) |
 | Mac app | menu bar > **Pair a Phone** (the window shows the QR code; **New Code** makes another) |
 | Debian | `sudo trackex-hub invite --qr` |
 | Docker | `docker compose exec hub trackex-hub invite --qr` |

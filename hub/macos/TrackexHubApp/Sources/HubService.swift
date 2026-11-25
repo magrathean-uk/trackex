@@ -103,6 +103,37 @@ final class HubService {
         try manager.setAttributes([.posixPermissions: 0o644], ofItemAtPath: env.plistFile.path)
     }
 
+    /// The hub program the installed plist runs (after a keep-awake `caffeinate -i`).
+    var installedProgram: String? {
+        guard let arguments = installedPropertyList()?["ProgramArguments"] as? [String] else { return nil }
+        let words = arguments.first == Self.caffeinate ? Array(arguments.dropFirst(2)) : arguments
+        return words.first
+    }
+
+    /// Nil when this app may manage the installed service; otherwise who runs it and what to do.
+    /// One owner rule, the same as `trackex-hub setup`: a service whose program still exists and is
+    /// not this app's hub belongs to that other install (`trackex-hub setup`, or another copy of
+    /// the app) and is left alone; a service whose program is gone (a moved app) is taken over.
+    func foreignOwner() -> String? {
+        guard let program = installedProgram else { return nil }
+        let own = env.hubBinary.resolvingSymlinksInPath().standardizedFileURL.path
+        let theirs = URL(fileURLWithPath: program).resolvingSymlinksInPath().standardizedFileURL.path
+        guard theirs != own, FileManager.default.fileExists(atPath: theirs) else { return nil }
+        let appSuffix = "/Contents/MacOS/trackex-hub"
+        if theirs.hasSuffix(".app" + appSuffix) {
+            let app = String(theirs.dropLast(appSuffix.count))
+            return "Another copy of Trackex Hub (\(app)) runs the hub, so this copy leaves it alone. "
+                + "Open that copy and choose Remove Hub Service, or delete it, then open this one again."
+        }
+        return "The hub was installed with trackex-hub setup and runs \(theirs), so this app leaves "
+            + "it alone. To manage the hub from this app, run trackex-hub setup --uninstall in Terminal "
+            + "(it keeps your data), then choose Start Hub."
+    }
+
+    private func requireOwnership() throws {
+        if let owner = foreignOwner() { throw HubError(owner) }
+    }
+
     /// True when the installed plist no longer matches this app (moved or updated in place).
     var installedPlistIsStale: Bool {
         guard let installed = installedPropertyList() else { return false }
@@ -120,6 +151,7 @@ final class HubService {
     /// again so it also starts at the next login.
     func start(keepAwake: Bool? = nil) throws {
         if let problem = env.locationProblem() { throw HubError(problem) }
+        try requireOwnership()
         try ensureConfig()
         let awake = keepAwake ?? keepAwakeInstalled
         if !isInstalled || installedPlistIsStale || awake != keepAwakeInstalled {
@@ -136,12 +168,14 @@ final class HubService {
 
     /// Stops the hub and keeps it stopped across logins until Start.
     func stop() throws {
+        try requireOwnership()
         if isLoaded { try bootout() }
         try launchctl(["disable", env.serviceTarget])
     }
 
     /// Restarts a running hub with or without keep-awake; a stopped hub only gets the new plist.
     func setKeepAwake(_ keepAwake: Bool) throws {
+        try requireOwnership()
         if isLoaded {
             try start(keepAwake: keepAwake)
         } else if isInstalled {
@@ -151,6 +185,7 @@ final class HubService {
 
     /// Stops the hub and removes its LaunchAgent; the data stays.
     func removeService() throws {
+        try requireOwnership()
         if isLoaded { try bootout() }
         if FileManager.default.fileExists(atPath: env.plistFile.path) {
             try FileManager.default.removeItem(at: env.plistFile)

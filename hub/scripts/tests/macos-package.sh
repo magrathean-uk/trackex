@@ -119,6 +119,38 @@ plutil -lint -s "$work/default.plist" || die "plist is invalid"
 [ "$(plist_get "$work/awake.plist" ProgramArguments.1)" = -i ] || die "keep-awake flag"
 [ "$(plist_get "$work/awake.plist" ProgramArguments.2)" = "$hub_bin" ] || die "keep-awake hub"
 expect_fail "unknown app verb" "usage" "$app_exe" --bogus
+
+# One owner rule: a LaunchAgent whose program still exists and is not this app's hub (installed by
+# `trackex-hub setup`, or another copy of the app) is left alone: every verb that would rewrite,
+# stop or remove it refuses with the way out, and the plist and data stay. A program that is gone
+# (a moved install) is no owner. Runs against throwaway paths; launchd is only asked to print.
+foreign="$work/foreign"
+mkdir -p "$foreign/agents" "$foreign/data" "$foreign/bin" "$foreign/Other.app/Contents/MacOS"
+printf '#!/bin/sh\nexit 1\n' >"$foreign/bin/trackex-hub"
+cp "$foreign/bin/trackex-hub" "$foreign/Other.app/Contents/MacOS/trackex-hub"
+chmod +x "$foreign/bin/trackex-hub" "$foreign/Other.app/Contents/MacOS/trackex-hub"
+echo history >"$foreign/data/trackex.sqlite"
+foreign_app() {
+  TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$foreign/data" \
+    TRACKEX_HUB_LAUNCH_AGENTS_DIR="$foreign/agents" TRACKEX_HUB_LOG_DIR="$foreign/logs" "$app_exe" "$@"
+}
+foreign_plist="$foreign/agents/$label.plist"
+foreign_app --print-plist >"$foreign_plist"
+plutil -replace ProgramArguments.0 -string "$foreign/bin/trackex-hub" "$foreign_plist"
+plist_sum="$(shasum -a 256 "$foreign_plist")"
+for verb in --stop --install --start "--install --keep-awake" --remove-service "--delete-data --yes"; do
+  # shellcheck disable=SC2086 # the verb is one or two words
+  expect_fail "setup-installed service: $verb" "trackex-hub setup --uninstall" foreign_app $verb
+done
+[ "$(shasum -a 256 "$foreign_plist")" = "$plist_sum" ] || die "the app rewrote a service trackex-hub setup installed"
+[ -f "$foreign/data/trackex.sqlite" ] || die "the app deleted data under a service trackex-hub setup installed"
+foreign_owner() { foreign_app --status | python3 -c 'import json,sys; print(json.load(sys.stdin)["foreign_owner"] or "")'; }
+case "$(foreign_owner)" in *"installed with trackex-hub setup"*) ;; *) die "status does not name the owner" ;; esac
+plutil -replace ProgramArguments.0 -string "$foreign/Other.app/Contents/MacOS/trackex-hub" "$foreign_plist"
+expect_fail "service another app copy runs" "Another copy of Trackex Hub ($foreign/Other.app)" foreign_app --stop
+plutil -replace ProgramArguments.0 -string "$foreign/gone/trackex-hub" "$foreign_plist"
+[ -z "$(foreign_owner)" ] || die "a service whose program is gone still counts as another owner"
+ok "one owner: a service trackex-hub setup or another app copy runs is left alone; a gone one is not"
 expect_fail "delete-data without --yes" "usage" "$app_exe" --delete-data
 ok "LaunchAgent plist: bundled hub, default paths, restart on crash, private umask, keep-awake wrapper"
 

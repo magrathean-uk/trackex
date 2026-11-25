@@ -6,6 +6,8 @@ struct HubSnapshot {
     var installed = false
     var loaded = false
     var keepAwake = false
+    /// Set when another install runs the hub (see `HubService.foreignOwner`).
+    var foreignOwner: String?
     var status: HubStatus?
 
     static func gather(_ service: HubService) -> HubSnapshot {
@@ -13,11 +15,13 @@ struct HubSnapshot {
                     installed: service.isInstalled,
                     loaded: service.isLoaded,
                     keepAwake: service.keepAwakeInstalled,
+                    foreignOwner: service.foreignOwner(),
                     status: service.status())
     }
 
     var summary: String {
         if !configExists && !installed { return "Hub not set up" }
+        if foreignOwner != nil { return loaded ? "Hub running (managed elsewhere)" : "Hub stopped (managed elsewhere)" }
         if !loaded { return "Hub stopped" }
         return status?.running == true ? "Hub running" : "Hub starting or not answering"
     }
@@ -38,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.image?.isTemplate = true
         let menu = NSMenu()
         menu.delegate = self
+        // The menu sets each item's isEnabled itself (Pair needs a running hub, and so on).
+        menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
 
@@ -49,14 +55,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             work.async {
-                // An app moved or updated in place points the LaunchAgent at its new binary.
-                if service.isInstalled && service.installedPlistIsStale {
+                // An app moved or updated in place points the LaunchAgent at its new binary; a
+                // service another install runs (trackex-hub setup) is left alone.
+                let owner = service.foreignOwner()
+                if owner == nil && service.isInstalled && service.installedPlistIsStale {
                     try? service.start()
                 }
                 let first = HubSnapshot.gather(service)
                 DispatchQueue.main.async {
                     self.snapshot = first
-                    if !first.configExists && !first.installed { self.offerSetUp() }
+                    if let owner {
+                        self.alert("The hub is managed elsewhere", owner)
+                    } else if !first.configExists && !first.installed {
+                        self.offerSetUp()
+                    }
                 }
             }
         } catch {
@@ -81,7 +93,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         menu.addItem(.separator())
-        if !state.configExists && !state.installed {
+        if let owner = state.foreignOwner {
+            let pair = action("Pair a Phone…", #selector(pairPhone))
+            pair.isEnabled = state.loaded
+            menu.addItem(pair)
+            let byApp = owner.hasPrefix("Another copy")
+            let managed = action(byApp ? "Managed by Another Copy of Trackex Hub…" : "Managed by trackex-hub setup…",
+                                 #selector(explainOwner))
+            managed.toolTip = owner
+            menu.addItem(managed)
+        } else if !state.configExists && !state.installed {
             menu.addItem(action("Set Up Hub…", #selector(setUp)))
         } else {
             let pair = action("Pair a Phone…", #selector(pairPhone))
@@ -97,9 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(action("Open Hub Log", #selector(openLog)))
         menu.addItem(action("Show Hub Data in Finder", #selector(showData)))
         let remove = action("Remove Hub Service…", #selector(removeService))
-        remove.isEnabled = state.installed
+        remove.isEnabled = state.installed && state.foreignOwner == nil
         menu.addItem(remove)
-        menu.addItem(action("Delete Hub and Data…", #selector(deleteData)))
+        let delete = action("Delete Hub and Data…", #selector(deleteData))
+        delete.isEnabled = state.foreignOwner == nil
+        menu.addItem(delete)
         menu.addItem(.separator())
         menu.addItem(action("About Trackex Hub", #selector(about)))
         let quit = action("Quit Trackex Hub", #selector(quit))
@@ -169,6 +192,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleKeepAwake() {
         let next = !snapshot.keepAwake
         perform("Changing keep-awake failed", { try $0.setKeepAwake(next) })
+    }
+
+    @objc private func explainOwner() {
+        if let owner = snapshot.foreignOwner { alert("The hub is managed elsewhere", owner) }
     }
 
     @objc private func pairPhone() {
