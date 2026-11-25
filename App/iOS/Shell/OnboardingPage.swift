@@ -5,12 +5,24 @@ import TrackexUI
 // the segmented progress in the safe top inset; the hero tile, title, body and grouped content scrolling
 // together; the primary accent capsule and a secondary text action pinned above the home indicator. Every page
 // file builds its screen from `OnboardingPage` and the small pieces below; the coordinator (`OnboardingView`)
-// supplies the progress and the flow's Back through `\.onboardingChrome`.
+// supplies the progress and the flow's Back through `\.onboardingChrome`. In the flow, Back and the progress
+// sit in one header that stays put while the pages slide under it (`OnboardingView`); the page only reports
+// what its header needs.
 
 /// What the coordinator hands every page: the progress and the flow's Back (nil where Back is not offered).
 struct OnboardingChrome: Sendable {
     var progress = OnboardingProgress(index: 1, count: OnboardingFlowState.pageCount)
     var back: (@MainActor @Sendable () -> Void)?
+    /// Set by `OnboardingView`, which draws the header itself: the page then reports its Back and busy state here
+    /// instead of drawing them. Nil (a preview), the page draws its own header.
+    var reportHeader: (@MainActor @Sendable (OnboardingHeaderRequest) -> Void)?
+}
+
+/// What the page on screen asks of the flow's fixed header: its Back (the flow's, a sub-step's own, or none) and
+/// whether one of its actions is running (Back is disabled meanwhile).
+struct OnboardingHeaderRequest {
+    var back: OnboardingBack = .flow
+    var busy = false
 }
 
 extension EnvironmentValues {
@@ -92,7 +104,11 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             .padding(.vertical, TTSpace.xl)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .top, spacing: 0) { header }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if chrome.reportHeader == nil {
+                OnboardingHeader(progress: chrome.progress, back: backAction, busy: busy)
+            }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { actions }
         .background(Color.surfaceBase)
         .toolbar(.hidden, for: .navigationBar)
@@ -101,6 +117,20 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             try? await Task.sleep(for: TTDwell.confirmation)
             headingFocused = true
         }
+        // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
+        .onChange(of: headerKey, initial: true) {
+            chrome.reportHeader?(OnboardingHeaderRequest(back: back, busy: busy))
+        }
+    }
+
+    /// What decides the header: the sub-step (its title), the kind of Back and whether an action runs.
+    private var headerKey: [String] {
+        let kind = switch back {
+        case .flow: "flow"
+        case .action: "action"
+        case .hidden: "hidden"
+        }
+        return [title, kind, busy ? "busy" : "idle"]
     }
 
     private var backAction: (@MainActor () -> Void)? {
@@ -109,26 +139,6 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         case let .action(action): action
         case .hidden: nil
         }
-    }
-
-    private var header: some View {
-        HStack(spacing: TTSpace.m) {
-            if let backAction {
-                Button(action: backAction) {
-                    Image(systemName: "chevron.left")
-                        .font(TTType.cardTitle)
-                        .foregroundStyle(Color.trackexAccent)
-                        .ttMinimumTapTarget()
-                }
-                .accessibilityLabel("Back")
-                .accessibilityIdentifier("onboarding.back")
-                .disabled(busy)
-            }
-            OnboardingProgressBar(progress: chrome.progress)
-        }
-        .padding(.horizontal, TTSpace.xl)
-        .frame(minHeight: TTLayout.minimumTapTarget + TTSpace.xs)
-        .background(Color.surfaceBase)
     }
 
     @ViewBuilder private var actions: some View {
@@ -195,6 +205,8 @@ extension OnboardingPage where Hero == OnboardingHeroTile, Content == EmptyView 
 struct OnboardingProgressBar: View {
     let progress: OnboardingProgress
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private static let height: CGFloat = 4
 
     var body: some View {
@@ -206,6 +218,7 @@ struct OnboardingProgressBar: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion), value: progress)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.accessibilityLabel)
         .accessibilityIdentifier("onboarding.progress")
@@ -371,13 +384,5 @@ struct OnboardingGlyph: View {
                 in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
             )
             .accessibilityHidden(true)
-    }
-}
-
-extension AnyTransition {
-    /// The page change: a short push in the direction of travel, or a fade with Reduce Motion.
-    static func onboardingPage(_ direction: OnboardingFlowState.Direction, reduceMotion: Bool) -> AnyTransition {
-        if reduceMotion { return .opacity }
-        return .push(from: direction == .forward ? .trailing : .leading)
     }
 }

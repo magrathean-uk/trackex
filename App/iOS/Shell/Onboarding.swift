@@ -7,6 +7,8 @@ import TrackexUI
 @MainActor @Observable
 final class OnboardingCoordinator {
     private(set) var flow: OnboardingFlowState?
+    /// What the page on screen asks of the fixed header; back to the flow's Back on every page change.
+    private(set) var header = OnboardingHeaderRequest()
     @ObservationIgnored let model: AppModel
 
     init(model: AppModel) {
@@ -70,17 +72,44 @@ final class OnboardingCoordinator {
         model.finishOnboarding()
     }
 
+    /// A page's report for the header. Only the page on screen counts: the outgoing page, still sliding away,
+    /// may report once more as its action finishes.
+    func reportHeader(_ request: OnboardingHeaderRequest, from page: OnboardingPageID) {
+        guard flow?.page == page else { return }
+        header = request
+    }
+
+    /// The header's Back: the flow's (where the flow offers it), a sub-step's own, or none.
+    var headerBack: (@MainActor () -> Void)? {
+        guard let flow else { return nil }
+        switch header.back {
+        case .flow:
+            guard flow.canGoBack else { return nil }
+            let page = flow.page
+            return { [weak self] in self?.back(from: page) }
+        case let .action(action):
+            return action
+        case .hidden:
+            return nil
+        }
+    }
+
     private func apply(_ next: OnboardingFlowState) {
+        if next.page != flow?.page { header = OnboardingHeaderRequest() }
         flow = next
         model.router.saveOnboarding(next.saved)
     }
 }
 
 /// The first-run flow (docs/design/DESIGN.md, "First run"): eight pages, then the Map tab. Each page is its own
-/// view in its own file and builds on `OnboardingPage`; this view picks the page, supplies the progress and
-/// Back through `\.onboardingChrome`, and turns the page callbacks into flow moves.
+/// view in its own file and builds on `OnboardingPage`; this view picks the page, draws Back and the progress in
+/// a header that stays put while the pages slide a full width under it (`OnboardingPageMotion`), offers Back as
+/// a swipe from the leading edge too, and turns the page callbacks into flow moves.
 struct OnboardingView: View {
     @State private var coordinator: OnboardingCoordinator
+    /// How far the page follows an edge swipe towards Back.
+    @State private var dragOffset: CGFloat = 0
+    @State private var pageWidth: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// "Try with sample data" on Welcome: the shell's route into sample mode; false when it was refused (the
@@ -96,15 +125,11 @@ struct OnboardingView: View {
         ZStack {
             Color.surfaceBase.ignoresSafeArea()
             if let flow = coordinator.flow {
-                page(for: flow)
-                    .id(flow.page)
-                    .transition(.onboardingPage(flow.direction, reduceMotion: reduceMotion))
-                    .environment(\.onboardingChrome, chrome(for: flow))
+                pager(flow)
             } else {
                 ProgressView().tint(Color.trackexAccent)
             }
         }
-        .animation(TTMotion.animation(TTMotion.swapCurve, reduceMotion: reduceMotion), value: coordinator.flow?.page)
         .task { await coordinator.start() }
         .onChange(of: scenePhase) { _, phase in
             // Back from iOS Settings or the hub: a lost pairing returns to Connect.
@@ -113,11 +138,57 @@ struct OnboardingView: View {
         }
     }
 
+    private func pager(_ flow: OnboardingFlowState) -> some View {
+        let back = coordinator.headerBack
+        let busy = coordinator.header.busy
+        return VStack(spacing: 0) {
+            OnboardingHeader(progress: flow.progress, back: back, busy: busy)
+            ZStack {
+                page(for: flow)
+                    .environment(\.onboardingChrome, chrome(for: flow))
+                    .offset(x: dragOffset)
+                    .id(flow.page)
+                    .transition(OnboardingPageMotion.transition(reduceMotion: reduceMotion, coordinator: coordinator))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+            .overlay(alignment: .leading) {
+                if let back, !busy { edgeSwipe(back) }
+            }
+        }
+        .animation(OnboardingPageMotion.animation(reduceMotion: reduceMotion), value: flow.page)
+    }
+
+    /// Back as a swipe from the leading edge, as in a navigation stack: the page follows the finger and, once
+    /// released past the threshold, slides off while the previous page comes in; short of it, it settles back.
+    /// A thin strip inside the page margin, so it never takes a tap meant for the page.
+    private func edgeSwipe(_ back: @escaping @MainActor () -> Void) -> some View {
+        Color.clear
+            .frame(width: TTSpace.l)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: TTSpace.s, coordinateSpace: .global)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        dragOffset = max(0, value.translation.width)
+                    }
+                    .onEnded { value in
+                        let completes = OnboardingPageMotion.swipeCompletes(
+                            translation: dragOffset, predicted: value.predictedEndTranslation.width, width: pageWidth)
+                        withAnimation(OnboardingPageMotion.animation(reduceMotion: reduceMotion)) {
+                            dragOffset = 0
+                            if completes { back() }
+                        }
+                    })
+            .accessibilityHidden(true)
+    }
+
     private func chrome(for flow: OnboardingFlowState) -> OnboardingChrome {
         var chrome = OnboardingChrome(progress: flow.progress)
-        guard flow.canGoBack else { return chrome }
         let page = flow.page
         let coordinator = coordinator
+        chrome.reportHeader = { @MainActor @Sendable request in coordinator.reportHeader(request, from: page) }
+        guard flow.canGoBack else { return chrome }
         chrome.back = { @MainActor @Sendable in coordinator.back(from: page) }
         return chrome
     }
