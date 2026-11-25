@@ -119,42 +119,10 @@ final class TrackexMapZoomUITests: XCTestCase {
             .filter { !$0.isEmpty }
     }
 
-    /// The hues (degrees) of the route colours: the five speed bands (`TTRoute.speedStops`: walk, run, cycle,
-    /// drive, fast) and the amber glow for unknown speed (`TTRoute.glow`).
-    private static let routeHues: [Double] = [
-        (0x92, 0xA2, 0xFF), (0xF2, 0x9B, 0xBF), (0x45, 0xD5, 0x93), (0xAE, 0xDE, 0xFF), (0xD8, 0xF4, 0x7B),
-        (0xFF, 0x9E, 0x33)
-    ].map { hue(red: $0.0, green: $0.1, blue: $0.2) }
-
-    /// The hue of an sRGB colour in degrees (0 to 360); 0 for a grey.
-    private static func hue(red: Int, green: Int, blue: Int) -> Double {
-        let high = max(red, green, blue), low = min(red, green, blue)
-        guard high > low else { return 0 }
-        let span = Double(high - low)
-        let sector: Double
-        if high == red {
-            sector = Double(green - blue) / span
-        } else if high == green {
-            sector = 2 + Double(blue - red) / span
-        } else {
-            sector = 4 + Double(red - green) / span
-        }
-        return (sector * 60 + 360).truncatingRemainder(dividingBy: 360)
-    }
-
-    /// Whether a bright, saturated pixel has the hue of a route colour (within 15 degrees).
-    private static func isRouteHue(red: Int, green: Int, blue: Int) -> Bool {
-        let value = hue(red: red, green: green, blue: blue)
-        return routeHues.contains { route in
-            let gap = abs(route - value)
-            return min(gap, 360 - gap) <= 15
-        }
-    }
-
-    /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels with the hue of
-    /// a speed band or the amber glow. The map's own colours under the veil are dark or grey, so brightness and
-    /// saturation keep them out; the hue keeps out the rest (B4's bands include a green and a lime, so a
-    /// green-dominant pixel can be a route).
+    /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels. The map under
+    /// the veil is muted and dark with no points of interest, so none of its pixels is both; the route's five
+    /// speed bands (`TTRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
+    /// of the hue circle (B4 added a green and a lime), so no hue is ruled out.
     private func glowPixels(
         in screenshot: XCUIScreenshot, region: CGRect, excluding controls: [CGRect]
     ) -> (count: Int, centre: CGPoint) {
@@ -184,7 +152,7 @@ final class TrackexMapZoomUITests: XCTestCase {
                 let index = (y * width + x) * 4
                 let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
                 let high = max(red, green, blue), low = min(red, green, blue)
-                if high > 110, high - low > 60, Self.isRouteHue(red: red, green: green, blue: blue) {
+                if high > 110, high - low > 60 {
                     count += 1
                     sumX += x
                     sumY += y
