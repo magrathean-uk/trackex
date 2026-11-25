@@ -11,7 +11,7 @@ enum SettingsPage: Hashable {
     /// "Choose a day" for Export GPX or Delete a day.
     case chooseDay(ChooseDayPurpose)
     /// A Day opened from the chooser.
-    case day(LocalDay)
+    case day(LocalDay, ChooseDayPurpose)
 }
 
 enum ChooseDayPurpose: String, Hashable {
@@ -268,11 +268,11 @@ struct SettingsRoot: View {
                 .onDisappear { Task { await readZoneCount() } }
         case .diagnostics, .licences, .importData: plainDestination(page)
         case let .chooseDay(purpose):
-            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0)) }
-        case let .day(date):
+            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0, purpose)) }
+        case let .day(date, purpose):
             FeatureHost.entry(DayFeature.self, model.environment)
                 .environment(\.openedDay, date)
-                .environment(\.dayOrigin, .chooser)
+                .environment(\.dayOrigin, .chooser(purpose))
                 .toolbar(.hidden, for: .tabBar)
         }
     }

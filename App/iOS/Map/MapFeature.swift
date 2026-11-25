@@ -17,14 +17,15 @@ extension EnvironmentValues {
 }
 
 /// Where a Day was opened from; Back and a confirmed deletion return there.
-enum DayOrigin: Sendable {
-    case map, days, chooser
+enum DayOrigin: Sendable, Equatable {
+    case map, days, chooser(ChooseDayPurpose)
 
     var backTitle: String {
         switch self {
         case .map: "Back to map"
         case .days: "Back to Days"
-        case .chooser: "Back to Choose a day"
+        case .chooser(.delete): "Back to Delete a day"
+        case .chooser(.export): "Back to Export a day"
         }
     }
 }
