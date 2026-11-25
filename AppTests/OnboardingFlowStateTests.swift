@@ -54,6 +54,43 @@ import Testing
         #expect(state.page == .loading)
     }
 
+    @Test func pagesSlideForwardInOrderAndBackTheOtherWay() {
+        let everything = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: true, healthAvailable: true)
+        // A first launch, then facts that allow every page (while running only the ceiling applies).
+        var state = OnboardingFlowState(saved: nil, facts: fresh)
+        state.update(everything)
+        var order = [state.page]
+        while state.page != .loading {
+            state.advance()
+            #expect(state.direction == .forward)
+            // Forward: the next page comes in from the trailing edge, the last one leaves by the leading edge.
+            #expect(OnboardingPageMotion.offset(.incoming, state.direction) == 1)
+            #expect(OnboardingPageMotion.offset(.outgoing, state.direction) == -1)
+            order.append(state.page)
+        }
+        #expect(order == OnboardingPageID.allCases)
+        var back = flow(at: .health, facts: everything)
+        var reversed = [back.page]
+        while back.canGoBack {
+            back.goBack()
+            #expect(back.direction == .back)
+            // Back: the previous page comes in from the leading edge, the current one leaves by the trailing edge.
+            #expect(OnboardingPageMotion.offset(.incoming, back.direction) == -1)
+            #expect(OnboardingPageMotion.offset(.outgoing, back.direction) == 1)
+            reversed.append(back.page)
+        }
+        #expect(reversed == [.health, .connectionTest, .connect, .hubSetup, .privacy, .tracking, .welcome])
+    }
+
+    @Test func anEdgeSwipeGoesBackOnlyPastTheThresholdOrWhenFlung() {
+        let width: CGFloat = 390
+        #expect(!OnboardingPageMotion.swipeCompletes(translation: 100, predicted: 120, width: width))
+        #expect(OnboardingPageMotion.swipeCompletes(translation: 150, predicted: 150, width: width))
+        #expect(OnboardingPageMotion.swipeCompletes(translation: 60, predicted: 260, width: width), "a fling")
+        #expect(!OnboardingPageMotion.swipeCompletes(translation: 0, predicted: 300, width: width))
+        #expect(!OnboardingPageMotion.swipeCompletes(translation: 200, predicted: 200, width: 0))
+    }
+
     @Test func backIsOfferedOnPagesTwoToSevenOnly() {
         let everything = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: true, healthAvailable: true)
         let offered = OnboardingPageID.allCases.filter { page in

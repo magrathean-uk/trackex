@@ -14,6 +14,8 @@ import Testing
     @Test func reduceMotionResolvesToTheFade() {
         #expect(TTMotion.acknowledge(reduceMotion: true) == TTMotion.fade)
         #expect(TTMotion.valueChange(reduceMotion: true) == TTMotion.fade)
+        #expect(TTMotion.pageSlide(reduceMotion: true) == TTMotion.fade)
+        #expect(TTMotion.pageSlide(reduceMotion: false) == TTMotion.pageCurve)
         #expect(TTMotion.acknowledge(reduceMotion: false) == TTMotion.acknowledgeCurve)
         #expect(!TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: true))
         #expect(TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: false))

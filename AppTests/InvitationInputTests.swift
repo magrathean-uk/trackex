@@ -53,10 +53,9 @@ import TrackexHubClient
         #expect(InvitationInput.Failure.expired.description == "This invitation has expired. Create a new one on your hub.")
     }
 
-    @Test func theHubSetupCopyNamesTheCommandsTheHubHasToday() {
-        let commands = (HubSetupCopy.start + HubSetupCopy.invite).map(\.command)
-        #expect(commands.contains { $0.hasSuffix(" serve") })
-        #expect(HubSetupCopy.invite.allSatisfy { $0.command.hasSuffix(" invite") })
-        #expect(HubSetupCopy.guide.contains { $0.detail.contains("Tailscale or WireGuard") })
+    @Test func theHubSetupPageSendsTheComputerTheGuideAndNamesTheOneCommand() {
+        let text = HubSetupCopy.allText.joined(separator: " ")
+        #expect(text.contains("pipx install trackex-hub") && text.contains("trackex-hub setup"))
+        #expect(HubSetupCopy.setupLink.absoluteString == "https://magrathean.uk/solutions/trackex/hub")
     }
 }

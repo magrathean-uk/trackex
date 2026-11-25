@@ -20,7 +20,7 @@ public enum TTMotion {
     public static let flyoverEntryDuration: Double = TTMotionDuration.swap
     public static let valueChangeDuration: Double = TTMotionDuration.value
 
-    // The three curve constants. These are the only bare `Animation` values in
+    // The curve constants. These are the only bare `Animation` values in
     // the app; feature code routes through the policy methods below.
     //
     // Note `valueCurve` is `.snappy`, which is a SPRING — measured on iOS 27 it
@@ -32,6 +32,8 @@ public enum TTMotion {
     public static let acknowledgeCurve = Animation.easeOut(duration: TTMotionDuration.acknowledge)
     public static let swapCurve = Animation.easeOut(duration: TTMotionDuration.swap)
     public static let valueCurve = Animation.snappy(duration: TTMotionDuration.value)
+    /// A page slide: Apple's `.smooth` spring (no overshoot) at the VALUE rung, close to the system push.
+    public static let pageCurve = Animation.smooth(duration: TTMotionDuration.value)
 
     public static var fade: Animation {
         .easeOut(duration: reduceMotionFadeDuration)
@@ -66,6 +68,13 @@ public enum TTMotion {
     /// Opacity-only, so Reduce Motion keeps a shortened fade rather than snapping.
     public static func contentSwap(reduceMotion: Bool) -> Animation? {
         fadeSafeAnimation(swapCurve, reduceMotion: reduceMotion)
+    }
+
+    /// One full screen of a paged flow (first run) sliding in while the last one slides out, or the release of
+    /// an interactive back swipe. Reduce Motion gets the short fade, and the caller swaps the slide for a
+    /// cross-fade.
+    public static func pageSlide(reduceMotion: Bool) -> Animation? {
+        animation(pageCurve, reduceMotion: reduceMotion)
     }
 
     /// Numeric/text value changes use the same Reduce Motion fade contract.

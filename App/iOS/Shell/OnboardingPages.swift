@@ -9,6 +9,9 @@ import TrackexUI
 /// (the shell's route into sample mode, `OnboardingView.onTrySample`). A refusal (false: the phone is paired or
 /// already holds data) leaves Welcome showing why.
 struct WelcomePage: View {
+    /// The hero: the logo alone, centred (no map illustration).
+    typealias Hero = WelcomeLogo
+
     let model: AppModel
     let onContinue: @MainActor () async -> Void
     let onTrySample: @MainActor () async -> Bool
@@ -28,7 +31,7 @@ struct WelcomePage: View {
             primary: OnboardingAction(OnboardingCopy.Welcome.primary, perform: onContinue),
             secondary: OnboardingAction(
                 OnboardingCopy.Welcome.trySample, identifier: "onboarding.sample", perform: trySample),
-            hero: { WelcomeArt() },
+            hero: { Hero() },
             content: {
                 OnboardingFactGroup {
                     ForEach(OnboardingCopy.Welcome.facts) { fact in
@@ -190,119 +193,28 @@ private struct OnboardingNoteCard: View {
     }
 }
 
-/// The Welcome hero: the Trackex mark over invented cartography. The streets, river, district names and the
-/// route drawn on it are made up and sit in unit coordinates, so nothing here is a real place or a real trace.
-private struct WelcomeArt: View {
-    @ScaledMetric(relativeTo: .largeTitle) private var height: CGFloat = 200
-    @ScaledMetric(relativeTo: .largeTitle) private var mark: CGFloat = 72
+/// The Welcome hero: the Trackex logo (the app icon's artwork), centred and on its own. Decorative: the title
+/// that follows names the app.
+struct WelcomeLogo: View {
+    /// The asset: the app icon's artwork, sized for `maximumSide` at 3x.
+    static let assetName = "TrackexBrand"
+
+    @ScaledMetric(relativeTo: .largeTitle) private var side: CGFloat = 112
 
     /// The icon's own corner, as a fraction of its side.
-    private static let markCorner: CGFloat = 0.22
+    private static let corner: CGFloat = 0.22
+    /// Large text sizes grow the logo only so far, leaving the room to the words.
+    private static let maximumSide: CGFloat = 160
 
     var body: some View {
-        FictionalCartography()
+        let side = min(side, Self.maximumSide)
+        Image(Self.assetName)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: side, height: side)
+            .clipShape(RoundedRectangle(cornerRadius: side * Self.corner, style: .continuous))
             .frame(maxWidth: .infinity)
-            .frame(height: height)
-            .overlay(alignment: .topTrailing) {
-                districtName("Old Town").padding(.top, TTSpace.xl * 2).padding(.trailing, TTSpace.xl * 2)
-            }
-            .overlay(alignment: .bottomTrailing) { districtName("The Docks").padding(TTSpace.m) }
-            .overlay(alignment: .bottomLeading) {
-                Image("TrackexBrand")
-                    .resizable()
-                    .frame(width: mark, height: mark)
-                    .clipShape(RoundedRectangle(cornerRadius: mark * Self.markCorner, style: .continuous))
-                    .padding(TTSpace.l)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 0.5)
-            }
+            .padding(.vertical, TTSpace.l)
             .accessibilityHidden(true)
-    }
-
-    private func districtName(_ name: String) -> some View {
-        Text(name.uppercased())
-            .font(TTType.stripLabel)
-            .tracking(1)
-            .foregroundStyle(Color.textTertiary)
-    }
-}
-
-/// Wobbled street grid, a river and a route in three speed bands, on the map backdrop.
-private struct FictionalCartography: View {
-    private struct Leg {
-        let points: [CGPoint]
-        let colour: Color
-    }
-
-    /// One continuous route in unit coordinates: a walk, a cycle stretch and a drive.
-    nonisolated private static func legs() -> [Leg] {
-        [
-            Leg(points: [CGPoint(x: 0.18, y: 0.0), CGPoint(x: 0.22, y: 0.2), CGPoint(x: 0.34, y: 0.26),
-                         CGPoint(x: 0.36, y: 0.5)], colour: Color.speedRamp0),
-            Leg(points: [CGPoint(x: 0.36, y: 0.5), CGPoint(x: 0.5, y: 0.54), CGPoint(x: 0.52, y: 0.78)],
-                colour: Color.speedRamp2),
-            Leg(points: [CGPoint(x: 0.52, y: 0.78), CGPoint(x: 0.7, y: 0.74), CGPoint(x: 0.78, y: 0.3),
-                         CGPoint(x: 1.0, y: 0.22)], colour: Color.speedRamp3)
-        ]
-    }
-
-    var body: some View {
-        Canvas { context, size in
-            let width = size.width
-            let height = size.height
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color.mapBackdrop))
-            context.stroke(Self.streets(width: width, height: height), with: .color(Color.surfaceControl), lineWidth: 1.5)
-            context.stroke(
-                Self.river(width: width, height: height), with: .color(Color.surfaceRaised),
-                style: StrokeStyle(lineWidth: 16, lineCap: .round))
-            for leg in Self.legs() {
-                var path = Path()
-                path.addLines(leg.points.map { CGPoint(x: $0.x * width, y: $0.y * height) })
-                let round = StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
-                context.stroke(path, with: .color(leg.colour.opacity(TTOpacity.reference)), style: round)
-                context.stroke(
-                    path, with: .color(leg.colour),
-                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-            }
-        }
-    }
-
-    nonisolated private static func wobble(_ column: Int, _ row: Int) -> CGFloat {
-        CGFloat(sin(Double(column * 7 + row * 13))) * 6
-    }
-
-    nonisolated private static func streets(width: CGFloat, height: CGFloat) -> Path {
-        var path = Path()
-        let columns = 8
-        let rows = 6
-        for column in 0...columns {
-            let x = width * CGFloat(column) / CGFloat(columns)
-            path.move(to: CGPoint(x: x + Self.wobble(column, 0), y: 0))
-            for row in 1...rows {
-                path.addLine(to: CGPoint(x: x + Self.wobble(column, row), y: height * CGFloat(row) / CGFloat(rows)))
-            }
-        }
-        for row in 0...rows {
-            let y = height * CGFloat(row) / CGFloat(rows)
-            path.move(to: CGPoint(x: 0, y: y + Self.wobble(row, 20)))
-            for column in 1...columns {
-                let x = width * CGFloat(column) / CGFloat(columns)
-                path.addLine(to: CGPoint(x: x, y: y + Self.wobble(row, column + 20)))
-            }
-        }
-        return path
-    }
-
-    nonisolated private static func river(width: CGFloat, height: CGFloat) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: 0, y: height * 0.62))
-        path.addCurve(
-            to: CGPoint(x: width, y: height * 0.45),
-            control1: CGPoint(x: width * 0.35, y: height * 0.92),
-            control2: CGPoint(x: width * 0.65, y: height * 0.18))
-        return path
     }
 }

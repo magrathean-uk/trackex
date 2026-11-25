@@ -1,5 +1,7 @@
 import CoreLocation
+import SwiftUI
 import Testing
+import UIKit
 @testable import Trackex
 
 /// First-run pages 1 to 3: what the Tracking page does with each Location setting, and the copy's rules.
@@ -35,6 +37,26 @@ import Testing
         for facts in [OnboardingCopy.Welcome.facts, OnboardingCopy.Tracking.facts, OnboardingCopy.Privacy.facts] {
             #expect(Set(facts.map(\.id)).count == facts.count)
         }
+    }
+
+    @Test func welcomeShowsTheLogoAloneAndNoMap() {
+        let hero = String(reflecting: WelcomePage.Hero.self)
+        #expect(WelcomePage.Hero.self == WelcomeLogo.self)
+        #expect(!hero.localizedCaseInsensitiveContains("map") && !hero.localizedCaseInsensitiveContains("cartograph"))
+        #expect(UIImage(named: WelcomeLogo.assetName) != nil, "the logo asset ships in the app")
+    }
+
+    @MainActor @Test func theHubSetupPageHasNoCopyActionAndNothingToTypeOnThePhone() {
+        let page = OnboardingHubSetupPage(onContinue: {}, onSetUpLater: {})
+        let tree = String(reflecting: type(of: page.body))
+        #expect(tree.contains("SendSetupLinkButton"), "the page offers Send setup link")
+        #expect(!tree.contains("Copy") && !tree.contains("Instruction"), "no copy button or copyable command: \(tree)")
+        #expect(HubSetupCopy.title == "Set up your hub on a computer")
+        for text in HubSetupCopy.allText {
+            #expect(!text.localizedCaseInsensitiveContains("copy"), "copy offered in: \(text)")
+            #expect(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "dash in: \(text)")
+        }
+        #expect(HubSetupCopy.primary == "My invitation is ready" && HubSetupCopy.secondary == "Set up later")
     }
 
     @Test func theCopyHasNoEmDashesOrEmptyStrings() {
