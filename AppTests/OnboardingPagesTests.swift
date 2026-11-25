@@ -50,7 +50,9 @@ import UIKit
         let page = OnboardingHubSetupPage(onContinue: {}, onSetUpLater: {})
         let tree = String(reflecting: type(of: page.body))
         #expect(tree.contains("SendSetupLinkButton"), "the page offers Send setup link")
-        #expect(!tree.contains("Copy") && !tree.contains("Instruction"), "no copy button or copyable command: \(tree)")
+        // The strings enum is named HubSetupCopy, so look for the removed command rows and copy buttons by type.
+        #expect(!tree.contains("Instruction") && !tree.contains("CopyButton") && !tree.contains("Pasteboard"),
+                "no copy button or copyable command: \(tree)")
         #expect(HubSetupCopy.title == "Set up your hub on a computer")
         for text in HubSetupCopy.allText {
             #expect(!text.localizedCaseInsensitiveContains("copy"), "copy offered in: \(text)")
