@@ -251,12 +251,11 @@ struct AppServices {
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
         // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
-        let routeTiles = RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())
         let environment = switched(by: sampleData, AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
             watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink,
-            routeTiles: routeTiles))
+            routeTiles: RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())))
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
             zoneBackup: zoneBackup, supportDirectory: root, lastPhonePoint: {

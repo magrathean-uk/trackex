@@ -14,7 +14,7 @@ public enum HubConnectionState: Sendable, Hashable {
 /// The bearer lives only in the `SecureItemStore` (the Keychain in the app). Every request opens a fresh
 /// pinned connection; a certificate other than the pinned one is `HubError.pinMismatch` before any byte of
 /// the request, the code or the bearer is sent.
-public actor HubClient: HubAPI, HubTileFetching {
+public actor HubClient: HubAPI {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
     /// The last record read or written, shown in the pairing state when the store cannot be read at
@@ -217,35 +217,6 @@ public actor HubClient: HubAPI, HubTileFetching {
         return try await history(HubRequest(method: "GET", path: "/v1/tracks", query: query), ifNoneMatch, HubWire.tracksPage)
     }
 
-    // MARK: v1.1 route tiles
-
-    /// `GET /v1/tiles/{z}/{x}/{y}?v=2` with the device bearer over the pinned connection; a 304 for a
-    /// matching `ifNoneMatch`. The payload is binary (`RouteTilePayload`, v2, or v1 from an older hub),
-    /// returned undecoded. A partial tile (the hub still warming a day: no `ETag`, `Cache-Control:
-    /// no-store`) comes back with a nil tag, so it is never kept as final.
-    public func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
-        var request = HubRequest(
-            method: "GET", path: "/v1/tiles/\(key.z)/\(key.x)/\(key.y)",
-            query: [("v", String(RouteTilePayload.detailVersion))])
-        request.ifNoneMatch = ifNoneMatch
-        // A tile body is at most a few megabytes; a longer one is refused as it arrives, not buffered.
-        request.maxBodyBytes = RouteTilePayload.maxPayloadBytes
-        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
-        if response.status == 304 { return .notModified }
-        return .fresh(response.body, etag: response.noStore ? nil : response.etag)
-    }
-
-    /// `GET /v1/tiles/summary` with the device bearer over the pinned connection; a 304 for a matching
-    /// `ifNoneMatch`. The JSON body is returned undecoded (`RouteTileSummary.decode`), so it can be saved as sent.
-    public func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
-        var request = HubRequest(method: "GET", path: "/v1/tiles/summary")
-        request.ifNoneMatch = ifNoneMatch
-        request.maxBodyBytes = RouteTileSummary.maxBytes
-        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
-        if response.status == 304 { return .notModified }
-        return .fresh(response.body, etag: response.etag)
-    }
-
     // MARK: Interface 5
 
     public func deleteDay(_ date: LocalDay) async throws -> Int {
@@ -291,7 +262,8 @@ public actor HubClient: HubAPI, HubTileFetching {
 
     /// Sends a bearer request and returns only a 2xx reply (or a status in `accepting`). A 401 marks the
     /// pairing as needing a re-pair; after that no bearer request is sent.
-    private func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
+    /// Internal, not private: the route tile endpoints (`HubClient+Tiles.swift`) send through it too.
+    func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
         -> (HubDeviceCredential, HubTransportResponse) {
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }

@@ -36,10 +36,10 @@ import TrackexCore
         return result
     }
 
-    @Test func speedBinsMapToTheRampStopBuild13Drew() {
-        // Build 13's hub band was the nearest stop of sqrt(v / 36) on five stops; the bin's speed lands on
-        // the same stop away from the stop edges (0.5625, 5.0625, 14.0625 and 27.5625 m/s).
-        for (speed, band) in [(0.3, 0), (1.4, 1), (4.0, 1), (8.0, 2), (13.0, 2), (20.0, 3), (26.0, 3), (33.0, 4), (90.0, 4)] {
+    @Test func speedBinsMapToTheFiveSpeedBands() {
+        // B4: a bin's speed lands in the band of `TTRoute.band(for:)` away from the edges (7, 15, 35 and
+        // 90 km/h: 1.94, 4.17, 9.72 and 25 m/s).
+        for (speed, band) in [(0.3, 0), (1.4, 0), (3.0, 1), (6.0, 2), (8.0, 2), (13.0, 3), (20.0, 3), (33.0, 4), (90.0, 4)] {
             #expect(RouteTileGeometry.band(ofBin: RouteTilePayload.speedBin(metresPerSecond: speed)) == band, "\(speed) m/s")
         }
         #expect(RouteTileGeometry.band(ofBin: nil) == nil)
@@ -56,7 +56,7 @@ import TrackexCore
         ])
         let (split, _) = paths(tile)
         #expect(Set(split.keys) == [
-            RouteTileStroke(band: 1, visits: 1), RouteTileStroke(band: 1, visits: 2),
+            RouteTileStroke(band: 0, visits: 1), RouteTileStroke(band: 0, visits: 2),
             RouteTileStroke(band: 3, visits: RouteTileStroke.maxVisits), RouteTileStroke(band: nil, visits: 3)
         ])
         #expect(TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 2)
