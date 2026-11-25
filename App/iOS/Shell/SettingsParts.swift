@@ -172,24 +172,15 @@ struct SettingsRow: View {
     var symbolTint: Color?
     var valueSymbol: String?
     var valueTint: Color?
+    /// What VoiceOver reads for the value when the shown words are shortened; the shown value otherwise.
+    var spoken: String?
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: TTSpace.m) {
                 SettingsTile(symbol: symbol, tint: symbolTint)
-                if dynamicTypeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 2) {
-                        titleText
-                        valueText
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    titleText
-                    Spacer(minLength: TTSpace.s)
-                    valueText.multilineTextAlignment(.trailing)
-                }
+                SettingsRowText(title: title) { valueText }
                 Image(systemName: "chevron.right")
                     .font(TTType.caption)
                     .foregroundStyle(Color.textTertiary)
@@ -202,14 +193,7 @@ struct SettingsRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)
-        .accessibilityValue(value ?? "")
-    }
-
-    private var titleText: some View {
-        Text(title)
-            .font(TTType.rowTitle)
-            .foregroundStyle(Color.textPrimary)
-            .fixedSize(horizontal: false, vertical: true)
+        .accessibilityValue(spoken ?? value ?? "")
     }
 
     @ViewBuilder private var valueText: some View {
@@ -223,7 +207,6 @@ struct SettingsRow: View {
                 Text(value)
                     .font(TTType.rowTitle.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -238,21 +221,14 @@ struct SettingsReading: View {
     var spoken: String?
     var tint: Color?
     let identifier: String
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: TTSpace.m) {
             SettingsTile(symbol: symbol)
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
-                    titleText
-                    valueText
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                titleText
-                Spacer(minLength: TTSpace.s)
-                valueText.multilineTextAlignment(.trailing)
+            SettingsRowText(title: title) {
+                Text(value ?? "-")
+                    .font(TTType.rowTitle.monospacedDigit())
+                    .foregroundStyle(tint ?? Color.textSecondary)
             }
         }
         .padding(.horizontal, TTSpace.m)
@@ -263,16 +239,46 @@ struct SettingsReading: View {
         .accessibilityValue(value == nil ? "Not available" : (spoken ?? value ?? ""))
         .accessibilityIdentifier(identifier)
     }
+}
 
-    private var titleText: some View {
-        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
+/// The one layout rule of every Settings row (item 1A): title left and value right, each on one line, when
+/// both fit; otherwise the value under the title, both wrapping, as at the accessibility sizes. Nothing is
+/// truncated or scaled to fit (DESIGN.md, "Settings").
+struct SettingsRowText<Value: View>: View {
+    let title: String
+    @ViewBuilder let value: Value
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            stacked
+        } else {
+            ViewThatFits(in: .horizontal) {
+                inline
+                stacked
+            }
+        }
     }
 
-    private var valueText: some View {
-        Text(value ?? "-")
-            .font(TTType.rowTitle.monospacedDigit())
-            .foregroundStyle(tint ?? Color.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+    /// Both texts at their full one-line width, so this layout fits only when neither would wrap.
+    private var inline: some View {
+        HStack(spacing: TTSpace.s) {
+            titleText.lineLimit(1).fixedSize()
+            Spacer(minLength: TTSpace.s)
+            value.lineLimit(1).fixedSize()
+        }
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            titleText.fixedSize(horizontal: false, vertical: true)
+            value.fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var titleText: Text {
+        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
     }
 }
 

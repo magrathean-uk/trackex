@@ -2,7 +2,8 @@ import Foundation
 import TrackexCore
 import TrackexUI
 
-/// Days' words and numbers in the chosen distance units: shown text and the full spoken form.
+/// Days' words and numbers: shown text and the full spoken form. Distances and speeds follow the region's
+/// measurement system through `DayFormat`, as Day details and the map do (item 4: no in-app units choice).
 enum DaysText {
     static func date(_ day: LocalDay) -> Date? {
         Calendar.current.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
@@ -29,16 +30,12 @@ enum DaysText {
         return Calendar.current.date(from: components)?.formatted(.dateTime.month(.wide).year()) ?? group.id
     }
 
-    static func distance(_ metres: Double, units: DistanceUnits = .current) -> String {
-        let miles = units.usesMiles()
-        let value = metres / (miles ? 1609.344 : 1000)
-        return "\(value.formatted(.number.precision(.fractionLength(1)))) \(miles ? "mi" : "km")"
+    static func distance(_ metres: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        DayFormat.distance(metres, locale: locale)
     }
 
-    static func spokenDistance(_ metres: Double, units: DistanceUnits = .current) -> String {
-        let miles = units.usesMiles()
-        let value = metres / (miles ? 1609.344 : 1000)
-        return "\(value.formatted(.number.precision(.fractionLength(1)))) \(miles ? "miles" : "kilometres")"
+    static func spokenDistance(_ metres: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        DayFormat.distanceSpoken(metres, locale: locale)
     }
 
     static func duration(_ seconds: Int) -> String {
@@ -57,18 +54,13 @@ enum DaysText {
     }
 
     /// "38 km/h", or a dash when no speed is known.
-    static func speed(_ metresPerSecond: Double?, units: DistanceUnits = .current) -> String {
-        guard let metresPerSecond, metresPerSecond >= 0 else { return "-" }
-        let miles = units.usesMiles()
-        let value = metresPerSecond * 3.6 / (miles ? 1.609344 : 1)
-        return "\(Int(value.rounded())) \(miles ? "mph" : "km/h")"
+    static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
+        DayFormat.speed(metresPerSecond, locale: locale)
     }
 
-    static func spokenSpeed(_ metresPerSecond: Double?, units: DistanceUnits = .current) -> String {
+    static func spokenSpeed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
         guard let metresPerSecond, metresPerSecond >= 0 else { return "Not available" }
-        let miles = units.usesMiles()
-        let value = metresPerSecond * 3.6 / (miles ? 1.609344 : 1)
-        return "\(Int(value.rounded())) \(miles ? "miles per hour" : "kilometres per hour")"
+        return DayFormat.speedSpoken(metresPerSecond, locale: locale)
     }
 
     static func dayCount(_ count: Int) -> String { count == 1 ? "1 day" : "\(count) days" }

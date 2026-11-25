@@ -118,7 +118,8 @@ public enum SpeedChartModel {
 }
 
 /// Display strings for the day's figures, in the locale's units: miles and mph where the locale
-/// uses them (the same rule as the map's speed legend, `MapSpeedLegend`), kilometres otherwise.
+/// uses them (the same rule as the map's speed legend, `MapSpeedLegend`), kilometres otherwise. The app has
+/// no units setting of its own: Days, Day details and the map all follow the region through this type.
 public enum DayFormat {
     private static let metresPerMile = 1609.344
     private static let yardsPerMetre = 1.0936133
@@ -174,14 +175,15 @@ public enum DayFormat {
         return "\(hours == 1 ? "1 hour" : "\(hours) hours") \(minuteWords)"
     }
 
+    /// A dash when no speed is known: nil, or Core Location's negative "invalid" value.
     public static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
-        guard let metresPerSecond else { return "-" }
+        guard let metresPerSecond, metresPerSecond >= 0 else { return "-" }
         return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnit(locale: locale))"
     }
 
     /// A speed as VoiceOver reads it: the unit in words, and "not available" instead of the dash.
     public static func speedSpoken(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
-        guard let metresPerSecond else { return "not available" }
+        guard let metresPerSecond, metresPerSecond >= 0 else { return "not available" }
         return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnitSpoken(locale: locale))"
     }
 

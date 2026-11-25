@@ -11,7 +11,6 @@ struct DaysContent: View {
     let open: (LocalDay) -> Void
     /// Opens Settings > Hub, from the saved notice when pairing is needed.
     var openHub: (() -> Void)?
-    @AppStorage(DistanceUnits.storageKey) private var units = DistanceUnits.system.rawValue
     /// A retry or refresh asked for; the next finished read is announced once.
     @State private var announceNext = false
 
@@ -32,7 +31,6 @@ struct DaysContent: View {
             }
             .padding(.horizontal, TTSpace.l)
             .padding(.bottom, TTSpace.xl)
-            .id(units)  // a units change reformats every reading at once
         }
         .background(Color.surfaceBase)
         .refreshable {
