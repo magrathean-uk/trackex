@@ -45,13 +45,22 @@ fn options() -> SetupOptions {
     }
 }
 
-/// Records every command; a command whose line starts with one of `failing` fails.
+/// Records every command; a command whose line starts with one of `failing` fails. It also keeps
+/// the little service state the stop and restart paths depend on.
 #[derive(Default)]
 struct Fake {
     calls: Vec<String>,
     failing: Vec<&'static str>,
     stdout: Vec<(&'static str, &'static str)>,
     systemd: bool,
+    /// launchd: booted out and not bootstrapped again, so `print` fails.
+    unloaded: bool,
+    /// The hub ignores a stop: `bootout` and `disable --now` succeed but leave it running.
+    stuck: bool,
+    /// systemd: the unit was stopped, so `is-active` fails.
+    unit_stopped: bool,
+    /// systemd: the unit hit its start limit; start and restart fail until `reset-failed`.
+    start_limit_hit: bool,
 }
 
 impl Fake {
@@ -71,7 +80,27 @@ impl Fake {
 impl System for Fake {
     fn run(&mut self, program: &str, args: &[&str]) -> std::io::Result<Ran> {
         let line = format!("{program} {}", args.join(" "));
-        let success = !self.failing.iter().any(|f| line.starts_with(f));
+        let mut success = !self.failing.iter().any(|f| line.starts_with(f));
+        let is = |prefix: &str| line.starts_with(prefix);
+        if is("/bin/launchctl print") && self.unloaded {
+            success = false;
+        } else if is("/bin/launchctl bootout") && success && !self.stuck {
+            self.unloaded = true;
+        } else if is("/bin/launchctl bootstrap") && success {
+            self.unloaded = false;
+        } else if is("systemctl --user disable --now") && success && !self.stuck {
+            self.unit_stopped = true;
+        } else if is("systemctl --user reset-failed") {
+            self.start_limit_hit = false;
+        } else if is("systemctl --user start") || is("systemctl --user restart") {
+            if self.start_limit_hit {
+                success = false;
+            } else if success {
+                self.unit_stopped = false;
+            }
+        } else if is("systemctl --user is-active") && self.unit_stopped {
+            success = false;
+        }
         let stdout = self
             .stdout
             .iter()
@@ -87,6 +116,10 @@ impl System for Fake {
 
     fn systemd_running(&self) -> bool {
         self.systemd
+    }
+
+    fn stop_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(1)
     }
 }
 
@@ -342,6 +375,7 @@ fn setup_linux_user_service_is_idempotent_and_lingers() {
             "systemctl --user show-environment".to_owned(),
             "systemctl --user daemon-reload".to_owned(),
             format!("systemctl --user enable {unit}"),
+            format!("systemctl --user reset-failed {unit}"),
             format!("systemctl --user restart {unit}"),
             "loginctl show-user tester --property=Linger".to_owned(),
         ]
@@ -363,6 +397,7 @@ fn setup_linux_user_service_is_idempotent_and_lingers() {
             "systemctl --user show-environment".to_owned(),
             "systemctl --user daemon-reload".to_owned(),
             format!("systemctl --user enable {unit}"),
+            format!("systemctl --user reset-failed {unit}"),
             format!("systemctl --user start {unit}"),
             "loginctl show-user tester --property=Linger".to_owned(),
             "loginctl enable-linger tester".to_owned(),
@@ -444,6 +479,7 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
                 vec![
                     "systemctl --user show-environment".to_owned(),
                     format!("systemctl --user disable --now {SYSTEMD_UNIT}"),
+                    format!("systemctl --user is-active {SYSTEMD_UNIT}"),
                     "systemctl --user daemon-reload".to_owned(),
                 ]
             ),
@@ -462,6 +498,114 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
             assert!(!logs.exists());
         }
         assert!(exe.exists(), "the program itself is pipx's to remove");
+    }
+}
+
+#[test]
+fn setup_rerun_after_a_crash_loop_resets_the_start_limit() {
+    let home = scratch("startlimit");
+    let host = host(Os::Linux, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+
+    // The hub crash-looped into systemd's start limit; the cause is fixed and setup runs again.
+    fake.start_limit_hit = true;
+    let again = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    assert_eq!(again, Installed::Service { changed: false });
+    let calls = fake.take();
+    let reset = calls
+        .iter()
+        .position(|c| c == &format!("systemctl --user reset-failed {SYSTEMD_UNIT}"));
+    let start = calls
+        .iter()
+        .position(|c| c == &format!("systemctl --user start {SYSTEMD_UNIT}"));
+    assert!(
+        matches!((reset, start), (Some(r), Some(s)) if r < s),
+        "{calls:?}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn setup_refuses_open_state_before_installing_the_service() {
+    use std::os::unix::fs::PermissionsExt;
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("openstate-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        // An older install left the state directory open to other users.
+        std::fs::remove_file(&layout.service_file).unwrap();
+        std::fs::set_permissions(&layout.data_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake.take();
+
+        let error = setup::install(&host, &layout, &exe, &options(), &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("chmod 700"), "{error}");
+        assert!(
+            error.contains(&layout.data_dir.display().to_string()),
+            "{error}"
+        );
+        assert!(
+            fake.calls.is_empty(),
+            "no service touched: {:?}",
+            fake.calls
+        );
+        assert!(!layout.service_file.exists(), "no service installed");
+    }
+}
+
+#[test]
+fn setup_delete_data_needs_the_hub_stopped_first() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("stuck-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "history").unwrap();
+
+        // The stop is accepted but the hub keeps running: nothing is deleted, and why is said.
+        fake.stuck = true;
+        let error = setup::uninstall(&host, &layout, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not deleted"), "{error}");
+        assert!(
+            layout.database.exists(),
+            "{os:?}: data deleted under a live hub"
+        );
+
+        // The stop itself fails.
+        fake.stuck = false;
+        fake.failing = vec!["/bin/launchctl bootout", "systemctl --user disable"];
+        assert!(setup::uninstall(&host, &layout, true, &mut fake).is_err());
+        assert!(
+            layout.database.exists(),
+            "{os:?}: data deleted after a failed stop"
+        );
+        fake.failing.clear();
+
+        if os == Os::Linux {
+            // No user manager to stop it with (a sudo or su shell).
+            fake.failing = vec!["systemctl --user"];
+            let error = setup::uninstall(&host, &layout, true, &mut fake)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("user manager"), "{error}");
+            assert!(layout.database.exists() && layout.service_file.exists());
+            fake.failing.clear();
+        }
+
+        // Stopped for real: the data goes.
+        let done = setup::uninstall(&host, &layout, true, &mut fake).unwrap();
+        assert!(done.deleted_data && !layout.data_dir.exists());
     }
 }
 

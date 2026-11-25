@@ -59,6 +59,11 @@ fi
 [ -s "$repo_dir/docs/hub/install-pipx.md" ] || fail "docs/hub/install-pipx.md missing"
 grep -q 'pipx install trackex-hub' "$repo_dir/docs/hub/install-pipx.md" || fail "install-pipx.md lacks the install command"
 grep -q 'trackex-hub setup' "$repo_dir/docs/hub/install-pipx.md" || fail "install-pipx.md lacks setup"
+# shellcheck disable=SC2016 # backticks are Markdown here
+for order in 'App first, then `setup`' '`setup` first, then the app'; do
+  grep -qF -- "- **$order**" "$repo_dir/docs/hub/install-pipx.md" || fail "install-pipx.md lacks the order \"$order\" with the Mac app"
+done
+grep -q 'Mac app: \*\*Stop Hub\*\*' "$repo_dir/docs/hub/maintenance.md" || fail "maintenance.md Restore lacks the Mac app's Stop Hub step"
 grep -q 'uv publish' "$hub_dir/README.md" || fail "hub/README.md does not document the upload"
 first="$(grep -oE 'install-(pipx|mac|debian|docker)\.md' "$repo_dir/docs/hub/README.md" | head -n 1)"
 [ "$first" = install-pipx.md ] || fail "docs/hub/README.md does not lead with pipx (first: $first)"

@@ -106,7 +106,14 @@ On macOS the first start may ask whether `trackex-hub` may accept incoming netwo
 
 After `setup`, every other command finds this config by itself: `trackex-hub status`, `trackex-hub invite --qr`, `trackex-hub devices`, `trackex-hub backup --out <dir>`.
 
-On macOS this is the same service and data folder the Trackex Hub app uses, so a Mac runs one hub whichever way you installed it. If the app already runs the hub, `setup` says so and changes nothing; use the app, or choose **Remove Hub Service** in it first.
+## macOS: pipx and the Trackex Hub app together
+
+On macOS `setup` uses the same service and data folder as the [Trackex Hub app](install-mac.md), so a Mac runs one hub whichever way you installed it. The rule is one owner: the service belongs to whichever copy of the hub installed it, for as long as that copy is still on the Mac. The other one shows the hub's state and pairing but does not change, stop or remove the service.
+
+- **App first, then `setup`**: `setup` says the app runs the hub and changes nothing. Use the app, or choose **Remove Hub Service** in the app (it keeps the data) and run `trackex-hub setup` again.
+- **`setup` first, then the app**: the app leaves the hub alone and says it was installed with `trackex-hub setup`; its menu shows **Managed by trackex-hub setup** instead of Start and Stop. To manage the hub from the app instead, run `trackex-hub setup --uninstall` (it keeps the data), then choose **Start Hub** in the app.
+
+If the copy that installed the service is gone (you deleted the app, or ran `pipx uninstall` without `setup --uninstall`), the other one takes the service over the next time you run it. Your data folder stays the same either way.
 
 ## Linux: keeping the hub running after you log out
 

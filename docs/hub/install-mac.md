@@ -39,6 +39,8 @@ The hub's own command is inside the app and uses the same config by default:
 "/Applications/Trackex Hub.app/Contents/MacOS/trackex-hub" devices
 ```
 
+If the hub was installed with `pipx` and `trackex-hub setup`, the app leaves that service alone and its menu says **Managed by trackex-hub setup**; see [pipx and the app together](install-pipx.md#macos-pipx-and-the-trackex-hub-app-together).
+
 ## If something is wrong
 
 - **The phone cannot connect**: check that it is on the same Wi-Fi, that you chose Allow in step 4 (System Settings > Network > Firewall > Options lists `trackex-hub`), and that the status line says the hub is running.

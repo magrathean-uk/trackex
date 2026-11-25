@@ -6,8 +6,11 @@
 //! data unless `--delete-data`.
 //!
 //! The macOS service is the one the Trackex Hub menu-bar app installs (same label, data directory
-//! and logs), so a computer runs one hub whichever way it was installed; `setup` refuses to take
-//! over a service that another installed copy of the hub runs.
+//! and logs), so a computer runs one hub whichever way it was installed. One owner rule on both
+//! sides: the service belongs to the copy of the hub its definition runs while that program still
+//! exists. `setup` refuses a service another copy runs, and the app leaves a service `setup`
+//! installed alone (`HubService.foreignOwner`); either takes over a definition whose program is
+//! gone.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -179,8 +182,10 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The LaunchAgent: the same keys the Mac app writes (`HubService.propertyList`), so either can
-/// manage the other's service. The comment names the version, so an upgrade rewrites and restarts.
+/// The LaunchAgent: the keys the Mac app writes (`HubService.propertyList`) apart from its
+/// `AssociatedBundleIdentifiers`. Neither side rewrites the other's definition while its program
+/// exists (see the module comment). The comment names the version, so an upgrade rewrites and
+/// restarts.
 pub fn launch_agent_plist(exe: &Path, layout: &Layout) -> String {
     let logs = layout.log_dir.clone().unwrap_or_default();
     let args = [
@@ -372,6 +377,10 @@ pub trait System {
     fn run(&mut self, program: &str, args: &[&str]) -> std::io::Result<Ran>;
     /// Whether systemd is the running init (`/run/systemd/system` exists).
     fn systemd_running(&self) -> bool;
+    /// How long `uninstall` waits for launchd to finish stopping the hub after `bootout`.
+    fn stop_timeout(&self) -> Duration {
+        STOP_TIMEOUT
+    }
 }
 
 /// The real computer.
@@ -464,6 +473,7 @@ pub fn install(
     }
     refuse_other_install(layout, exe)?;
     write_config_if_missing(layout, options)?;
+    check_config_and_state(layout)?;
     match host.os {
         Os::MacOs => install_launch_agent(host, layout, exe, sys),
         Os::Linux => install_systemd(host, layout, exe, sys),
@@ -523,6 +533,16 @@ fn write_config_if_missing(layout: &Layout, options: &SetupOptions) -> Result<()
     let port = options.port.unwrap_or(cli::DEFAULT_PORT);
     let bind = cli::init_bind(&host, port, cli::is_local_address);
     cli::init(&layout.config, bind, &host, &layout.database)
+}
+
+/// The checks `serve` makes before it opens anything, made here so a config or state directory the
+/// hub would refuse fails `setup` at once with the fix, instead of installing a service that
+/// restarts in a loop and a 90 s wait for a hub that never becomes ready.
+fn check_config_and_state(layout: &Layout) -> Result<(), CliError> {
+    let config = Config::load(&layout.config)
+        .map_err(|e| CliError(format!("{}: {e}", layout.config.display())))?;
+    cli::check_private_state(&config.database)
+        .map_err(|e| CliError(format!("setup did not install the service: {}", e.0)))
 }
 
 /// Writes `text` to `path` when it differs; true when it was written.
@@ -616,6 +636,9 @@ fn install_systemd(
     let changed = write_if_changed(&layout.service_file, &systemd_unit(exe, layout, None))?;
     run_ok(sys, "systemctl", &["--user", "daemon-reload"])?;
     run_ok(sys, "systemctl", &["--user", "enable", SYSTEMD_UNIT])?;
+    // A hub that crash-looped earlier (a port in use, a state mode the hub refused) has hit the
+    // unit's start limit; until it is reset systemd refuses a start for the rest of the window.
+    let _ = sys.run("systemctl", &["--user", "reset-failed", SYSTEMD_UNIT]);
     let action = if changed { "restart" } else { "start" };
     run_ok(sys, "systemctl", &["--user", action, SYSTEMD_UNIT])?;
     ensure_linger(host, sys);
@@ -655,7 +678,33 @@ pub struct Uninstalled {
     pub deleted_data: bool,
 }
 
-/// Stops and removes the per-user service. The data stays unless `delete_data`.
+/// How long `uninstall` waits for launchd to finish stopping the hub after `bootout`.
+pub const STOP_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// Whether the LaunchAgent is still loaded in launchd.
+fn launchd_loaded(sys: &mut dyn System, target: &str) -> bool {
+    sys.run("/bin/launchctl", &["print", target])
+        .is_ok_and(|r| r.success)
+}
+
+/// Whether the systemd user unit is stopped: `is-active` answers non-zero for an inactive, failed
+/// or unknown unit, and zero while it is active, (re)starting or reloading.
+fn systemd_stopped(sys: &mut dyn System) -> bool {
+    sys.run("systemctl", &["--user", "is-active", SYSTEMD_UNIT])
+        .is_ok_and(|r| !r.success)
+}
+
+/// The error for `--delete-data` when the hub may still be running: deleting its database and
+/// certificate under a live hub would leave it serving from deleted files.
+fn refuse_delete(why: &str) -> CliError {
+    CliError(format!(
+        "{why}, so the data was not deleted; stop the hub and run setup --uninstall --delete-data \
+         again"
+    ))
+}
+
+/// Stops and removes the per-user service. The data stays unless `delete_data`, which first needs
+/// the hub confirmed stopped and refuses (deleting nothing) when it cannot be.
 pub fn uninstall(
     host: &Host,
     layout: &Layout,
@@ -666,11 +715,24 @@ pub fn uninstall(
     match host.os {
         Os::MacOs => {
             let target = format!("gui/{}/{LAUNCHD_LABEL}", host.uid);
-            let loaded = sys
-                .run("/bin/launchctl", &["print", &target])
-                .is_ok_and(|r| r.success);
-            if loaded {
+            if launchd_loaded(sys, &target) {
                 run_ok(sys, "/bin/launchctl", &["bootout", &target])?;
+                let timeout = sys.stop_timeout();
+                let deadline = Instant::now() + timeout;
+                while launchd_loaded(sys, &target) {
+                    if Instant::now() >= deadline {
+                        return Err(CliError(format!(
+                            "the hub {target} did not stop within {} s{}",
+                            timeout.as_secs(),
+                            if delete_data {
+                                ", so the data was not deleted"
+                            } else {
+                                ""
+                            }
+                        )));
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
             }
             remove_file(&layout.service_file)?;
             // Clears a disabled override left by a stop, so a later install starts normally.
@@ -680,8 +742,21 @@ pub fn uninstall(
             let user_manager = sys
                 .run("systemctl", &["--user", "show-environment"])
                 .is_ok_and(|r| r.success);
+            if had_service && !user_manager && delete_data {
+                return Err(refuse_delete(
+                    "this session cannot reach your systemd user manager to stop the hub (run \
+                     setup from your own login session, not through sudo or su)",
+                ));
+            }
             if user_manager && had_service {
-                let _ = sys.run("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT]);
+                let stop = sys.run("systemctl", &["--user", "disable", "--now", SYSTEMD_UNIT]);
+                let stopped = stop.is_ok_and(|r| r.success) && systemd_stopped(sys);
+                if delete_data && !stopped {
+                    return Err(refuse_delete(&format!(
+                        "systemctl --user disable --now {SYSTEMD_UNIT} did not stop the hub \
+                         (systemctl --user status {SYSTEMD_UNIT} shows why)"
+                    )));
+                }
             }
             remove_file(&layout.service_file)?;
             if user_manager && had_service {
