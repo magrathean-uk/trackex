@@ -154,3 +154,23 @@ Findings:
 - Thinning: the z16 tile is nearly all weight 1 (GPS noise), so the first tie-break (newest day) thinned it by age (earliest day kept 2018-04). Equal weights now break by a fixed hash of the segment.
 - Not met: the level-3 tracks reply is 21.8 MiB (gate: under 10 MB) and takes 20 s warm on the hub (the flat per-day cost seen at 5M). Tile mode still reads level 3 for the fit, tap fallback and the saved copy.
 - Tile builds at z13 take about 1.3 s each cold; every ingest clears the tiles today's boxes touch, so the home tiles are rebuilt after each upload.
+
+## 20M rerun after B3b (25 Nov 2026)
+
+Same history and harness, after the B3b changes: `MAX_SEGMENTS_PER_TILE` 16,384 (was 65,536; thinning unchanged), and tile mode reading `GET /v1/tiles/summary` plus today's tracks instead of the whole-history level 3. Run: `TRACKEX_BENCH_REPS=1 TRACKEX_BENCH_TRACKS_LEVELS=3 scripts/bench-v11-hub.sh 20000000`, then `TRACKEX_BENCH_LEVELS=3 scripts/bench-v11-phone.sh 20000000`. Host load 40 to 57 throughout (other jobs in the slots), so every time is an upper bound. 3650 days, 19.56M points stored, SQLite 4.3 GiB.
+
+| measure | B3 (65,536 cap, level 3 read) | B3b |
+|---|---|---|
+| what tile mode reads on a reload | tracks level 3: 21.8 MiB, 11 pages, warm 20 s (34 s this run), 304 1.9 s | summary 47.6 KB (first 0.63 s, warm 0.28 s, 304 0.28 s) plus today at level 3, 7.4 KB, 0.005 s |
+| tiles overview z7 (4) | 0.14 MiB, largest 9,533 segments | unchanged (below the cap): 0.14 MiB, cold 2.7 s, warm 0.016 s |
+| tiles city z13 3 x 3 | 6.6 MiB, largest 811 KB (65,536 segments) | 1.78 MiB, largest 216 KB (16,384 segments); cold 15.6 s (1.7 s a tile), warm 0.13 s, 304 0.13 s |
+| tile street z16 (1) | 0.76 MiB (65,536 segments) | 0.20 MiB (16,384 segments), cold 1.3 s |
+| phone tile draw, whole tile at 1024 px, Mac | city max 299 ms, mean 178 ms; street 323 ms | **city max 102 ms, mean 52 ms**; street 126 ms; overview max 32 ms |
+| phone decoded tiles held / peak | 10 / 16 MiB | 3 / 6.6 MiB |
+| phone, level 3 decode peak / model held (no longer read in tile mode) | 73 / 22 MiB | same (still the path for a hub without the summary) |
+
+Findings:
+- The dense-tile target holds on the Mac: the slowest city tile draws in about 100 ms whole, and MapKit draws a quarter of it per 256-point call. A device run is still needed to settle it.
+- The level-3 gate (under 10 MB) is met by not reading level 3 in tile mode: a reload costs one 48 KB summary (a 304 when nothing changed) and today's few KB. The summary's 0.28 s is building and hashing the 3650-day body on a loaded host; it reads indexes only. The level-3 reply itself is unchanged (21.8 MiB) and is now read only from a hub without the summary or with tiles off.
+- Day lists: a segment carries the newest day that drew it, so a heavily used segment is stamped with a recent day whatever its age. The earliest listed day per city tile is 2016-01 to 2016-07 in six tiles, 2018-02 and 2019-06 in the two most-travelled ones (was 2016 in every tile at 65,536). Old routes are still drawn; only the day stamp moves forward. Overview tiles list days back to 2016-01-05.
+- The hub harness check `oldest_day_kept` (the oldest touching day listed exactly) is 0 in every set. Inferred, not measured: it was 0 at 65,536 too, since that run listed 2016-01-05 at the earliest against a first day of 2016-01-04; the oldest day's segments are almost all redrawn by later days.
