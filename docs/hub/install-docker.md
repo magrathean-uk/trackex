@@ -1,0 +1,73 @@
+# Run the hub in Docker
+
+The Docker kit builds and runs the hub from a compose file. Nothing is pulled from a registry except the pinned Rust and Alpine base images; the image is built on your machine (or loaded from the release), runs as an unprivileged user with a read-only root file system, and keeps its data in a named volume.
+
+You need Docker Engine with the compose plugin (`docker compose version`), or Docker Desktop, on amd64 or arm64.
+
+## The one setting that matters: TRACKEX_PUBLISH_ADDRESS
+
+`TRACKEX_PUBLISH_ADDRESS` is this host's own private LAN address, for example `192.168.1.20`. Compose publishes the hub's port on that address only.
+
+This matters because, with Docker's normal bridge networking, every connection reaches the hub from Docker's internal gateway address, so the hub cannot tell a phone on your Wi-Fi from a stranger on the internet. Publishing only on a private address is what keeps it off the internet. The hub refuses to start if the address is missing, public or a wildcard (`0.0.0.0`). Never publish it as `-p 8443:8443` or on all addresses.
+
+IPv6 works too: use the host's unique local address in brackets, such as `[fd00::20]`. `127.0.0.1` or `[::1]` are accepted for a local test.
+
+## Install
+
+1. Download `trackex-hub-docker-<version>.tar.gz` and `SHA256SUMS` (and, to skip building, `trackex-hub-image_<version>_<arch>.tar.gz` for your machine's architecture), and check them: `sha256sum -c SHA256SUMS --ignore-missing`.
+2. Unpack the kit and go into it:
+
+   ```sh
+   tar -xzf trackex-hub-docker-<version>.tar.gz
+   cd trackex-hub-docker-<version>
+   ```
+
+3. Optional: load the prebuilt image, so compose uses it instead of building (building takes a few minutes):
+
+   ```sh
+   docker load -i ../trackex-hub-image_<version>_<arch>.tar.gz
+   ```
+
+4. Save your settings in a `.env` file beside `compose.yaml`, so later commands use them too:
+
+   ```sh
+   echo 'TRACKEX_PUBLISH_ADDRESS=192.168.1.20' > .env
+   ```
+
+5. Start it:
+
+   ```sh
+   docker compose up -d --build
+   docker compose ps
+   ```
+
+6. Pair your phone ([pairing.md](pairing.md)):
+
+   ```sh
+   docker compose exec hub trackex-hub invite --qr
+   ```
+
+The same kit is in the source repository under `hub/`; `docker compose up -d --build` works there too.
+
+## Settings
+
+All of them go in `.env`.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TRACKEX_PUBLISH_ADDRESS` | required | this host's private address; the only address the port is published on |
+| `TRACKEX_ADVERTISE_HOST` | the publish address | the name or address phones connect to and the certificate names |
+| `TRACKEX_PORT` | `8443` | the port, the same inside and outside the container |
+
+`TRACKEX_ADVERTISE_HOST` and `TRACKEX_PORT` are written into the hub's config on the first start only. The config, database, certificate and key live in the `trackex-hub_trackex-hub` volume.
+
+## Everyday commands
+
+```sh
+docker compose exec hub trackex-hub status
+docker compose exec hub trackex-hub devices
+docker compose logs -f hub
+docker compose restart hub
+```
+
+Give the host a fixed LAN address (a DHCP reservation), because phones connect to the address they paired with. Allow the port from your LAN in the host's firewall if it has one, and never forward it on your router.

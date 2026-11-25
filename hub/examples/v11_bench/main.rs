@@ -4,7 +4,7 @@
 //! real ingest path (POST /v1/ingest/overland over loopback HTTP, batches of 1000), applies three
 //! deleted areas through POST /v1/points/delete-area, then asks for the all-time history the way
 //! the phone does: GET /v1/tracks?period=all&level=L at every level, following every cursor page,
-//! and GET /v1/days. It reports reply size, wall time (request sent to last byte read, loopback)
+//! GET /v1/days and route tiles (GET /v1/tiles, v1.1: see `tile_passes`). It reports reply size, wall time (request sent to last byte read, loopback)
 //! and the peak resident size of this process (hub, client and generator share it; sampled with
 //! ps every 50 ms). The first level 3 read is cold: it builds the cached geometry of every day.
 //! Every reply page is dumped under the output directory, for the phone-side benchmark to decode.
@@ -299,9 +299,13 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     let delete_secs = started.elapsed().as_secs_f64();
     let delete_peak = sampler.stop();
 
-    // All-time tracks at every level; the first read builds the geometry of every day. Every other
+    // All-time tracks at every level; the first read is partial on the cold history (a read builds at
+    // most `SYNC_BUILD_POINTS` of cold days), then every day is warmed. Every other
     // pass is read `reps` times and the fastest is reported (the machine is shared; one sample is noise).
     let tracks = |level: u8| format!("/v1/tracks?period=all&level={level}");
+    // TRACKEX_BENCH_TRACKS_LEVELS=3 reads only level 3 (the 20M rerun: levels 2 to 0 were measured
+    // before, and level 0 alone dumps about 470 MiB).
+    let levels = std::env::var("TRACKEX_BENCH_TRACKS_LEVELS").unwrap_or_else(|_| "3,2,1,0".into());
     let mut passes = Vec::new();
     for (name, level, keep, reps) in [
         ("l3_cold", 3u8, true, 1),
@@ -309,7 +313,10 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         ("l2", 2, true, reps),
         ("l1", 1, true, reps),
         ("l0", 0, true, reps),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
+    {
         let stem = format!("tracks-L{level}");
         let mut best: Option<(Pass, f64)> = None;
         for rep in 0..reps {
@@ -337,6 +344,16 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             pass.secs
         );
         passes.push((name, pass_json(&pass, peak)));
+        if name == "l3_cold" {
+            // A read no longer builds a cold history (it answers partial, no-store); the warmer does.
+            // Warm every day in one go, as the background warmer would over its steps.
+            let started = Instant::now();
+            hub.warm();
+            eprintln!(
+                "  warmed every day after the cold read: {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+        }
     }
 
     // A revalidation with the current tag: the hub still builds and hashes the whole page.
@@ -379,6 +396,9 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         assert_eq!(revalidated.status, 304);
     }
 
+    let tile_mode = tile_mode_passes(&hub, reps, &last).await;
+    let tiles = tile_passes(&hub, reps, dump_dir).await;
+
     // The days list over the whole span (the map's distance bars).
     let sampler = Sampler::start();
     let days_pass = read_all(
@@ -418,7 +438,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             r#""ingest_secs":{:.1},"ingest_points_per_sec":{:.0},"ingest_peak_rss_mib":{:.0},"#,
             r#""idle_rss_mib":{:.0},"delete_area_secs":{:.1},"delete_peak_rss_mib":{:.0},"#,
             r#""db_mib_after_ingest":{:.0},"db_mib_final":{:.0},"revalidate_l3_secs":{:.3},"#,
-            r#""days_list":{}"#
+            r#""days_list":{},"tile_mode":{},"tiles":{}"#
         ),
         target,
         wide,
@@ -437,6 +457,8 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
         db_final as f64 / 1_048_576.0,
         revalidate_secs,
         pass_json(&days_pass, days_peak),
+        tile_mode,
+        tiles,
     )
     .unwrap();
     for (name, json) in &passes {
@@ -444,6 +466,236 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     }
     line.push('}');
     line
+}
+
+/// One read of each tile: total bytes, total seconds, the largest tile and each tile's tag.
+async fn read_tiles(hub: &Hub, tiles: &[(u8, u32, u32)], tags: Option<&[String]>) -> TilePass {
+    let mut pass = TilePass::default();
+    for (i, (z, x, y)) in tiles.iter().enumerate() {
+        let path = format!("/v1/tiles/{z}/{x}/{y}?v=2");
+        let headers: Vec<(&str, &str)> = tags
+            .map(|t| vec![("If-None-Match", t[i].as_str())])
+            .unwrap_or_default();
+        let started = Instant::now();
+        let reply = http_tagged(hub, &path, &headers).await;
+        pass.secs += started.elapsed().as_secs_f64();
+        assert_eq!(reply.0, if tags.is_some() { 304 } else { 200 });
+        pass.bytes += reply.2.len();
+        pass.max_bytes = pass.max_bytes.max(reply.2.len());
+        pass.tags.push(reply.1);
+        pass.bodies.push(reply.2);
+    }
+    pass
+}
+
+#[derive(Default)]
+struct TilePass {
+    bytes: usize,
+    secs: f64,
+    max_bytes: usize,
+    tags: Vec<String>,
+    bodies: Vec<Vec<u8>>,
+}
+
+/// A GET returning status, ETag and body.
+async fn http_tagged(hub: &Hub, path: &str, headers: &[(&str, &str)]) -> (u16, String, Vec<u8>) {
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let mut head = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {}\r\n",
+        hub.bearer
+    );
+    for (k, v) in headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let text = String::from_utf8_lossy(&raw[..split]).into_owned();
+    let status = text[9..12].parse().unwrap();
+    let tag = text
+        .lines()
+        .find_map(|l| {
+            l.to_ascii_lowercase()
+                .starts_with("etag:")
+                .then(|| l[5..].trim().to_owned())
+        })
+        .unwrap_or_default();
+    (status, tag, raw[split + 4..].to_vec())
+}
+
+/// Tile reads (v1.1): the first read, a cold start (every day's geometry cleared, as a migration
+/// leaves it: the overview reads answer partial tiles without building, then every day is warmed
+/// in one go, the work the background warmer spreads over its steps), the whole history at
+/// the highest zoom where it fits in at most 4 tiles, and a 3 x 3 city view at z13 around a stored
+/// point, each cold (built), warm (stored) and revalidated (304). Coordinates stay in memory.
+/// B3b: what the phone reads in tile mode instead of the whole-history level 3: the tile summary
+/// (cold, warm and 304) and today's tracks at level 3 (the newest day of the history).
+async fn tile_mode_passes(hub: &Hub, reps: usize, today: &str) -> String {
+    let mut out = String::from("{");
+    for (name, path) in [
+        ("summary", "/v1/tiles/summary".to_owned()),
+        (
+            "today_l3",
+            format!("/v1/tracks?period=day&at={today}&level=3"),
+        ),
+    ] {
+        let started = Instant::now();
+        let (status, tag, body) = http_tagged(hub, &path, &[]).await;
+        assert_eq!(status, 200, "{path}");
+        let first = started.elapsed().as_secs_f64();
+        let (mut warm, mut revalidate) = (f64::MAX, f64::MAX);
+        for _ in 0..reps.max(1) {
+            let started = Instant::now();
+            http_tagged(hub, &path, &[]).await;
+            warm = warm.min(started.elapsed().as_secs_f64());
+            let started = Instant::now();
+            let (status, _, _) = http_tagged(hub, &path, &[("If-None-Match", &tag)]).await;
+            assert_eq!(status, 304, "{path}");
+            revalidate = revalidate.min(started.elapsed().as_secs_f64());
+        }
+        eprintln!(
+            "  tile mode {name}: {} B, first {first:.3} s, warm {warm:.3} s, 304 {revalidate:.3} s",
+            body.len()
+        );
+        if out.len() > 1 {
+            out.push(',');
+        }
+        write!(
+            out,
+            r#""{name}":{{"bytes":{},"first_secs":{first:.3},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
+            body.len()
+        )
+        .unwrap();
+    }
+    out.push('}');
+    out
+}
+
+async fn tile_passes(hub: &Hub, reps: usize, dump_dir: Option<&Path>) -> String {
+    let started = Instant::now();
+    let first = http_tagged(hub, "/v1/tiles/2/0/0?v=2", &[]).await;
+    assert_eq!(first.0, 200);
+    let first_secs = started.elapsed().as_secs_f64();
+    let (min_lon, max_lon, min_lat, max_lat): (f64, f64, f64, f64) = hub
+        .db()
+        .query_row(
+            "SELECT min(min_lon), max(max_lon), min(min_lat), max(max_lat) FROM day_bounds",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    let all = hub::store::tiles::Bounds {
+        min_lon,
+        max_lon,
+        min_lat,
+        max_lat,
+    };
+    // The tile ranges are counted before any cell is listed: a history spread over the world
+    // would otherwise list billions of z16 cells to find the zoom.
+    let cells = |z: u8| {
+        let (x0, x1, y0, y1) = all.tile_range(z, 0.0);
+        (x1 - x0 + 1) * (y1 - y0 + 1)
+    };
+    let overview_zoom = (2u8..=16).rev().find(|&z| cells(z) <= 4).unwrap_or(2);
+    let overview: Vec<(u8, u32, u32)> = {
+        let (x0, x1, y0, y1) = all.tile_range(overview_zoom, 0.0);
+        (x0..=x1)
+            .flat_map(|x| (y0..=y1).map(move |y| (overview_zoom, x as u32, y as u32)))
+            .take(16)
+            .collect()
+    };
+    let cleared = hub.db().execute("DELETE FROM day_geometry", []).unwrap();
+    let partial = read_tiles(hub, &overview, None).await;
+    let partial_tagged = partial.tags.iter().filter(|t| !t.is_empty()).count();
+    let started = Instant::now();
+    hub.warm();
+    let warm_all_secs = started.elapsed().as_secs_f64();
+    eprintln!(
+        "  tiles cold start: {cleared} geometry rows cleared, overview read {:.3} s ({} bytes, \
+         {partial_tagged} of {} tagged), warming every day {warm_all_secs:.3} s",
+        partial.secs,
+        partial.bytes,
+        overview.len()
+    );
+    let cold_start = format!(
+        r#""cold_start":{{"rows_cleared":{cleared},"overview_read_secs":{:.3},"overview_bytes":{},"overview_tagged":{partial_tagged},"warm_all_secs":{warm_all_secs:.3}}}"#,
+        partial.secs, partial.bytes
+    );
+    let (lat, lon): (f64, f64) = hub
+        .db()
+        .query_row("SELECT lat, lon FROM points ORDER BY id LIMIT 1", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    let (nx, ny) = hub::geo::tiles::normalised(lat, lon).unwrap();
+    let (cx, cy) = ((nx * 8192.0) as u32, (ny * 8192.0) as u32);
+    let city: Vec<(u8, u32, u32)> = (0..9)
+        .map(|i| (13u8, cx + i % 3 - 1, cy + i / 3 - 1))
+        .collect();
+    let mut out = format!(
+        r#"{{{cold_start},"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#
+    );
+    // The home tile at z16 too: the densest draw tile the phone asks for at street level.
+    let street: Vec<(u8, u32, u32)> = vec![(16u8, cx * 8 + 4, cy * 8 + 4)];
+    for (name, set) in [
+        ("overview", &overview),
+        ("city_z13_3x3", &city),
+        ("street_z16", &street),
+    ] {
+        let sampler = Sampler::start();
+        let cold = read_tiles(hub, set, None).await;
+        let cold_peak = sampler.stop();
+        // 9B: each tile's day list keeps the oldest day that touches it (thinned by weight, never
+        // by age), and the payload stays within the segment cap.
+        let mut oldest_kept = 0;
+        let mut max_segments = 0;
+        let mut days_listed = 0;
+        for ((z, x, y), body) in set.iter().zip(&cold.bodies) {
+            let decoded = hub::geo::tiles::decode_v2(body).expect("payload v2");
+            max_segments = max_segments.max(decoded.segments.len());
+            days_listed = days_listed.max(decoded.days.len());
+            let touching = hub::store::tiles::touching(&hub.db(), *z, *x, *y).unwrap();
+            if touching
+                .first()
+                .is_none_or(|(d, _)| decoded.days.contains(d))
+            {
+                oldest_kept += 1;
+            }
+            if let Some(dir) = dump_dir {
+                let tiles_dir = dir.join("tiles");
+                std::fs::create_dir_all(&tiles_dir).unwrap();
+                std::fs::write(tiles_dir.join(format!("{name}-{z}-{x}-{y}.bin")), body).unwrap();
+            }
+        }
+        let mut warm = f64::MAX;
+        let mut revalidate = f64::MAX;
+        for _ in 0..reps {
+            warm = warm.min(read_tiles(hub, set, None).await.secs);
+            revalidate = revalidate.min(read_tiles(hub, set, Some(&cold.tags)).await.secs);
+        }
+        eprintln!(
+            "  tiles {name}: {} tiles, {:.2} MiB (largest {} B, {max_segments} segments, {days_listed} days), \
+             oldest day kept in {oldest_kept} of {}, cold {:.3} s (peak RSS {cold_peak:.0} MiB), warm {warm:.3} s, 304 {revalidate:.3} s",
+            set.len(),
+            mib(cold.bytes),
+            cold.max_bytes,
+            set.len(),
+            cold.secs
+        );
+        write!(
+            out,
+            r#","{name}":{{"tiles":{},"bytes":{},"max_tile_bytes":{},"max_segments":{max_segments},"max_days":{days_listed},"oldest_day_kept":{oldest_kept},"cold_secs":{:.3},"cold_peak_mib":{cold_peak:.0},"warm_secs":{warm:.3},"revalidate_secs":{revalidate:.3}}}"#,
+            set.len(),
+            cold.bytes,
+            cold.max_bytes,
+            cold.secs
+        )
+        .unwrap();
+    }
+    out.push('}');
+    out
 }
 
 #[tokio::main(flavor = "multi_thread")]

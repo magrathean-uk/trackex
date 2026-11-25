@@ -1,0 +1,30 @@
+#!/bin/sh
+# trackex-hub postrm. remove keeps the config and the data; purge deletes the config, the
+# database (with its certificate, key and snapshots) and the service user.
+set -e
+
+unit=trackex-hub.service
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+  systemctl --system daemon-reload >/dev/null || true
+fi
+
+if [ "$1" = remove ] && [ -x /usr/bin/deb-systemd-helper ]; then
+  deb-systemd-helper mask "$unit" >/dev/null || true
+fi
+
+if [ "$1" = purge ]; then
+  if [ -x /usr/bin/deb-systemd-helper ]; then
+    deb-systemd-helper purge "$unit" >/dev/null || true
+    deb-systemd-helper unmask "$unit" >/dev/null || true
+  fi
+  rm -rf /etc/trackex-hub /var/lib/trackex-hub
+  if getent passwd trackex-hub >/dev/null && command -v deluser >/dev/null; then
+    deluser --system --quiet trackex-hub >/dev/null || true
+  fi
+  if getent group trackex-hub >/dev/null && command -v delgroup >/dev/null; then
+    delgroup --system --quiet trackex-hub >/dev/null || true
+  fi
+fi
+
+exit 0

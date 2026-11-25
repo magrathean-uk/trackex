@@ -66,19 +66,21 @@ final class TrackexMapZoomUITests: XCTestCase {
         }
     }
 
-    /// Rendering settled: the route pixel count of the clear map area is the same on two polls in a row; the
+    /// Rendering settled: the route pixel count of the clear map area is the same on three polls in a row; the
     /// wait ends on that condition (or the timeout), not on a fixed delay. The last screenshot is attached.
     private func settledRoute(_ app: XCUIApplication, map: XCUIElement, window: XCUIElement,
                               name: String) -> (count: Int, centre: CGPoint) {
         var screenshot = app.screenshot()
         let controls = controlFrames(app)
         var glow = glowPixels(in: screenshot, region: mapRegion(of: window), excluding: controls)
-        var previous = -1
+        var previous = -1, repeats = 0
         let settled = NSPredicate { _, _ in
             screenshot = app.screenshot()
             glow = self.glowPixels(in: screenshot, region: self.mapRegion(of: window), excluding: controls)
-            defer { previous = glow.count }
-            return glow.count > 0 && glow.count == previous
+            repeats = glow.count == previous ? repeats + 1 : 0
+            previous = glow.count
+            // Three equal polls in a row: on a loaded host a half-drawn tile can hold still for one poll.
+            return glow.count > 0 && repeats >= 2
         }
         let wait = XCTWaiter().wait(for: [expectation(for: settled, evaluatedWith: map)], timeout: 15)
         let shot = XCTAttachment(data: screenshot.pngRepresentation, uniformTypeIdentifier: "public.png")
@@ -107,16 +109,20 @@ final class TrackexMapZoomUITests: XCTestCase {
         return CGRect(x: frame.minX, y: frame.minY + 70, width: frame.width, height: frame.height - 70 - 120)
     }
 
-    /// Frames of the controls drawn over the map (buttons, switches, segmented pickers), whose accent colour is close to
-    /// the route's amber, so a map without its route never passes on a visible control.
+    /// Frames of the controls drawn over the map (buttons, switches, segmented pickers, the speed key), whose colours
+    /// are close to the route's, so a map without its route never passes on a visible control.
     private func controlFrames(_ app: XCUIApplication) -> [CGRect] {
         let queries = [app.buttons, app.switches, app.segmentedControls, app.toggles]
-        return queries.flatMap { $0.allElementsBoundByIndex.filter(\.exists).map(\.frame) }.filter { !$0.isEmpty }
+        // The speed key draws the band colours themselves.
+        let legend = app.descendants(matching: .any).matching(identifier: "map.speedLegend")
+        return (queries + [legend]).flatMap { $0.allElementsBoundByIndex.filter(\.exists).map(\.frame) }
+            .filter { !$0.isEmpty }
     }
 
-    /// Pixels of the route on the screen, and their centre in points: saturated colours of the speed ramp
-    /// (violet to yellow) or the amber glow for unknown speed. The map's own colours are greys, greens and dark
-    /// blues, so a pixel whose strongest channel is green, or blue with little red, is not a route.
+    /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels. The map under
+    /// the veil is muted and dark with no points of interest, so none of its pixels is both; the route's five
+    /// speed bands (`TTRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
+    /// of the hue circle (B4 added a green and a lime), so no hue is ruled out.
     private func glowPixels(
         in screenshot: XCUIScreenshot, region: CGRect, excluding controls: [CGRect]
     ) -> (count: Int, centre: CGPoint) {
@@ -146,8 +152,7 @@ final class TrackexMapZoomUITests: XCTestCase {
                 let index = (y * width + x) * 4
                 let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
                 let high = max(red, green, blue), low = min(red, green, blue)
-                let routeHue = high == red || (high == blue && red >= 100)
-                if high > 110, high - low > 60, routeHue, green < high || red == high {
+                if high > 110, high - low > 60 {
                     count += 1
                     sumX += x
                     sumY += y

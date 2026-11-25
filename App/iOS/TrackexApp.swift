@@ -185,6 +185,7 @@ struct AppServices {
         environment.deletions = BroadcastingDeletions(
             base: SampleSwitchedDeletions(real: base.deletions, sampleData: sampleData))
         environment.history = switchedHistory(base.history, sampleData: sampleData)
+        environment.routeTiles = base.routeTiles.map { SampleSwitchedRouteTiles(real: $0, sampleData: sampleData) }
         return environment
     }
 
@@ -249,14 +250,15 @@ struct AppServices {
         engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
+        // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
         let environment = switched(by: sampleData, AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
-            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink))
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink,
+            routeTiles: RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())))
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
-            zoneBackup: zoneBackup, supportDirectory: root,
-            lastPhonePoint: {
+            zoneBackup: zoneBackup, supportDirectory: root, lastPhonePoint: {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()
             }, hasLiveFix: { await tracking.lastFix != nil },

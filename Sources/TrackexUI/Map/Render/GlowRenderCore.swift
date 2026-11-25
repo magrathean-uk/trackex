@@ -28,20 +28,8 @@ public struct GlowRenderCore: GlowRendering {
         context.saveGState()
         defer { context.restoreGState() }
 
-        // One clip per circle: the intersection of the outsides is the outside of the union.
         let bounds = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
-        for circle in clipCircles {
-            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(at: circle.centre))
-            guard radius.isFinite, radius > 0 else { continue }
-            let centre = projection.point(for: circle.centre)
-            guard centre.x.isFinite, centre.y.isFinite else { continue }
-            let path = CGMutablePath()
-            path.addRect(bounds)
-            path.addEllipse(in: CGRect(
-                x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2))
-            context.addPath(path)
-            context.clip(using: .evenOdd)
-        }
+        Self.clipOut(clipCircles, projection: projection, in: context)
 
         context.setBlendMode(.plusLighter)
         context.setLineCap(.round)
@@ -65,6 +53,25 @@ public struct GlowRenderCore: GlowRendering {
                     alpha: alpha * TTRoute.haloAlpha, in: context)
                 stroke(path, width: style.lineWidth, colour: colour, alpha: alpha, in: context)
             }
+        }
+    }
+
+    /// Cuts every circle out of the context's clip, so nothing drawn after it lights a pixel inside a
+    /// zone or deleted area. The glow lines and the hub route tiles both draw through this.
+    public static func clipOut(_ clipCircles: [ZoneCircle], projection: some GlowProjection, in context: CGContext) {
+        // One clip per circle: the intersection of the outsides is the outside of the union.
+        let bounds = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
+        for circle in clipCircles {
+            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(across: circle))
+            guard radius.isFinite, radius > 0 else { continue }
+            let centre = projection.point(for: circle.centre)
+            guard centre.x.isFinite, centre.y.isFinite else { continue }
+            let path = CGMutablePath()
+            path.addRect(bounds)
+            path.addEllipse(in: CGRect(
+                x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2))
+            context.addPath(path)
+            context.clip(using: .evenOdd)
         }
     }
 
@@ -104,9 +111,9 @@ public struct GlowRenderCore: GlowRendering {
         return path
     }
 
-    /// The colour of a line: the speed ramp, or the amber glow colour when its speed is unknown.
+    /// The colour of a line: its mean speed's band (`TTRoute.band(for:)`), or the amber glow colour when its
+    /// speed is unknown.
     static func colour(for line: TrackLine) -> CGColor {
-        guard let speed = line.meanSpeed, speed >= 0 else { return TTRoute.glow }
-        return TTRoute.speedColour(speed)
+        TTRoute.speedColour(line.meanSpeed)
     }
 }

@@ -2247,6 +2247,40 @@
       "version": "1.0.107"
     },
     {
+      "bom-ref": "pkg:cargo/qrcode@0.14.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/kennytm/qrcode-rust"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "MIT OR Apache-2.0"
+          }
+        }
+      ],
+      "name": "qrcode",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE-APACHE.txt; LICENSE-MIT.txt"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30; 7f865e72ab3644ea5887aa1f352aa435b36d139c35a964f47091e7dc02722e9a"
+        }
+      ],
+      "purl": "pkg:cargo/qrcode@0.14.1",
+      "type": "library",
+      "version": "0.14.1"
+    },
+    {
       "bom-ref": "pkg:cargo/quote@1.0.47",
       "externalReferences": [
         {
@@ -3830,7 +3864,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "c58b811bdd087fe274f5d5bc0c570b389204cf815a453177b7f58c1d5080b797"
+        "value": "fa532076cdc4fc5db2427b3956a0087fa856d50783006d5085f6a6f933ccec88"
       },
       {
         "name": "trackex:generator",

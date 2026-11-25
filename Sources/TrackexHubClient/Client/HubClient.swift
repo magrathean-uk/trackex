@@ -262,7 +262,8 @@ public actor HubClient: HubAPI {
 
     /// Sends a bearer request and returns only a 2xx reply (or a status in `accepting`). A 401 marks the
     /// pairing as needing a re-pair; after that no bearer request is sent.
-    private func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
+    /// Internal, not private: the route tile endpoints (`HubClient+Tiles.swift`) send through it too.
+    func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
         -> (HubDeviceCredential, HubTransportResponse) {
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
@@ -285,6 +286,7 @@ public actor HubClient: HubAPI {
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"
         case "/v1/points/delete-keys": "delete_keys"
+        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
         case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
         default: "other"
         }
@@ -304,7 +306,8 @@ public actor HubClient: HubAPI {
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout).send(urlRequest)
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout)
+            .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
     }
 
     private func decode<Value>(_ body: () throws -> Value) throws -> Value {
@@ -336,6 +339,8 @@ struct HubRequest: Sendable {
     var query: [(String, String)] = []
     var body: Data?
     var ifNoneMatch: String?
+    /// The longest body accepted, or nil for any (`HubTransport.send`).
+    var maxBodyBytes: Int?
 
     /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

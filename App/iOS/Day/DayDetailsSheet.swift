@@ -81,17 +81,9 @@ struct DayDetailsSheet: View {
                 }
                 .font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
                 TTSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
-                HStack(spacing: TTSpace.s) {
-                    Text("Slow")
-                    LinearGradient(
-                        colors: [.speedRamp0, .speedRamp1, .speedRamp2, .speedRamp3, .speedRamp4],
-                        startPoint: .leading, endPoint: .trailing)
-                        .frame(height: 4).clipShape(Capsule())
-                    Text("Fast")
-                }
-                .font(TTType.stripLabel).foregroundStyle(Color.textTertiary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Speed colours, slow to fast")
+                // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
+                SpeedBandScale()
+                SpeedBandRows()
             } else {
                 Text("No speed was recorded for this day.")
                     .font(TTType.bodyText).foregroundStyle(Color.textSecondary)

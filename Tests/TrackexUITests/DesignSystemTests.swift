@@ -151,11 +151,11 @@ import Testing
         Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
         Swatch(.statusError, "StatusError", 0xFF6159, 1),
         Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
-        Swatch(.speedRamp0, "SpeedRamp0", 0x7A45C8, 1),
-        Swatch(.speedRamp1, "SpeedRamp1", 0xC04BAF, 1),
-        Swatch(.speedRamp2, "SpeedRamp2", 0xE2486A, 1),
-        Swatch(.speedRamp3, "SpeedRamp3", 0xFA8E3F, 1),
-        Swatch(.speedRamp4, "SpeedRamp4", 0xFCE68E, 1)
+        Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),
+        Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),
+        Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),
+        Swatch(.speedRamp3, "SpeedRamp3", 0xAEDEFF, 1),
+        Swatch(.speedRamp4, "SpeedRamp4", 0xD8F47B, 1)
     ]
 
     static let catalogue = URL(filePath: #filePath)
@@ -226,15 +226,52 @@ import Testing
         #expect(Self.contrast(.textTertiary, surface) >= 4.5)
     }
 
-    /// The slow ramp stops are graphics on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and the
-    /// ramp still brightens from stop to stop (A11-14).
+    /// Every band colour is a graphic on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and faster
+    /// bands are brighter, so the scale reads without hue (A11-14).
     @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
-    func slowSpeedColoursStayVisible(surface: Color) {
-        #expect(Self.contrast(.speedRamp0, surface) >= 3)
-        #expect(Self.contrast(.speedRamp1, surface) >= 3)
-        let ramp: [Color] = [.speedRamp0, .speedRamp1, .speedRamp2, .speedRamp3, .speedRamp4]
-        let luminances = ramp.map(Self.luminance)
-        #expect(luminances == luminances.sorted())
+    func speedBandColoursStayVisible(surface: Color) {
+        for band in Color.speedBandColours { #expect(Self.contrast(band, surface) >= 3) }
+        let luminances = Color.speedBandColours.map(Self.luminance)
+        #expect(luminances == luminances.sorted() && Set(luminances).count == luminances.count)
+    }
+
+    /// The renderer's band colours are the colour sets', in band order.
+    @Test func rendererBandsMatchTheColourSets() {
+        #expect(TTRoute.speedStops.count == SpeedBand.allCases.count)
+        #expect(Color.speedBandColours.count == SpeedBand.allCases.count)
+        for (stop, token) in zip(TTRoute.speedStops, Color.speedBandColours) {
+            let resolved = token.resolve(in: EnvironmentValues())
+            let c = (stop.components ?? []).map(Double.init)
+            #expect(abs(Double(resolved.red) - c[0]) < 0.002 && abs(Double(resolved.green) - c[1]) < 0.002
+                && abs(Double(resolved.blue) - c[2]) < 0.002)
+        }
+    }
+
+    /// One colour, one meaning: no band is amber. Each band's hue is at least 30 degrees from the unknown
+    /// speed amber and the accent.
+    @Test func noBandIsAmber() {
+        func hue(_ hex: UInt32) -> Double {
+            let c = Self.srgb(hex)
+            let high = c.max()!, low = c.min()!, d = high - low
+            guard d > 0 else { return 0 }
+            let h: Double
+            if high == c[0] {
+                h = (c[1] - c[2]) / d
+            } else if high == c[1] {
+                h = (c[2] - c[0]) / d + 2
+            } else {
+                h = (c[0] - c[1]) / d + 4
+            }
+            return (h * 60 + 360).truncatingRemainder(dividingBy: 360)
+        }
+        let bands = Self.palette.filter { $0.set.hasPrefix("SpeedRamp") }.map(\.hex)
+        #expect(bands.count == 5)
+        for amber in [UInt32(0xFF9E33), 0xFFA845] {
+            for band in bands {
+                let gap = abs(hue(band) - hue(amber))
+                #expect(min(gap, 360 - gap) >= 30, "#\(String(band, radix: 16))")
+            }
+        }
     }
 
     /// sRGB components (0 to 1) of a hex value.
@@ -260,16 +297,30 @@ import Testing
         return (0..<3).map { min(1, min(1, backdrop[$0] + colour[$0] * halo) + colour[$0] * core) }
     }
 
-    /// A single visit in the slowest colours, composited as drawn, stays 3:1 against the map. The
+    /// A single visit in every band colour, composited as drawn, stays 3:1 against the map. The
     /// backdrops are the colour set and the lightest muted-dark land the map shows.
     @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
-    func slowestStopsAsDrawnReachThreeToOne(backdrop: UInt32) {
+    func everyBandAsDrawnReachesThreeToOne(backdrop: UInt32) {
         let surface = Self.srgb(backdrop)
         for base in [TTRoute.allTimeBaseAlpha, TTRoute.dayBaseAlpha] {
-            for stop in TTRoute.speedStops.prefix(2) {
+            for stop in TTRoute.speedStops {
                 let drawn = Self.drawn(stop, over: surface, base: base, visits: 1)
                 #expect(Self.contrast(drawn, surface) >= 3, "base \(base) over \(String(backdrop, radix: 16))")
             }
+        }
+    }
+
+    /// DESIGN.md's conservative check: the core alone at the 0.6 minimum alpha, composited source-over in
+    /// sRGB on the map backdrop, `surfaceRaised` and the lightest road, reaches 3:1 for every band (the
+    /// table's 3.02 to 6.11).
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    func everyBandCoreAloneAtMinimumAlphaReachesThreeToOne(backdrop: UInt32) {
+        let surface = Self.srgb(backdrop)
+        let alpha = Double(TTRoute.minimumCoreAlpha)
+        for stop in TTRoute.speedStops {
+            let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
+            let composited = (0..<3).map { colour[$0] * alpha + surface[$0] * (1 - alpha) }
+            #expect(Self.contrast(composited, surface) >= 3, "over \(String(backdrop, radix: 16))")
         }
     }
 

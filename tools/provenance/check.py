@@ -8,6 +8,8 @@ SKIP_DIRS = {".git", ".plan", "LICENSES", "node_modules", "target", ".build", "b
 MPL_MARK = "Mozilla Public License, v. 2.0"
 HEADER_LINES = 30
 SOURCE_RE = re.compile(r"^\W*Source:\s*(\S+)")
+# A machine-readable Debian copyright file (DEP-5): its "Source:" field is where upstream lives, not a donor.
+DEP5_MARK = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/"
 
 
 def load_notice(root):
@@ -37,6 +39,8 @@ def check(root):
             except (UnicodeDecodeError, OSError):
                 continue
             head_text = "".join(head)
+            if head_text.startswith(DEP5_MARK):
+                continue
             for line in head:
                 m = SOURCE_RE.match(line.strip().lstrip("/#*; "))
                 if m:

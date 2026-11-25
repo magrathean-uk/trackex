@@ -328,7 +328,7 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.speedUnit(locale: metric) == "km/h")
         for identifier in ["en_GB", "en_US", "en_IE", "de_DE", "fr_FR", "ja_JP"] {
             let locale = Locale(identifier: identifier)
-            #expect(DayFormat.usesMiles(locale) == (MapSpeedLegend.title(locale: locale) == "Speed, mph"), "\(identifier)")
+            #expect(DayFormat.usesMiles(locale) == (SpeedBandScale.edgeLabels(locale: locale).first == "4"), "\(identifier)")
         }
     }
 }

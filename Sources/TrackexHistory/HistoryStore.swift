@@ -53,7 +53,9 @@ public actor HistoryStore: HistoryReading {
         }
         let (entry, served) = try await read(.days(from: start, to: end), scrub: { $0.days($1) }, fetch: fetch)
         let summaries = try await summariesMarkedForAreas(entry)
-        return HistoryValue(value: summaries, origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
+        return HistoryValue(
+            value: summaries, origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
+            deletionSequence: served.deletionSequence)
     }
 
     public func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
@@ -88,7 +90,8 @@ public actor HistoryStore: HistoryReading {
         if let offline, points.isEmpty { throw offline }
         return HistoryValue(
             value: DayDetail(date: date, points: points),
-            origin: served.origin, fetchedAt: fetchedAt, cacheCause: served.cause, partial: offline != nil)
+            origin: served.origin, fetchedAt: fetchedAt, cacheCause: served.cause, partial: offline != nil,
+            deletionSequence: served.deletionSequence)
     }
 
     /// The points pending after the read, plus those pending before it that have left the outbox since (uploaded
@@ -116,7 +119,8 @@ public actor HistoryStore: HistoryReading {
         let (entry, served) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
         return HistoryValue(
             value: TrackSet(period: period, level: level, days: entry.items.map(\.value)),
-            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause)
+            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
+            deletionSequence: served.deletionSequence)
     }
 
     /// The stored zones. Area tombstones are not among them: every history value already has them applied up to
@@ -158,6 +162,8 @@ public actor HistoryStore: HistoryReading {
     struct Served {
         var origin: HistoryOrigin
         var cause: HistoryCacheCause?
+        /// The newest tombstone sequence the value was scrubbed with.
+        var deletionSequence: Int64 = 0
     }
 
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
@@ -220,7 +226,8 @@ public actor HistoryStore: HistoryReading {
             let undone = try await store.historyUndoneKeys(on: day)
             if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
         }
-        return (entry, Served(origin: origin, cause: cause))
+        let sequence = tombstones.map(\.sequence).max() ?? 0
+        return (entry, Served(origin: origin, cause: cause, deletionSequence: sequence))
     }
 
     /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with

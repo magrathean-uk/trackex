@@ -172,3 +172,57 @@ public struct SampleSwitchedDeletions: DeletionCoordinator {
         return sampleData.isOn ? [] : pending
     }
 }
+
+/// Route tiles while sample data is on: off. No tile is read from memory, disk or the hub and none is drawn, so
+/// the map draws the sample alone from the switched history; leaving hands every call back to the real store.
+/// A refresh or load begun before entering returns nothing once it finishes in sample mode.
+public final class SampleSwitchedRouteTiles: RouteTileProviding, Sendable {
+    let real: any RouteTileProviding
+    let sampleData: SampleDataSwitch
+
+    public init(real: any RouteTileProviding, sampleData: SampleDataSwitch) {
+        self.real = real
+        self.sampleData = sampleData
+    }
+
+    public func cachedTile(_ key: RouteTileKey) -> RouteTile? {
+        sampleData.isOn ? nil : real.cachedTile(key)
+    }
+
+    public func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
+        guard !sampleData.isOn else { return [] }
+        let changed = await real.load(keys)
+        return sampleData.isOn ? [] : changed
+    }
+
+    public func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
+        guard !sampleData.isOn else { return }
+        let sampleData = sampleData
+        await real.load(keys) { changed in
+            if !sampleData.isOn { onChange(changed) }
+        }
+    }
+
+    public func refresh() async -> RouteTileRefresh {
+        guard !sampleData.isOn else { return .none }
+        let value = await real.refresh()
+        return sampleData.isOn ? .none : value
+    }
+
+    public func checkDeletions() async -> Bool {
+        guard !sampleData.isOn else { return false }
+        let allowed = await real.checkDeletions()
+        return allowed && !sampleData.isOn
+    }
+
+    public func noteHubDays(_ days: Set<LocalDay>) async {
+        guard !sampleData.isOn else { return }
+        await real.noteHubDays(days)
+    }
+
+    public func retryDate(for keys: [RouteTileKey]) -> Date? {
+        sampleData.isOn ? nil : real.retryDate(for: keys)
+    }
+
+    public func trimMemory() { real.trimMemory() }
+}
