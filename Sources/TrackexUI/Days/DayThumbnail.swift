@@ -47,7 +47,7 @@ public struct ThumbnailFragment: Sendable, Hashable {
     public let points: [Coordinate]
     let meanSpeed: Double?
 
-    var colour: CGColor { meanSpeed.flatMap { $0 >= 0 ? TTRoute.speedColour($0) : nil } ?? TTRoute.glow }
+    var colour: CGColor { TTRoute.speedColour(meanSpeed) }
 
     static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
         guard let track else { return [] }

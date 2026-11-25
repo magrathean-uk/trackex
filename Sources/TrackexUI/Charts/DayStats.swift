@@ -7,7 +7,7 @@ public enum DayRoute {
     public static func segments(of points: [Point]) -> [[Point]] { RouteSegments.split(points) }
 
     /// The day's lines: each segment of at least two points is cut into stretches whose edges fall
-    /// on the same stop of the speed ramp, one line per stretch with the stretch's mean speed, so the
+    /// on the same speed band, one line per stretch with the stretch's mean speed, so the
     /// route changes colour along its way (DEC-017: mean speed per line, no per-coordinate speed).
     /// Neighbouring stretches share their boundary point, so the route stays continuous.
     public static func lines(of points: [Point]) -> [TrackLine] {
@@ -21,21 +21,21 @@ public enum DayRoute {
     }
 
     /// Stretches shorter than this are merged into a neighbour, so a speed hovering on the edge of a
-    /// colour stop does not flicker along the route.
+    /// speed band does not flicker along the route.
     static let minimumStretchSeconds: TimeInterval = 30
 
-    /// Runs of consecutive edges of one segment on the same speed stop, short runs merged into the
+    /// Runs of consecutive edges of one segment on the same speed band, short runs merged into the
     /// longer neighbour; empty below two points. Neighbouring stretches share their boundary point.
     static func stretches(of segment: [Point]) -> [[Point]] {
         mergingShortStretches(runs(of: segment))
     }
 
-    /// Runs of consecutive edges of one segment on the same speed stop, before any merging.
+    /// Runs of consecutive edges of one segment on the same speed band, before any merging.
     static func runs(of segment: [Point]) -> [[Point]] {
         guard segment.count >= 2 else { return [] }
         var result: [[Point]] = []
         var current = [segment[0]]
-        var currentBand: Int?
+        var currentBand: SpeedBand?
         for (a, b) in zip(segment, segment.dropFirst()) {
             let band = speedBand(from: a, to: b)
             if current.count >= 2, band != currentBand {
@@ -113,13 +113,12 @@ public enum DayRoute {
         return duration > 0 ? distance / duration : nil
     }
 
-    /// The nearest of the ramp's stops for an edge's speed (distance over time, else the end
-    /// point's reported speed); nil when neither is known.
-    static func speedBand(from a: Point, to b: Point) -> Int? {
+    /// The speed band (`TTRoute.band(for:)`) of an edge's speed (distance over time, else the end point's
+    /// reported speed); nil when neither is known.
+    static func speedBand(from a: Point, to b: Point) -> SpeedBand? {
         let seconds = b.timestamp.timeIntervalSince(a.timestamp)
         let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : DisplayedPoints.plausibleSpeed(of: b)
-        guard let speed else { return nil }
-        return Int((TTRoute.speedPosition(speed) * Double(TTRoute.speedStops.count - 1)).rounded())
+        return TTRoute.band(for: speed)
     }
 }
 

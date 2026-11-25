@@ -176,19 +176,19 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key) == [home])
     }
 
-    @Test func speedBandsDrawInTheRampsStopsAndMatchTheHubsBands() {
-        // The hub's band (hub/src/geo/tiles.rs speed_band, checked there against these speeds) is the
-        // nearest stop the phone's ramp gives the same speed.
-        for (speed, band) in [(0.56, 0), (0.57, 1), (5.06, 1), (5.07, 2), (14.06, 2), (14.07, 3), (27.56, 3), (27.57, 4)] {
-            let local = Int((TTRoute.speedPosition(speed) * Double(TTRoute.speedStops.count - 1)).rounded())
-            #expect(local == band, "\(speed) m/s")
+    @Test func speedBandsDrawInTheBandColoursOfTheBinsSpeed() {
+        // A bin's band is `TTRoute.band(for:)` of the bin's speed, the band every other route view uses.
+        for bin in [0, 20, 39, 60, 80, 101, 120, 200, 254] {
+            let speed = RouteTilePayload.speed(ofBin: bin)
+            #expect(RouteTileGeometry.band(ofBin: bin) == TTRoute.band(for: speed)?.rawValue, "bin \(bin)")
         }
+        #expect(RouteTileGeometry.band(ofBin: nil) == nil)
         #expect(RouteTileGeometry.colour(band: 0) == TTRoute.speedStops[0])
         #expect(RouteTileGeometry.colour(band: 4) == TTRoute.speedStops[4])
         #expect(RouteTileGeometry.colour(band: nil) == TTRoute.glow)
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let rect = RouteTileGeometry.mapRect(key)
-        // Speed bins 39 and 101 are 1.4 and 20 m/s: bands 1 and 3; 255 is no speed.
+        // Speed bins 39 and 101 are 1.4 and 20 m/s: walk and drive (bands 0 and 3); 255 is no speed.
         let detail = detailTile(key, days: ["2026-06-14"], [
             [10, 10, 20, 20, 0, 39], [30, 30, 40, 40, 0, 39], [50, 50, 60, 60, 0, 101], [70, 70, 80, 80, 0, 255]
         ])
@@ -196,7 +196,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
             var budget = Int.max
             return RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &budget)
         }
-        #expect(Set(strokes(detail, byBand: true).keys.map(\.band)) == [1, 3, nil])
+        #expect(Set(strokes(detail, byBand: true).keys.map(\.band)) == [0, 3, nil])
         #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, visits: 1)])
         // A v1 tile has no bands: one glow path even on the speed map.
         let plain = tile(key, [[10, 10, 20, 20]])

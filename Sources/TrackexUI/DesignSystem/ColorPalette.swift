@@ -33,12 +33,14 @@ public extension Color {
     /// "Everything is on the hub" and Health background import on; nowhere else.
     static let statusOK = Color("StatusOK", bundle: .module)
 
-    // Speed ramp, slow to fast.
+    // Speed bands, walk to fast (`TTRoute.speedStops`, `SpeedBand`).
     static let speedRamp0 = Color("SpeedRamp0", bundle: .module)
     static let speedRamp1 = Color("SpeedRamp1", bundle: .module)
     static let speedRamp2 = Color("SpeedRamp2", bundle: .module)
     static let speedRamp3 = Color("SpeedRamp3", bundle: .module)
     static let speedRamp4 = Color("SpeedRamp4", bundle: .module)
+    /// The five band colours indexed by `SpeedBand.rawValue`, the same values as `TTRoute.speedStops`.
+    static let speedBandColours: [Color] = [speedRamp0, speedRamp1, speedRamp2, speedRamp3, speedRamp4]
 }
 
 /// The role a series plays in a chart. Charts bind to a role, never to a hue,
