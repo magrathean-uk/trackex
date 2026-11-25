@@ -5,7 +5,7 @@ import TrackexUI
 @testable import Trackex
 
 /// DAYS-FAST: the Days tab shows its rows before the thumbnails' tracks, a saved copy before the hub's answer,
-/// and an older hub's windows without asking for the whole range again.
+/// and an older hub's windows with one whole-range ask per load.
 @MainActor
 @Suite struct DaysLoadTests {
     private let d1 = LocalDay(year: 2026, month: 11, day: 23)!
@@ -27,11 +27,9 @@ import TrackexUI
 
     private func model(
         _ history: FakeDaysHistory, deletions: (any DeletionCoordinator)? = nil,
-        indexRange: DaysIndexRange = DaysIndexRange(), log: (any DiagnosticsLog)? = nil
+        log: (any DiagnosticsLog)? = nil
     ) -> DaysModel {
-        DaysModel(
-            history: history, zones: nil, deletions: deletions, isOffline: { false }, today: { today },
-            indexRange: indexRange, log: log)
+        DaysModel(history: history, zones: nil, deletions: deletions, isOffline: { false }, today: { today }, log: log)
     }
 
     /// Waits for `condition` for up to ten seconds of wall time.
@@ -78,29 +76,69 @@ import TrackexUI
         await until("the index read to park") { history.parked }
         await until("the saved rows to show") { days.phase == .ready }
         #expect(days.days.map(\.date) == [d1])
+        #expect(days.isSaved, "the Saved notice shows while the hub is asked")
         history.release()
         await load.value
         #expect(days.days.map(\.date) == [d1, d3])
         #expect(days.origin == .hub)
     }
 
-    /// Once the hub refused the whole range, later loads (this screen's and a new one's) go straight
-    /// to the windows, which are read concurrently and kept in date order.
-    @Test func aRefusedWholeRangeIsNotAskedForAgain() async {
+    /// An older hub is read in windows, concurrently and in date order; the refusal is kept only within one
+    /// load, so each later load asks for the whole range once again, and a hub updated meanwhile is read whole.
+    @Test func anOlderHubIsAskedForTheWholeRangeOncePerLoad() async {
         let history = FakeDaysHistory()
-        history.index = [summary(old), summary(d1)]
+        let future = LocalDay(year: 2030, month: 6, day: 1)!
+        history.index = [summary(old), summary(d1), summary(future)]
         history.refuseLongRanges = true
-        let range = DaysIndexRange()
-        let days = model(history, indexRange: range)
+        let log = RecordingLog()
+        let days = model(history, log: log)
         await days.load()
-        #expect(days.days.map(\.date) == [old, d1])
+        #expect(days.days.map(\.date) == [old, d1], "the windows end with next year")
+        #expect(log.events.last?.fields["windows"] == .bool(true))
         let asked = history.windows.count
         await days.load()
-        await model(history, indexRange: range).load()
-        let later = history.windows.dropFirst(asked)
-        #expect(!later.isEmpty)
-        #expect(later.allSatisfy { $0.1.year - $0.0.year <= 10 }, "the whole range was asked for again")
-        #expect(days.days.map(\.date) == [old, d1])
+        let second = history.windows.dropFirst(asked)
+        #expect(second.filter { $0.1.year - $0.0.year > 10 }.count == 1, "one whole-range ask per load")
+        history.refuseLongRanges = false
+        await days.load()
+        #expect(days.days.map(\.date) == [old, d1, future], "the updated hub is read whole")
+        #expect(log.events.last?.fields["windows"] == .bool(false))
+    }
+
+    /// A failed index read leaves the saved rows, and the tracks that did arrive still give them thumbnails.
+    @Test func aFailedIndexKeepsTheThumbnailsOfTheRowsShown() async {
+        let history = FakeDaysHistory()
+        history.saved = [summary(d1), summary(d2)]
+        history.tracks = [track(d1), track(d3)]
+        history.daysFail = true
+        let days = model(history)
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.days.map(\.date) == [d1, d2])
+        #expect(days.isSaved)
+        #expect(days.tracks.keys.sorted() == [d1], "only the rows shown")
+        #expect(days.thumbnails[d1] != nil)
+    }
+
+    /// Tracks read before an area deletion lose its interior once it is known, even after its zone is gone:
+    /// the area clips them by its deletion time, as on the map.
+    @Test func tracksReadBeforeAnAreaPurgeNeverShowItsInterior() async {
+        let history = FakeDaysHistory()
+        history.index = [summary(d1)]
+        history.tracks = [track(d1)]
+        let days = model(history)
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.thumbnails[d1]?.count == 1)
+        // Purged after the tracks were read, not yet confirmed; no zone or history circle covers it now.
+        let circle = ZoneCircle(centre: Coordinate(latitude: 10.0045, longitude: 20), radiusMetres: 200)
+        history.purged = [PurgedArea(circle: circle, deletedAt: Date(), confirmedAt: nil)]
+        days.applyLocalDeletion(.area)
+        await days.thumbnailsSettled()
+        let after = days.thumbnails[d1] ?? []
+        #expect(after.count == 2, "the route is cut in two at the purged area")
+        let set = ZoneSet(circles: [circle])
+        #expect(after.flatMap(\.points).allSatisfy { (set.distanceToEdge($0) ?? 0) > -0.01 })
     }
 }
 

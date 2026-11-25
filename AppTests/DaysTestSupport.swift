@@ -16,6 +16,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         var tracksFail = false
         var circlesFail = false
         var circles: [ZoneCircle] = []
+        var purged: [PurgedArea] = []
         var windows: [(LocalDay, LocalDay)] = []
         var refuseLongRanges = false
         var holdIndex = false
@@ -33,6 +34,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     var refuseLongRanges: Bool {
         get { lock.withLock { state.refuseLongRanges } } set { lock.withLock { state.refuseLongRanges = newValue } }
     }
+    var purged: [PurgedArea] { get { lock.withLock { state.purged } } set { lock.withLock { state.purged = newValue } } }
     var windows: [(LocalDay, LocalDay)] { lock.withLock { state.windows } }
     var parked: Bool { lock.withLock { state.parked } }
 
@@ -95,6 +97,12 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         let (fail, circles) = lock.withLock { (state.circlesFail, state.circles) }
         if fail { throw Failed() }
         return circles
+    }
+
+    func purgedAreas() async throws -> [PurgedArea] {
+        let (fail, purged) = lock.withLock { (state.circlesFail, state.purged) }
+        if fail { throw Failed() }
+        return purged
     }
 
     func invalidate(after target: DeletionTarget) async {}

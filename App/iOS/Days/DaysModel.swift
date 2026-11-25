@@ -24,7 +24,9 @@ final class DaysModel {
     /// Zones and deleted areas to clip out; nil while either source could not be read, so no thumbnail is
     /// drawn rather than one that may show a clipped crossing.
     private(set) var clipCircles: [ZoneCircle]?
-    /// Each day's clipped thumbnail, built off the main thread once per change of tracks or circles.
+    /// When the shown tracks were read: a deleted area the hub had not confirmed by then is cut out of them.
+    private var tracksFetchedAt: Date = .distantPast
+    /// Each day's clipped thumbnail, built off the main thread once per change of tracks, circles or areas.
     private(set) var thumbnails: [LocalDay: [ThumbnailFragment]] = [:]
     /// Where the shown snapshot came from; `.cache` means the saved days.
     private(set) var origin: HistoryOrigin?
@@ -50,16 +52,18 @@ final class DaysModel {
     private var zoneCircles: [ZoneCircle] = []
     private var thumbnailGeneration = 0
     private var thumbnailTask: Task<Void, Never>?
-    /// The tracks and circles `thumbnails` were built from.
-    private var builtFrom: (tracks: [LocalDay: DayTrack], circles: [ZoneCircle])?
+    /// The deleted areas the shown thumbnails were clipped with.
+    private var clipAreas: [PurgedArea] = []
+    /// The tracks, their read time and the clip `thumbnails` were built from.
+    private var builtFrom: Built?
 
     init(
         history: any HistoryReading, zones: (any ZoneStoring)?, deletions: (any DeletionCoordinator)? = nil,
         isOffline: @escaping @MainActor () -> Bool = { NetworkPath.shared.isOffline },
         today: @escaping @MainActor () -> LocalDay = { DaysSummary.today() },
-        indexRange: DaysIndexRange? = nil, log: (any DiagnosticsLog)? = nil
+        log: (any DiagnosticsLog)? = nil
     ) {
-        indexReader = DaysIndexReader(history: history, range: indexRange ?? .shared, today: today)
+        indexReader = DaysIndexReader(history: history, today: today)
         self.log = log
         self.history = history
         self.zones = zones
@@ -147,9 +151,13 @@ final class DaysModel {
         if phase != .ready, let copy = await indexReader.readSaved(), !copy.value.isEmpty {
             let pending = await pendingDeletions()
             publishRows(copy.value, gone: pending.days.union(deletedDuringRead), areaPending: pending.area || areaDeletedDuringRead)
+            // Saved until the hub answers, so the notice shows while it is asked.
+            origin = .cache
+            cacheCause = copy.cacheCause ?? .unreachable
+            fetchedAt = copy.fetchedAt
             saved = copy
         }
-        let index = await indexReader.read()
+        let (index, windows) = await indexReader.read()
         let indexTime = clock.now - started
         let pending = await pendingDeletions()
         let gone = pending.days.union(deletedDuringRead)
@@ -162,18 +170,14 @@ final class DaysModel {
         } else {
             remove(gone)
             if areaPending { days = days.map(Self.updating) }
-            if let saved, origin == nil {
-                // Only the saved copy could be shown: say so.
-                origin = .cache
-                cacheCause = .unreachable
-                fetchedAt = saved.fetchedAt
-            }
             if phase != .ready { phase = .failed }
         }
         let (trackSet, tracksTime) = await trackRead
         // Only for the days listed now: a deletion made while the tracks were out has left the rows.
         let shown = Set(days.map(\.date))
-        if index != nil, let trackSet {
+        if let trackSet {
+            // Also when the index failed: the rows still shown keep their thumbnails.
+            tracksFetchedAt = trackSet.fetchedAt
             setTracks(Dictionary(trackSet.value.days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
                 .filter { shown.contains($0.key) })
         } else {
@@ -186,7 +190,7 @@ final class DaysModel {
         log?.record(DiagnosticsEvent(kind: .session, fields: [
             "event": .string("days_load"), "index_ms": .int(Self.milliseconds(indexTime)),
             "tracks_ms": .int(Self.milliseconds(tracksTime)), "rows": .int(days.count), "index_from": .string(source),
-            "saved_first": .bool(saved != nil), "windows": .bool(indexReader.range.refusesWhole), "tracks_ok": .bool(trackSet != nil)
+            "saved_first": .bool(saved != nil), "windows": .bool(windows), "tracks_ok": .bool(trackSet != nil)
         ]))
     }
 
@@ -265,48 +269,64 @@ final class DaysModel {
         }
     }
 
-    /// Clips the tracks with the zone and deleted-area circles read now, not with any queued event, and
-    /// publishes the result only while those circles are still the current ones; a circle read that fails
-    /// draws nothing.
+    /// The zone circles and the deleted areas the thumbnails are clipped with.
+    private struct Clip: Equatable, Sendable {
+        var circles: [ZoneCircle]
+        var areas: [PurgedArea]
+    }
+
+    private struct Built: Equatable {
+        var tracks: [LocalDay: DayTrack]
+        var fetchedAt: Date
+        var clip: Clip
+    }
+
+    /// Clips the tracks with the zone circles and deleted areas read now, not with any queued event, and
+    /// publishes the result only while those are still the current ones; a read that fails draws nothing.
+    /// Tracks read before an area deletion lose its interior even after its zone is removed, as on the map.
     private func drawThumbnails(_ generation: Int) async {
         while generation == thumbnailGeneration {
-            let circles = await currentCircles()
+            let clip = await currentClip()
             guard generation == thumbnailGeneration else { return }
-            guard let circles else {
+            guard let clip else {
                 clipCircles = nil
                 thumbnails = [:]
                 builtFrom = nil
                 return
             }
-            if circles != clipCircles {
-                // A privacy change: no thumbnail clipped by the old circles is shown again.
-                clipCircles = circles
+            if clip.circles != clipCircles || clip.areas != clipAreas {
+                // A privacy change: no thumbnail clipped by the old circles or areas is shown again.
+                clipCircles = clip.circles
+                clipAreas = clip.areas
                 thumbnails = [:]
             }
             let tracks = tracks
-            if let builtFrom, builtFrom.tracks == tracks, builtFrom.circles == circles { return }
+            let fetchedAt = tracksFetchedAt
+            let source = Built(tracks: tracks, fetchedAt: fetchedAt, clip: clip)
+            if builtFrom == source { return }
             let built = await Task.detached(priority: .utility) {
-                ThumbnailFragment.build(tracks, clipCircles: circles)
+                ThumbnailFragment.build(tracks, fetchedAt: fetchedAt, clipCircles: clip.circles, purgedAreas: clip.areas)
             }.value
             guard generation == thumbnailGeneration else { return }
-            // The circles may have changed while clipping: publish only with the set current now.
-            guard await currentCircles() == circles, generation == thumbnailGeneration, self.tracks == tracks else {
-                continue
-            }
+            // The circles or areas may have changed while clipping: publish only with the set current now.
+            guard await currentClip() == clip, generation == thumbnailGeneration, self.tracks == tracks,
+                  tracksFetchedAt == fetchedAt
+            else { continue }
             thumbnails = built
-            builtFrom = (tracks, circles)
+            builtFrom = source
             return
         }
     }
 
-    /// The deleted areas (and the history's zones) with the phone's zones, read now; nil when either fails.
-    private func currentCircles() async -> [ZoneCircle]? {
-        guard var circles = try? await history.clipCircles() else { return nil }
+    /// The deleted areas (as circles, and with their deletion times) and the history's and the phone's zones,
+    /// read now; nil when any read fails.
+    private func currentClip() async -> Clip? {
+        guard var circles = try? await history.clipCircles(), let areas = try? await history.purgedAreas() else { return nil }
         if let zones {
             guard let current = try? await zones.zones() else { return nil }
             circles += current.map(\.circle)
         }
         var seen = Set<ZoneCircle>()
-        return circles.filter { seen.insert($0).inserted }
+        return Clip(circles: circles.filter { seen.insert($0).inserted }, areas: areas)
     }
 }

@@ -25,15 +25,10 @@ import TrackexUI
         ])
     }
 
-    /// Each test gets its own remembered index range unless it shares one, so a refusal in one test never
-    /// reaches another.
     private func model(
-        _ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil,
-        indexRange: DaysIndexRange = DaysIndexRange()
+        _ history: FakeDaysHistory, zones: (any ZoneStoring)? = nil, deletions: (any DeletionCoordinator)? = nil
     ) -> DaysModel {
-        DaysModel(
-            history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today },
-            indexRange: indexRange)
+        DaysModel(history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today })
     }
 
     /// Waits for `condition` for up to two seconds of wall time.

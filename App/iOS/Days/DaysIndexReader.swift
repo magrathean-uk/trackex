@@ -16,32 +16,23 @@ extension DaysModel {
     }
 }
 
-/// Whether the hub refused a whole-range index read (a hub from before whole-range reads), remembered for the
-/// life of the app so later loads go straight to the windows.
-@MainActor
-final class DaysIndexRange {
-    static let shared = DaysIndexRange()
-    var refusesWhole = false
-}
-
 /// Reads the Days index from the history: the whole range at once, or an older hub's windows.
 @MainActor
 struct DaysIndexReader {
     let history: any HistoryReading
-    let range: DaysIndexRange
     let today: @MainActor () -> LocalDay
 
-    /// The whole index in one read; a hub that refuses the whole range is read in windows, concurrently, from
-    /// then on for the life of the app. Nil when any part failed: a missing window would make partial records.
-    func read() async -> HistoryValue<[DaySummary]>? {
-        if !range.refusesWhole {
-            do {
-                return try await history.days(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1)
-            } catch HubError.rejected(let status, _, _) where status == 400 {
-                range.refusesWhole = true
-            } catch {
-                return nil
-            }
+    /// The whole index in one read; a hub that refuses the whole range is read in windows, concurrently. The
+    /// refusal is not remembered past this read, so a hub updated since is asked for the whole range again at
+    /// the next load (one cheap 400 at most per load against an older hub). Nil when any part failed: a missing
+    /// window would make partial records. `windows` says whether this read used them.
+    func read() async -> (value: HistoryValue<[DaySummary]>?, windows: Bool) {
+        do {
+            return (try await history.days(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1), false)
+        } catch HubError.rejected(let status, _, _) where status == 400 {
+            // An older hub: read its windows below.
+        } catch {
+            return (nil, false)
         }
         let history = history
         let windows = DaysModel.olderHubWindows(today: today())
@@ -60,13 +51,13 @@ struct DaysIndexReader {
             // In date order, whatever order they arrived in.
             return parts.sorted { $0.key < $1.key }.map(\.value)
         }
-        return parts.map(Self.joined)
+        return (parts.map(Self.joined), true)
     }
 
-    /// The saved copy of the index read `read` would make, without asking the hub; nil when any part is
-    /// not saved.
+    /// The saved copy of the index read `read` would make, without asking the hub: the whole range, else an
+    /// older hub's windows; nil when any part is not saved.
     func readSaved() async -> HistoryValue<[DaySummary]>? {
-        if !range.refusesWhole, let whole = await history.savedDays(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1) {
+        if let whole = await history.savedDays(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1) {
             return whole
         }
         var parts: [HistoryValue<[DaySummary]>] = []
