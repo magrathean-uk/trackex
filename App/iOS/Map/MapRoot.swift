@@ -25,6 +25,9 @@ struct MapRoot: View {
     var body: some View {
         GlowMapView(model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue)
             .ignoresSafeArea()
+            .overlay(alignment: .topLeading) {
+                if ShellLauncher.shared.model?.services.demo.isOn == true { SampleDataChip() }
+            }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $model.openedDay) { day in
                 FeatureHost.entry(DayFeature.self, environment)
@@ -117,4 +120,19 @@ struct BroadcastingDeletions: DeletionCoordinator {
     func state(of id: DeletionID) async throws -> DeletionState { try await base.state(of: id) }
     func updates(for id: DeletionID) -> AsyncStream<DeletionState> { base.updates(for: id) }
     func pending() async throws -> [DeletionTicket] { try await base.pending() }
+}
+
+/// The map's "Sample data" chip while sample data is on (item 12G, docs/design/mockups/tabs.js "sample").
+struct SampleDataChip: View {
+    var body: some View {
+        Text(DemoText.chip)
+            .font(TTType.caption)
+            .foregroundStyle(Color.textPrimary)
+            .padding(.vertical, TTSpace.s)
+            .padding(.horizontal, TTSpace.m)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+            .padding(.top, TTLayout.mapChromeTop)
+            .padding(.leading, TTLayout.mapEdgeInset)
+            .accessibilityIdentifier("map.sampleChip")
+    }
 }

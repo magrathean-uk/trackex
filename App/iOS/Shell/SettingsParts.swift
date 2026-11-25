@@ -9,6 +9,8 @@ struct TrackingCard: View {
     enum State: Equatable {
         case recording, sleeping, restoring, checking
         case stopped(MapStopCause)
+        /// Sample data is on: nothing is recorded (item 12G).
+        case sample
     }
 
     let state: State
@@ -89,6 +91,7 @@ struct TrackingCard: View {
         case .restoring: "circle.dashed"
         case .checking: "clock"
         case .stopped: "location.slash.fill"
+        case .sample: "map"
         }
     }
 
@@ -96,7 +99,7 @@ struct TrackingCard: View {
         switch state {
         case .recording: .statusOK
         case .sleeping: .trackexAccent
-        case .restoring, .checking: .textSecondary
+        case .restoring, .checking, .sample: .textSecondary
         case .stopped: .statusError
         }
     }
@@ -108,6 +111,7 @@ struct TrackingCard: View {
         case .restoring: "Restoring zones"
         case .checking: "Checking tracking"
         case .stopped: "Stopped"
+        case .sample: DemoText.title
         }
     }
 
@@ -118,6 +122,7 @@ struct TrackingCard: View {
         case .restoring: "Nothing inside your zones is recorded until they are back."
         case .checking: "Reading the phone's tracking state."
         case let .stopped(cause): cause.message
+        case .sample: DemoText.detail
         }
     }
 }
