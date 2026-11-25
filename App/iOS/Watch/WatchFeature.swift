@@ -49,7 +49,8 @@ enum WatchFeature: FeatureEntry {
 }
 
 /// Settings > Watch: a read-only status screen from the last context the phone received from the watch (the
-/// words and times are `WatchPhoneStatus`). It refreshes when a new context arrives.
+/// words and times are `WatchPhoneStatus`). It refreshes when a new context or anything else from the watch
+/// arrives.
 struct WatchStatusScreen: View {
     let environment: AppEnvironment
     private let store: ReceivedWatchContextStore
@@ -65,7 +66,8 @@ struct WatchStatusScreen: View {
             if let status {
                 Section {
                     row("State", status.stateText())
-                    row("Last contact", status.contactText())
+                    row(WatchPhoneStatus.reportTitle, status.reportText())
+                    row(WatchPhoneStatus.heardTitle, status.heardText())
                     row(WatchPhoneStatus.batchesTitle, status.batchesText)
                 } header: {
                     TTListSectionHeader("Watch")

@@ -166,46 +166,11 @@ struct StatusDivider: View {
     }
 }
 
-/// The Watch row's summary from the last context the phone received.
+/// The Watch row's value from the last context the phone received: the state alone, so the row fits on one
+/// line; the times are on the Watch page.
 enum StatusWatchSummary {
     static func load(store: ReceivedWatchContextStore = ReceivedWatchContextStore()) -> String {
         guard let context = store.load() else { return "No word yet" }
-        let status = WatchPhoneStatus(context, ackedSeq: nil)
-        return "\(status.stateText()) \u{00B7} \(status.contactText())"
-    }
-}
-
-/// Shown for as long as notifications are refused: the tracking-stopped alert depends on them.
-struct NotificationsBanner: View {
-    static let explanation = "trackex cannot tell you when tracking has stopped. Turn notifications on in Settings."
-
-    var body: some View {
-        HStack(alignment: .top, spacing: TTSpace.m) {
-            Image(systemName: "bell.slash")
-                .imageScale(.large)
-                .foregroundStyle(Color.statusPending)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: TTSpace.s) {
-                Text("Notifications are off")
-                    .font(TTType.bannerTitle)
-                    .foregroundStyle(Color.textPrimary)
-                Text(Self.explanation)
-                    .font(TTType.bannerBody)
-                    .foregroundStyle(Color.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button {
-                    PermissionRequester.openSystemSettings()
-                } label: {
-                    Text("Open Settings")
-                        .font(TTType.bannerTitle)
-                        .foregroundStyle(Color.textPrimary)
-                        .padding(.horizontal, TTSpace.l)
-                        .padding(.vertical, TTSpace.s)
-                        .background(Color.surfaceControl, in: Capsule())
-                        .ttMinimumTapTarget()
-                }
-                .buttonStyle(.plain)
-            }
-        }
+        return WatchPhoneStatus(context, ackedSeq: nil).rowText
     }
 }
