@@ -26,12 +26,13 @@ final class TrackexAppUITests: XCTestCase {
         app.launch()
         pairAndFinishOnboarding(app, invite: invite, shots: true)
 
-        // Map: the pure all-time map under the tab bar, no bar, strip, legend or speed switch.
+        // Map: the pure all-time map under the tab bar, no bar, strip or speed switch; the speed key bottom-left.
         selectTab(app, "tab.map", "Map")
         let map = app.descendants(matching: .any)["map.view"]
         XCTAssertTrue(map.waitForExistence(timeout: 30), "map view")
         waitForMapValue(app, "6 recorded days", "the map holds every seeded day")
-        for retired in ["map.bar", "map.period", "map.menu", "map.speed", "map.speedLegend", "map.stopBanner"] {
+        XCTAssertTrue(app.descendants(matching: .any)["map.speedLegend"].exists, "the on-map speed key")
+        for retired in ["map.bar", "map.period", "map.menu", "map.speed", "map.stopBanner"] {
             XCTAssertFalse(app.descendants(matching: .any)[retired].exists, "\(retired) is retired")
         }
         designShot(app, "design-map")

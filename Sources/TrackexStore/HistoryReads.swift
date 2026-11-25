@@ -10,8 +10,11 @@ public struct HistoryTombstone: Sendable, Hashable {
     /// Phone time of the hub's `{"deleted": n}` reply; nil while the delete is queued, in flight or
     /// quarantined. A history request sent after this instant already reflects the deletion.
     public var confirmedAt: Date?
+    /// The tombstone's row id: store order, which a change of the phone's clock cannot reorder.
+    public var sequence: Int64
 
-    public init(target: DeletionTarget, deletedAt: Date, confirmedAt: Date?) {
+    public init(target: DeletionTarget, deletedAt: Date, confirmedAt: Date?, sequence: Int64 = 0) {
+        self.sequence = sequence
         self.target = target
         self.deletedAt = deletedAt
         self.confirmedAt = confirmedAt
@@ -81,7 +84,7 @@ extension PhoneStore {
     public func historyTombstones() async throws -> [HistoryTombstone] {
         try await writer.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT tombstone.kind, tombstone.day, tombstone.lat, tombstone.lon, tombstone.radius_m,
+                SELECT tombstone.id, tombstone.kind, tombstone.day, tombstone.lat, tombstone.lon, tombstone.radius_m,
                        tombstone.deleted_ms, outbox_operation.state, outbox_operation.acked_ms
                 FROM tombstone LEFT JOIN outbox_operation ON outbox_operation.id = tombstone.operation_id
                 ORDER BY tombstone.id
@@ -100,7 +103,8 @@ extension PhoneStore {
                 let ackedMs: Int64? = row["acked_ms"]
                 let confirmed = state == OutboxOperationState.acknowledged.rawValue ? ackedMs.map(Date.init(storeMilliseconds:)) : nil
                 return HistoryTombstone(
-                    target: target, deletedAt: Date(storeMilliseconds: row["deleted_ms"]), confirmedAt: confirmed)
+                    target: target, deletedAt: Date(storeMilliseconds: row["deleted_ms"]), confirmedAt: confirmed,
+                    sequence: row["id"])
             }
         }
     }

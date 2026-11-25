@@ -148,6 +148,63 @@ import TrackexCore
         _ = try await switchedDeletions.delete(.day(LocalDay("2026-11-24")!))
         #expect(sink.commits == 1 && outbox.flushes == 1 && zones.writes == 1 && deletions.deletes == 1)
     }
+
+    @Test func routeTilesAreOffWhileSampleDataIsOn() async throws {
+        let sampleData = SampleDataSwitch(isOn: true)
+        let real = RecordingTiles()
+        let tiles = SampleSwitchedRouteTiles(real: real, sampleData: sampleData)
+        let key = try #require(RouteTileKey(z: 2, x: 1, y: 1))
+
+        #expect(tiles.cachedTile(key) == nil)
+        #expect(await tiles.load([key]).isEmpty)
+        await tiles.load([key]) { _ in Issue.record("no tile is drawn in sample mode") }
+        #expect(await tiles.refresh() == RouteTileRefresh.none)
+        #expect(await tiles.checkDeletions() == false)
+        await tiles.noteHubDays([today])
+        #expect(tiles.retryDate(for: [key]) == nil)
+        #expect(real.calls == 0)
+
+        sampleData.set(false)
+        #expect(tiles.cachedTile(key) != nil)
+        #expect(await tiles.load([key]) == [key])
+        #expect(await tiles.refresh().tilesAllowed)
+        #expect(await tiles.checkDeletions())
+        #expect(real.calls == 4)
+    }
+}
+
+/// A tile source that holds every tile and allows drawing; counts every call.
+private final class RecordingTiles: RouteTileProviding, Sendable {
+    let counter = Counter()
+    var calls: Int { counter.count }
+
+    func cachedTile(_ key: RouteTileKey) -> RouteTile? {
+        counter.add()
+        return RouteTile(key: key, segments: Data())
+    }
+
+    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
+        counter.add()
+        return keys
+    }
+
+    func refresh() async -> RouteTileRefresh {
+        counter.add()
+        return RouteTileRefresh(tilesAllowed: true, pending: [])
+    }
+
+    func checkDeletions() async -> Bool {
+        counter.add()
+        return true
+    }
+
+    func noteHubDays(_ days: Set<LocalDay>) async { counter.add() }
+    func retryDate(for keys: [RouteTileKey]) -> Date? {
+        counter.add()
+        return nil
+    }
+
+    func trimMemory() {}
 }
 
 // MARK: - Fakes

@@ -60,6 +60,16 @@ public struct GlowOverlayContent: Sendable {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
     }
 
+    /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit
+    /// needs when the lines themselves are drawn from tiles.
+    public static func bounds(of days: [DayTrack]) -> MKMapRect {
+        var rect = MKMapRect.null
+        for line in days.lazy.flatMap(\.lines) where line.coordinates.count >= 2 {
+            rect = rect.union(Self.bounds(of: line.coordinates))
+        }
+        return rect
+    }
+
     /// The lines whose bounds meet `rect`, each as a day of its own (lines are drawn one by one), in
     /// content order.
     func tracks(intersecting rect: MKMapRect) -> [DayTrack] {
@@ -148,6 +158,15 @@ struct MapPointProjection: GlowProjection {
     func unitsPerMetre(at coordinate: Coordinate) -> CGFloat {
         let cosine = max(cos(coordinate.latitude * .pi / 180), 1e-6)
         return CGFloat(MKMapSize.world.width / (2 * .pi * Contract.earthRadiusMetres * cosine) * Self.clipSafety)
+    }
+
+    /// The scale at the zone's poleward edge, the largest across it (Mercator's scale grows with latitude), raised
+    /// by `clipSafety`: a point of the zone projects at most its distance times that scale from the centre, so
+    /// the drawn circle holds the whole zone also near the latitude limit, where the centre's scale falls short.
+    func unitsPerMetre(across circle: ZoneCircle) -> CGFloat {
+        let reach = abs(circle.radiusMetres) / Contract.earthRadiusMetres * 180 / .pi
+        let edge = min(abs(circle.centre.latitude) + reach, 89.999)
+        return unitsPerMetre(at: Coordinate(latitude: edge, longitude: circle.centre.longitude))
     }
 
     static let clipSafety = 1.0025

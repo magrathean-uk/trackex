@@ -23,6 +23,8 @@ async fn all_time_level_3_tracks_stay_within_the_vertex_budget() {
     let hub = Hub::start("budget").await;
     let written = write_synthetic_history(&mut hub.db(), DAYS, POINTS / DAYS as usize);
     assert_eq!(written, POINTS);
+    // A read builds only a bounded number of cold days; the background warmer does the rest.
+    hub.warm();
 
     let mut total = 0;
     let mut pages = 0;

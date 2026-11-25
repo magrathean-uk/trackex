@@ -112,6 +112,84 @@ Notes on the columns: "held MiB" is what the loaded `MapModel` costs; "peak MiB 
 
 Up to about 1M points the existing all-time reads are fine on the hub and the phone: replies are 3 to 4 MiB at levels 3 to 1, decode is under 0.1 s and the model holds under 20 MiB, so tiles are not needed for size or memory at the current scale. What breaks first as history grows is the renderer, not the data: a 5 km city view already takes over a second to draw at 1M points because every line of the history is drawn, and the 5M hub read takes 9.5 s warm. Tiles should therefore be keyed by zoom level and area (level 3 for the whole-history view, finer levels only for the viewport), so the phone requests and draws only what is on screen, and the hub should cache or precompute per-tile geometry with a cheap validator rather than rebuilding and hashing the full page for a 304 (the revalidation cost equals the build cost today). Level 0 for the whole history (22 MiB at 1M, 110 MiB at 5M, 351 MiB decode peak at 5M) should never be requested without an area. The per-day or per-line cost behind the flat 9.5 s at 5M should be profiled before the tile design fixes its granularity.
 
+## Route tiles at 1M (V11-HUB-TILES)
+
+`GET /v1/tiles/{z}/{x}/{y}` measured by the same harness (`tile_passes` in `hub/examples/v11_bench/main.rs`), 1M commute history, one run on the shared Mac after the tracks passes (day geometry already cached), fastest of 3 for warm and 304. The same run's tracks numbers are given for comparison next to the earlier ones.
+
+| read | tiles | reply | cold s | warm s (stored) | 304 s |
+|---|---|---|---|---|---|
+| first tile read (before the fix round it took the bounds of all 1000 days: 0.12 s) | 1 | 8 B | under 0.001 | - | - |
+| whole history at z7 (fits in 4 tiles) | 4 | 20 KB (largest 18 KB) | 0.039 | 0.002 | 0.002 |
+| city view, 3 x 3 tiles at z13 around home | 9 | 2.6 MiB (largest 1.6 MB) | 0.57 | 0.011 | 0.006 |
+| for comparison: tracks level 3, all pages (this run / earlier) | 2 pages | 2.9 MiB / 2.9 MiB | 2.43 / 2.65 | 0.56 / 0.58 | 0.42 (rebuilds the page) |
+| for comparison: tracks level 0, all pages (this run / earlier) | 12 pages | 21.8 MiB / 21.8 MiB | - | 0.76 / 0.78 | - |
+
+Reading: the whole-history view drops from 2.9 MiB to 20 KB, and a revalidation drops from 0.42 s (the full page rebuilt and hashed) to about 1 ms per tile, because the tile tag comes from the day bounds and generations alone. After the review fix round (day boxes in an R*Tree kept at write time, builds stop at the segment cap) the first read no longer takes any bounds, and the other tile numbers are unchanged. The same run's ingest took 55 s (17,461 points/s) against 31 s earlier, on a host at load 15 to 20; the new insert trigger's share of that was not isolated. The home tile at z13 hits the 200 000-segment budget (1.6 MB): a thousand days of the same commute at level 0 draw many distinct pixel segments, since GPS noise moves each day by a pixel or two. If that size matters for the phone renderer, the cheapest levers are level 1 at z13 or a lower segment budget; both are one-line changes in `hub/src/geo/tiles.rs`.
+
+After fix round 3 (one box per day and 1/8-degree cell instead of one per day, repeats counting towards the segment cap), one rerun at 1M commute on a host at load 17 to 21: first read under 0.001 s; z7 overview 4 tiles, 20 KB, cold 0.044 s, warm 0.003 s, 304 0.003 s; z13 3 x 3 city view 2.35 MiB (largest tile 1.37 MB, down from 1.6 MB because repeats now fill the cap), cold 0.96 s, warm 0.023 s, 304 0.018 s. Ingest took 96 s (10,023 points/s). In isolation the per-cell trigger costs about 0.3 s more per 200,000 inserts than the per-day one (1.47 s against 1.19 s, in-memory SQLite on one core), so most of the slower ingest and the slower cold and warm city reads are the host load; a quiet-host rerun would settle it.
+
 ## Reproduce
 
 In a host slot, from the repository root with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.
+
+## 20M synthetic run (B3, 25 Nov 2026)
+
+One run at 20M commute (`TRACKEX_BENCH_REPS=1 scripts/bench-v11-hub.sh 20000000`, then `TRACKEX_BENCH_LEVELS=3 scripts/bench-v11-phone.sh 20000000`) on the B3 branch: tiles thinned by weight to 65,536 segments, days read in spread order, payload v2 with speed bin and weight. Host load 20 to 70 throughout, so times are upper bounds. 3650 days, 19.56M points stored, SQLite 4.4 GiB.
+
+| measure | 20M |
+|---|---|
+| ingest | 2053 s (9.5k points/s, loaded host) |
+| tracks level 3 (all pages) | 21.8 MiB, 11 pages, cold 53 s, warm 20 s, 304 1.9 s |
+| tracks levels 2, 1, 0 | 25.2, 33.5, 466 MiB; warm 21, 20, 26 s |
+| phone, level 3 decode / model held / peak | 0.71 s / 22 MiB / 73 MiB |
+| hub peak RSS (process with client and dumps) | 770 MiB |
+| tiles overview z7 (4) | 0.14 MiB, largest 137 KB (9,533 segments), cold 0.87 s, warm 0.017 s, 304 0.016 s |
+| tiles city z13 3 x 3 | 6.6 MiB, largest 811 KB (65,536 segments, saturated), cold 11.7 s (1.3 s a tile), warm 0.11 s, 304 0.08 s |
+| tile street z16 (1) | 0.76 MiB (65,536 segments, 99.96 percent weight 1), cold 1.2 s |
+| tile day lists | every city tile lists days back to 2016 (first day 2016-01-04; earliest listed 2016-01-05 to 2016-10-25), newest 2025-12-31 |
+| phone tile draw, whole tile at 1024 px, Mac | overview max 28 ms; city max 299 ms, mean 178 ms; street 323 ms; decoded tiles held 10 MiB, peak 16 MiB |
+
+Findings:
+- Drawing: one stroke call per band held a thousand days of one commute; Quartz then keeps every overlapping outline edge live per scanline, and a z16 tile took 534 s, a z13 tile 96 s. Strokes in batches of 8 segments bring that to 0.3 s for a whole saturated tile (MapKit draws a quarter of it per 256-point draw tile). The cost is now about linear in segments; the next lever is a lower `MAX_SEGMENTS_PER_TILE`.
+- Thinning: the z16 tile is nearly all weight 1 (GPS noise), so the first tie-break (newest day) thinned it by age (earliest day kept 2018-04). Equal weights now break by a fixed hash of the segment.
+- Not met: the level-3 tracks reply is 21.8 MiB (gate: under 10 MB) and takes 20 s warm on the hub (the flat per-day cost seen at 5M). Tile mode still reads level 3 for the fit, tap fallback and the saved copy.
+- Tile builds at z13 take about 1.3 s each cold; every ingest clears the tiles today's boxes touch, so the home tiles are rebuilt after each upload.
+
+## 20M rerun after B3b (25 Nov 2026)
+
+Same history and harness, after the B3b changes: `MAX_SEGMENTS_PER_TILE` 16,384 (was 65,536; thinning unchanged), and tile mode reading `GET /v1/tiles/summary` plus today's tracks instead of the whole-history level 3. Run: `TRACKEX_BENCH_REPS=1 TRACKEX_BENCH_TRACKS_LEVELS=3 scripts/bench-v11-hub.sh 20000000`, then `TRACKEX_BENCH_LEVELS=3 scripts/bench-v11-phone.sh 20000000`. Host load 40 to 57 throughout (other jobs in the slots), so every time is an upper bound. 3650 days, 19.56M points stored, SQLite 4.3 GiB.
+
+| measure | B3 (65,536 cap, level 3 read) | B3b |
+|---|---|---|
+| what tile mode reads on a reload | tracks level 3: 21.8 MiB, 11 pages, warm 20 s (34 s this run), 304 1.9 s | summary 47.6 KB (first 0.63 s, warm 0.28 s, 304 0.28 s) plus today at level 3, 7.4 KB, 0.005 s |
+| tiles overview z7 (4) | 0.14 MiB, largest 9,533 segments | unchanged (below the cap): 0.14 MiB, cold 2.7 s, warm 0.016 s |
+| tiles city z13 3 x 3 | 6.6 MiB, largest 811 KB (65,536 segments) | 1.78 MiB, largest 216 KB (16,384 segments); cold 15.6 s (1.7 s a tile), warm 0.13 s, 304 0.13 s |
+| tile street z16 (1) | 0.76 MiB (65,536 segments) | 0.20 MiB (16,384 segments), cold 1.3 s |
+| phone tile draw, whole tile at 1024 px, Mac | city max 299 ms, mean 178 ms; street 323 ms | **city max 102 ms, mean 52 ms**; street 126 ms; overview max 32 ms |
+| phone decoded tiles held / peak | 10 / 16 MiB | 3 / 6.6 MiB |
+| phone, level 3 decode peak / model held (no longer read in tile mode) | 73 / 22 MiB | same (still the path for a hub without the summary) |
+
+Findings:
+- The dense-tile target holds on the Mac: the slowest city tile draws in about 100 ms whole, and MapKit draws a quarter of it per 256-point call. A device run is still needed to settle it.
+- The level-3 gate (under 10 MB) is met by not reading level 3 in tile mode: a reload costs one 48 KB summary (a 304 when nothing changed) and today's few KB. The summary's 0.28 s is building and hashing the 3650-day body on a loaded host; it reads indexes only. The level-3 reply itself is unchanged (21.8 MiB) and is now read only from a hub without the summary or with tiles off.
+- Day lists: a segment carries the newest day that drew it, so a heavily used segment is stamped with a recent day whatever its age. The earliest listed day per city tile is 2016-01 to 2016-07 in seven tiles, 2018-02 and 2019-06 in the two most-travelled ones (was 2016 in every tile at 65,536). Old routes are still drawn; only the day stamp moves forward. Overview tiles list days back to 2016-01-05.
+- The hub harness check `oldest_day_kept` (the oldest touching day listed exactly) is 0 in every set. Inferred, not measured: it was 0 at 65,536 too, since that run listed 2016-01-05 at the earliest against a first day of 2016-01-04; the oldest day's segments are almost all redrawn by later days.
+
+## 20M rerun after the B3 review fixes (25 Nov 2026)
+
+Same history and harness after the final B3 round: migration 0008 (trigger-kept summary counters), the summary's days as a bitmap and its box from the R*Tree root node, tracks reads that build at most 100,000 points of cold days per request (partial and `no-store` past it), and tile thinning that keeps each day's best segment. The harness now warms every day after the cold level-3 read, since that read no longer builds the history. Run: `TRACKEX_BENCH_REPS=1 TRACKEX_BENCH_TRACKS_LEVELS=3 scripts/bench-v11-hub.sh 20000000`. Shared host (other slots busy), so times are upper bounds.
+
+| measure | B3b | B3 review fixes |
+|---|---|---|
+| ingest | 2326 s (8.4k points/s) | 2511 s (7.8k points/s; includes one counter update per point) |
+| summary body / first / warm / 304 | 47.6 KB / 0.63 s / 0.28 s / 0.28 s (body built and hashed for the 304) | **908 B** / 0.29 s / 0.29 s / **under 1 ms** (one row read) |
+| tracks level 3, first read of the cold history | 21.8 MiB, 11 pages, 95 s, every day built under the store lock | 6.3 MiB, 4 pages, 940 of 3650 days, 24.5 s, partial (`no-store`); the rest left to the warmer |
+| warming every day (the warmer's work, in one go) | inside the read above | 22.4 s |
+| tracks level 3, warm | 21.8 MiB, 34 s | 21.8 MiB, 25 s |
+| tiles city z13 3 x 3 | 1.78 MiB, largest 16,384 segments, at most 1947 days listed, cold 15.6 s | 1.83 MiB, largest 16,384 segments, at most **3081 days** listed, cold 17.5 s, warm 0.18 s |
+| tiles overview z7 / street z16 | unchanged | unchanged (0.14 MiB; 0.20 MiB at 16,384 segments) |
+
+Findings:
+- The summary is now flat in the history: a 304 reads the one counter row; a 200 scans the day index once (0.29 s at 3650 days on the loaded host) and one R*Tree node, and its days cost one bit each (908 bytes here; at most about 0.6 MB at the widest span the store can hold, capped at 1 MiB).
+- No read builds an unbounded cold history: the first level-3 read returned 940 days within its point budget per page and marked itself partial; one page still took 19.8 s on the loaded host (its budgeted builds plus skipping cold days). A phone in tile mode never makes this read.
+- Thinning now keeps each day's best segment, so a city tile lists up to 3081 days (was 1947) and the oldest touching day is kept in 1 of 9 city tiles (was 0).

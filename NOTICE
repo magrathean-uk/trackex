@@ -18,6 +18,7 @@ Licence texts are in LICENSES/. docs/provenance.md has the history.
 
 Donor | Licence | Use
 teslatlas-service | AGPL-3.0-only | own code, copied (design system, hub client, map view, legal generator)
+tesatlas-compute | Apache-2.0 | own code, tile rasterisation adapted into the hub (hub/src/geo/tiles.rs), Copyright 2026 MAGRATHEAN UK LTD
 Termex | AGPL-3.0-only | own code, release script pattern (tools/release/testflight.sh)
 
 Open-source components

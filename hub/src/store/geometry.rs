@@ -35,8 +35,67 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
         .optional()?)
 }
 
-/// Removes every level of `day`; returns the number of rows removed.
+/// True when `day` has geometry at `level`; reads no geometry text.
+pub fn has(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2")?
+        .exists(params![day, level])?)
+}
+
+/// True when `day` has geometry and line boxes at `level` (what a tile read needs); reads
+/// neither the text nor the boxes.
+pub fn is_warm(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT 1 FROM day_geometry g
+             JOIN day_line_boxes b ON b.day = g.day AND b.level = g.level
+             WHERE g.day = ?1 AND g.level = ?2",
+        )?
+        .exists(params![day, level])?)
+}
+
+/// Replaces the line boxes of `day` at `level` (migration 0007 has the layout).
+pub fn put_boxes(conn: &Connection, day: &str, level: u8, boxes: &[u8]) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO day_line_boxes (day, level, boxes) VALUES (?1, ?2, ?3)
+         ON CONFLICT (day, level) DO UPDATE SET boxes = excluded.boxes",
+        params![day, level, boxes],
+    )?;
+    Ok(())
+}
+
+/// The line boxes of `day` at `level`, if kept.
+pub fn get_boxes(conn: &Connection, day: &str, level: u8) -> Result<Option<Vec<u8>>, StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT boxes FROM day_line_boxes WHERE day = ?1 AND level = ?2")?
+        .query_row(params![day, level], |row| row.get(0))
+        .optional()?)
+}
+
+/// Up to `limit` days with points but without built geometry, newest first (by day text), only
+/// days before `before` when given: the background warmer's work list.
+pub fn cold_days(
+    conn: &Connection,
+    before: Option<&str>,
+    limit: usize,
+) -> Result<Vec<String>, StoreError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.day FROM day_index d
+         WHERE d.point_count > 0 AND (?1 IS NULL OR d.day < ?1)
+           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
+         ORDER BY d.day DESC LIMIT ?2",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![before, limit], |r| r.get(0))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// Removes every level of `day`; returns the number of rows removed. Every stored tile the day's
+/// bounds touch goes with it (and the bounds), so a changed or deleted day leaves no trace in a
+/// tile; the tiles rebuild on their next read.
 pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
+    super::tiles::forget_day(conn, day)?;
+    conn.execute("DELETE FROM day_line_boxes WHERE day = ?1", params![day])?;
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)
 }
 

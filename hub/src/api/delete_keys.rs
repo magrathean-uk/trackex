@@ -28,6 +28,7 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::store::StoreError;
 use crate::store::geometry;
 use crate::store::points::{IMPORT_DEVICE_ID, Source, is_run_token};
+use crate::store::tiles;
 
 /// Most timestamps in one request (the ingest batch limit).
 pub const MAX_KEYS: usize = 1000;
@@ -69,6 +70,7 @@ pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Keys
     let (deleted, kept) = state
         .with_store(move |store| delete_keys(store.conn_mut(), &set))
         .await?;
+    state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: delete keys deleted={deleted} kept={kept}"
     ));
@@ -194,6 +196,7 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     }
     for day in &days {
         geometry::clear_day(&tx, day)?;
+        tiles::retake_bounds(&tx, day)?;
     }
     // `wanted` is ascending, so `tombstoned` is too. Read after the removal: only the remaining
     // points of a day are drawn.

@@ -40,8 +40,11 @@ public final class ZoneBackup: @unchecked Sendable {
     public struct Status: Sendable, Hashable {
         public var backup: Backup
         public var settled: Bool
-        /// Live zones on this phone.
+        /// Live zones on this phone, inactive ones included.
         public var zoneCount: Int
+        /// Live zones kept but not applied: centred beyond `ZoneCircle.maxZoneCentreLatitude` (restored from a
+        /// backup made before the limit). Shown in Diagnostics.
+        public var inactiveZoneCount = 0
     }
 
     private let store: PhoneStore
@@ -57,6 +60,7 @@ public final class ZoneBackup: @unchecked Sendable {
     private var backup: Backup = .unknown
     private var isSettled = false
     private var zoneCount = 0
+    private var inactiveZoneCount = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var settledHandlers: [@Sendable () -> Void] = []
     private var retry: Task<Void, Never>?
@@ -74,7 +78,11 @@ public final class ZoneBackup: @unchecked Sendable {
 
     deinit { retry?.cancel() }
 
-    public var status: Status { lock.withLock { Status(backup: backup, settled: isSettled, zoneCount: zoneCount) } }
+    public var status: Status {
+        lock.withLock {
+            Status(backup: backup, settled: isSettled, zoneCount: zoneCount, inactiveZoneCount: inactiveZoneCount)
+        }
+    }
 
     public var settled: Bool { lock.withLock { isSettled } }
 
@@ -290,6 +298,7 @@ public final class ZoneBackup: @unchecked Sendable {
         let nowSettled = !freshInstall || adopted || ownerChose()
         let released: ([CheckedContinuation<Void, Never>], [@Sendable () -> Void]) = lock.withLock {
             zoneCount = local.zones.count
+            inactiveZoneCount = local.zones.filter { !$0.circle.staysWithinMapLatitudes }.count
             guard nowSettled, !isSettled else { return ([], []) }
             isSettled = true
             defer { waiters = []; settledHandlers = [] }

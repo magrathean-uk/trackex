@@ -3,6 +3,16 @@ import TrackexCore
 import TrackexStore
 
 extension HistoryStore {
+    /// Every day tombstone's day with its latest sequence (store order, not `deleted_at`).
+    public func dayDeletions() async throws -> [LocalDay: Int64] {
+        var result: [LocalDay: Int64] = [:]
+        for tombstone in try await store.historyTombstones() {
+            guard case let .day(day) = tombstone.target else { continue }
+            result[day] = max(result[day] ?? tombstone.sequence, tombstone.sequence)
+        }
+        return result
+    }
+
     /// A summary carries no points, so an area tombstone its reply does not reflect yet (pending, or
     /// confirmed after the request) cannot be taken out of its figures. Every day such a circle can touch
     /// (any day up to the tombstone's `deleted_at`) is marked `figuresPending` instead, with no detail read;

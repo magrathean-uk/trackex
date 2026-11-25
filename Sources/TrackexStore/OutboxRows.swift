@@ -45,6 +45,17 @@ extension PhoneStore {
         }
     }
 
+    /// The newest `limit` pending-upload points, in commit order: what the map draws on top of the tiles,
+    /// bounded so an offline import of millions of points is never read for a draw.
+    public func recentPendingPoints(limit: Int) async throws -> [Point] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+                ORDER BY point.id DESC LIMIT ?
+                """, arguments: [max(0, limit)]).map(PointRows.point).reversed()
+        }
+    }
+
     /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
     public func pendingPoints(on day: LocalDay) async throws -> [Point] {
         try await writer.read { db in

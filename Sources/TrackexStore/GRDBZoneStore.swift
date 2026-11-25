@@ -21,6 +21,7 @@ public struct GRDBZoneStore: ZoneStoring {
 
     public func save(_ zone: Zone) async throws {
         try validateRadius(zone.circle.radiusMetres)
+        guard zone.circle.staysWithinMapLatitudes else { throw StoreError.zoneBeyondMapLatitudes }
         try await edit(ZoneRecord(zone: zone, version: 0, modifiedMs: store.clock().storeMilliseconds))
     }
 
@@ -136,14 +137,18 @@ public struct GRDBZoneStore: ZoneStoring {
         }
     }
 
+    /// The active zones: every live zone except one centred beyond `ZoneCircle.maxZoneCentreLatitude`. Such a
+    /// zone can only arrive from a backup made before the limit; it stays in the store and the snapshot (so the
+    /// backup keeps it) but is applied nowhere, and `ZoneBackup.Status.inactiveZoneCount` reports it.
     static func fetchZones(_ db: Database) throws -> [Zone] {
         try Row.fetchAll(db, sql: "SELECT id, name, lat, lon, radius_m FROM zone ORDER BY name, id").compactMap { row in
             let text: String = row["id"]
             guard let id = UUID(uuidString: text) else { return nil }
-            return Zone(
+            let zone = Zone(
                 id: id, name: row["name"],
                 circle: ZoneCircle(
                     centre: Coordinate(latitude: row["lat"], longitude: row["lon"]), radiusMetres: row["radius_m"]))
+            return zone.circle.staysWithinMapLatitudes ? zone : nil
         }
     }
 

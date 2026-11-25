@@ -11,6 +11,8 @@ struct HubTransportResponse: Sendable {
     let status: Int
     let body: Data
     let etag: String?
+    /// True when `Cache-Control` says `no-store`: the reply must not be kept as final.
+    var noStore = false
 }
 
 /// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).
@@ -19,8 +21,10 @@ struct HubTransport: Sendable {
     let requestTimeout: TimeInterval
 
     /// Sends `request` only over a connection whose leaf certificate matches `tlsPin`.
-    /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`.
-    func send(_ request: URLRequest) async throws -> HubTransportResponse {
+    /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`. With
+    /// `maxBodyBytes` the body is read as it arrives and a longer one (by `Content-Length` or as read) is
+    /// abandoned with `HubError.malformedReply`, so no more than that is ever buffered.
+    func send(_ request: URLRequest, maxBodyBytes: Int? = nil) async throws -> HubTransportResponse {
         guard let url = request.url, url.scheme == "https", let host = url.host(), HubWire.isPin(tlsPin) else {
             throw HubError.pinMismatch
         }
@@ -43,9 +47,12 @@ struct HubTransport: Sendable {
         request.timeoutInterval = requestTimeout
         request.httpShouldHandleCookies = false
         do {
-            let (data, response) = try await session.data(for: request)
+            let (data, response) = try await body(of: request, in: session, limit: maxBodyBytes)
             guard delegate.pinVerified, let http = response as? HTTPURLResponse else { throw HubError.pinMismatch }
-            return HubTransportResponse(status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"))
+            let cacheControl = http.value(forHTTPHeaderField: "Cache-Control")?.lowercased() ?? ""
+            return HubTransportResponse(
+                status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"),
+                noStore: cacheControl.contains("no-store"))
         } catch let error as HubError {
             throw error
         } catch {
@@ -53,6 +60,14 @@ struct HubTransport: Sendable {
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
             throw HubError.unreachable
         }
+    }
+
+    private func body(of request: URLRequest, in session: URLSession, limit: Int?) async throws -> (Data, URLResponse) {
+        guard let limit else { return try await session.data(for: request) }
+        let (bytes, response) = try await session.bytes(for: request)
+        var collector = try BodyCollector(limit: limit, expected: response.expectedContentLength)
+        for try await byte in bytes { try collector.append(byte) }
+        return (collector.data, response)
     }
 
     /// Lowercase hex SHA-256 of a certificate's DER bytes, the form of `tls_pin`.
@@ -117,5 +132,22 @@ final class PinnedSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked 
         lock.withLock { verified = true }
         onVerified()
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
+/// A reply body read up to `limit` bytes; past it (announced or read) the reply is refused.
+struct BodyCollector {
+    let limit: Int
+    private(set) var data = Data()
+
+    init(limit: Int, expected: Int64) throws {
+        guard expected <= Int64(limit) else { throw HubError.malformedReply }
+        self.limit = limit
+        data.reserveCapacity(expected > 0 ? Int(expected) : 0)
+    }
+
+    mutating func append(_ byte: UInt8) throws {
+        guard data.count < limit else { throw HubError.malformedReply }
+        data.append(byte)
     }
 }

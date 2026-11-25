@@ -14,7 +14,7 @@ public enum HubConnectionState: Sendable, Hashable {
 /// The bearer lives only in the `SecureItemStore` (the Keychain in the app). Every request opens a fresh
 /// pinned connection; a certificate other than the pinned one is `HubError.pinMismatch` before any byte of
 /// the request, the code or the bearer is sent.
-public actor HubClient: HubAPI {
+public actor HubClient: HubAPI, HubTileFetching {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
     /// The last record read or written, shown in the pairing state when the store cannot be read at
@@ -217,6 +217,35 @@ public actor HubClient: HubAPI {
         return try await history(HubRequest(method: "GET", path: "/v1/tracks", query: query), ifNoneMatch, HubWire.tracksPage)
     }
 
+    // MARK: v1.1 route tiles
+
+    /// `GET /v1/tiles/{z}/{x}/{y}?v=2` with the device bearer over the pinned connection; a 304 for a
+    /// matching `ifNoneMatch`. The payload is binary (`RouteTilePayload`, v2, or v1 from an older hub),
+    /// returned undecoded. A partial tile (the hub still warming a day: no `ETag`, `Cache-Control:
+    /// no-store`) comes back with a nil tag, so it is never kept as final.
+    public func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
+        var request = HubRequest(
+            method: "GET", path: "/v1/tiles/\(key.z)/\(key.x)/\(key.y)",
+            query: [("v", String(RouteTilePayload.detailVersion))])
+        request.ifNoneMatch = ifNoneMatch
+        // A tile body is at most a few megabytes; a longer one is refused as it arrives, not buffered.
+        request.maxBodyBytes = RouteTilePayload.maxPayloadBytes
+        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
+        if response.status == 304 { return .notModified }
+        return .fresh(response.body, etag: response.noStore ? nil : response.etag)
+    }
+
+    /// `GET /v1/tiles/summary` with the device bearer over the pinned connection; a 304 for a matching
+    /// `ifNoneMatch`. The JSON body is returned undecoded (`RouteTileSummary.decode`), so it can be saved as sent.
+    public func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
+        var request = HubRequest(method: "GET", path: "/v1/tiles/summary")
+        request.ifNoneMatch = ifNoneMatch
+        request.maxBodyBytes = RouteTileSummary.maxBytes
+        let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
+        if response.status == 304 { return .notModified }
+        return .fresh(response.body, etag: response.etag)
+    }
+
     // MARK: Interface 5
 
     public func deleteDay(_ date: LocalDay) async throws -> Int {
@@ -285,6 +314,7 @@ public actor HubClient: HubAPI {
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"
         case "/v1/points/delete-keys": "delete_keys"
+        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
         case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
         default: "other"
         }
@@ -304,7 +334,8 @@ public actor HubClient: HubAPI {
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout).send(urlRequest)
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout)
+            .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
     }
 
     private func decode<Value>(_ body: () throws -> Value) throws -> Value {
@@ -336,6 +367,8 @@ struct HubRequest: Sendable {
     var query: [(String, String)] = []
     var body: Data?
     var ifNoneMatch: String?
+    /// The longest body accepted, or nil for any (`HubTransport.send`).
+    var maxBodyBytes: Int?
 
     /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

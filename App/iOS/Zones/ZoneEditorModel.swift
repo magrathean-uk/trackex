@@ -40,6 +40,7 @@ struct PurgeOffer: Equatable, Identifiable {
 final class ZoneEditorModel {
     static let defaultRadiusMetres: Double = 150
     static let radiusRange = Contract.circleRadiusRange
+    static let polarMessage = "A zone cannot be centred beyond 84 degrees latitude, near where the map ends."
 
     private(set) var zones: [Zone] = []
     var selection: UUID?
@@ -125,6 +126,10 @@ final class ZoneEditorModel {
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
+        guard zone.circle.staysWithinMapLatitudes else {
+            errorMessage = Self.polarMessage
+            return
+        }
         // Bound to this draft before the await: the owner may cancel and open another draft while the
         // write is in flight; the result must not clear that draft or borrow its isNewDraft. A failure is
         // still reported, since it belongs to the save, not to the draft on screen.

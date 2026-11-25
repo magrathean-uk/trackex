@@ -65,7 +65,10 @@ enum ZoneRestore {
         case .unreadable: "\(zones), backup unreadable; kept until you replace it"
         }
         let settledLine = status.settled ? "" : "\nZones not settled: tracking, watch zones and imports wait"
-        return "Zone backup: \(backupLine)\(settledLine)"
+        let inactive = status.inactiveZoneCount
+        let inactiveLine = inactive == 0 ? "" : "\n\(inactive == 1 ? "1 restored zone is" : "\(inactive) restored zones are") "
+            + "kept but inactive: centred beyond 84 degrees latitude, where the map cannot hide it"
+        return "Zone backup: \(backupLine)\(settledLine)\(inactiveLine)"
     }
 
     static var backupUnreadable: Bool { backup?.status.backup == .unreadable }

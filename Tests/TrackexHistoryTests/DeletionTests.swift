@@ -165,6 +165,26 @@ import TrackexStore
         #expect(await rig.hub.requests.map(\.ifNoneMatch) == [nil, nil])
     }
 
+    /// The review's clock case: tracks read at 10:01, the phone clock set back, the day deleted at 10:00. The
+    /// deletion's `deleted_at` is older than the read, but its store sequence is newer, so the map drops the day.
+    @Test func aDeletionAfterTheClockWentBackIsStillNewerThanTheRead() async throws {
+        let rig = try Rig()
+        await scripted(rig)
+        let read = try await rig.history.tracks(period: .all, level: 3)
+        #expect(read.value.days.map(\.date).contains(day1))
+        rig.clock.advance(-60)
+        _ = try await rig.store.deleteLocally(.day(day1))
+        let deletion = try #require(try await rig.store.historyTombstones().last)
+        #expect(deletion.deletedAt < read.fetchedAt)
+        let sequence = try #require(try await rig.history.dayDeletions()[day1])
+        #expect(sequence > read.deletionSequence)
+
+        // A read scrubbed after the deletion carries its sequence and no longer holds the day.
+        let next = try await rig.history.tracks(period: .all, level: 3)
+        #expect(next.deletionSequence == sequence)
+        #expect(!next.value.days.map(\.date).contains(day1))
+    }
+
     /// #75: after a completed purge with no active zone, a route recorded later through the former area is shown
     /// and exported; the history values carry the purge, so nothing else clips it.
     @Test func aRouteRecordedAfterACompletedPurgeIsNeitherScrubbedNorClipped() async throws {

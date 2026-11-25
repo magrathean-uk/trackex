@@ -143,6 +143,7 @@ fn auth_tls_concurrent_initialisers_wait_and_share_one_identity() {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(dir.join(tls::IDENTITY_LOCK_FILE))
         .unwrap();
     lock.lock().unwrap();

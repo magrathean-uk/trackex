@@ -1,0 +1,666 @@
+//! `GET /v1/tiles/{z}/{x}/{y}` (v1.1): one 512-pixel Web Mercator route tile of the all-time map,
+//! built only from the cached per-day geometry (`day_geometry`), never from raw points, so the
+//! phone's zone filtering, deletions and tombstone breaks hold exactly as in `GET /v1/tracks`.
+//!
+//! The strong `ETag` is a hash of the tile key, the payload format and every (day, generation)
+//! with a box touching the tile, read from the `day_bounds` R*Tree and `day_index` alone (the
+//! boxes, one per day and 1/8-degree cell of its points, are kept at write time, never taken on a
+//! read): a 304, an empty tile and a current stored tile cost one indexed query and no build, and
+//! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
+//! is not stored. A build reads the touching days newest first and stops at the segment cap,
+//! repeats included.
+//!
+//! A read never builds day geometry: the background warmer (`api::warm`) keeps it built after
+//! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
+//! carries the warm days only, without an `ETag` and with `Cache-Control: no-store`, so no client
+//! or cache keeps it as final; it is not stored, and the warmer is nudged.
+//!
+//! The payload format is chosen by the query: none or `v=1` is payload v1 (segments only), `v=2`
+//! payload v2 (each segment with its newest day and speed band). The hub builds and stores v2 and
+//! serves v1 as its segments alone; the `ETag` covers the version, so the two never share a tag.
+
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, RawQuery, State};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use rusqlite::Connection;
+
+use super::history::etag_matches;
+use super::{ApiError, ApiState, log_stderr};
+use crate::auth::token;
+use crate::geo::day::warm_lines_in_tile;
+use crate::geo::tiles::{
+    FORMAT_VERSION, FORMAT_VERSION_V2, MAX_DRAWS_PER_TILE, TileSegments, add_lines, decode_v2,
+    empty_payload_version, encode_v2, level_for_zoom, spread_order, v1_from_v2,
+};
+use crate::geo::{json_number, parse_date};
+use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
+use crate::store::{StoreError, geometry};
+
+/// `GET /v1/tiles/{z}/{x}/{y}`.
+pub async fn tile(
+    State(state): State<ApiState>,
+    path: Result<Path<(String, String, String)>, PathRejection>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let Some((z, x, y)) = path.ok().and_then(|Path((z, x, y))| parse_key(&z, &x, &y)) else {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "z is 2..16 and x and y are 0..2^z-1, in decimal",
+        )
+        .into_response();
+    };
+    let Some(version) = parse_version(query.as_deref()) else {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the only query is v=1 or v=2",
+        )
+        .into_response();
+    };
+    let reply = state
+        .with_store(move |store| {
+            let conn = store.conn();
+            let days = tiles::touching(conn, z, x, y)?;
+            let tag = validator(version, z, x, y, &days);
+            if etag_matches(&headers, &tag) {
+                return Ok((tag, None));
+            }
+            let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+            let built = payload(conn, z, x, y, &days, &stored_tag)?;
+            Ok((tag, Some(built.into_version(version))))
+        })
+        .await;
+    let (tag, built) = match reply {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
+    let octets = HeaderValue::from_static("application/octet-stream");
+    match built {
+        None => (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response(),
+        Some(Built::Final(body)) => {
+            (StatusCode::OK, [(CONTENT_TYPE, octets), (ETAG, etag)], body).into_response()
+        }
+        Some(Built::Partial { body, unreadable }) => {
+            state.nudge_warmer(unreadable);
+            let no_store = HeaderValue::from_static("no-store");
+            (
+                StatusCode::OK,
+                [(CONTENT_TYPE, octets), (CACHE_CONTROL, no_store)],
+                body,
+            )
+                .into_response()
+        }
+    }
+}
+
+/// `GET /v1/tiles/summary` (additive): what a client drawing from tiles needs instead of the
+/// whole-history tracks read, as a small JSON object with a strong `ETag` (304 on a match). Keys,
+/// in order: `revision`, a hash of the builder revision and the hub's data revision, which moves
+/// whenever any tile validator can move (a client revalidates its tiles only when it changed, and
+/// the warmer building geometry does not move it); `deletions`, the hub's deletion sequence, which
+/// never falls; `days`, the listed days (days with points, less any whose level-3 geometry is
+/// built and empty) as `{first, span, bits}` (`first` the earliest listed day, `span` the days
+/// from it to the last inclusive, `bits` the base64 of a bitmap in which bit `i` of the stream,
+/// byte `i / 8` least significant bit first, is set when day `first + i` is listed), or null with
+/// none; `day_count`; `vertices`, the level-3 vertices of the built days (a cold day counts none
+/// until the warmer builds it); `points`, the stored points; `cold`, the days with points and no
+/// level-3 geometry; and `bounds`, `{west, south, east, north}` in degrees around every day's point
+/// boxes (up to about 0.6 degrees wider than the points), taken from the root node of the
+/// `day_bounds` R*Tree, or null with no points.
+///
+/// The `ETag` comes from the one `tile_summary_state` row, so a 304 reads nothing else. A 200 reads
+/// the day index (index only, one pass) and one R*Tree node, never the boxes or any geometry
+/// text, and its body is at most [`SUMMARY_MAX_BYTES`] (about 0.6 MB at the widest span the store
+/// can hold, 0000-01-01 to 9999-12-31).
+pub async fn summary(
+    State(state): State<ApiState>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if query.as_deref().is_some_and(|q| !q.is_empty()) {
+        return ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_query",
+            "the tile summary takes no query",
+        )
+        .into_response();
+    }
+    let reply = state
+        .with_store(move |store| {
+            let conn = store.conn();
+            let counters = summary_state(conn)?;
+            let tag = summary_tag(&counters);
+            if etag_matches(&headers, &tag) {
+                return Ok((tag, None));
+            }
+            Ok((tag, Some(summary_body(conn, &counters)?)))
+        })
+        .await;
+    let (tag, body) = match reply {
+        Ok(r) => r,
+        Err(e) => return e.into_response(),
+    };
+    let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
+    match body {
+        None => (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response(),
+        Some(body) if body.len() > SUMMARY_MAX_BYTES => {
+            log_stderr(&format!(
+                "trackex-hub: tile summary of {} bytes exceeds {SUMMARY_MAX_BYTES}",
+                body.len()
+            ));
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error; retry later",
+            )
+            .into_response()
+        }
+        Some(body) => (
+            StatusCode::OK,
+            [
+                (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+                (ETAG, etag),
+            ],
+            body,
+        )
+            .into_response(),
+    }
+}
+
+/// The most a `GET /v1/tiles/summary` body may hold (the phone reads at most 4 MiB).
+pub(crate) const SUMMARY_MAX_BYTES: usize = 1 << 20;
+
+/// The counters of migration 8: data revision, geometry revision, deletions.
+struct SummaryState {
+    data: i64,
+    geometry: i64,
+    deletions: i64,
+}
+
+/// The query of [`summary_state`]: the one counter row.
+const SUMMARY_STATE_SQL: &str =
+    "SELECT data_revision, geometry_revision, deletions FROM tile_summary_state";
+
+fn summary_state(conn: &Connection) -> Result<SummaryState, StoreError> {
+    Ok(conn.prepare_cached(SUMMARY_STATE_SQL)?.query_row([], |r| {
+        Ok(SummaryState {
+            data: r.get(0)?,
+            geometry: r.get(1)?,
+            deletions: r.get(2)?,
+        })
+    })?)
+}
+
+/// The first 32 hex characters of the SHA-256 of `text`.
+fn hash32(text: &str) -> String {
+    token::hex(&token::sha256(text.as_bytes()))[..32].to_owned()
+}
+
+/// The summary's strong validator: moves with any change of the counters.
+fn summary_tag(c: &SummaryState) -> String {
+    format!(
+        "\"{}\"",
+        hash32(&format!(
+            "summary|v2|r{BUILD_REVISION}|{}|{}|{}",
+            c.data, c.geometry, c.deletions
+        ))
+    )
+}
+
+/// The `days` bitmap of the listed day numbers (days since 1970, any order): the earliest, the
+/// span to the latest inclusive and the bits, least significant bit first; `None` without a day.
+fn day_bitmap(days: &[i64]) -> Option<(i64, usize, Vec<u8>)> {
+    let first = *days.iter().min()?;
+    let last = *days.iter().max()?;
+    let span = usize::try_from(last - first).ok()? + 1;
+    let mut bits = vec![0u8; span.div_ceil(8)];
+    for d in days {
+        let i = usize::try_from(d - first).expect("not below the earliest");
+        bits[i / 8] |= 1 << (i % 8);
+    }
+    Some((first, span, bits))
+}
+
+/// Standard base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(n >> (18 - 6 * i) & 63) as usize]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The `GET /v1/tiles/summary` body at the counters `c`.
+fn summary_body(conn: &Connection, c: &SummaryState) -> Result<String, StoreError> {
+    let (mut listed, mut first_day) = (Vec::new(), None::<(i64, String)>);
+    let (mut vertices, mut points, mut cold) = (0u64, 0u64, 0u64);
+    let mut stmt = conn.prepare_cached(
+        "SELECT d.day, d.point_count, g.vertex_count FROM day_index d
+         LEFT JOIN day_geometry g ON g.day = d.day AND g.level = 3
+         WHERE d.point_count > 0 ORDER BY d.day",
+    )?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let day: String = row.get(0)?;
+        let point_count: i64 = row.get(1)?;
+        let count: Option<i64> = row.get(2)?;
+        points += u64::try_from(point_count).unwrap_or(0);
+        match count {
+            None => cold += 1,
+            Some(n) => vertices += u64::try_from(n).unwrap_or(0),
+        }
+        if count == Some(0) {
+            continue;
+        }
+        let Some(number) = parse_date(&day) else {
+            continue;
+        };
+        if first_day.as_ref().is_none_or(|(n, _)| number < *n) {
+            first_day = Some((number, day));
+        }
+        listed.push(number);
+    }
+    let revision = hash32(&format!("summary-revision|r{BUILD_REVISION}|{}", c.data));
+    let mut s = format!(
+        r#"{{"revision":"{revision}","deletions":{},"days":"#,
+        c.deletions
+    );
+    match (day_bitmap(&listed), first_day) {
+        (Some((_, span, bits)), Some((_, first))) => s.push_str(&format!(
+            r#"{{"first":"{first}","span":{span},"bits":"{}"}}"#,
+            base64(&bits)
+        )),
+        _ => s.push_str("null"),
+    }
+    s.push_str(&format!(
+        r#","day_count":{},"vertices":{vertices},"points":{points},"cold":{cold},"bounds":"#,
+        listed.len()
+    ));
+    match tiles::root_bounds(conn)? {
+        Some(b) => {
+            let lat = |v: f64| v.clamp(-90.0, 90.0);
+            let lon = |v: f64| v.clamp(-180.0, 180.0);
+            s.push_str(&format!(
+                r#"{{"west":{},"south":{},"east":{},"north":{}}}"#,
+                json_number(lon(b.min_lon)),
+                json_number(lat(b.min_lat)),
+                json_number(lon(b.max_lon)),
+                json_number(lat(b.max_lat)),
+            ));
+        }
+        None => s.push_str("null"),
+    }
+    s.push('}');
+    Ok(s)
+}
+
+/// A tile payload: final (every day it reached was warm) or partial (some were cold).
+#[derive(Debug, PartialEq)]
+enum Built {
+    Final(Vec<u8>),
+    /// Built from the warm days only; `unreadable` holds the cold days whose rows exist but could
+    /// not be read (the warmer finds missing rows itself).
+    Partial {
+        body: Vec<u8>,
+        unreadable: Vec<String>,
+    },
+}
+
+impl Built {
+    /// The payload in format `version`: v2 as built, v1 its segments alone.
+    fn into_version(self, version: u32) -> Self {
+        if version == FORMAT_VERSION_V2 {
+            return self;
+        }
+        let v1 = |body: Vec<u8>| v1_from_v2(&body).expect("the hub's own v2 payload decodes");
+        match self {
+            Built::Final(body) => Built::Final(v1(body)),
+            Built::Partial { body, unreadable } => Built::Partial {
+                body: v1(body),
+                unreadable,
+            },
+        }
+    }
+}
+
+/// The payload version the query asks for: none or `v=1` is 1, `v=2` is 2; anything else none.
+fn parse_version(query: Option<&str>) -> Option<u32> {
+    match query {
+        None | Some("") | Some("v=1") => Some(FORMAT_VERSION),
+        Some("v=2") => Some(FORMAT_VERSION_V2),
+        _ => None,
+    }
+}
+
+/// `z/x/y` in plain decimal (at most 5 digits each) within the served range.
+fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
+    let num = |s: &str| -> Option<u32> {
+        (!s.is_empty() && s.len() <= 5 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
+    };
+    let z = u8::try_from(num(z)?).ok()?;
+    if !(MIN_ZOOM..=MAX_ZOOM).contains(&z) {
+        return None;
+    }
+    let (x, y) = (num(x)?, num(y)?);
+    let n = 1u32 << z;
+    (x < n && y < n).then_some((z, x, y))
+}
+
+/// Revision of the tile builder inside a payload version, part of every validator: a build rule
+/// change (here the v2 speed bin and weight bytes, spread day order, thinning by weight and the
+/// 16 384-segment cap) makes every stored tile and every phone's cached tag stale at once.
+pub(crate) const BUILD_REVISION: u32 = 3;
+
+/// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
+/// pairs that touch it.
+fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> String {
+    let mut s = format!("tile|{version}|r{BUILD_REVISION}|{z}|{x}|{y}");
+    for (day, generation) in days {
+        s.push_str(&format!("|{day}:{generation}"));
+    }
+    format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32])
+}
+
+/// The payload v2 of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
+/// otherwise drawn from the days' built geometry at the zoom's level, the days in `spread_order`
+/// (newest first, then spread over every age) until the work budget, thinned by weight. Never builds a day: a cold day is skipped and makes the payload partial. Only a
+/// final payload is stored; a failed store is logged and the next read draws the tile again.
+fn payload(
+    conn: &Connection,
+    z: u8,
+    x: u32,
+    y: u32,
+    days: &[(String, i64)],
+    tag: &str,
+) -> Result<Built, StoreError> {
+    payload_within(conn, (z, x, y), days, tag, MAX_DRAWS_PER_TILE)
+}
+
+/// [`payload`] with the build's draw budget given.
+fn payload_within(
+    conn: &Connection,
+    (z, x, y): (u8, u32, u32),
+    days: &[(String, i64)],
+    tag: &str,
+    draw_limit: usize,
+) -> Result<Built, StoreError> {
+    if days.is_empty() {
+        return Ok(Built::Final(empty_payload_version(FORMAT_VERSION_V2)));
+    }
+    // A stored row that is not a well-formed payload v2 is built again.
+    if let Some((stored, payload)) = tiles::get(conn, z, x, y)?
+        && stored == tag
+        && decode_v2(&payload).is_some()
+    {
+        return Ok(Built::Final(payload));
+    }
+    let level = level_for_zoom(z);
+    let mut segments = TileSegments::with_draw_limit(draw_limit);
+    let mut cold = false;
+    let mut unreadable = Vec::new();
+    let mut order = spread_order(days.len());
+    for offset in order.by_ref() {
+        let (day, _) = &days[days.len() - 1 - offset];
+        segments.begin_day(day);
+        let Some(lines) = warm_lines_in_tile(conn, day, level, (z, x, y))? else {
+            cold = true;
+            if geometry::has(conn, day, level)? {
+                unreadable.push(day.clone());
+            }
+            continue;
+        };
+        if !add_lines(&mut segments, &lines, z, x, y) {
+            break;
+        }
+    }
+    // The draw budget ended the loop early: the days it did not reach still decide whether the
+    // payload is final, so each is tested for warmth (rows only, no geometry text read).
+    for offset in order {
+        let (day, _) = &days[days.len() - 1 - offset];
+        if !geometry::is_warm(conn, day, level)? {
+            cold = true;
+            if geometry::has(conn, day, level)? {
+                unreadable.push(day.clone());
+            }
+        }
+    }
+    let payload = encode_v2(z, x, y, &segments);
+    if cold {
+        return Ok(Built::Partial {
+            body: payload,
+            unreadable,
+        });
+    }
+    if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
+        log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
+    }
+    Ok(Built::Final(payload))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_key_is_decimal_within_range() {
+        assert_eq!(parse_key("2", "0", "3"), Some((2, 0, 3)));
+        assert_eq!(parse_key("16", "65535", "0"), Some((16, 65535, 0)));
+        for (z, x, y) in [
+            ("1", "0", "0"),
+            ("17", "0", "0"),
+            ("2", "4", "0"),
+            ("2", "0", "4"),
+            ("2", "+1", "0"),
+            ("2", "-1", "0"),
+            ("2", "", "0"),
+            ("02", "0", "000001"),
+            ("2", "1.0", "0"),
+        ] {
+            assert_eq!(parse_key(z, x, y), None, "{z}/{x}/{y}");
+        }
+    }
+
+    #[test]
+    fn tiles_version_comes_from_the_query() {
+        assert_eq!(parse_version(None), Some(1));
+        assert_eq!(parse_version(Some("")), Some(1));
+        assert_eq!(parse_version(Some("v=1")), Some(1));
+        assert_eq!(parse_version(Some("v=2")), Some(2));
+        for q in ["v=3", "v=02", "V=2", "v=2&v=1", "x=1", "v="] {
+            assert_eq!(parse_version(Some(q)), None, "{q}");
+        }
+    }
+
+    #[test]
+    fn tiles_validator_follows_days_and_generations() {
+        let a = validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]);
+        assert_eq!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]));
+        assert_ne!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 4)]));
+        assert_ne!(a, validator(1, 5, 1, 3, &[("2026-01-01".into(), 3)]));
+        assert_ne!(a, validator(1, 5, 1, 2, &[]));
+        assert_ne!(a, validator(2, 5, 1, 2, &[("2026-01-01".into(), 3)]));
+        assert_eq!(a.len(), 34);
+    }
+
+    #[test]
+    fn tiles_summary_base64_matches_rfc_4648_vectors() {
+        for (input, expected) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(input.as_bytes()), expected);
+        }
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+    }
+
+    #[test]
+    fn tiles_summary_bitmap_sets_bit_i_of_byte_i_div_8_low_bit_first() {
+        assert_eq!(day_bitmap(&[]), None);
+        assert_eq!(day_bitmap(&[100]), Some((100, 1, vec![1])));
+        // Days 100, 102, 109 (any order): bits 0, 2, 9 of 10.
+        assert_eq!(
+            day_bitmap(&[109, 100, 102]),
+            Some((100, 10, vec![0b0000_0101, 0b0000_0010]))
+        );
+        let (_, span, bits) = day_bitmap(&[0, 8]).unwrap();
+        assert_eq!((span, bits), (9, vec![1, 1]));
+    }
+
+    use crate::geo::day::warm_step;
+    use crate::geo::tiles::normalised;
+    use crate::store::Store;
+    use crate::store::points::{NewPoint, Source, insert_point};
+    use rusqlite::{StatementStatus, params};
+
+    fn temp_store(tag: &str) -> (Store, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("trackex-api-tiles-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (Store::open(&dir.join("hub.sqlite")).unwrap(), dir)
+    }
+
+    /// `n` phone points of `day` (UTC, offset 0), 0.001 degrees apart going east from `(lat, lon)`.
+    fn put_day(conn: &Connection, day: &str, lat: f64, lon: f64, n: i64) {
+        let noon = parse_date(day).unwrap() * 86_400_000 + 43_200_000;
+        for i in 0..n {
+            let p = NewPoint {
+                device_id: "d".into(),
+                ts_ms: noon + i * 20_000,
+                utc_offset_min: 0,
+                lat,
+                lon: lon + i as f64 * 0.001,
+                altitude: None,
+                horizontal_accuracy: 5.0,
+                speed: 5.0,
+                course: -1.0,
+                source: Source::Phone,
+                event: None,
+                synthetic: false,
+                break_before: false,
+                keep: false,
+                import_run: None,
+            };
+            assert!(insert_point(conn, &p).unwrap());
+        }
+    }
+
+    /// The z16 tile holding the middle of a 5-point track from `(50, 10)`.
+    fn tile_key() -> (u8, u32, u32) {
+        let (nx, ny) = normalised(50.0, 10.002).unwrap();
+        (16, (nx * 65_536.0) as u32, (ny * 65_536.0) as u32)
+    }
+
+    #[test]
+    fn tiles_a_cold_day_behind_the_draw_budget_makes_the_payload_partial() {
+        // Review input (B3 medium 10): the draw budget ended the loop before a cold touching day
+        // was looked at, so the payload came back final, stored and ETagged.
+        let (store, dir) = temp_store("m10");
+        let conn = store.conn();
+        let days = ["2026-06-10", "2026-06-11", "2026-06-12"];
+        for day in days {
+            put_day(conn, day, 50.0, 10.0, 5);
+        }
+        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let (z, x, y) = tile_key();
+        let touching = tiles::touching(conn, z, x, y).unwrap();
+        assert_eq!(touching.len(), 3);
+
+        // All warm: final and stored, even when the budget ends the build early.
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
+        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        assert!(matches!(built, Built::Final(_)));
+        assert!(tiles::get(conn, z, x, y).unwrap().is_some());
+        conn.execute("DELETE FROM tiles", []).unwrap();
+
+        // The middle day is read last (spread order 0, 2, 1) and is cold.
+        crate::store::geometry::clear_day(conn, days[1]).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        assert!(matches!(built, Built::Partial { .. }), "{built:?}");
+        assert!(tiles::get(conn, z, x, y).unwrap().is_none(), "not stored");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// VM steps the statement `sql` takes.
+    fn steps(conn: &Connection, sql: &str) -> i32 {
+        let mut stmt = conn.prepare(sql).unwrap();
+        let mut rows = stmt.query([]).unwrap();
+        while rows.next().unwrap().is_some() {}
+        drop(rows);
+        stmt.get_status(StatementStatus::VmStep)
+    }
+
+    #[test]
+    fn tiles_summary_validator_and_bounds_cost_the_same_at_any_history_size() {
+        // Review input (B5): the summary scanned every R*Tree row, even for a 304.
+        let (store, dir) = temp_store("b5-cost");
+        let conn = store.conn();
+        put_day(conn, "2026-06-10", 50.0, 10.0, 5);
+        let small = (
+            steps(conn, SUMMARY_STATE_SQL),
+            steps(conn, tiles::ROOT_NODE_SQL),
+            steps(conn, "SELECT min(min_lon) FROM day_bounds"),
+        );
+        // One day in 20 000 boxes (a 1/8-degree grid of points), more than a depth-1 tree holds.
+        let tx = conn.unchecked_transaction().unwrap();
+        for i in 0..20_000i64 {
+            let (lat, lon) = (
+                -60.0 + (i / 200) as f64 * 0.125,
+                -80.0 + (i % 200) as f64 * 0.125,
+            );
+            tx.execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                 horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('d', ?1, 0, '2026-06-11', ?2, ?3, 5.0, 5.0, -1.0, 'phone', 0, 0, 0)",
+                params![1_781_000_000_000i64 + i, lat + 0.01, lon + 0.01],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+        let big = (
+            steps(conn, SUMMARY_STATE_SQL),
+            steps(conn, tiles::ROOT_NODE_SQL),
+            steps(conn, "SELECT min(min_lon) FROM day_bounds"),
+        );
+        assert_eq!(small.0, big.0, "the validator reads one row");
+        assert_eq!(small.1, big.1, "the root node is one row at any size");
+        assert!(big.2 > 100 * small.2, "the scan grows: {small:?} {big:?}");
+        let depth: i64 = conn
+            .query_row(
+                "SELECT data FROM day_bounds_node WHERE nodeno = 1",
+                [],
+                |r| {
+                    r.get::<_, Vec<u8>>(0)
+                        .map(|d| i64::from(u16::from_be_bytes([d[0], d[1]])))
+                },
+            )
+            .unwrap();
+        assert!(depth >= 2, "tree depth {depth}");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
