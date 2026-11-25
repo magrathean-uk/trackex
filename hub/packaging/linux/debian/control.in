@@ -1,0 +1,20 @@
+Package: trackex-hub
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Magrathean UK Ltd <contact+trackex@magrathean.uk>
+Installed-Size: @SIZE@
+Depends: adduser, init-system-helpers (>= 1.54), util-linux
+Recommends: systemd
+Section: net
+Priority: optional
+Homepage: https://magrathean.uk/solutions/trackex/
+Description: self-hosted hub for Trackex location history
+ The Trackex iPhone app uploads its location history to this hub, which
+ stores it in SQLite and serves the all-time map back to the owner's devices.
+ .
+ The package installs a systemd service running as its own user. On first
+ install it writes /etc/trackex-hub/config.toml for the local network (port
+ 8443, private peers only) and keeps its data under /var/lib/trackex-hub.
+ Pair a phone with: sudo trackex-hub invite --qr
+ .
+ Purging the package deletes the config, the database and the service user.

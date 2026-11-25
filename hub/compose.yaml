@@ -1,0 +1,39 @@
+# trackex hub in Docker, built locally from this directory (no registry).
+#
+#   TRACKEX_PUBLISH_ADDRESS=192.168.1.20 docker compose up -d --build
+#   docker compose exec hub trackex-hub invite --qr
+#
+# TRACKEX_PUBLISH_ADDRESS is required and must be this host's private IPv4 LAN address (or 127.0.0.1):
+# the port is published on that address only. With bridge networking the hub may see the Docker
+# gateway as every peer, so its own private-peer filter cannot keep the internet out; binding the
+# published port to a private host address does. The entrypoint refuses a public or wildcard
+# address. TRACKEX_ADVERTISE_HOST (default: the publish address) is the name or address phones use
+# and the certificate names; it and TRACKEX_PORT (default 8443, the same inside and outside) are
+# written into the config on the first start only. Data, config, certificate and key live in the
+# trackex-hub volume; `docker compose down -v` deletes them.
+name: trackex-hub
+
+services:
+  hub:
+    build: .
+    image: trackex-hub:local
+    restart: unless-stopped
+    init: true
+    environment:
+      TRACKEX_PUBLISH_ADDRESS: ${TRACKEX_PUBLISH_ADDRESS:?set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address}
+      TRACKEX_ADVERTISE_HOST: ${TRACKEX_ADVERTISE_HOST:-}
+      TRACKEX_PORT: ${TRACKEX_PORT:-8443}
+    ports:
+      - ${TRACKEX_PUBLISH_ADDRESS:?set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address}:${TRACKEX_PORT:-8443}:${TRACKEX_PORT:-8443}
+    volumes:
+      - trackex-hub:/var/lib/trackex-hub
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  trackex-hub:
