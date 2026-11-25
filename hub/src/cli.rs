@@ -45,13 +45,33 @@ pub const DEFAULT_PORT: u16 = 8443;
 /// Longest `invite --minutes`.
 pub const MAX_INVITE_MINUTES: u32 = 1440;
 
-/// The platform's default configuration file: `/etc/trackex-hub/config.toml` on Linux and other
-/// Unix systems, `~/Library/Application Support/Trackex Hub/config.toml` on macOS.
+/// The platform's default configuration file: `~/Library/Application Support/Trackex
+/// Hub/config.toml` on macOS; on Linux and other Unix systems the per-user one `setup` writes
+/// (`~/.local/share/trackex-hub/config.toml`, or below `$XDG_DATA_HOME`) when it exists, else
+/// `/etc/trackex-hub/config.toml` (the Debian package's).
 pub fn default_config() -> PathBuf {
-    match macos_data_dir() {
-        Some(dir) => dir.join("config.toml"),
-        None => PathBuf::from(DEFAULT_CONFIG),
+    if let Some(dir) = macos_data_dir() {
+        return dir.join("config.toml");
     }
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute());
+    let xdg = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute());
+    default_linux_config(home.as_deref(), xdg.as_deref(), Path::exists)
+}
+
+/// [`default_config`] on Linux: the per-user config below `home` when `exists` says it is there,
+/// else [`DEFAULT_CONFIG`].
+pub fn default_linux_config(
+    home: Option<&Path>,
+    xdg_data_home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+) -> PathBuf {
+    home.map(|home| crate::setup::linux_data_dir(home, xdg_data_home).join("config.toml"))
+        .filter(|path| exists(path))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG))
 }
 
 /// The platform's default database for `init`: [`config::DEFAULT_DATABASE`] on Linux,
@@ -76,6 +96,14 @@ pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
        trackex-hub --version
 
 commands:
+  setup [--port <n>] [--advertise-host <host>]
+                        set the hub up for this user in one step: write a LAN config
+                        if there is none, install and start the service (LaunchAgent
+                        on macOS, systemd user service on Linux), wait until it is
+                        ready and print a pairing QR code; safe to run again
+  setup --uninstall [--delete-data]
+                        stop and remove the service; the data stays unless
+                        --delete-data
   init [--port <n>] [--advertise-host <host>] [--database <path>]
                         write a LAN config for a public install (listens on all
                         interfaces, serves private source addresses only)
@@ -91,8 +119,9 @@ commands:
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
 
-The configuration defaults to /etc/trackex-hub/config.toml on Linux and to
-~/Library/Application Support/Trackex Hub/config.toml on macOS.";
+The configuration defaults to ~/Library/Application Support/Trackex Hub/config.toml
+on macOS; on Linux to ~/.local/share/trackex-hub/config.toml when setup wrote it,
+else /etc/trackex-hub/config.toml.";
 
 /// A parsed subcommand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +134,10 @@ pub enum Command {
         database: Option<PathBuf>,
     },
     Serve,
+    Setup(crate::setup::SetupOptions),
+    Uninstall {
+        delete_data: bool,
+    },
     Invite {
         qr: bool,
         minutes: Option<u32>,
@@ -160,6 +193,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
         ("serve", []) => Command::Serve,
         ("invite", rest) => parse_invite(rest)?,
         ("init", rest) => parse_init(rest)?,
+        ("setup", rest) => parse_setup(rest)?,
         ("status", []) => Command::Status,
         ("devices", []) => Command::Devices,
         ("migrate", []) => Command::Migrate,
@@ -221,6 +255,36 @@ fn parse_invite(rest: &[OsString]) -> Result<Command, String> {
         }
     }
     Ok(Command::Invite { qr, minutes })
+}
+
+fn parse_setup(rest: &[OsString]) -> Result<Command, String> {
+    if rest.first().and_then(|a| a.to_str()) == Some("--uninstall") {
+        return match rest[1..]
+            .iter()
+            .map(|a| a.to_str())
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [] => Ok(Command::Uninstall { delete_data: false }),
+            [Some("--delete-data")] => Ok(Command::Uninstall { delete_data: true }),
+            _ => Err("setup --uninstall takes only --delete-data".to_owned()),
+        };
+    }
+    match parse_init(rest) {
+        Ok(Command::Init {
+            port,
+            advertise_host,
+            database: None,
+        }) => {
+            let explicit_port = rest.iter().any(|a| a == "--port");
+            Ok(Command::Setup(crate::setup::SetupOptions {
+                port: explicit_port.then_some(port),
+                advertise_host,
+            }))
+        }
+        Ok(_) => Err("setup does not take --database".to_owned()),
+        Err(e) => Err(e.replace("init does not take", "setup does not take")),
+    }
 }
 
 fn parse_init(rest: &[OsString]) -> Result<Command, String> {
@@ -291,7 +355,7 @@ cli_error_from!(
     std::io::Error
 );
 
-/// Runs a parsed command; `Help`, `Version` and `Init` need no existing config.
+/// Runs a parsed command; `Help`, `Version`, `Init` and `setup` need no existing config.
 pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     match &invocation.command {
         Command::Help => {
@@ -315,12 +379,22 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
             let database = database.clone().unwrap_or_else(default_database);
             return init(&invocation.config, bind, &host, &database);
         }
+        Command::Setup(options) => {
+            return crate::setup::run_setup(options, &mut crate::setup::RealSystem);
+        }
+        Command::Uninstall { delete_data } => {
+            return crate::setup::run_uninstall(*delete_data, &mut crate::setup::RealSystem);
+        }
         _ => {}
     }
     let config = Config::load(&invocation.config)
         .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
     match &invocation.command {
-        Command::Help | Command::Version | Command::Init { .. } => Ok(()),
+        Command::Help
+        | Command::Version
+        | Command::Init { .. }
+        | Command::Setup(_)
+        | Command::Uninstall { .. } => Ok(()),
         Command::Serve => serve(&config),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
@@ -603,7 +677,7 @@ pub fn invitation_lifetime_ms(qr: bool, minutes: Option<u32>) -> i64 {
 /// stored only as its hash, and the code's expiry. With `qr`, the same line is first drawn as a
 /// QR code (the phone's scanner reads exactly that line); a terminal too narrow for it is
 /// refused before any invitation is written.
-fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
+pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
     let conn = open_existing(&config.database)?;
@@ -762,7 +836,7 @@ pub fn wildcard_warning(config: &Config) -> Option<String> {
 
 /// Creates `dir` (and missing parents) private to the user (0700, whatever the umask); an
 /// existing directory is left as it is.
-fn create_private_dir(dir: &Path) -> Result<(), CliError> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<(), CliError> {
     let failed = |e: std::io::Error| CliError(format!("cannot create {}: {e}", dir.display()));
     if dir.is_dir() {
         return Ok(());
@@ -900,7 +974,7 @@ struct Status {
 }
 
 /// The loopback address of the bind address's family for an all-interfaces bind, else the bind.
-fn probe_address(bind: SocketAddr) -> SocketAddr {
+pub(crate) fn probe_address(bind: SocketAddr) -> SocketAddr {
     match bind.ip() {
         std::net::IpAddr::V4(v4) if v4.is_unspecified() => {
             SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, bind.port()))

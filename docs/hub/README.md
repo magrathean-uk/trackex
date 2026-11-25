@@ -6,6 +6,7 @@ The hub is the small server your Trackex app sends its history to. It runs on a 
 
 | You have | Install | Guide |
 | --- | --- | --- |
+| A Mac, a Linux machine (x86_64 or 64-bit ARM) or Windows with WSL2, and a terminal | `pipx install trackex-hub`, then `trackex-hub setup` (recommended) | [install-pipx.md](install-pipx.md) |
 | A Mac that stays on (macOS 13 or later, Apple silicon or Intel) | Trackex Hub app (DMG) | [install-mac.md](install-mac.md) |
 | A Debian or Ubuntu machine, including a Raspberry Pi with a 64-bit system | `.deb` package (amd64 or arm64) | [install-debian.md](install-debian.md) |
 | A machine that already runs Docker | Docker kit and compose file | [install-docker.md](install-docker.md) |
@@ -25,7 +26,7 @@ Then:
 
 ## Downloads
 
-Every release has the Mac DMG, both Debian packages, the Docker kit, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `RELEASE.txt` (the version and the source commit) and `SHA256SUMS`. Check what you downloaded before you install it:
+The pipx install comes from PyPI (`pypi.org/project/trackex-hub`) and needs no download from here. Every release also has the PyPI wheels and sdist (`trackex_hub-<version>-*.whl`, `trackex_hub-<version>.tar.gz`), the Mac DMG, both Debian packages, the Docker kit, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `RELEASE.txt` (the version and the source commit) and `SHA256SUMS`. Check what you downloaded before you install it:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing

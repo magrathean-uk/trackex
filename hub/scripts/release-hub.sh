@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # One-command hub release: the notarised Mac DMG, the Debian packages for amd64 and arm64, the
-# Docker kit and image, the licence notices, RELEASE.txt and SHA256SUMS, in one directory.
+# PyPI wheels (macOS universal2, Linux x86_64 and aarch64) and sdist, the Docker kit and image,
+# the licence notices, RELEASE.txt and SHA256SUMS, in one directory. Nothing is uploaded: the
+# PyPI upload is the separate command printed at the end (hub/README.md).
 #
 #   hub/scripts/release-hub.sh [--out <dir>] [--identity "Developer ID Application: Name (TEAMID)"]
 #                              [--notary-profile <keychain profile>] [--allow-dirty]
@@ -112,6 +114,19 @@ for arch in amd64 arm64; do
   cp "$deb" "$out/"
 done
 
+# 3b. The PyPI package: one wheel per platform carrying the binary, and the sdist (built, never
+# uploaded here).
+say "PyPI wheels and sdist"
+"$scripts/build-wheels.sh" --out "$work/pypi" || die "build-wheels.sh failed"
+for pattern in "trackex_hub-$version-py3-none-macosx_*universal2*.whl" \
+  "trackex_hub-$version-py3-none-*manylinux*_x86_64*.whl" \
+  "trackex_hub-$version-py3-none-*manylinux*_aarch64*.whl" "trackex_hub-$version.tar.gz"; do
+  # shellcheck disable=SC2086 # the pattern is a glob on purpose
+  set -- "$work/pypi"/$pattern
+  [ -f "$1" ] || die "build-wheels.sh left no $pattern"
+  cp "$1" "$out/"
+done
+
 # 4. The Docker kit: the image's build context, compose.yaml, the notices and the hub guides,
 # so `docker compose up -d --build` works from the unpacked directory on amd64 and arm64 hosts.
 say "Docker kit and image"
@@ -163,6 +178,7 @@ cp "$repo_dir/docs/legal/hub-third-party-sbom.json" "$out/third-party-sbom.json"
     echo "status: complete"
   fi
   echo "docker image architecture: $image_arch"
+  echo "pypi: trackex_hub-$version* (upload by hand: hub/README.md)"
   echo "install: docs/hub/README.md in the source repository"
 } > "$out/RELEASE.txt"
 rm -rf "$work"
@@ -174,6 +190,7 @@ mv "$out/.SHA256SUMS.new" "$out/SHA256SUMS"
 
 say "release in $out"
 sed 's/^/  /' "$out/SHA256SUMS"
+say "PyPI upload (by hand, never automatic): UV_PUBLISH_TOKEN=<token> uv publish $out/trackex_hub-$version*"
 if [ -n "$mac_missing" ]; then
   echo "release-hub: INCOMPLETE: the notarised Mac DMG was not built ($mac_missing)." >&2
   echo "release-hub: the one step for G: $mac_step." >&2

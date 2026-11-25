@@ -26,6 +26,7 @@ step legal-test python3 -I -B -m unittest discover -s scripts/tests -p 'test_*.p
 # macos-package.sh builds the app and DMG but skips the live LaunchAgent run.
 H="$ROOT/hub/scripts/tests"
 step hub-release "$H/release.sh"
+step hub-wheels "$H/wheels.sh"
 step hub-deb "$H/deb.sh"
 step hub-docker "$H/docker.sh"
 step hub-macos-package env TRACKEX_MACOS_LIVE=0 "$H/macos-package.sh"

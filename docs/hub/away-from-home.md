@@ -12,7 +12,7 @@ Never put a proxy, tunnel or sharing service in front of the hub: no reverse pro
 
 Tailscale is a VPN that connects your own devices. Install it on the phone and on a machine at home, signed in to the same account.
 
-**Debian or Docker hub (keeps the LAN address you paired with).** Make the hub machine (or another always-on machine at home) a subnet router for your LAN, so the phone reaches the hub's LAN address from anywhere:
+**pipx, Debian or Docker hub (keeps the LAN address you paired with).** Make the hub machine (or another always-on machine at home) a subnet router for your LAN, so the phone reaches the hub's LAN address from anywhere:
 
 ```sh
 echo 'net.ipv4.ip_forward = 1' | sudo tee /etc/sysctl.d/99-tailscale.conf
@@ -34,6 +34,6 @@ The phone now reaches the hub through Tailscale at home and away, so keep Tailsc
 
 Run a WireGuard server at home: many routers have one built in (OpenWrt, UniFi, FRITZ!Box, pfSense, OPNsense), or use a small Linux machine. In the phone's WireGuard tunnel, set `AllowedIPs` to include your home LAN range (for example `192.168.1.0/24`) so traffic to the hub goes through the tunnel, and turn on On-Demand for networks other than your home Wi-Fi.
 
-The hub sees the phone's tunnel address or your router's LAN address, both private, so no hub change is needed for a Debian or Docker hub. A Mac hub's `.local` name does not resolve through WireGuard: give the Mac a fixed LAN address (a DHCP reservation), set `advertise_host` to it as in the Tailscale steps above, and pair again.
+The hub sees the phone's tunnel address or your router's LAN address, both private, so no hub change is needed for a pipx, Debian or Docker hub. A Mac hub's `.local` name does not resolve through WireGuard: give the Mac a fixed LAN address (a DHCP reservation), set `advertise_host` to it as in the Tailscale steps above, and pair again.
 
 Only open WireGuard's own UDP port on your router. Never the hub's.

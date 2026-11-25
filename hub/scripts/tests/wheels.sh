@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# Tests the hub's PyPI package (hub/pyproject.toml, hub/scripts/build-wheels.sh).
+#
+# Usage: wheels.sh                static: scripts parse and pass shellcheck, the package metadata
+#                                 (name, version from Cargo, licence, binary bindings, pins), the
+#                                 release step and the guides (no build, fast)
+#        wheels.sh <wheel dir>    also checks every built trackex_hub wheel in <wheel dir> (default
+#                                 output of build-wheels.sh: $CLEAN_DEV_BUILDS/trackex/hub-wheels/
+#                                 <version>): its binary, architecture, metadata and licence files;
+#                                 then installs each wheel this computer can run into a fresh pipx
+#                                 home and runs `trackex-hub --version` and `--help` from it.
+# pipx is the one on PATH, else pipx from PyPI through uvx. Nothing is uploaded or installed
+# outside a temporary directory. Runs on macOS and on Linux (WSL2 included).
+set -euo pipefail
+
+hub_dir="$(cd "$(dirname "$0")/../.." && pwd)"
+repo_dir="$(cd "$hub_dir/.." && pwd)"
+bad=0
+fail() { echo "not ok - $*" >&2; bad=1; }
+pass() { echo "ok - $*"; }
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/trackex-wheels-test.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$hub_dir/Cargo.toml" | head -n 1)"
+pipx_spec="pipx==1.19.1"
+
+# 1. Scripts parse and pass shellcheck.
+for f in "$hub_dir/scripts/build-wheels.sh" "$0"; do
+  bash -n "$f" || fail "bash -n $f"
+  [ -x "$f" ] || fail "$f is not executable"
+  if command -v shellcheck >/dev/null; then shellcheck "$f" || fail "shellcheck $f"; fi
+done
+pass "scripts parse"
+
+# 2. Package metadata: name, the version taken from Cargo, licence, binary bindings, pinned
+# maturin (the same pin in the build backend and the build script).
+py="$hub_dir/pyproject.toml"
+grep -qx 'name = "trackex-hub"' "$py" || fail "pyproject name is not trackex-hub"
+grep -qx 'dynamic = \["version"\]' "$py" || fail "pyproject does not take the version from Cargo"
+! grep -q '^version' "$py" || fail "pyproject repeats a version"
+grep -qx 'license = "AGPL-3.0-only"' "$py" || fail "pyproject licence is not AGPL-3.0-only"
+grep -qx 'license-files = \["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"\]' "$py" || fail "pyproject licence files"
+grep -qx 'bindings = "bin"' "$py" || fail "pyproject does not use bin bindings"
+grep -qx 'readme = "PYPI-README.md"' "$py" || fail "pyproject readme"
+pin="$(sed -n 's/^requires = \["maturin==\([0-9.]*\)"\]$/\1/p' "$py")"
+[ -n "$pin" ] || fail "maturin is not pinned exactly in pyproject"
+grep -q "maturin_spec=\"maturin\[zig\]==$pin\"" "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh pins another maturin than pyproject ($pin)"
+grep -qx 'license = "AGPL-3.0-only"' "$hub_dir/Cargo.toml" || fail "Cargo licence differs"
+[ -s "$hub_dir/packaging/pypi/README.md" ] || fail "PyPI readme missing"
+grep -q 'pipx install trackex-hub' "$hub_dir/packaging/pypi/README.md" || fail "PyPI readme does not show the install"
+pass "pyproject: trackex-hub, version from Cargo ($version), AGPL-3.0-only, bin bindings, maturin $pin"
+
+# 3. The release builds the wheels and never uploads them; the guides lead with pipx.
+# shellcheck disable=SC2016 # the literal text of the script
+grep -q '"$scripts/build-wheels.sh" --out' "$hub_dir/scripts/release-hub.sh" || fail "release-hub.sh does not build the wheels"
+if grep -nE '(twine|maturin) (upload|publish)|^[^#]*[^"]uv publish' "$hub_dir/scripts/release-hub.sh" "$hub_dir/scripts/build-wheels.sh" \
+  | grep -v 'say "PyPI upload'; then
+  fail "a release script uploads"
+fi
+[ -s "$repo_dir/docs/hub/install-pipx.md" ] || fail "docs/hub/install-pipx.md missing"
+grep -q 'pipx install trackex-hub' "$repo_dir/docs/hub/install-pipx.md" || fail "install-pipx.md lacks the install command"
+grep -q 'trackex-hub setup' "$repo_dir/docs/hub/install-pipx.md" || fail "install-pipx.md lacks setup"
+grep -q 'uv publish' "$hub_dir/README.md" || fail "hub/README.md does not document the upload"
+first="$(grep -oE 'install-(pipx|mac|debian|docker)\.md' "$repo_dir/docs/hub/README.md" | head -n 1)"
+[ "$first" = install-pipx.md ] || fail "docs/hub/README.md does not lead with pipx (first: $first)"
+pass "release builds the wheels without uploading; guides lead with pipx"
+
+[ "$bad" -eq 0 ] || exit 1
+[ "$#" -gt 0 ] || exit 0
+
+# ---- built wheels -------------------------------------------------------------------------------
+dir="$1"
+[ -d "$dir" ] || { echo "not ok - no directory $dir" >&2; exit 1; }
+wheels=()
+while IFS= read -r w; do wheels+=("$w"); done < <(find "$dir" -maxdepth 1 -name "trackex_hub-$version-*.whl" | LC_ALL=C sort)
+[ "${#wheels[@]}" -gt 0 ] || { echo "not ok - no trackex_hub $version wheels in $dir" >&2; exit 1; }
+if command -v pipx >/dev/null; then pipx_cmd=(pipx); else pipx_cmd=(uvx --from "$pipx_spec" pipx); fi
+case "$(uname -s)-$(uname -m)" in
+  Darwin-*) runs_here='*universal2*.whl' ;;
+  Linux-x86_64) runs_here='*_x86_64*.whl' ;;
+  Linux-aarch64|Linux-arm64) runs_here='*_aarch64*.whl' ;;
+  *) runs_here='none' ;;
+esac
+ran=0
+for wheel in "${wheels[@]}"; do
+  name="$(basename "$wheel")"
+  x="$tmp/x-$name"
+  mkdir -p "$x"
+  python3 -I -m zipfile -e "$wheel" "$x" || { fail "$name is not a zip"; continue; }
+  bin="$x/trackex_hub-$version.data/scripts/trackex-hub"
+  info="$x/trackex_hub-$version.dist-info"
+  [ -s "$bin" ] || fail "$name: no trackex-hub binary"
+  for f in LICENSE NOTICE THIRD-PARTY-NOTICES.md; do
+    [ -s "$info/licenses/$f" ] || fail "$name: no licenses/$f"
+  done
+  meta="$info/METADATA"
+  if ! grep -qx 'Name: trackex-hub' "$meta" || ! grep -qx "Version: $version" "$meta" \
+    || ! grep -qx 'License-Expression: AGPL-3.0-only' "$meta"; then
+    fail "$name: METADATA name, version or licence"
+  fi
+  grep -q 'pipx install trackex-hub' "$meta" || fail "$name: METADATA lacks the readme"
+  [ -z "$(find "$x" -name '*.py' -o -name '*.so' -o -name '*.sqlite' -o -name 'config.toml')" ] || fail "$name: carries more than the binary"
+  kind="$(file -b "$bin")"
+  case "$name" in
+    *universal2*.whl) want='Mach-O universal binary with 2 architectures' ;;
+    *_x86_64*.whl) want='ELF 64-bit LSB*x86-64*static' ;;
+    *_aarch64*.whl) want='ELF 64-bit LSB*ARM aarch64*static' ;;
+    *) want='unknown platform' ;;
+  esac
+  # shellcheck disable=SC2053 # $want is a pattern on purpose
+  [[ "$kind" == $want* ]] || fail "$name: binary is $kind (want $want)"
+  case "$name" in
+    *manylinux*) [[ "$name" == *musllinux_1_1* ]] || fail "$name: not also tagged musllinux" ;;
+  esac
+  pass "$name: binary ($kind), metadata and licence files"
+
+  # shellcheck disable=SC2053
+  [[ "$name" == $runs_here ]] || continue
+  home="$tmp/pipx-$ran"
+  mkdir -p "$home/bin" "$home/man"
+  if ! PIPX_HOME="$home" PIPX_BIN_DIR="$home/bin" PIPX_MAN_DIR="$home/man" \
+      "${pipx_cmd[@]}" install "$wheel" > "$tmp/pipx.log" 2>&1; then
+    fail "$name: pipx install failed: $(cat "$tmp/pipx.log")"
+    continue
+  fi
+  got="$("$home/bin/trackex-hub" --version 2>&1)" || true
+  [ "$got" = "trackex-hub $version" ] || fail "$name: trackex-hub --version printed '$got'"
+  "$home/bin/trackex-hub" --help | grep -q 'setup --uninstall' || fail "$name: --help lacks setup"
+  PIPX_HOME="$home" PIPX_BIN_DIR="$home/bin" PIPX_MAN_DIR="$home/man" \
+    "${pipx_cmd[@]}" uninstall trackex-hub >/dev/null 2>&1 || fail "$name: pipx uninstall failed"
+  [ ! -e "$home/bin/trackex-hub" ] || fail "$name: pipx uninstall left the command"
+  pass "$name: pipx install into a fresh home, trackex-hub --version = $got, uninstall"
+  ran=$((ran + 1))
+done
+[ "$ran" -gt 0 ] || fail "no wheel in $dir runs on $(uname -s) $(uname -m)"
+[ "$bad" -eq 0 ]

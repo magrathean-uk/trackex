@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Builds the hub's PyPI package: platform wheels carrying the trackex-hub binary, and the sdist.
+#
+#   hub/scripts/build-wheels.sh [--out <dir>] [--no-sdist] [macos] [linux-x86_64] [linux-aarch64]
+#
+# With no platform named, all three are built:
+#   macos          one universal2 wheel (arm64 and x86_64), macOS 13 or newer
+#   linux-x86_64   a static musl binary, tagged manylinux2014 and musllinux_1_1, so the one wheel
+#   linux-aarch64  installs on any glibc or musl distribution (and WSL2)
+# The Linux binaries are cross-compiled on the Mac with zig (maturin --zig), so no container or
+# Linux host is needed. maturin and zig come from PyPI through uvx at pinned versions; the Rust
+# targets come from rustup. The crate, hub/pyproject.toml, the PyPI readme and the licence files
+# are staged into a build directory first, so nothing is written into the repository.
+# Output: $CLEAN_DEV_BUILDS/trackex/hub-wheels/<version> unless --out is given (the old wheels of
+# the platforms being built are removed first). Heavy: run it in a host slot.
+# Nothing is uploaded: publishing is the separate command in hub/README.md.
+set -euo pipefail
+
+say() { echo "build-wheels: $*"; }
+die() { echo "build-wheels: $*" >&2; exit 1; }
+
+maturin_spec="maturin[zig]==1.16.0"
+out=""
+sdist=1
+platforms=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --out) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out="$2"; shift 2 ;;
+    --no-sdist) sdist=0; shift ;;
+    macos|linux-x86_64|linux-aarch64) platforms+=("$1"); shift ;;
+    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "unknown argument: $1" ;;
+  esac
+done
+[ "${#platforms[@]}" -gt 0 ] || platforms=(macos linux-x86_64 linux-aarch64)
+
+[ "$(uname -s)" = Darwin ] || die "macOS is required (the universal2 wheel is linked here)"
+: "${CLEAN_DEV_BUILDS:?CLEAN_DEV_BUILDS is not set}"
+for tool in uvx rustup shasum unzip; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is required"
+done
+hub_dir="$(cd "$(dirname "$0")/.." && pwd)"
+repo_dir="$(cd "$hub_dir/.." && pwd)"
+version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$hub_dir/Cargo.toml" | head -n 1)"
+case "$version" in
+  [0-9]*.[0-9]*.[0-9]*) ;;
+  *) die "cannot read the version from hub/Cargo.toml" ;;
+esac
+for f in LICENSE NOTICE docs/legal/hub-third-party-notices.md hub/packaging/pypi/README.md; do
+  [ -s "$repo_dir/$f" ] || die "missing $f"
+done
+
+out="${out:-$CLEAN_DEV_BUILDS/trackex/hub-wheels/$version}"
+case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+mkdir -p "$out"
+out="$(cd "$out" && pwd -P)"
+case "$out/" in "$(cd "$repo_dir" && pwd -P)"/*) die "--out must be outside the repository" ;; esac
+
+# Stage the package: the crate as build-linux.sh copies it, plus pyproject and the files it names.
+stage="$CLEAN_DEV_BUILDS/trackex/hub-wheels/.stage"
+rm -rf "$stage"
+mkdir -p "$stage"
+trap 'rm -rf "$stage"' EXIT
+COPYFILE_DISABLE=1 tar --no-xattrs -C "$hub_dir" -cf - Cargo.toml Cargo.lock pyproject.toml src migrations examples \
+  | tar -C "$stage" -xf -
+cp "$repo_dir/LICENSE" "$repo_dir/NOTICE" "$stage/"
+cp "$repo_dir/docs/legal/hub-third-party-notices.md" "$stage/THIRD-PARTY-NOTICES.md"
+cp "$hub_dir/packaging/pypi/README.md" "$stage/PYPI-README.md"
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CLEAN_DEV_BUILDS/trackex/cargo}"
+export MACOSX_DEPLOYMENT_TARGET=13.0
+jobs="${TRACKEX_CARGO_JOBS:-3}"
+maturin() { (cd "$stage" && uvx --from "$maturin_spec" maturin "$@"); }
+
+for platform in "${platforms[@]}"; do
+  case "$platform" in
+    macos)
+      targets=(aarch64-apple-darwin x86_64-apple-darwin)
+      args=(--target universal2-apple-darwin)
+      pattern="trackex_hub-$version-py3-none-macosx_*universal2*.whl"
+      ;;
+    linux-x86_64|linux-aarch64)
+      arch="${platform#linux-}"
+      targets=("$arch-unknown-linux-musl")
+      args=(--zig --target "$arch-unknown-linux-musl" --compatibility manylinux2014 musllinux_1_1)
+      pattern="trackex_hub-$version-py3-none-*manylinux*_$arch*.whl"
+      ;;
+  esac
+  rustup target add "${targets[@]}" >/dev/null 2>&1 || die "rustup cannot add ${targets[*]}"
+  # shellcheck disable=SC2086 # the pattern is a glob on purpose
+  rm -f "$out"/$pattern
+  say "$platform"
+  maturin build --release --locked -j "$jobs" --out "$out" "${args[@]}" || die "maturin build failed for $platform"
+  # shellcheck disable=SC2086
+  set -- "$out"/$pattern
+  [ -f "$1" ] || die "no wheel matching $pattern in $out"
+  listing="$(unzip -l "$1")"
+  grep -q "trackex_hub-$version.data/scripts/trackex-hub$" <<<"$listing" || die "$1 does not carry the binary"
+done
+
+if [ "$sdist" -eq 1 ]; then
+  rm -f "$out/trackex_hub-$version.tar.gz"
+  say "sdist"
+  maturin sdist --out "$out" || die "maturin sdist failed"
+  [ -f "$out/trackex_hub-$version.tar.gz" ] || die "no sdist in $out"
+fi
+
+say "wheels in $out"
+(cd "$out" && shasum -a 256 trackex_hub-"$version"*)
