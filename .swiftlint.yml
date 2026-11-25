@@ -4,6 +4,7 @@ included:
   - App
   - AppTests
   - AppUITests
+  - hub/macos
 excluded:
   - .build
   - build
