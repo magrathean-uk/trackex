@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+# App Store readiness of the source tree (item 12F, batch B8). Static and light: no build, no network.
+#
+#   scripts/check-appstore-readiness.sh                      check the tree
+#   scripts/check-appstore-readiness.sh --archive <path> [--report <file>]
+#                                                            also check a built .xcarchive and write its privacy
+#                                                            report (every PrivacyInfo.xcprivacy it holds, as
+#                                                            Xcode's Organizer report lists them)
+#
+# Checks, per target read from project.yml (iPhone app, Watch app, Watch widget):
+#   - Info.plist: version keys bound to Config/Version.xcconfig, purpose strings present for every protected API
+#     the target's code uses and none empty or placeholder, ITSAppUsesNonExemptEncryption = false, background
+#     modes, the watch's companion id and the widget's extension point.
+#   - PrivacyInfo.xcprivacy: present, no tracking, no collected data types (App Privacy "Data Not Collected"),
+#     and required-reason API categories and reasons exactly matching what the target's code calls.
+#   - Entitlements: nothing Debug-only (get-task-allow, development push or iCloud environments), HealthKit only
+#     with its purpose string.
+#   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer.
+#   - docs/appstore: the privacy answer and the metadata field lengths and URLs (docs/legal/app-store-urls.md).
+# Exit 1 on any failure, listing each.
+set -euo pipefail
+ROOT="${TRACKEX_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+exec python3 -I - "$ROOT" "$@" <<'PY'
+import os
+import plistlib
+import re
+import sys
+
+root = sys.argv[1]
+args = sys.argv[2:]
+archive = report = None
+while args:
+    flag = args.pop(0)
+    if flag == "--archive" and args:
+        archive = args.pop(0)
+    elif flag == "--report" and args:
+        report = args.pop(0)
+    else:
+        print(f"usage: check-appstore-readiness.sh [--archive <xcarchive> [--report <file>]] (bad: {flag})", file=sys.stderr)
+        sys.exit(2)
+
+failures = []
+
+
+def fail(msg):
+    failures.append(msg)
+
+
+def rel(path):
+    return os.path.relpath(path, root)
+
+
+def read(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def load_plist(path):
+    try:
+        with open(path, "rb") as f:
+            return plistlib.load(f)
+    except FileNotFoundError:
+        fail(f"{rel(path)}: missing")
+    except Exception as e:  # malformed plist
+        fail(f"{rel(path)}: does not parse ({e})")
+    return None
+
+
+# ---- project.yml: targets, their source paths, package products and plist/entitlement paths ----
+project = read(os.path.join(root, "project.yml"))
+targets_text = project.split("\ntargets:\n", 1)[1].split("\nschemes:\n", 1)[0]
+blocks = re.split(r"(?m)^  (\w+):\n", targets_text)[1:]
+targets = {}
+for name, body in zip(blocks[0::2], blocks[1::2]):
+    kind = re.search(r"(?m)^    type: (\S+)", body).group(1)
+    if kind not in ("application", "app-extension"):
+        continue
+    setting = lambda key: (re.search(rf"(?m)^\s+{key}: (\S+)", body) or [None, None])[1]
+    sources = re.findall(r"(?m)^      - path: (\S+)", body)
+    sources = [s for s in sources if s not in ("LICENSE", "NOTICE")]
+    products = re.search(r"products: \[([^\]]*)\]", body)
+    products = [p.strip() for p in products.group(1).split(",")] if products else []
+    if body.count("CODE_SIGN_ENTITLEMENTS") > 1:
+        fail(f"project.yml: {name} sets entitlements more than once (no Debug-only entitlements file)")
+    targets[name] = {
+        "bundle": setting("PRODUCT_BUNDLE_IDENTIFIER"),
+        "plist": setting("INFOPLIST_FILE"),
+        "entitlements": setting("CODE_SIGN_ENTITLEMENTS"),
+        "sources": sources,
+        "products": products,
+        "type": kind,
+        "platform": re.search(r"(?m)^    platform: (\S+)", body).group(1),
+    }
+expected = {"Trackex", "TrackexWatch", "TrackexWatchWidget"}
+if set(targets) != expected:
+    fail(f"project.yml: expected app targets {sorted(expected)}, found {sorted(targets)}")
+
+
+def swift_files(target):
+    paths = [os.path.join(root, s) for s in target["sources"]]
+    # Every package product links TrackexCore; the products are the Sources/<name> directories.
+    for product in set(target["products"]) | ({"TrackexCore"} if target["products"] else set()):
+        paths.append(os.path.join(root, "Sources", product))
+    files = []
+    for p in paths:
+        if p.endswith(".swift"):
+            files.append(p)
+        for dirpath, _, names in os.walk(p):
+            files += [os.path.join(dirpath, n) for n in names if n.endswith(".swift")]
+    return sorted(set(files))
+
+
+def code_of(target):
+    """The target's Swift code with comments removed, so doc comments naming an API do not count as a use."""
+    out = []
+    for f in swift_files(target):
+        text = read(f)
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        text = "\n".join(line.split("//", 1)[0] if "\"" not in line else re.sub(r"^\s*//.*", "", line)
+                         for line in text.splitlines())
+        out.append(text)
+    return "\n".join(out)
+
+
+# ---- version ----
+version_cfg = read(os.path.join(root, "Config/Version.xcconfig"))
+mv = re.search(r"(?m)^MARKETING_VERSION = (\S+)$", version_cfg)
+pv = re.search(r"(?m)^CURRENT_PROJECT_VERSION = (\S+)$", version_cfg)
+if not mv or not re.fullmatch(r"\d+\.\d+\.\d+", mv.group(1)):
+    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y.z")
+elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0, 0):
+    fail(f"Config/Version.xcconfig: MARKETING_VERSION {mv.group(1)} is below 1.0.0")
+if not pv or not pv.group(1).isdigit():
+    fail("Config/Version.xcconfig: CURRENT_PROJECT_VERSION must be an integer")
+
+# ---- protected APIs and the purpose strings they need ----
+PURPOSE = [
+    (r"\bCLLocationManager\b|\bCLLocationUpdate\b|\bCLMonitor\b", "NSLocationWhenInUseUsageDescription"),
+    (r"requestAlwaysAuthorization|\bCLServiceSession\b.*always", "NSLocationAlwaysAndWhenInUseUsageDescription"),
+    (r"\bHKHealthStore\b", "NSHealthShareUsageDescription"),
+    (r"requestAuthorization\(toShare:\s*\[[^\]]", "NSHealthUpdateUsageDescription"),
+    (r"\bAVCaptureDevice\b|\bAVCaptureSession\b|\bDataScannerViewController\b", "NSCameraUsageDescription"),
+    (r"\bCMMotionActivityManager\b|\bCMPedometer\b|\bCMAltimeter\b|\bCMSensorRecorder\b", "NSMotionUsageDescription"),
+    (r"\bNWBrowser\b|\bNetServiceBrowser\b|\bNWListener\b", "NSLocalNetworkUsageDescription"),
+    (r"\bPHPhotoLibrary\b|\bPHPickerViewController\b.*requestAuthorization", "NSPhotoLibraryUsageDescription"),
+    (r"\bCNContactStore\b", "NSContactsUsageDescription"),
+    (r"\bAVAudioSession\b.*record|\bAVAudioRecorder\b", "NSMicrophoneUsageDescription"),
+    (r"\bCBCentralManager\b|\bCBPeripheralManager\b", "NSBluetoothAlwaysUsageDescription"),
+    (r"\bEKEventStore\b", "NSCalendarsFullAccessUsageDescription"),
+]
+BACKGROUND_LOCATION = r"allowsBackgroundLocationUpdates\s*=\s*true|\bCLBackgroundActivitySession\b"
+
+# ---- required-reason APIs (Apple's list) and the reasons this project may declare ----
+REASON_APIS = {
+    "NSPrivacyAccessedAPICategoryUserDefaults": r"\bUserDefaults\b",
+    "NSPrivacyAccessedAPICategorySystemBootTime": r"\bsystemUptime\b|\bmach_absolute_time\b|kern\.boottime",
+    "NSPrivacyAccessedAPICategoryFileTimestamp":
+        r"\.creationDate\b|\.modificationDate\b|creationDateKey|contentModificationDateKey|ModificationDateKey"
+        r"|attributesOfItem|\bgetattrlist\b|\b[fl]?stat\(",
+    "NSPrivacyAccessedAPICategoryDiskSpace":
+        r"volume(Available|Total)Capacity|\bsystemFreeSize\b|\bsystemSize\b|\bstatv?fs\(",
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": r"\bactiveInputModes\b",
+}
+
+
+def expected_reasons(category, code):
+    if category == "NSPrivacyAccessedAPICategoryUserDefaults":
+        reasons = set()
+        # Defaults of the app itself (CA92.1); an App Group suite shared with the watch app or widget (1C8F.1).
+        if re.search(r"UserDefaults\.standard|UserDefaults\s*=\s*\.standard|UserDefaults\(\)", code):
+            reasons.add("CA92.1")
+        if re.search(r"UserDefaults\(suiteName:", code):
+            reasons.add("1C8F.1")
+        return reasons or {"CA92.1"}
+    if category == "NSPrivacyAccessedAPICategorySystemBootTime":
+        return {"35F9.1"}  # elapsed time between in-app events: restart and relaunch detection
+    return None  # any reason, but the category must be declared
+
+
+def placeholder(text):
+    return (not text.strip() or len(text.strip()) < 20 or not text.strip().endswith(".")
+            or re.search(r"TODO|TBD|placeholder|lorem|\$\(", text, re.I))
+
+
+ios_bundle = targets.get("Trackex", {}).get("bundle")
+manifests = {}
+for name, t in sorted(targets.items()):
+    code = code_of(t)
+    directory = os.path.dirname(t["plist"] or "")
+    plist_path = os.path.join(root, t["plist"] or "missing")
+    info = load_plist(plist_path) or {}
+    where = rel(plist_path)
+
+    for key, value in (("CFBundleShortVersionString", "$(MARKETING_VERSION)"),
+                       ("CFBundleVersion", "$(CURRENT_PROJECT_VERSION)"),
+                       ("CFBundleIdentifier", "$(PRODUCT_BUNDLE_IDENTIFIER)")):
+        if info.get(key) != value:
+            fail(f"{where}: {key} must be {value}")
+    if info.get("CFBundleDisplayName") != "Trackex":
+        fail(f"{where}: CFBundleDisplayName must be Trackex")
+
+    for key, text in info.items():
+        if key.endswith("UsageDescription") and (not isinstance(text, str) or placeholder(text)):
+            fail(f"{where}: {key} is empty, a placeholder or not a full sentence")
+    for pattern, key in PURPOSE:
+        if re.search(pattern, code) and key not in info:
+            fail(f"{where}: the code uses an API that needs {key}")
+    if "NSBonjourServices" in info and "NSLocalNetworkUsageDescription" not in info:
+        fail(f"{where}: NSBonjourServices needs NSLocalNetworkUsageDescription")
+    if re.search(BACKGROUND_LOCATION, code) and "location" not in info.get("UIBackgroundModes", []):
+        fail(f"{where}: background location updates need UIBackgroundModes location")
+    if "location" in info.get("UIBackgroundModes", []) and "NSLocationAlwaysAndWhenInUseUsageDescription" not in info:
+        fail(f"{where}: UIBackgroundModes location needs NSLocationAlwaysAndWhenInUseUsageDescription")
+
+    if name == "Trackex":
+        if info.get("ITSAppUsesNonExemptEncryption") is not False:
+            fail(f"{where}: ITSAppUsesNonExemptEncryption must be false (HTTPS only; docs/legal/app-store-urls.md)")
+        if "NSLocalNetworkUsageDescription" not in info:
+            fail(f"{where}: NSLocalNetworkUsageDescription is needed to reach a hub on the local network")
+    if name == "TrackexWatch":
+        if info.get("WKApplication") is not True:
+            fail(f"{where}: WKApplication must be true")
+        if info.get("WKCompanionAppBundleIdentifier") != ios_bundle:
+            fail(f"{where}: WKCompanionAppBundleIdentifier must be {ios_bundle}")
+    if name == "TrackexWatchWidget":
+        if info.get("NSExtension", {}).get("NSExtensionPointIdentifier") != "com.apple.widgetkit-extension":
+            fail(f"{where}: NSExtension.NSExtensionPointIdentifier must be com.apple.widgetkit-extension")
+
+    # Entitlements: release-safe only.
+    ent_path = os.path.join(root, t["entitlements"] or "missing")
+    ent = load_plist(ent_path) or {}
+    for key, bad in (("get-task-allow", None), ("com.apple.security.get-task-allow", None),
+                     ("aps-environment", "development"),
+                     ("com.apple.developer.icloud-container-environment", "Development")):
+        if key in ent and (bad is None or ent[key] == bad or (isinstance(ent[key], list) and bad in ent[key])):
+            fail(f"{rel(ent_path)}: Debug-only entitlement {key}")
+    if ent.get("com.apple.developer.healthkit") and "NSHealthShareUsageDescription" not in info:
+        fail(f"{rel(ent_path)}: HealthKit entitlement without NSHealthShareUsageDescription")
+    if re.search(r"\bHKHealthStore\b", code) and not ent.get("com.apple.developer.healthkit"):
+        fail(f"{rel(ent_path)}: the code uses HealthKit without the HealthKit entitlement")
+
+    # Privacy manifest, beside the Info.plist so XcodeGen copies it into the bundle's resources.
+    man_path = os.path.join(root, directory, "PrivacyInfo.xcprivacy")
+    man = load_plist(man_path)
+    if man is None:
+        continue
+    manifests[name] = man
+    mw = rel(man_path)
+    if directory not in t["sources"]:
+        fail(f"{mw}: {directory} is not a source path of {name} in project.yml, so the manifest is not copied")
+    if man.get("NSPrivacyTracking") is not False:
+        fail(f"{mw}: NSPrivacyTracking must be false")
+    if man.get("NSPrivacyTrackingDomains", []) != []:
+        fail(f"{mw}: NSPrivacyTrackingDomains must be empty")
+    if man.get("NSPrivacyCollectedDataTypes") != []:
+        fail(f"{mw}: NSPrivacyCollectedDataTypes must be an empty array (App Privacy: Data Not Collected)")
+    declared = {}
+    for entry in man.get("NSPrivacyAccessedAPITypes", []):
+        declared[entry.get("NSPrivacyAccessedAPIType")] = set(entry.get("NSPrivacyAccessedAPITypeReasons", []))
+    for category, pattern in REASON_APIS.items():
+        used = re.search(pattern, code) is not None
+        if used and category not in declared:
+            fail(f"{mw}: the code uses {category} but the manifest does not declare it")
+        elif not used and category in declared:
+            fail(f"{mw}: declares {category} but the code does not use it")
+        elif used:
+            want = expected_reasons(category, code)
+            if not declared[category]:
+                fail(f"{mw}: {category} has no reason")
+            elif want is not None and declared[category] != want:
+                fail(f"{mw}: {category} reasons {sorted(declared[category])}, expected {sorted(want)}")
+    for category in declared:
+        if category not in REASON_APIS:
+            fail(f"{mw}: unknown API category {category}")
+
+# ---- docs/appstore ----
+appstore = os.path.join(root, "docs/appstore")
+answers_path = os.path.join(appstore, "privacy-answers.md")
+if not os.path.isfile(answers_path) or "Data Not Collected" not in read(answers_path):
+    fail("docs/appstore/privacy-answers.md: must state Data Not Collected")
+privacy = os.path.join(root, "PRIVACY.md")
+if os.path.isfile(privacy) and "Data Not Collected" not in read(privacy):
+    fail("PRIVACY.md: must state Data Not Collected, as the manifests and App Privacy answers do")
+if not os.path.isfile(os.path.join(appstore, "review-notes.md")):
+    fail("docs/appstore/review-notes.md: missing")
+
+LIMITS = {"Name": 30, "Subtitle": 30, "Promotional text": 170, "Description": 4000, "Keywords": 100,
+          "Support URL": None, "Privacy Policy URL": None, "Marketing URL": None, "Copyright": None,
+          "Primary category": None, "Secondary category": None, "Age rating": None}
+meta_path = os.path.join(appstore, "metadata.md")
+if not os.path.isfile(meta_path):
+    fail("docs/appstore/metadata.md: missing")
+else:
+    sections = {}
+    for chunk in re.split(r"(?m)^## ", read(meta_path))[1:]:
+        head, _, body = chunk.partition("\n")
+        body = re.sub(r"(?s)<!--.*?-->", "", body).strip()
+        # A fenced block is the exact field value when present.
+        fence = re.search(r"(?s)```(?:text)?\n(.*?)\n```", body)
+        sections[head.strip()] = fence.group(1).strip() if fence else body
+    for field, limit in LIMITS.items():
+        value = sections.get(field)
+        if not value:
+            fail(f"docs/appstore/metadata.md: section '## {field}' missing or empty")
+        elif limit and len(value) > limit:
+            fail(f"docs/appstore/metadata.md: {field} is {len(value)} characters, over {limit}")
+    if sections.get("Name") and sections["Name"].split(":")[0].strip() != "Trackex":
+        fail("docs/appstore/metadata.md: Name must start with Trackex")
+    keywords = sections.get("Keywords", "")
+    if ", " in keywords:
+        fail("docs/appstore/metadata.md: Keywords are comma-separated without spaces (spaces count against 100)")
+    urls = read(os.path.join(root, "docs/legal/app-store-urls.md"))
+    for field in ("Support URL", "Privacy Policy URL", "Marketing URL"):
+        want = re.search(rf"(?m)^\| {field} \| (\S+) \|", urls)
+        if not want:
+            fail(f"docs/legal/app-store-urls.md: no {field} row")
+        elif sections.get(field) != want.group(1):
+            fail(f"docs/appstore/metadata.md: {field} must be {want.group(1)} (docs/legal/app-store-urls.md)")
+    for path in (answers_path, os.path.join(appstore, "review-notes.md"), meta_path):
+        if os.path.isfile(path) and re.search(r"\b\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b", read(path)):
+            fail(f"{rel(path)}: holds what looks like coordinates")
+
+# ---- optional: the built archive and its privacy report ----
+if archive:
+    apps = os.path.join(archive, "Products/Applications")
+    found = []
+    for dirpath, dirnames, names in os.walk(apps):
+        if "PrivacyInfo.xcprivacy" in names:
+            found.append(os.path.join(dirpath, "PrivacyInfo.xcprivacy"))
+    bundles = sorted({os.path.relpath(os.path.dirname(p), apps) for p in found})
+    for need in ("Trackex.app", "Trackex.app/Watch/TrackexWatch.app",
+                 "Trackex.app/Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"):
+        if need not in bundles:
+            fail(f"archive: {need} has no PrivacyInfo.xcprivacy")
+    app_info = load_plist(os.path.join(apps, "Trackex.app/Info.plist")) or {}
+    if mv and app_info.get("CFBundleShortVersionString") != mv.group(1):
+        fail(f"archive: Trackex.app version {app_info.get('CFBundleShortVersionString')}, expected {mv.group(1)}")
+    if app_info.get("ITSAppUsesNonExemptEncryption") is not False:
+        fail("archive: Trackex.app Info.plist lacks ITSAppUsesNonExemptEncryption = false")
+    lines = ["# Privacy report", "", f"Archive: `{os.path.basename(archive.rstrip('/'))}`, "
+             f"version {app_info.get('CFBundleShortVersionString')} ({app_info.get('CFBundleVersion')}).", "",
+             "| Bundle | Tracking | Collected data types | Required-reason APIs |", "|---|---|---|---|"]
+    for path in sorted(found):
+        man = load_plist(path) or {}
+        apis = "; ".join(
+            f"{e.get('NSPrivacyAccessedAPIType', '?').replace('NSPrivacyAccessedAPICategory', '')} "
+            f"({', '.join(e.get('NSPrivacyAccessedAPITypeReasons', []))})"
+            for e in man.get("NSPrivacyAccessedAPITypes", [])) or "none"
+        collected = ", ".join(c.get("NSPrivacyCollectedDataType", "?") for c in man.get("NSPrivacyCollectedDataTypes", []))
+        lines.append(f"| {os.path.relpath(os.path.dirname(path), apps)} | "
+                     f"{'yes' if man.get('NSPrivacyTracking') else 'no'} | {collected or 'none'} | {apis} |")
+        if man.get("NSPrivacyTracking") or man.get("NSPrivacyCollectedDataTypes"):
+            fail(f"archive: {os.path.relpath(path, apps)} declares tracking or collected data")
+    text = "\n".join(lines) + "\n"
+    print(text)
+    if report:
+        with open(report, "w", encoding="utf-8") as f:
+            f.write(text)
+
+if failures:
+    for msg in failures:
+        print(f"FAIL: {msg}", file=sys.stderr)
+    print(f"App Store readiness: {len(failures)} problem(s)", file=sys.stderr)
+    sys.exit(1)
+print(f"App Store readiness: ok ({', '.join(sorted(manifests))}; version {mv.group(1) if mv else '?'})")
+PY
