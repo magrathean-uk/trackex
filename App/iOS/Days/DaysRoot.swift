@@ -23,6 +23,9 @@ struct DaysRoot: View {
                 open: { path.append($0) }, openHub: { model.settingsPagePending = .hub })
             .navigationTitle("Days")
             .navigationBarTitleDisplayMode(.large)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) { if model.services.demo.isOn { SampleDataLabel() } }
+            }
             .navigationDestination(for: LocalDay.self) { date in
                 FeatureHost.entry(DayFeature.self, model.environment)
                     .environment(\.openedDay, date)
@@ -170,7 +173,8 @@ extension DaysModel {
     convenience init(model: AppModel, listOnly: Bool = false) {
         let environment = model.environment
         self.init(
-            history: DaysUITest.history(environment.history), zones: environment.zones, deletions: environment.deletions,
+            history: DaysUITest.history(environment.history), zones: SampleReaderZones.of(environment),
+            deletions: environment.deletions,
             log: environment.diagnostics, listOnly: listOnly)
     }
 }

@@ -140,7 +140,7 @@ final class ImportModel {
 
     /// Onboarding: asks once, then previews the Health import.
     func allowHealthAndImport() async {
-        guard !healthBlocked, await zonesReady() else { return }
+        guard !refusedForSample(), !healthBlocked, await zonesReady() else { return }
         errors = []
         healthNote = nil
         do {
@@ -157,7 +157,7 @@ final class ImportModel {
     /// Nothing is written and the Health anchor does not move. Before Health importing is confirmed an
     /// empty preview is shown too, so its Import can turn on background import.
     func previewHealth() async {
-        guard !healthBlocked, await zonesReady() else { return }
+        guard !refusedForSample(), !healthBlocked, await zonesReady() else { return }
         errors = []
         healthNote = nil
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
@@ -181,7 +181,7 @@ final class ImportModel {
     /// Import on the Health preview: imports exactly the previewed routes. While another import runs the
     /// preview stays for a later Import and nothing is recorded.
     func confirmHealthPreview() async {
-        guard await zonesReady() else { return }
+        guard !refusedForSample(), await zonesReady() else { return }
         let busy = healthRunning || fileRunning
         guard let plan = previews.takeHealth(blocked: busy) else {
             if busy, previews.health != nil {
@@ -194,6 +194,14 @@ final class ImportModel {
 
     private static let cancelledPreviewNote = "Cancelled. Nothing was imported."
     private static let noPreviewError = "Imports need a preview first, and this build cannot make one."
+    static let sampleError = "Imports are off while sample data is shown. Connect your own hub first."
+
+    /// Sample data (item 12G): every import entry refuses, before anything is read or written.
+    private func refusedForSample() -> Bool {
+        guard runtime.sampleOn else { return false }
+        errors = [Self.sampleError]
+        return true
+    }
     private static let noRoutesNote = "No workout routes found. If you expected some, check that Trackex can read "
         + "them in Settings > Health > Data Access & Devices > Trackex."
 
@@ -256,6 +264,7 @@ extension ImportModel {
     /// Reads and previews the picked files as one task that `cancelFilePreview()` can stop; the previews
     /// wait for Import or Cancel and nothing is written before Import.
     func selectFiles(_ result: Result<[URL], Error>) {
+        guard !refusedForSample() else { return }
         errors = []
         fileNote = nil
         let urls: [URL]
@@ -283,6 +292,7 @@ extension ImportModel {
 
     /// Import on the file previews: commits exactly the previewed files.
     func confirmFiles() {
+        guard !refusedForSample() else { return }
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         let plans = previews.takeFiles()
         guard !plans.isEmpty else { return }

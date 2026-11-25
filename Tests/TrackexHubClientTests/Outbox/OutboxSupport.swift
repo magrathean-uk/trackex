@@ -253,7 +253,8 @@ struct OutboxRig {
 
     init(
         store: PhoneStore? = nil, hub: ScriptedHub = ScriptedHub(), clock: OutboxClock = OutboxClock(),
-        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil
+        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil,
+        paused: @escaping @Sendable () -> Bool = { false }
     ) throws {
         let store = try store ?? PhoneStore.inMemory(clock: clock.function)
         let retries = RetryRecorder()
@@ -263,7 +264,7 @@ struct OutboxRig {
         self.retries = retries
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics)
+            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics, paused: paused)
     }
 
     func commit(_ points: [Point]) async throws {

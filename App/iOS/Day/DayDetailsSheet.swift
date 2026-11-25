@@ -45,7 +45,7 @@ struct DayDetailsSheet: View {
         } message: {
             Text("Every point of this day is removed from this phone and from the hub.")
         }
-        .dayGPXExport(gpx, day: model.day, allowed: model.canExport)
+        .dayGPXExport(gpx, day: model.day, allowed: exportAllowed)
     }
 
     private var header: some View {
@@ -111,13 +111,16 @@ struct DayDetailsSheet: View {
             .accessibilityHidden(true)
     }
 
+    /// No GPX of the sample ever leaves the phone (item 12G), so it can never be imported as real history.
+    private var exportAllowed: Bool { model.canExport && !DemoMode.isOnNow }
+
     private var actions: some View {
         VStack(spacing: 0) {
-            if model.canExport, !model.points.isEmpty {
+            if exportAllowed, !model.points.isEmpty {
                 actionRow("Export GPX", systemImage: "square.and.arrow.up") {
                     gpx.start(
                         day: model.day, points: model.points, clipCircles: model.clipCircles,
-                        purgedAreas: model.purgedAreas, allowed: { [model] in model.canExport })
+                        purgedAreas: model.purgedAreas, allowed: { [model] in model.canExport && !DemoMode.isOnNow })
                 }
                 .accessibilityLabel("Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")

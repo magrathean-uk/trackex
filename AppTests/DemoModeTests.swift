@@ -3,18 +3,23 @@ import Testing
 import TrackexHistory
 @testable import Trackex
 
-/// Sample data's flag (item 12G): persisted, mirrored to the seams' switch, tracking stopped on entry and
-/// resumed on leaving, and the hand-over to onboarding's hub setup.
+/// Sample data's flag (item 12G): entered only on a fresh phone, persisted and mirrored to the seams' switch,
+/// the engine's gate shut while it is on, and leaving clears it and hands over to onboarding's hub setup.
 @MainActor @Suite struct DemoModeTests {
     private final class Calls {
-        var stops = 0, resumes = 0, changes = 0, handOvers = 0
+        var freshChecks = 0, changes = 0, handOvers = 0
+        var fresh = true
     }
 
     private func make(_ defaults: UserDefaults, _ calls: Calls, sampleData: SampleDataSwitch = SampleDataSwitch(),
                       arguments: [String] = []) -> DemoMode {
         DemoMode(
-            defaults: defaults, sampleData: sampleData, stopTracking: { calls.stops += 1 },
-            resumeTracking: { calls.resumes += 1 }, changed: { calls.changes += 1 }, arguments: arguments)
+            defaults: defaults, sampleData: sampleData,
+            isFresh: {
+                calls.freshChecks += 1
+                return calls.fresh
+            },
+            changed: { calls.changes += 1 }, arguments: arguments)
     }
 
     private func freshDefaults() -> UserDefaults {
@@ -24,33 +29,53 @@ import TrackexHistory
         return defaults
     }
 
-    @Test func enteringPersistsStopsTrackingAndSwitchesTheSeams() {
+    @Test func entryIsRefusedOnAPhoneThatIsPairedRecordingOrHoldsData() async {
+        let defaults = freshDefaults(), calls = Calls(), sampleData = SampleDataSwitch()
+        calls.fresh = false
+        let demo = make(defaults, calls, sampleData: sampleData)
+        #expect(await demo.enter() == false)
+        #expect(!demo.isOn && !sampleData.isOn && defaults.object(forKey: DemoMode.key) == nil)
+        #expect(calls.freshChecks == 1 && calls.changes == 0)
+    }
+
+    @Test func enteringOnAFreshPhonePersistsAndSwitchesTheSeams() async {
         let defaults = freshDefaults(), calls = Calls(), sampleData = SampleDataSwitch()
         let demo = make(defaults, calls, sampleData: sampleData)
         #expect(!demo.isOn && !sampleData.isOn)
-        demo.enter()
-        demo.enter()
+        #expect(await demo.enter())
+        #expect(await demo.enter())
         #expect(demo.isOn && sampleData.isOn)
-        #expect(calls.stops == 1 && calls.changes == 1)
-        // A relaunch starts in sample data.
-        let relaunched = SampleDataSwitch()
-        #expect(make(defaults, Calls(), sampleData: relaunched).isOn && relaunched.isOn)
+        #expect(calls.freshChecks == 1 && calls.changes == 1)
+        // A relaunch starts in sample data, without asking again.
+        let relaunched = SampleDataSwitch(), again = Calls()
+        #expect(make(defaults, again, sampleData: relaunched).isOn && relaunched.isOn)
+        #expect(again.freshChecks == 0)
     }
 
-    @Test func leavingClearsEverythingAndHandsOverToHubSetup() {
+    @Test func leavingClearsEverythingAndHandsOverToHubSetup() async {
         let defaults = freshDefaults(), calls = Calls(), sampleData = SampleDataSwitch()
         let demo = make(defaults, calls, sampleData: sampleData)
-        demo.enter()
-        // Without the shell's hand-over the caller opens Hub itself.
-        #expect(demo.leave() == false)
-        #expect(!demo.isOn && !sampleData.isOn && defaults.object(forKey: DemoMode.key) == nil)
-        #expect(calls.resumes == 1 && calls.changes == 2)
-        #expect(!make(defaults, Calls()).isOn)
-
-        demo.enter()
         demo.returnToHubSetup = { calls.handOvers += 1 }
-        #expect(demo.leave() == true)
-        #expect(calls.handOvers == 1 && !demo.isOn)
+        #expect(await demo.enter())
+        #expect(demo.leave())
+        #expect(calls.handOvers == 1)
+        #expect(!demo.isOn && !sampleData.isOn && defaults.object(forKey: DemoMode.key) == nil)
+        #expect(calls.changes == 2)
+        // Nothing is left for the next launch.
+        #expect(!make(defaults, Calls()).isOn)
+        // Without the shell's hand-over the caller opens Hub itself.
+        demo.returnToHubSetup = nil
+        #expect(await demo.enter())
+        #expect(demo.leave() == false && !demo.isOn)
+    }
+
+    @Test func theEngineGateStaysShutWhileSampleDataIsOn() {
+        let sampleData = SampleDataSwitch(isOn: true)
+        let gate = AppServices.recordingGate(zonesSettled: { true }, sampleData: sampleData)
+        #expect(gate() == false)
+        sampleData.set(false)
+        #expect(gate())
+        #expect(AppServices.recordingGate(zonesSettled: { false }, sampleData: sampleData)() == false)
     }
 
     @Test func theUITestArgumentLastsOneLaunchOnly() {

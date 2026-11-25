@@ -19,14 +19,14 @@ struct MapRoot: View {
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        _model = State(initialValue: MapModel(history: environment.history, zones: environment.zones))
+        _model = State(initialValue: MapModel(history: environment.history, zones: SampleReaderZones.of(environment)))
     }
 
     var body: some View {
         GlowMapView(model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue)
             .ignoresSafeArea()
             .overlay(alignment: .topLeading) {
-                if ShellLauncher.shared.model?.services.demo.isOn == true { SampleDataChip() }
+                if DemoMode.isOnNow { SampleDataChip() }
             }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(item: $model.openedDay) { day in
@@ -122,8 +122,9 @@ struct BroadcastingDeletions: DeletionCoordinator {
     func pending() async throws -> [DeletionTicket] { try await base.pending() }
 }
 
-/// The map's "Sample data" chip while sample data is on (item 12G, docs/design/mockups/tabs.js "sample").
-struct SampleDataChip: View {
+/// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js
+/// "sample"): the map, Days and a Day.
+struct SampleDataLabel: View {
     var body: some View {
         Text(DemoText.chip)
             .font(TTType.caption)
@@ -131,6 +132,14 @@ struct SampleDataChip: View {
             .padding(.vertical, TTSpace.s)
             .padding(.horizontal, TTSpace.m)
             .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+            .accessibilityIdentifier("sampleData.label")
+    }
+}
+
+/// The map's placement of the label.
+struct SampleDataChip: View {
+    var body: some View {
+        SampleDataLabel()
             .padding(.top, TTLayout.mapChromeTop)
             .padding(.leading, TTLayout.mapEdgeInset)
             .accessibilityIdentifier("map.sampleChip")

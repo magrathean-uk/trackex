@@ -81,6 +81,37 @@ import TrackexCore
         #expect(real.reads == 3)
     }
 
+    @Test func aReadBegunBeforeTheSwitchChangedIsReadAgainFromTheNewSource() async throws {
+        let sampleData = SampleDataSwitch()
+        // The owner's read completes only after sample data was entered, and the sample's after it was left.
+        let real = SwitchingHistory(sampleData: sampleData, to: true)
+        let history = SampleSwitchedHistory(real: real, sample: sample, sampleData: sampleData)
+        #expect(try await history.tracks(period: .all, level: 0).value.days.count == DemoHistory.dayCount)
+
+        let leaving = SampleSwitchedHistory(
+            real: StubHistory(), sample: SwitchingHistory(sampleData: sampleData, to: false), sampleData: sampleData)
+        #expect(sampleData.isOn)
+        #expect(try await leaving.tracks(period: .all, level: 0).value.days.isEmpty)
+    }
+
+    @Test func realZonesAndPendingDeletionsNeverReachTheSample() async throws {
+        let sampleData = SampleDataSwitch(isOn: true)
+        let zone = Zone(
+            id: UUID(), name: "Z", circle: ZoneCircle(centre: DemoHistory.centre, radiusMetres: 500))
+        let switched = SampleSwitchedZones(real: RecordingZones(list: [zone]), sampleData: sampleData)
+        let deletions = SampleSwitchedDeletions(real: RecordingDeletions(pendingDay: LocalDay("2026-11-24")!), sampleData: sampleData)
+        #expect(try await switched.forReaders.zones().isEmpty)
+        var updates = switched.forReaders.updates().makeAsyncIterator()
+        #expect(await updates.next() == [])
+        #expect(try await deletions.pending().isEmpty)
+        // The watch and the zone gates still read the owner's zones.
+        #expect(try await switched.zones() == [zone])
+
+        sampleData.set(false)
+        #expect(try await switched.forReaders.zones() == [zone])
+        #expect(try await deletions.pending().count == 1)
+    }
+
     @Test func nothingIsStoredUploadedDeletedOrZonedWhileSampleDataIsOn() async throws {
         let sampleData = SampleDataSwitch(isOn: true)
         let sink = RecordingSink()
@@ -189,16 +220,47 @@ private struct RecordingOutbox: Outbox {
 
 private struct RecordingZones: ZoneStoring {
     let counter = Counter()
+    var list: [Zone] = []
     var writes: Int { counter.count }
 
-    func zones() async throws -> [Zone] { [] }
+    func zones() async throws -> [Zone] { list }
     func save(_ zone: Zone) async throws { counter.add() }
     func remove(id: UUID) async throws { counter.add() }
-    func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
+
+    func updates() -> AsyncStream<[Zone]> {
+        let list = list
+        return AsyncStream { $0.yield(list) }
+    }
+}
+
+/// A history whose every read flips the switch to `to` before it returns one stale day.
+private struct SwitchingHistory: HistoryReading {
+    let sampleData: SampleDataSwitch
+    let to: Bool
+
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
+        sampleData.set(to)
+        return HistoryValue(value: [], origin: .hub, fetchedAt: Date())
+    }
+
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
+        sampleData.set(to)
+        return HistoryValue(value: DayDetail(date: date, points: []), origin: .hub, fetchedAt: Date())
+    }
+
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
+        sampleData.set(to)
+        let stale = DayTrack(date: LocalDay("2026-01-01")!, lines: [])
+        return HistoryValue(value: TrackSet(period: period, level: level, days: [stale]), origin: .hub, fetchedAt: Date())
+    }
+
+    func clipCircles() async throws -> [ZoneCircle] { [] }
+    func invalidate(after target: DeletionTarget) async {}
 }
 
 private struct RecordingDeletions: DeletionCoordinator {
     let counter = Counter()
+    var pendingDay: LocalDay?
     var deletes: Int { counter.count }
 
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
@@ -208,5 +270,7 @@ private struct RecordingDeletions: DeletionCoordinator {
 
     func state(of id: DeletionID) async throws -> DeletionState { .pending(localDeleted: 0) }
     func updates(for id: DeletionID) -> AsyncStream<DeletionState> { AsyncStream { $0.finish() } }
-    func pending() async throws -> [DeletionTicket] { [] }
+    func pending() async throws -> [DeletionTicket] {
+        pendingDay.map { [DeletionTicket(id: DeletionID(rawValue: 2), target: .day($0), localDeleted: 0)] } ?? []
+    }
 }

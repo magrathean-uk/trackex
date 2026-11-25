@@ -4,13 +4,16 @@ import TrackexCore
 import TrackexHistory
 
 /// Sample data (item 12G, docs/design/DESIGN.md "First run"): a persisted flag that makes the map, Days and a
-/// Day read a fictional history (`DemoHistory`) and refuses every write. Tracking, uploads, imports, deletions
-/// and zone changes are off while it is on, and leaving restores the owner's own history with nothing left
-/// behind, because nothing was ever written: the sample lives in memory only.
+/// Day read a fictional history (`DemoHistory`). It exists only on a fresh phone: `enter()` is refused unless
+/// the phone is unpaired, the engine is not running and the store never recorded anything (`isFresh`). While it
+/// is on the engine never starts (its zone gate stays shut), the outbox sends nothing, Health and GPX imports
+/// and GPX export are off, and every store, zone and deletion write the features could make is refused.
+/// Leaving clears the flag and hands over to onboarding page 4 (`returnToHubSetup`); the sample lived in memory
+/// only, so nothing is left behind. A relaunch with the flag saved shows the sample again under the same rules.
 ///
-/// The onboarding's "Try with sample data" (page 1) calls `model.services.demo.enter()` and then shows the
-/// map (`model.finishOnboarding()`). Settings' "Connect your own hub" calls `leave()`, which hands over to
-/// `returnToHubSetup` for onboarding page 4; until the shell sets it, Settings opens Hub instead.
+/// The onboarding's "Try with sample data" (page 1, and the App Review path) runs
+/// `if await model.services.demo.enter() { model.finishOnboarding() }`; a false result means this phone already
+/// holds data or a pairing, and onboarding carries on. Settings' "Connect your own hub" calls `leave()`.
 @MainActor @Observable
 final class DemoMode {
     static let key = "shell.sampleData"
@@ -20,54 +23,71 @@ final class DemoMode {
 
     private(set) var isOn: Bool
     @ObservationIgnored let sampleData: SampleDataSwitch
-    /// Set once by the shell (B6.0): show onboarding page 4, "Hub setup". Called after the flag is cleared.
+    /// Set once by the shell: show onboarding page 4, "Hub setup". Called after the flag is cleared.
     @ObservationIgnored var returnToHubSetup: (@MainActor () -> Void)?
     @ObservationIgnored nonisolated(unsafe) private let defaults: UserDefaults
-    @ObservationIgnored private let stopTracking: @MainActor () -> Void
-    @ObservationIgnored private let resumeTracking: @MainActor () -> Void
+    @ObservationIgnored private let isFresh: @MainActor () async -> Bool
     @ObservationIgnored private let changed: @MainActor () -> Void
+    @ObservationIgnored private var entering = false
 
-    /// `stopTracking` and `resumeTracking` drive the engine; `changed` tells every mounted history reader
-    /// to read again (`HistoryChanges`).
+    /// `isFresh` answers whether this phone may show the sample (`AppServices.sampleEntryAllowed`); `changed`
+    /// tells every mounted history reader to read again (`HistoryChanges`).
     init(
         defaults: UserDefaults, sampleData: SampleDataSwitch = SampleDataSwitch(),
-        stopTracking: @escaping @MainActor () -> Void = {}, resumeTracking: @escaping @MainActor () -> Void = {},
+        isFresh: @escaping @MainActor () async -> Bool,
         changed: @escaping @MainActor () -> Void = { HistoryChanges.post() },
         arguments: [String] = ProcessInfo.processInfo.arguments
     ) {
         self.defaults = defaults
         self.sampleData = sampleData
-        self.stopTracking = stopTracking
-        self.resumeTracking = resumeTracking
+        self.isFresh = isFresh
         self.changed = changed
         isOn = defaults.bool(forKey: Self.key) || UITestArguments.value(of: Self.uiTestArgument, in: arguments) == "on"
         sampleData.set(isOn)
     }
 
-    /// "Try with sample data": the flag first, so no write slips in, then tracking stops and the readers
-    /// read the sample.
-    func enter() {
-        guard !isOn else { return }
+    /// "Try with sample data": true once sample data is on. Refused (false) when the phone is paired, records
+    /// or holds anything. Nothing is stopped: on a fresh phone nothing runs.
+    @discardableResult
+    func enter() async -> Bool {
+        guard !isOn else { return true }
+        guard !entering else { return false }
+        entering = true
+        defer { entering = false }
+        let fresh = await isFresh()
+        // Read again after the await: a second tap may not enter twice.
+        guard fresh, !isOn else { return isOn }
         defaults.set(true, forKey: Self.key)
         sampleData.set(true)
         isOn = true
-        stopTracking()
         changed()
+        return true
     }
 
-    /// "Connect your own hub": back to the owner's own (empty or real) history, then onboarding page 4.
+    /// "Connect your own hub": the sample goes, the owner's empty history comes back, then onboarding page 4.
     /// Returns false when no shell hand-over is set, so the caller shows Hub itself.
     @discardableResult
     func leave() -> Bool {
-        guard isOn else { return returnToHubSetup != nil }
-        defaults.removeObject(forKey: Self.key)
-        sampleData.set(false)
-        isOn = false
-        resumeTracking()
-        changed()
+        if isOn {
+            defaults.removeObject(forKey: Self.key)
+            sampleData.set(false)
+            isOn = false
+            changed()
+        }
         guard let returnToHubSetup else { return false }
         returnToHubSetup()
         return true
+    }
+
+    /// Whether sample data is on in this process, for screens without the model at hand.
+    static var isOnNow: Bool { ShellLauncher.shared.model?.services.demo.isOn == true }
+}
+
+/// The zones the history screens (map, Days) draw and clip with: none while sample data is on, so a real zone
+/// never clips the sample (`SampleSwitchedZones.forReaders`).
+enum SampleReaderZones {
+    static func of(_ environment: AppEnvironment) -> any ZoneStoring {
+        (environment.zones as? SampleSwitchedZones)?.forReaders ?? environment.zones
     }
 }
 
