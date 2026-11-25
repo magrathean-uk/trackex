@@ -37,6 +37,10 @@ struct OnboardingConnectPage: View {
     /// Set once this page has paired: from then on it only offers Continue, so a second tap on Pair cannot
     /// redeem the same invitation again.
     @State private var justPaired = false
+    /// The latest piece of input: a slow photo read never replaces a newer paste or scan.
+    @State private var inputTurn = InvitationInputTurn()
+    /// Pairing failed because Local Network access is refused: the confirmation card offers Open Settings.
+    @State private var localNetworkBlocked = false
 
     init(model: AppModel, alreadyPaired: Bool, onContinue: @escaping @MainActor () async -> Void,
          onSetUpLater: @escaping @MainActor () async -> Void) {
@@ -216,18 +220,24 @@ struct OnboardingConnectPage: View {
     }
 
     private func open(_ item: PhotosPickerItem) async {
-        defer { photo = nil }
+        let turn = inputTurn.next()
+        photo = nil
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { throw InvitationInput.Failure.noCode }
-            review(try InvitationInput.qrText(in: data))
+            // Read after the await: a paste or scan made while the photo loaded is newer and stays.
+            guard inputTurn.isCurrent(turn) else { return }
+            review(try InvitationInput.qrText(in: data), turn: turn)
         } catch {
+            guard inputTurn.isCurrent(turn) else { return }
             self.error = (error as? InvitationInput.Failure)?.description ?? "That photo could not be read."
         }
     }
 
     /// Scanned, pasted or picked text: an invitation goes to the confirmation card, an expired one asks for a
-    /// fresh one, anything else says what it is and leaves the page as it was.
-    private func review(_ code: String) {
+    /// fresh one, anything else says what it is and leaves the page as it was. `turn` is the photo's turn; a
+    /// paste or a scan takes a new one.
+    private func review(_ code: String, turn: UInt64? = nil) {
+        if turn == nil { _ = inputTurn.next() }
         switch InvitationInput.intake(code) {
         case let .ready(invitation):
             scanning = false
@@ -254,7 +264,9 @@ extension OnboardingConnectPage {
             primary: OnboardingAction("Pair with this hub") { await pair(invitation) },
             secondary: later,
             back: .action {
+                _ = inputTurn.next()
                 error = nil
+                localNetworkBlocked = false
                 step = .scan
             }) {
                 OnboardingFactGroup {
@@ -268,6 +280,11 @@ extension OnboardingConnectPage {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.connect.error")
                 }
+                if localNetworkBlocked {
+                    OnboardingTextButton("Open Settings", identifier: "onboarding.connect.localNetworkSettings") {
+                        PermissionRequester.openSystemSettings()
+                    }
+                }
             }
     }
 
@@ -278,8 +295,12 @@ extension OnboardingConnectPage {
             step = .expired
             return
         }
-        if let message = await model.pair(invitation) {
-            error = message
+        localNetworkBlocked = false
+        if let failure = await model.pairFailure(invitation) {
+            let advice = await PairingFailureAdvice.resolve(
+                failure, hubHost: invitation.hubURL.host(), localNetworkDenied: { await LocalNetworkProbe.isDenied() })
+            error = advice.message
+            localNetworkBlocked = advice.opensSettings
             return
         }
         error = nil
@@ -294,6 +315,7 @@ extension OnboardingConnectPage {
             symbol: "clock", title: "Invitation expired",
             message: "Create a new invitation on your hub and scan its QR code.",
             primary: OnboardingAction("Scan new invitation") {
+                _ = inputTurn.next()
                 text = ""
                 step = .scan
                 await startScan()

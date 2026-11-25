@@ -54,9 +54,9 @@ final class OnboardingCoordinator {
         apply(next)
     }
 
-    /// "Back to pairing" (certificate mismatch): removes this phone's pairing, then shows Connect to pair again.
+    /// "Back to pairing" (certificate mismatch): Connect, to pair again. Nothing is removed: the saved pairing
+    /// stays until a new pairing replaces it, so a mismatch that passes costs nothing.
     func returnToPairing(from page: OnboardingPageID) async {
-        _ = await model.forgetPairing()
         let facts = await model.onboardingFacts()
         guard var next = flow, next.page == page else { return }
         next.update(facts)

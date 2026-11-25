@@ -70,6 +70,7 @@ private struct MainTabs: View {
                             outbox: model.outboxStatus, pairingLoss: model.router.pairingLoss,
                             notificationsAllowed: model.notificationAnswer != .refused))
                         .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
+                        .overlay(alignment: .bottom) { MapPairCard(model: model) }
                 }
             }
             .accessibilityIdentifier("tab.map")

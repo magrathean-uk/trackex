@@ -5,8 +5,9 @@ import TrackexUI
 /// Page 6: test the new pairing (docs/design/DESIGN.md, "First run"; 06-test, network, offline, rejected, read
 /// and pin mock-ups). Three checks run in order through `ConnectionTest` and stop at the first failure. The
 /// primary action is Continue once all pass, Try again for a transient or Local Network failure, and "Back to
-/// pairing" where only a new pairing helps (`onBackToPairing` removes this phone's pairing and returns to
-/// Connect). A certificate mismatch also hides the flow's Back, so the pairing cannot be walked past.
+/// pairing" where only a new pairing helps (`onBackToPairing` returns to Connect; the saved pairing stays until
+/// a new one replaces it). A certificate mismatch also hides the flow's Back, so the pairing cannot be walked
+/// past, and offers Try again as well, for a mismatch that passes (a proxy or a captive portal).
 struct OnboardingConnectionTestPage: View {
     let model: AppModel
     let onContinue: @MainActor () async -> Void
@@ -23,7 +24,7 @@ struct OnboardingConnectionTestPage: View {
 
     var body: some View {
         OnboardingPage(
-            symbol: symbol, title: title, message: message, primary: primary, secondary: nil, back: back
+            symbol: symbol, title: title, message: message, primary: primary, secondary: secondary, back: back
         ) {
             OnboardingFactGroup {
                 ForEach(ConnectionCheck.allCases, id: \.rawValue) { check in
@@ -61,6 +62,11 @@ struct OnboardingConnectionTestPage: View {
                 OnboardingAction("Try again") { await test.run() }
             }
         }
+    }
+
+    private var secondary: OnboardingAction? {
+        guard case let .failed(failure) = test.phase, failure.needsNewPairing else { return nil }
+        return OnboardingAction("Try again") { await test.run() }
     }
 
     private var back: OnboardingBack { test.failure == .pinMismatch ? .hidden : .flow }

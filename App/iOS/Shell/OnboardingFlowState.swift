@@ -9,7 +9,8 @@ enum OnboardingPageID: Int, CaseIterable, Sendable, Hashable {
 
 /// The live facts the flow reconciles against on launch, on return to the foreground and after each step.
 struct OnboardingFacts: Sendable, Equatable {
-    /// Location was answered in any way (Always, While Using, refused).
+    /// Location was answered definitely (`LocationSetting.isAnsweredDefinitely`: Always or refused). While Using
+    /// is only the first of Apple's two steps, so it does not count.
     var locationAnswered: Bool
     var paired: Bool
     /// False only on a fresh install waiting for its zones (DEC-062); page 7 settles it first.
@@ -55,6 +56,10 @@ struct OnboardingFlowState: Sendable, Equatable {
     private(set) var hubDeferred: Bool
     private(set) var facts: OnboardingFacts
     private(set) var direction: Direction = .forward
+    /// "Back to pairing" from the connection test: Connect asks for a new invitation although the phone is still
+    /// paired. The old pairing stays saved until the new one replaces it, so a passing certificate mismatch never
+    /// costs a working pairing. Not saved: a relaunch retests the pairing that is there.
+    private(set) var replacingPairing = false
 
     /// Resume: the saved page (Welcome when none, as on a first launch or an install from before the saved page),
     /// at least the floor the facts prove and at most the ceiling they allow.
@@ -82,7 +87,7 @@ struct OnboardingFlowState: Sendable, Equatable {
 
     /// Connect after a successful pairing (Back from the connection test): "Already paired" and Continue, never a
     /// second redemption of the single-use invitation.
-    var showsAlreadyPaired: Bool { page == .connect && facts.paired }
+    var showsAlreadyPaired: Bool { page == .connect && facts.paired && !replacingPairing }
 
     /// Page 7 shows while Health can be offered or the zones are still to be settled (the gate applies either way).
     var showsHealthPage: Bool { facts.healthAvailable || !facts.zonesSettled }
@@ -94,6 +99,8 @@ struct OnboardingFlowState: Sendable, Equatable {
         if next == .health, !showsHealthPage { next = .loading }
         direction = .forward
         page = Self.capped(next, facts: facts)
+        // Connect moves on only after a pairing (in this mode only a new one offers Continue).
+        if page != .connect { replacingPairing = false }
     }
 
     mutating func goBack() {
@@ -110,11 +117,13 @@ struct OnboardingFlowState: Sendable, Equatable {
         page = .loading
     }
 
-    /// "Back to pairing" from the connection test (certificate mismatch), once the pairing was removed.
+    /// "Back to pairing" from the connection test (certificate mismatch): Connect, asking for a new invitation,
+    /// while the current pairing stays saved until a new one replaces it.
     mutating func returnToPairing() {
         guard page == .connectionTest || page == .health else { return }
         direction = .back
         page = .connect
+        replacingPairing = facts.paired
     }
 
     /// New live facts while running: only the ceiling applies (a lost pairing returns to Connect).
@@ -128,8 +137,8 @@ struct OnboardingFlowState: Sendable, Equatable {
         }
     }
 
-    /// The furthest page the facts prove was reached: pairing means pages 1 to 5 were done, a Location answer
-    /// means page 2 was.
+    /// The furthest page the facts prove was reached: pairing means pages 1 to 5 were done, a definite Location
+    /// answer means page 2 was (a relaunch after While Using alone shows page 2 again).
     static func floor(_ facts: OnboardingFacts) -> OnboardingPageID {
         if facts.paired { return .connectionTest }
         if facts.locationAnswered { return .privacy }

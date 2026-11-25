@@ -34,7 +34,7 @@ extension AppModel {
     func onboardingFacts() async -> OnboardingFacts {
         let paired = await isPaired()
         return OnboardingFacts(
-            locationAnswered: permissions.locationAnswer() != .notAsked, paired: paired,
+            locationAnswered: permissions.locationSetting().isAnsweredDefinitely, paired: paired,
             zonesSettled: zonesSettled, healthAvailable: healthAvailable)
     }
 

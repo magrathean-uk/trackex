@@ -12,6 +12,9 @@ final class ShellRouter {
     static let finishedKey = "shell.onboardingFinished"
     /// The pin of the paired hub whose certificate no longer matched; cleared by a successful call.
     static let certificateChangedKey = "shell.certificateChangedPin"
+    /// Set once the app has opened on the Map tab after first run. Build 13 finished first run without it, so an
+    /// upgrade from it opens on Map once, whatever tab build 13 last showed.
+    static let mapLandingKey = "shell.mapLandingDone"
 
     @ObservationIgnored private let readConnection: @Sendable () async -> HubConnectionState
     @ObservationIgnored nonisolated(unsafe) let defaults: UserDefaults
@@ -38,6 +41,13 @@ final class ShellRouter {
         self.defaults = defaults
         onboardingFinished = defaults.bool(forKey: Self.finishedKey)
         certificateChangedPin = defaults.string(forKey: Self.certificateChangedKey)
+        if onboardingFinished, !defaults.bool(forKey: Self.mapLandingKey) { landOnMap() }
+    }
+
+    /// The Map tab next time the tabs show, and the mark that this was done.
+    private func landOnMap() {
+        defaults.set(AppTab.map.rawValue, forKey: AppTab.storageKey)
+        defaults.set(true, forKey: Self.mapLandingKey)
     }
 
     var route: ShellRoute {
@@ -93,6 +103,7 @@ final class ShellRouter {
     func finishOnboarding() {
         defaults.set(true, forKey: Self.finishedKey)
         clearSavedOnboarding()
+        landOnMap()
         onboardingFinished = true
     }
 

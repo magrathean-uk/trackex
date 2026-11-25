@@ -13,7 +13,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key><string>Trackex records where you have been.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Trackex records your location in the background, even when the app is closed, and sends it to your own hub to build your history.</string>
 	<key>NSHealthShareUsageDescription</key><string>Trackex reads the routes of your workouts from Health to add them to your history. It never writes to Health.</string>
-	<key>NSLocalNetworkUsageDescription</key><string>Trackex talks to your own hub on your network to send your history and read it back. It does not look for other devices.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>Trackex connects to your own hub on your local network to send your history and read it back. When it cannot reach the hub, it looks for the hub on the network to tell you whether Local Network access is off.</string>
 	<key>NSBonjourServices</key>
 	<array><string>_trackex-probe._tcp</string></array>
 	<key>NSCameraUsageDescription</key><string>Trackex uses the camera only to scan the QR code that pairs this iPhone with your hub.</string>

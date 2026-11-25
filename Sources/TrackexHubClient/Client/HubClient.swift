@@ -23,6 +23,9 @@ public actor HubClient: HubAPI {
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
     private let diagnostics: (any DiagnosticsLog)?
+    /// Bumped by every `pair(_:deviceName:)` call. A reply is stored only while its call is still the latest,
+    /// so a slow reply to an older pairing never replaces a newer one. UInt64, never Int (arm64_32 watch).
+    private var pairingGeneration: UInt64 = 0
 
     public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30,
                 diagnostics: (any DiagnosticsLog)? = nil) {
@@ -109,7 +112,11 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 6
 
+    /// Redeems `invitation` and stores the pairing. When another `pair` call started while this one waited for
+    /// the hub, this reply is dropped before the Keychain write and `HubPairingSuperseded` is thrown.
     public func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential {
+        pairingGeneration &+= 1
+        let generation = pairingGeneration
         let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
                                               options: [.sortedKeys])
         let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
@@ -120,6 +127,8 @@ public actor HubClient: HubAPI {
             let credential = HubDeviceCredential(
                 hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
                 expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+            // Checked and written with no suspension in between, so no newer call can slip in.
+            guard generation == pairingGeneration else { throw HubPairingSuperseded() }
             try persist(credential)
             record("paired")
             return credential.publicCredential
@@ -135,6 +144,7 @@ public actor HubClient: HubAPI {
         case let HubError.server(status, _): ["http_status": .int(status)]
         case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
         case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
+        case is HubPairingSuperseded: ["error_kind": .string("superseded")]
         case HubError.unauthorized: ["http_status": .int(401)]
         default: ["error_kind": .string("transport")]
         }
@@ -312,6 +322,11 @@ public actor HubClient: HubAPI {
             return .server(status: response.status, code: envelope?.code)
         }
     }
+}
+
+/// A pairing reply that arrived after a newer pairing was started on this device; it was not stored.
+public struct HubPairingSuperseded: Error, Equatable, Sendable {
+    public init() {}
 }
 
 /// One hub request relative to the hub URL.
