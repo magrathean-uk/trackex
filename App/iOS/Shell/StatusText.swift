@@ -197,6 +197,9 @@ enum SyncText {
         return "History updated \(moment(history.fetchedAt, now: .now, calendar: .current))"
     }
 
+    /// Shown while `AppModel.hubUnreachable`: the pilot's long failures were a VPN that was off.
+    static let hubUnreachable = "Cannot reach your hub. Check your VPN."
+
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {

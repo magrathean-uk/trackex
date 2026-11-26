@@ -47,6 +47,8 @@ extension StoreOutbox {
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
+        // A task with no reply at all is what an unreachable hub looks like on the background path.
+        noteReach(outcome == .lost ? HubError.unreachable : nil)
         switch outcome {
         case .acknowledged:
             try await step(.replied(operation))
@@ -209,7 +211,9 @@ extension StoreOutbox {
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
             ])
+            noteReach(nil)
         } catch {
+            noteReach(error)
             var fields = diagnostics.failure(error)
             if case HubError.unreachable = error { fields.merge(cause.fields) { _, real in real } }
             fields["duration"] = .double(start.duration(to: .now).timeInterval)

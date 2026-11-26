@@ -76,6 +76,8 @@ public actor StoreOutbox: Outbox {
     /// is tried again at once (R1-ALERTS: the open after WireGuard came back was swallowed).
     var rerunClearsBackoff = false
     var failures = 0
+    /// Since when every send has failed as unreachable; nil once one reached the hub (`noteReach`).
+    var unreachableSince: Date?
     var retryAt: Date?
     var retryTask: Task<Void, Never>?
 
@@ -193,6 +195,7 @@ public actor StoreOutbox: Outbox {
         } catch is OutboxWaiting {
             return false
         } catch {
+            noteReach(error)
             failed()
             return false
         }
@@ -219,6 +222,7 @@ public actor StoreOutbox: Outbox {
                 var reply = DeleteKeysReply(deleted: 0, kept: 0)
                 if let keys = try await store.undoKeys(operation: operation.id) {
                     reply = try await hub.deleteKeys(source: keys.source, run: keys.run, timestamps: keys.timestamps)
+                    noteReach(nil)
                 }
                 try await step(.replied(operation.id))
                 try await store.acknowledgeDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
@@ -372,4 +376,40 @@ extension StoreOutbox {
 
     /// When the next automatic retry may run; nil when not backing off.
     var nextRetry: Date? { retryAt }
+
+    /// Since when every send has failed with `HubError.unreachable` (no connection to the hub at all); nil
+    /// once a send reached the hub, whatever it answered. Kept in memory: a relaunch starts counting again.
+    /// The status stream ticks when it is set or cleared.
+    public func hubUnreachableSince() -> Date? { unreachableSince }
+
+    /// Records how a send ended: nil when the hub answered with success, else its error. Only an
+    /// unreachable hub keeps (or starts) the unreachable period; any other `HubError` means the hub answered
+    /// or a pairing problem the app shows on its own, so it ends it. Other errors (the store's, a
+    /// cancellation) say nothing about the hub.
+    func noteReach(_ error: (any Error)?) {
+        let before = unreachableSince
+        switch error {
+        case nil: unreachableSince = nil
+        case HubError.unreachable?: unreachableSince = unreachableSince ?? now()
+        case is HubError: unreachableSince = nil
+        default: return
+        }
+        if (before == nil) != (unreachableSince == nil) { signals.send() }
+    }
+}
+
+/// When the app says it cannot reach the hub: points are waiting and every send has failed as unreachable
+/// for `delay` or more (the pilot's walks with the VPN down failed this way for 30 minutes and more).
+public enum HubReachNotice {
+    public static let delay: TimeInterval = 600
+
+    public static func shows(unreachableSince: Date?, pendingPoints: Int, now: Date) -> Bool {
+        guard let unreachableSince, pendingPoints > 0 else { return false }
+        return now.timeIntervalSince(unreachableSince) >= delay
+    }
+
+    /// When the notice first shows, for a screen that has to look again then; nil when no failure is running.
+    public static func showsAt(unreachableSince: Date?) -> Date? {
+        unreachableSince?.addingTimeInterval(delay)
+    }
 }

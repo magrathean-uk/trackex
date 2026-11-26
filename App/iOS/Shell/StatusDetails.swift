@@ -14,6 +14,7 @@ struct StatusUploadDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: TTSpace.m) {
                 StatusGroup(notes: [
+                    model.hubUnreachable ? SyncText.hubUnreachable : nil,
                     SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
                     SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 },
                     SyncText.deletionsNote(status)
