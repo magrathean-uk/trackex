@@ -18,14 +18,20 @@ import TrackexStore
 /// overtakes an earlier one. An operation still in flight after a relaunch is
 /// sent again; ingest and deletion are idempotent on the hub.
 ///
-/// With a `BackgroundBatchUploader`, batches go through a background URLSession instead of
-/// `HubAPI.ingest`: the pass hands the head batch over and stops; the batch stays in flight while
-/// its task runs (also across a suspension or relaunch) and is acknowledged, quarantined or backed
-/// off when the task completes, after which the flush continues. Deletions still go through `HubAPI`.
-/// The system may defer such a task for a long time even while the app runs; a flush that finds the
-/// head batch's task older than `staleUploadAge` sends the exact body that task submitted, when that
+/// Batches go through `HubAPI.ingest` in process whenever `sendsInProcess` says the process can run
+/// (the app is in front, or a location session keeps it running), each inside `runWithBackgroundTime`.
+/// The build 14 pilot showed the background URLSession holding almost every task until a rescue sent it
+/// in process in about 0.5 s, so it is kept for what only it can do. With a `BackgroundBatchUploader`
+/// a batch is handed to the background session instead when the process cannot send it: the granted time
+/// runs out mid-send (`BackgroundTimeExpiry`: the request is cancelled and the batch handed over before the
+/// time is given back), or `sendsInProcess` is false (the system launched the app for its session, or it
+/// is about to be suspended). A handed-over batch stays in flight while its task runs (also across a
+/// suspension or relaunch) and is acknowledged, quarantined or backed off when the task completes, after
+/// which the flush continues. Deletions always go through `HubAPI`.
+/// A flush that finds the head batch with a task sends the exact body that task submitted, when that
 /// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
-/// acknowledges it and only then cancels the stale task. A refused rescue keeps the batch, and every
+/// acknowledges it and only then cancels the task: at once while `sendsInProcess` holds, else once the
+/// task is older than `staleUploadAge`. A refused rescue keeps the batch, and every
 /// operation behind it, waiting until that task reports with a reply, since the task may still land;
 /// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A rescue that
 /// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
@@ -50,6 +56,10 @@ public actor StoreOutbox: Outbox {
     /// True while nothing may be sent (sample data, item 12G): every flush, background wake and "Send again"
     /// returns at once without touching the queue, the uploader or the hub.
     let paused: @Sendable () -> Bool
+    /// True while the process can send a batch itself (the app is in front, or a location session keeps it
+    /// running); false sends through the background session (the app is about to be suspended, or the
+    /// system launched it for that session's events). Asked once per batch.
+    let sendsInProcess: @Sendable () async -> Bool
     /// Completions being settled, chained per batch so each settles after the one before it.
     var settlements: [Int64: Task<Void, Never>] = [:]
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
@@ -62,8 +72,8 @@ public actor StoreOutbox: Outbox {
     var staleCheckAt: Date?
     var staleCheck: Task<Void, Never>?
 
-    /// How long a background upload task may wait before a running flush sends its batch itself. The
-    /// 19 Nov walk showed the system holding tasks on cellular for 2 minutes while the app ran, yet
+    /// How long a background upload task may wait, while the process cannot send itself, before a flush
+    /// sends its batch in process anyway. The 19 Nov walk showed the system holding tasks on cellular for 2 minutes while the app ran, yet
     /// the same body sent in process took 0.5 s; Wi-Fi tasks took 9 to 58 s, so 30 s keeps most of them. A rescue
     /// that races a task that was about to land is harmless: ingest is idempotent and the batch is
     /// acknowledged once, then the task cancelled.
@@ -89,17 +99,19 @@ public actor StoreOutbox: Outbox {
     ///   - runWithBackgroundTime: wraps the in-process send of a batch whose background task went
     ///     stale, so a suspension mid-request is less likely; the default simply runs it.
     ///   - paused: read at every flush; while true nothing is sent (sample data).
+    ///   - sendsInProcess: whether the process can send a batch itself now (see the property).
     public init(
         store: PhoneStore, hub: any HubAPI, deviceID: String, backoff: OutboxBackoff = OutboxBackoff(),
         uploader: BackgroundBatchUploader? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
-        paused: @escaping @Sendable () -> Bool = { false }
+        paused: @escaping @Sendable () -> Bool = { false },
+        sendsInProcess: @escaping @Sendable () async -> Bool = { true }
     ) {
         self.init(store: store, hub: hub, deviceID: deviceID, backoff: backoff, now: now, sleep: sleep, fault: nil,
                   uploader: uploader, diagnostics: diagnostics, runWithBackgroundTime: runWithBackgroundTime,
-                  paused: paused)
+                  paused: paused, sendsInProcess: sendsInProcess)
     }
 
     init(
@@ -109,10 +121,12 @@ public actor StoreOutbox: Outbox {
         diagnostics: (any DiagnosticsLog)? = nil,
         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
         deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
-        paused: @escaping @Sendable () -> Bool = { false }
+        paused: @escaping @Sendable () -> Bool = { false },
+        sendsInProcess: @escaping @Sendable () async -> Bool = { true }
     ) {
         self.deadlineSleep = deadlineSleep
         self.paused = paused
+        self.sendsInProcess = sendsInProcess
         self.diagnostics = TransferDiagnostics(log: diagnostics)
         self.uploader = uploader
         self.runWithBackgroundTime = runWithBackgroundTime
@@ -252,36 +266,17 @@ public actor StoreOutbox: Outbox {
             try await sendStaleUpload(operation.id, uploader: uploader)
             return
         }
+        // Asked before the points are read, so nothing read here is used across this wait.
+        let inProcess = uploader == nil ? true : await sendsInProcess()
         let (points, watchInstalls) = try await store.batchUpload(operation.id)
         let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         if points.isEmpty {
             try await store.acknowledgeEmptyBatch(operation.id)
             diagnostics.record("acknowledged", operation: operation.id)
-        } else if let uploader {
-            // The points are read again after the last suspension, under the store's write lock, and the
-            // upload task is created inside it: a point an undo or deletion removed meanwhile is never
-            // submitted, and a batch it emptied is retired (DEC-060). Each point goes out under its own
-            // device_id (DEC-054, DEC-059).
-            let prepared = try await uploader.prepare(operation.id)
-            let deviceID = deviceID
-            let started = try store.withCurrentBatch(operation.id) { current -> Bool in
-                guard !current.points.isEmpty else { return false }
-                let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
-                try uploader.start(prepared, operation: operation.id, points: current.points, identity: identity)
-                return true
-            }
-            guard started else {
-                try await store.acknowledgeEmptyBatch(operation.id)
-                diagnostics.record("acknowledged", operation: operation.id)
-                return
-            }
-            scheduleStaleCheck(in: Self.staleUploadAge)
-            throw OutboxWaiting()
+        } else if let uploader, !inProcess {
+            try await handOver(operation.id, to: uploader, reason: "not_running")
         } else {
-            try await foregroundUpload(operation.id, points: points, identity: identity)
-            try await step(.replied(operation.id))
-            try await store.acknowledgeBatch(operation.id)
-            diagnostics.record("acknowledged", operation: operation.id)
+            try await sendInProcess(operation.id, points: points, identity: identity)
         }
     }
 
@@ -376,40 +371,4 @@ extension StoreOutbox {
 
     /// When the next automatic retry may run; nil when not backing off.
     var nextRetry: Date? { retryAt }
-
-    /// Since when every send has failed with `HubError.unreachable` (no connection to the hub at all); nil
-    /// once a send reached the hub, whatever it answered. Kept in memory: a relaunch starts counting again.
-    /// The status stream ticks when it is set or cleared.
-    public func hubUnreachableSince() -> Date? { unreachableSince }
-
-    /// Records how a send ended: nil when the hub answered with success, else its error. Only an
-    /// unreachable hub keeps (or starts) the unreachable period; any other `HubError` means the hub answered
-    /// or a pairing problem the app shows on its own, so it ends it. Other errors (the store's, a
-    /// cancellation) say nothing about the hub.
-    func noteReach(_ error: (any Error)?) {
-        let before = unreachableSince
-        switch error {
-        case nil: unreachableSince = nil
-        case HubError.unreachable?: unreachableSince = unreachableSince ?? now()
-        case is HubError: unreachableSince = nil
-        default: return
-        }
-        if (before == nil) != (unreachableSince == nil) { signals.send() }
-    }
-}
-
-/// When the app says it cannot reach the hub: points are waiting and every send has failed as unreachable
-/// for `delay` or more (the pilot's walks with the VPN down failed this way for 30 minutes and more).
-public enum HubReachNotice {
-    public static let delay: TimeInterval = 600
-
-    public static func shows(unreachableSince: Date?, pendingPoints: Int, now: Date) -> Bool {
-        guard let unreachableSince, pendingPoints > 0 else { return false }
-        return now.timeIntervalSince(unreachableSince) >= delay
-    }
-
-    /// When the notice first shows, for a screen that has to look again then; nil when no failure is running.
-    public static func showsAt(unreachableSince: Date?) -> Date? {
-        unreachableSince?.addingTimeInterval(delay)
-    }
 }

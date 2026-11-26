@@ -160,9 +160,11 @@ extension StoreOutbox {
     /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
     /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
+        // While the process can send itself, a task left from a suspension is not waited for at all.
+        let limit = await sendsInProcess() ? 0 : Self.staleUploadAge
         guard let age = await uploader.runningUploadAge(operation) else { throw OutboxWaiting() }
-        guard age >= Self.staleUploadAge else {
-            scheduleStaleCheck(in: Self.staleUploadAge - age)
+        guard age >= limit else {
+            scheduleStaleCheck(in: limit - age)
             throw OutboxWaiting()
         }
         if let last = rescueAttempts[operation], now().timeIntervalSince(last) < Self.staleUploadAge {

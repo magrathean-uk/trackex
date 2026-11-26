@@ -23,8 +23,12 @@ struct UploadRig {
 
     var bodies: URL { database.directory.appendingPathComponent("uploads", isDirectory: true) }
 
+    /// `sendsInProcess` defaults to false: these tests drive the background session, as when the system
+    /// launched the app for it.
     init(_ stub: TLSStub, pin: String,
-         deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+         deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+         sendsInProcess: @escaping @Sendable () async -> Bool = { false },
+         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
     ) throws {
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
@@ -38,7 +42,7 @@ struct UploadRig {
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log,
-            deadlineSleep: deadlineSleep)
+            runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, sendsInProcess: sendsInProcess)
     }
 
     func commit(_ points: [Point]) async throws {
