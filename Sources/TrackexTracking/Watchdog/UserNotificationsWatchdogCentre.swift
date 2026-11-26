@@ -42,6 +42,14 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
         return .scheduled(alertSetting: settings.alertSetting == .enabled ? "enabled" : "disabled")
     }
 
+    public func notificationRefusal() async -> String? {
+        switch await center.notificationSettings().authorizationStatus {
+        case .denied: "denied"
+        case .notDetermined: "not_determined"
+        default: nil
+        }
+    }
+
     public func isDelivered(_ identifier: String) async -> Bool? {
         await center.deliveredNotifications().contains { $0.request.identifier == identifier }
     }

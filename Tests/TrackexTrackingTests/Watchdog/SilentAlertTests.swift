@@ -53,6 +53,35 @@ import TrackexCore
         #expect(silentLines(log) == ["armed", "pushed"])
     }
 
+    /// Build 14 pilot: with notifications not allowed every push tried an add that failed and logged it.
+    @Test func whileNotificationsAreRefusedNothingIsTriedAndOnlyTheChangeIsLogged() async {
+        let rig = make()
+        let (dog, centre, log, clock) = (rig.dog, rig.centre, rig.log, rig.clock)
+        centre.refuse("not_determined")
+        dog.trackingActivityChanged(.moving)
+        await dog.notificationsSettled()
+        for minute in 1...30 {
+            clock.now += 60
+            dog.recordedPhoneFix(WatchdogFixtures.point(metresNorth: Double(minute) * 50, at: TimeInterval(minute * 60)))
+            await dog.notificationsSettled()
+        }
+        #expect(centre.scheduledIdentifiers.isEmpty)
+        #expect(silentLines(log) == ["armed", "notifications_refused"])
+        #expect(log.events.allSatisfy { $0.fields["watchdog"] != .string("notification") }, "no refused add is logged")
+        #expect(centre.refusalReads == 31)
+
+        // Allowed again: the next push schedules the alert and the change is logged once.
+        centre.refuse(nil)
+        clock.now += 60
+        dog.recordedPhoneFix(WatchdogFixtures.point(metresNorth: 2000, at: 31 * 60))
+        await dog.notificationsSettled()
+        clock.now += 60
+        dog.recordedPhoneFix(WatchdogFixtures.point(metresNorth: 2050, at: 32 * 60))
+        await dog.notificationsSettled()
+        #expect(centre.scheduledIdentifiers == [WatchdogIdentifiers.silentAlert, WatchdogIdentifiers.silentAlert])
+        #expect(silentLines(log) == ["armed", "notifications_refused", "notifications_allowed", "pushed"])
+    }
+
     @Test(arguments: [TrackingActivity.QuietReason.pause, .zoneSleep, .stop])
     func legitimateQuietCancelsWithItsReason(reason: TrackingActivity.QuietReason) async {
         let rig = make()

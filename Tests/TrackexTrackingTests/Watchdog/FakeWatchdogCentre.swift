@@ -12,6 +12,8 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var removedIdentifiers: [String] = []
         var failures = 0
         var fired: Set<String> = []
+        var refusal: String?
+        var refusalReads = 0
     }
 
     private let state = Mutex(State())
@@ -29,10 +31,22 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         }
     }
 
+    /// Notifications not allowed (`denied`, `not_determined`), or allowed again with nil.
+    func refuse(_ status: String?) { state.withLock { $0.refusal = status } }
+    var refusalReads: Int { state.withLock { $0.refusalReads } }
+
+    func notificationRefusal() async -> String? {
+        state.withLock { state in
+            state.refusalReads += 1
+            return state.refusal
+        }
+    }
+
     /// The next `count` adds fail as the notification centre would refuse them.
     func failNextAdds(_ count: Int) { state.withLock { $0.failures = count } }
 
     func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        if let refusal = state.withLock({ $0.refusal }) { return .notAuthorised(refusal) }
         let fail = state.withLock { state -> Bool in
             guard state.failures > 0 else { return false }
             state.failures -= 1
