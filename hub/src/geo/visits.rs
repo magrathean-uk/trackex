@@ -72,15 +72,35 @@ impl VisitIndex {
 
     /// The sorted distinct days with a displayed point within `VISIT_RADIUS_M` of `(lat, lon)`.
     fn days_near(&self, lat: f64, lon: f64) -> Vec<i64> {
+        self.days_near_with(lat, lon, |entry| {
+            haversine_m(lat, lon, entry.lat, entry.lon) <= VISIT_RADIUS_M
+        })
+    }
+
+    fn days_near_with(
+        &self,
+        lat: f64,
+        lon: f64,
+        mut within_radius: impl FnMut(&Entry) -> bool,
+    ) -> Vec<i64> {
         let r_deg = (VISIT_RADIUS_M / EARTH_RADIUS_M).to_degrees() * 1.01;
         let (lat_lo, lat_hi) = (cell(lat - r_deg), cell(lat + r_deg));
         let cos = (lat.abs() + r_deg).min(90.0).to_radians().cos();
-        let mut days = Vec::new();
-        let mut take = |entries: &Vec<Entry>| {
-            for e in entries {
-                if haversine_m(lat, lon, e.lat, e.lon) <= VISIT_RADIUS_M {
-                    days.push(e.day);
+        let mut found = HashSet::new();
+        let mut take = |mut entries: &[Entry]| {
+            // Adding and removing whole days keeps each day's entries adjacent in a cell.
+            while let Some(first) = entries.first() {
+                let day = first.day;
+                let end = if entries.get(1).is_some_and(|entry| entry.day == day) {
+                    entries.partition_point(|entry| entry.day == day)
+                } else {
+                    1
+                };
+                let (same_day, rest) = entries.split_at(end);
+                if !found.contains(&day) && same_day.iter().any(&mut within_radius) {
+                    found.insert(day);
                 }
+                entries = rest;
             }
         };
         let dlon = if cos > 1e-6 {
@@ -112,8 +132,8 @@ impl VisitIndex {
                 }
             }
         }
+        let mut days: Vec<_> = found.into_iter().collect();
         days.sort_unstable();
-        days.dedup();
         days
     }
 
@@ -209,6 +229,34 @@ mod tests {
             keep: false,
             import_run: None,
         }
+    }
+
+    #[test]
+    fn repeated_fixes_need_one_distance_check_per_day() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/overland/valid/overland-batch--minimal-and-unknown-properties.json"
+        ))
+        .unwrap();
+        let coordinates = &fixture["locations"][0]["geometry"]["coordinates"];
+        let lon = coordinates[0].as_f64().unwrap();
+        let lat = coordinates[1].as_f64().unwrap();
+        let points: Vec<_> = (0..128)
+            .map(|i| NewPoint {
+                lat,
+                ..point(i * 1_000, lon)
+            })
+            .collect();
+        let mut index = VisitIndex::default();
+        index.add_day(&points, 1);
+        index.add_day(&points, 2);
+
+        let mut checks = 0;
+        let days = index.days_near_with(lat, lon, |entry| {
+            checks += 1;
+            entry.lat == lat && entry.lon == lon
+        });
+        assert_eq!(days, [1, 2]);
+        assert_eq!(checks, 2, "repeated fixes consumed extra distance checks");
     }
 
     #[test]
