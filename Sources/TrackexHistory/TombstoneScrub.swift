@@ -114,7 +114,7 @@ struct TombstoneScrub: Sendable {
         points.filter { point in !tombstones.contains { $0.covers(point) } }
     }
 
-    private func crossesDeletedArea(from previous: Point?, to point: Point) -> Bool {
+    func crossesDeletedArea(from previous: Point?, to point: Point) -> Bool {
         guard let previous else { return false }
         return tombstones.contains { tombstone in
             guard case let .area(circle) = tombstone.target,

@@ -364,6 +364,29 @@ private actor GatedTileHub: HubTileFetching {
         #expect(try await rig.store.recentPendingPoints(limit: 3).map(\.timestamp) == walk(on: day10).suffix(3).map(\.timestamp))
     }
 
+    @Test(arguments: [true, false])
+    func pendingMapKeepsTrackSegmentsSeparate(storedBreak: Bool) async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/history/valid/overland-batch--zone-day.json")
+        let raw = try OverlandCodec.decodePoints(Data(contentsOf: fixture))
+        var points = Array(raw.filter { $0.source == .phone }.prefix(5))
+        try #require(points.count == 5)
+        let between = points.remove(at: 2)
+        points[2].breakBefore = storedBreak
+
+        let rig = try Rig()
+        rig.clock.set(points[3].timestamp.timeIntervalSince1970 + 1)
+        _ = try await rig.store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        if !storedBreak {
+            let circle = ZoneCircle(centre: between.coordinate, radiusMetres: 20)
+            _ = try await rig.store.deleteLocally(.area(circle))
+        }
+        let directory = TempDirectory()
+        let tiles = RouteTileStore(tiles: TileHub(), hub: rig.hub, store: rig.store, directory: directory.url)
+        let refresh = await tiles.refresh()
+        #expect(refresh.pending.flatMap(\.lines).map { $0.coordinates.count } == [2, 2])
+    }
+
     @Test func pendingRunsBreakAtLongGapsAndJumps() {
         let start = makePoint(noon(day1), metresNorth: 0)
         let near = makePoint(noon(day1) + 30, metresNorth: 30)
