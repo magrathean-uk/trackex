@@ -158,8 +158,9 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             actions = userAction(event, at: now)
         case .enteredZone, .leftZone:
             noteMovement(event, at: now)
+            let leavingZone = event == .leftZone && insideZone
             setInsideZone(event == .enteredZone)
-            if event == .leftZone { leftZoneWhileHeld(at: now) }
+            if leavingZone { leftZoneWhileHeld(at: now) }
         case let .launched(newBootID):
             actions = launched(bootID: newBootID, at: now)
         }
@@ -310,7 +311,8 @@ extension WatchTrackingPolicy {
     /// Leaving the zone a takeover waited in takes over at the exit itself. The unanswered ping stays active, so
     /// its late answer is still matched; the phone's heartbeat that comes with it ends the stretch.
     private mutating func leftZoneWhileHeld(at now: Date) {
-        guard heldInZoneSince != nil else { return }
+        let waitExpired = pendingTakeoverSince.map { now.timeIntervalSince($0) >= Self.presenceWait } ?? false
+        guard heldInZoneSince != nil || waitExpired else { return }
         heldInZoneSince = nil
         guard state == .dormant else { return }
         takeOver(at: now)
