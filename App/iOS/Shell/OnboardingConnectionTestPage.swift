@@ -2,12 +2,10 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-/// Page 6: test the new pairing (docs/design/DESIGN.md, "First run"; 06-test, network, offline, rejected, read
-/// and pin mock-ups). Three checks run in order through `ConnectionTest` and stop at the first failure. The
-/// primary action is Continue once all pass, Try again for a transient or Local Network failure, and "Back to
-/// pairing" where only a new pairing helps (`onBackToPairing` returns to Connect; the saved pairing stays until
-/// a new one replaces it). A certificate mismatch also hides the flow's Back, so the pairing cannot be walked
-/// past, and offers Try again as well, for a mismatch that passes (a proxy or a captive portal).
+/// Page 6 tests the new pairing with one authenticated history read (docs/design/DESIGN.md, "First run").
+/// `ConnectionTest` shows the result in three steps and displays any failure at the step it prevented.
+/// Continue is available after all steps pass. Returning to Connect keeps the saved pairing until a replacement
+/// succeeds. A certificate mismatch hides the flow's Back action and offers Try again as well as Back to pairing.
 struct OnboardingConnectionTestPage: View {
     let model: AppModel
     let onContinue: @MainActor () async -> Void

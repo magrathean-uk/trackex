@@ -103,7 +103,7 @@ enum PairingMessage {
         case HubError.rejected, HubError.unauthorized, HubError.notPaired:
             "The hub did not accept the invitation. Create a new one on your hub."
         case HubError.pinMismatch:
-            "The hub's certificate does not match the invitation. Create a new one on your hub."
+            "The hub's certificate does not match the invitation. Create a new invitation on your hub."
         case HubError.unreachable:
             "The hub cannot be reached. Check that it is on and on the same network as this iPhone. "
                 + "Away from home, connect with Tailscale or WireGuard first."
