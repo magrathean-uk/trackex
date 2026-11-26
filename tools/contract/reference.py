@@ -203,16 +203,23 @@ def displayed(points):
 def segments(day_points, deleted_keys=()):
     """Split one local day's displayed points into route segments. `deleted_keys` holds
     (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
-    a tombstone of that source lies strictly between them (DEC-060, derived, never stored)."""
+    a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
+    A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
+    is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
+    the place, which can lie hundreds of metres from the route)."""
     deleted = {}
     for _, t, source in deleted_keys:
         deleted.setdefault(source, []).append(t)
     segs, current, prev = [], [], None
     for p in displayed(day_points):
+        if p["event"] is not None:
+            if current:
+                segs.append(current)
+            current, prev = [], None
+            continue
         new = (
             prev is None
             or p["break_before"]
-            or prev["event"] == "arrived"
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
             or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))

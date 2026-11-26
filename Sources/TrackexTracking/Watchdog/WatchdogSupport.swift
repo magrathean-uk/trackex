@@ -89,6 +89,9 @@ public protocol WatchdogNotificationCentre: Sendable {
     func isDelivered(_ identifier: String) async -> Bool?
     /// Removes pending and delivered notifications with these identifiers.
     func remove(identifiers: [String]) async
+    /// Why notifications are not allowed for trackex (`denied`, `not_determined`); nil when they are, or
+    /// when that cannot be read.
+    func notificationRefusal() async -> String?
 }
 
 extension WatchdogNotificationCentre {
@@ -105,6 +108,8 @@ extension WatchdogNotificationCentre {
     }
 
     public func isDelivered(_ identifier: String) async -> Bool? { nil }
+
+    public func notificationRefusal() async -> String? { nil }
 }
 
 /// The leave-circle radius setting.

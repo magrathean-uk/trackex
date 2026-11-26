@@ -50,17 +50,32 @@ protocol ZoneMonitorBackend: Sendable {
 /// A wait parks at once and its adds run in the queue, so cancelling it never waits for the queue. A
 /// condition the platform refuses (`limitExceeded`) fails the wait with
 /// `ZoneMonitorError.conditionLimitExceeded`, leaving the significant-change fallback to wake the sleep.
+///
+/// Exit hysteresis (`ZoneExitHysteresis`): every zone reporting unsatisfied makes the exit tentative and
+/// asks for one fix (`onTentativeExit`). The wait returns once the monitor has reported outside for the
+/// dwell. Any zone reporting satisfied again cancels the tentative exit, and so does a fix inside a zone
+/// (`noteFixInside`); after a fix vetoed it, only a fresh satisfied-to-unsatisfied transition (or the
+/// fallback's confirmed fix) can end the wait, so a monitor that keeps estimating outside while the phone
+/// is inside does not wake the sleep again and again.
 actor ZoneExitMonitor {
     private struct Wait {
         var states: [String: ZoneConditionState]
         var continuation: CheckedContinuation<Void, any Error>?
         var retired = false
         var failure: ZoneMonitorError?
+        /// The tentative exit's number and its dwell, while one is pending.
+        var pending: (number: Int, dwell: Task<Void, Never>)?
+        /// A fix inside a zone cancelled the last tentative exit; cleared by the next satisfied report.
+        var vetoed = false
+        var confirmed = false
 
         var isOutside: Bool { states.values.allSatisfy { $0 == .unsatisfied } }
     }
 
     private let backend: any ZoneMonitorBackend
+    private let dwell: @Sendable () async throws -> Void
+    private let onTentativeExit: @Sendable () -> Void
+    private var tentativeExits = 0
     private var opening: Task<Void, Never>?
     private var waits: [Int: Wait] = [:]
     private var owners: [String: Int] = [:]
@@ -69,8 +84,27 @@ actor ZoneExitMonitor {
     private var tokens = 0
     private var registrations: Task<Void, Never>?
 
-    init(backend: any ZoneMonitorBackend) {
+    /// `dwell` returns after `ZoneExitHysteresis.dwell` (tests pass a gate); `onTentativeExit` asks the
+    /// platform for one fix, which reaches the wait's fallback.
+    init(
+        backend: any ZoneMonitorBackend,
+        dwell: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: ZoneExitHysteresis.dwell) },
+        onTentativeExit: @escaping @Sendable () -> Void = {}
+    ) {
         self.backend = backend
+        self.dwell = dwell
+        self.onTentativeExit = onTentativeExit
+    }
+
+    /// A fix inside a zone: cancels every tentative exit, which then needs a fresh transition.
+    func noteFixInside() {
+        for token in waits.keys {
+            guard var wait = waits[token], !wait.retired, let pending = wait.pending else { continue }
+            pending.dwell.cancel()
+            wait.pending = nil
+            wait.vetoed = true
+            waits[token] = wait
+        }
     }
 
     /// Creates the monitor (and its event reader) unless it exists.
@@ -142,7 +176,7 @@ actor ZoneExitMonitor {
             continuation.resume(throwing: waits[token]?.failure ?? CancellationError())
             return
         }
-        if wait.isOutside {
+        if wait.confirmed {
             continuation.resume()
         } else {
             waits[token]?.continuation = continuation
@@ -155,6 +189,8 @@ actor ZoneExitMonitor {
         guard var wait = waits[token], !wait.retired else { return }
         wait.retired = true
         wait.failure = failure
+        wait.pending?.dwell.cancel()
+        wait.pending = nil
         let continuation = wait.continuation
         wait.continuation = nil
         waits[token] = wait
@@ -176,11 +212,31 @@ actor ZoneExitMonitor {
             break
         }
         wait.states[event.identifier] = event.state
-        var resumed: CheckedContinuation<Void, any Error>?
-        if wait.isOutside {
-            resumed = wait.continuation
-            wait.continuation = nil
+        if event.state == .satisfied { wait.vetoed = false }
+        if !wait.isOutside, let pending = wait.pending {
+            // A re-entry inside the dwell: the exit never happened.
+            pending.dwell.cancel()
+            wait.pending = nil
+        } else if wait.isOutside, wait.pending == nil, !wait.vetoed, !wait.confirmed {
+            tentativeExits += 1
+            let number = tentativeExits
+            let dwell = dwell
+            wait.pending = (number, Task {
+                do { try await dwell() } catch { return }
+                await self.confirm(token, number: number)
+            })
+            onTentativeExit()
         }
+        waits[token] = wait
+    }
+
+    /// The dwell of tentative exit `number` ended: the exit counts if it is still the pending one.
+    private func confirm(_ token: Int, number: Int) {
+        guard var wait = waits[token], !wait.retired, wait.pending?.number == number, wait.isOutside else { return }
+        wait.pending = nil
+        wait.confirmed = true
+        let resumed = wait.continuation
+        wait.continuation = nil
         waits[token] = wait
         resumed?.resume()
     }

@@ -14,10 +14,6 @@ final class TrackexWatchDelegate: NSObject, WKApplicationDelegate {
         }
     }
 
-    func applicationDidBecomeActive() {
-        Task { @MainActor in WatchTracker.shared.becameActive() }
-    }
-
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
         for task in backgroundTasks {
             switch task {

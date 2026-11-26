@@ -9,6 +9,10 @@ import TrackexCore
 /// of those: it never shows while tracking is healthy. Every arm, push and cancel is logged
 /// (`silent_alert`); the fire is the notification itself.
 ///
+/// While notifications are not allowed (build 14 pilot: 191 refused adds in 36 h, each logged) no add is
+/// tried and no arm or push is logged; one `silent_alert` line records each change of the notification
+/// authorisation, and the first push after it is allowed schedules the alert again.
+///
 /// Every usable fix the engine receives pushes it too (`usableFixReceived`), stored or not: an open stay
 /// stores nothing while the phone stays within its radius, and that is healthy recording.
 ///
@@ -123,7 +127,7 @@ extension PhoneWatchdog {
         silent.maybePending = true
         silent.generation += 1
         let generation = silent.generation
-        record("silent_alert", ["action": .string(action)])
+        if silent.notificationRefusal == nil { record("silent_alert", ["action": .string(action)]) }
         let centre = centre
         let fresh = action == "armed"
         enqueueNotification { [weak self] in
@@ -132,7 +136,15 @@ extension PhoneWatchdog {
             // A fresh arm also takes back one that already fired (recording has resumed). Scheduling
             // replaces the pending request; only a refusal adds a line.
             if fresh { await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert]) }
-            guard self.silent.generation == generation else { return }
+            let refusal = await centre.notificationRefusal()
+            if refusal != self.silent.notificationRefusal {
+                self.silent.notificationRefusal = refusal
+                self.record("silent_alert", [
+                    "action": .string(refusal == nil ? "notifications_allowed" : "notifications_refused"),
+                    "notifications": .string(refusal ?? "authorised")
+                ])
+            }
+            guard refusal == nil, self.silent.generation == generation else { return }
             let result = await centre.scheduleReporting(Self.silentNotification)
             // An await boundary: a cancel during the call already removed the request, perhaps before this
             // add landed, so the stale add is taken back. A newer arm is queued behind this step.
@@ -177,4 +189,6 @@ struct SilentAlertState {
     var maybePending = true
     /// Moves on with every arm and cancel, so a queued or in-flight push that is stale drops its add.
     var generation = 0
+    /// Why notifications were not allowed at the last arm or push; nil when they were (or not yet read).
+    var notificationRefusal: String?
 }

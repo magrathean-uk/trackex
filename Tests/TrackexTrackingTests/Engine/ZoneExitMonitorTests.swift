@@ -24,7 +24,7 @@ import TrackexCore
 
     @Test func aLateAddOfARetiredWaitIsRemovedByItsOwnIdentifierAndOnlyTheCurrentExitWakes() async {
         let backend = FakeZoneMonitorBackend()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         await backend.gateAdds("sleep1-")
         let (old, oldReturned) = startWait(monitor)
         await settle("old add held") { await backend.heldAddCount == 1 }
@@ -52,7 +52,7 @@ import TrackexCore
 
     @Test func aHeldRemovalOfTheOldWaitNeverTouchesTheNewConditions() async {
         let backend = FakeZoneMonitorBackend()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let (old, _) = startWait(monitor)
         await settle("old registered") { await backend.added == ["sleep1-zone0"] }
         await backend.gateRemoves("sleep1-")
@@ -78,7 +78,7 @@ import TrackexCore
 
     @Test func aCancellationDeliveredAfterTheNextWaitRegisteredRetiresOnlyItsOwnWait() async {
         let backend = FakeZoneMonitorBackend()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let (old, _) = startWait(monitor)
         await settle("old registered") { await backend.added == ["sleep1-zone0"] }
         let (current, currentReturned) = startWait(monitor)
@@ -99,7 +99,7 @@ import TrackexCore
 
     @Test func aWaitReturnsWhenEveryOneOfItsZonesReportsUnsatisfied() async {
         let backend = FakeZoneMonitorBackend()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let pair = [Fix.zone(north: 300, radius: 100), Fix.zone(north: 350, radius: 100)]
         let returned = Flag()
         let task = Task {
@@ -124,7 +124,7 @@ import TrackexCore
     /// replacement's adds run only after the retired sleep's removals.
     @Test func aReplacementsAddsWaitForTheRetiredSleepsRemovals() async {
         let backend = FakeZoneMonitorBackend(limit: 2)
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let pair = pair
         await backend.gateAdds("sleep1-zone1")
         let old = Task { try await monitor.waitUntilOutside(pair) }
@@ -142,7 +142,7 @@ import TrackexCore
 
     @Test func aConditionTheBudgetRefusesFailsTheWaitAndRemovesItsConditions() async {
         let backend = FakeZoneMonitorBackend(limit: 1)
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let pair = pair
         let failed = Flag()
         let task = Task {
@@ -164,7 +164,7 @@ extension ZoneExitMonitorTests {
     /// The fallback fix wins at once, without waiting for the monitor's registration to finish.
     @Test func aFallbackFixWinsAtOnceWhileTheMonitorsRegistrationIsHeld() async {
         let backend = FakeZoneMonitorBackend()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         await backend.gateAdds("sleep1-")
         let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
         let returned = Flag()
@@ -201,7 +201,7 @@ extension ZoneExitMonitorTests {
     @Test func aCancelledWaitResumingFromOpenLeavesTheNewerWaitAlone() async {
         let backend = FakeZoneMonitorBackend()
         await backend.gateOpen()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let zones = zones
         let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
         let raceA = Task(priority: .background) {
@@ -245,7 +245,7 @@ extension ZoneExitMonitorTests {
     @Test func aWaitCancelledBeforeItEntersTakesNoToken() async {
         let backend = FakeZoneMonitorBackend()
         await backend.gateOpen()
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let zones = zones
         let returned = Flag(), failed = Flag()
         let waitB = Task {
@@ -278,7 +278,7 @@ extension ZoneExitMonitorTests {
 
     @Test func aMonitorRefusedByTheBudgetLeavesTheFallbackToWake() async {
         let backend = FakeZoneMonitorBackend(limit: 0)
-        let monitor = ZoneExitMonitor(backend: backend)
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
         let (fix, sendFix) = AsyncStream.makeStream(of: Void.self)
         let returned = Flag()
         let zones = zones

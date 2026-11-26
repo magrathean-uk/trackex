@@ -14,6 +14,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0006_tiles.sql"),
     include_str!("../../migrations/0007_line_boxes.sql"),
     include_str!("../../migrations/0008_tile_summary.sql"),
+    include_str!("../../migrations/0009_visit_stop_markers.sql"),
 ];
 
 /// The schema version this build writes and reads.

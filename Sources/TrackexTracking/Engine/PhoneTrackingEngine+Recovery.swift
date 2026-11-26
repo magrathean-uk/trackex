@@ -60,7 +60,7 @@ extension PhoneTrackingEngine {
     }
 
     /// A fix nobody heard, newer than any evidence the recording has. Asleep: one confidently outside the
-    /// sleep's zones (by more than its accuracy, as the fallback decides) wakes it. Draining: one confidently
+    /// sleep's zones (by more than its accuracy and the exit margin, as the fallback decides) wakes it. Draining: one confidently
     /// outside the candidate drops it, so the drain reopens; any other is kept with the drain's pending
     /// outside evidence, because a buffered fix can still replace the candidate, and is re-checked against
     /// the candidate the drain actually ends with before it sleeps (`sleepOrReopen`, N22 fix rounds 3, 4).
@@ -68,7 +68,7 @@ extension PhoneTrackingEngine {
         guard sample.horizontalAccuracy >= 0, newestEvidence.map({ sample.timestamp > $0 }) ?? true else { return }
         switch phase {
         case .sleeping(let sleep):
-            guard Self.isConfidentlyOutside(sample, sleep.circles) else { return }
+            guard ZoneExitHysteresis.confirmsExit(sample, from: sleep.circles) else { return }
             recordUnheardExit()
             newestEvidence = sample.timestamp
             wake(sleep, trigger: .zoneExit)
@@ -85,7 +85,8 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// Outside every circle by more than the fix's accuracy.
+    /// Outside every circle by more than the fix's accuracy. A drain uses it to decide against a sleep it has
+    /// not entered yet (erring towards recording); waking a sleep takes the exit margin as well.
     static func isConfidentlyOutside(_ sample: LocationSample, _ circles: [ZoneCircle]) -> Bool {
         guard let gap = ZoneSet(circles: circles).distanceToEdge(TrackingPipeline.point(from: sample)) else { return false }
         return gap > sample.horizontalAccuracy

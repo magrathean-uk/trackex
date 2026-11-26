@@ -26,7 +26,7 @@ public struct DayStats: Sendable, Hashable {
         }
         distanceMetres = distance
         durationSeconds = duration
-        maxSpeed = points.lazy.compactMap(DisplayedPoints.plausibleSpeed(of:)).max()
+        maxSpeed = segments.joined().lazy.compactMap(DisplayedPoints.plausibleSpeed(of:)).max()
         meanSpeed = duration > 0 ? distance / duration : nil
         pointCount = points.count
     }
