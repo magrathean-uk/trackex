@@ -20,10 +20,11 @@ import TrackexCore
 ///   subscription: `finishProducing` stops liveUpdates and the relay feed while the engine still drains
 ///   what the stream already buffered (N22). The buffer keeps its 512-event capacity; overflow is counted.
 /// - `waitUntilOutside` watches each zone as a `CLMonitor.CircularGeographicCondition` and returns once
-///   every one reports unsatisfied, or earlier when a significant-change or visit fix lies outside
-///   every zone by more than its accuracy. Each wait owns its conditions (`ZoneExitMonitor`) and its own
-///   relay subscription for that fallback; the two race (`ZoneExitRace`), and a condition beyond the
-///   monitoring budget leaves the fallback alone.
+///   every one has reported unsatisfied for the exit dwell, or earlier when a significant-change, visit
+///   or requested fix lies outside every zone by more than its accuracy and the exit margin
+///   (`ZoneExitHysteresis`). A tentative exit requests one fix; a fix inside a zone cancels it. Each wait
+///   owns its conditions (`ZoneExitMonitor`) and its own relay subscription for that fallback; the two
+///   race (`ZoneExitRace`), and a condition beyond the monitoring budget leaves the fallback alone.
 /// - liveUpdates runs with `.default`: CLLocationUpdate has no accuracy or distance-filter setting, so
 ///   no accuracy tier is applied to the moving stream (TRK-7); the pipeline spaces and filters fixes.
 ///   The 10 m `desiredAccuracy` on the location manager only concerns its significant-change and visit callbacks.
@@ -33,12 +34,16 @@ import TrackexCore
 public struct CoreLocationSampleSource: LocationSampleSource {
     private let relay: LocationRelay
     private let monitor: SystemMonitor
-    private let zoneExits = ZoneExitMonitor(backend: CLMonitorBackend())
+    private let zoneExits: ZoneExitMonitor
 
     @MainActor
     public init() {
         relay = LocationRelay()
-        monitor = SystemMonitor(relay: relay)
+        let monitor = SystemMonitor(relay: relay)
+        self.monitor = monitor
+        zoneExits = ZoneExitMonitor(backend: CLMonitorBackend(), onTentativeExit: {
+            Task { @MainActor in monitor.requestFix() }
+        })
     }
 
     public func authorization() -> LocationAuthorization {
@@ -148,12 +153,14 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         let relay = relay
         try await ZoneExitRace.firstExit(
             monitor: { try await zoneExits.waitUntilOutside(zones) },
-            fallback: { try await Self.waitForFixOutside(zones, relay: relay) })
+            fallback: { try await Self.waitForFixOutside(zones, relay: relay, exits: zoneExits) })
     }
 
-    /// The backstop: returns once a significant-change or visit fix lies outside every zone by more
-    /// than its accuracy.
-    private static func waitForFixOutside(_ zones: [ZoneCircle], relay: LocationRelay) async throws {
+    /// The backstop: returns once a significant-change, visit or requested fix confirms the exit
+    /// (`ZoneExitHysteresis.confirmsExit`); a fix inside a zone cancels the monitor's tentative exit.
+    private static func waitForFixOutside(
+        _ zones: [ZoneCircle], relay: LocationRelay, exits: ZoneExitMonitor
+    ) async throws {
         let set = ZoneSet(circles: zones)
         let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
         let subscription = relay.subscribe(CountingContinuation(raw)).id
@@ -164,8 +171,8 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             case .sample(let fix), .visit(_, let fix): sample = fix
             default: continue
             }
-            let point = TrackingPipeline.point(from: sample)
-            if let gap = set.distanceToEdge(point), gap > max(sample.horizontalAccuracy, 0) { return }
+            if ZoneExitHysteresis.confirmsExit(sample, from: zones) { return }
+            if set.contains(TrackingPipeline.point(from: sample)) { await exits.noteFixInside() }
         }
         throw CancellationError()
     }
@@ -216,6 +223,11 @@ final class SystemMonitor {
     func start() {
         manager.startMonitoringSignificantLocationChanges()
         manager.startMonitoringVisits()
+    }
+
+    /// One fix for a tentative zone exit; it arrives through the relay like a significant change.
+    func requestFix() {
+        manager.requestLocation()
     }
 
     /// The manager's cached last fix.
