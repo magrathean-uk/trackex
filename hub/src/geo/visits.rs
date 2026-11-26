@@ -172,7 +172,7 @@ impl VisitCache {
             if slot.generations.get(day) == Some(generation) {
                 continue;
             }
-            // `day` comes from the CHECKed `day` column, so it always parses.
+            // The schema checks the date's shape. The parser also checks calendar validity.
             let Some(n) = parse_date(day) else { continue };
             let index = Arc::make_mut(&mut slot.index);
             index.remove_day(n);
