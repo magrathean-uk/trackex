@@ -1,20 +1,14 @@
 import Foundation
 import TrackexCore
 
-/// The pre-armed "Tracking is off" alert (DEC 23 Nov 22:40). A suspended app that loses Always or has
-/// Location Services switched off gets no wake to notice it, so while the phone records movement one
-/// time-trigger notification stays pending about `silentSeconds` ahead and every stored fix pushes it
-/// forward (at most once per `silentPushSeconds`). It is removed whenever recording goes legitimately
-/// quiet (a pause, a zone sleep, an explicit stop), so it shows only when recording stopped without any
-/// of those: it never shows while tracking is healthy. Every arm, push and cancel is logged
-/// (`silent_alert`); the fire is the notification itself.
+/// The timed "Tracking is off" alert (DEC 23 Nov 22:40) is armed when the engine reports movement.
+/// While that is its last reported activity, usable fixes push the alert forward at most once per
+/// `silentPushSeconds`. A pause, zone sleep or explicit stop cancels it. The pending alert covers cases
+/// where the app is suspended and loses Location access before it can report another activity change.
 ///
 /// While notifications are not allowed (build 14 pilot: 191 refused adds in 36 h, each logged) no add is
 /// tried and no arm or push is logged; one `silent_alert` line records each change of the notification
 /// authorisation, and the first push after it is allowed schedules the alert again.
-///
-/// Every usable fix the engine receives pushes it too (`usableFixReceived`), stored or not: an open stay
-/// stores nothing while the phone stays within its radius, and that is healthy recording.
 ///
 /// Ordering (R1-ALERTS round 3): each arm and cancel takes a new `silent.generation`. A cancel removes the
 /// request at once, never queued behind a push that is still waiting on the notification centre; a push
@@ -114,9 +108,7 @@ extension PhoneWatchdog {
         return usableFixes != start
     }
 
-    /// The location check found access fine: an alert that may be pending from an earlier recording is
-    /// taken back, unless the phone is recording movement now (then its fixes keep pushing it, and a
-    /// moving engine that stores nothing for ten minutes is exactly what it reports).
+    /// A successful Location check clears an earlier alert unless the engine last reported movement.
     func silentAlertAccessFine() {
         guard !silent.moving else { return }
         cancelSilentAlert(reason: "access_ok")
@@ -174,8 +166,7 @@ extension PhoneWatchdog {
 
     nonisolated static let silentNotification = WatchdogNotification(
         identifier: WatchdogIdentifiers.silentAlert, reason: .notRunningWhileMoving, title: "Tracking is off",
-        body: "trackex has recorded nothing for 10 minutes while you were moving. Open it to restart recording "
-            + "and check that Location is set to Always.",
+        body: "Trackex is missing location updates. Open Trackex to check recording and make sure Location is set to Always.",
         trigger: .after(seconds: silentSeconds))
 }
 
