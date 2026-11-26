@@ -119,7 +119,7 @@ One rule serves storage, hub geometry, simplification and rendering.
 
 1. Displayed points. Within a local day, a point is hidden when a point of a higher-priority source lies within 120 s of it. Priority: `phone`, `watch`, `health`, then files (`gpx` and `timeline`, equal rank), then `overland`. Hidden points stay stored, appear in day detail and count in `point_count`.
 2. Order: by timestamp, then source priority, then `device_id`.
-3. Segments. A segment of displayed points ends before a point with `break_before`, after a point whose `event` is `arrived`, where consecutive points are more than 600 s apart, where the source changes, and between two consecutive points of one source when a deleted key of that source lies strictly between their timestamps (DEC-060: derived whenever geometry, a day summary or a day detail reply is built, never stored, so it holds whatever order points arrive in). Segments never cross a local day boundary. A segment of one point has no line.
+3. Segments. A segment of displayed points ends before a point with `break_before`, at a visit point (`event` `arrived` or `left`), where consecutive points are more than 600 s apart, where the source changes, and between two consecutive points of one source when a deleted key of that source lies strictly between their timestamps (DEC-060: derived whenever geometry, a day summary or a day detail reply is built, never stored, so it holds whatever order points arrive in). Segments never cross a local day boundary. A segment of one point has no line. A visit point is a stop marker, never part of a segment: iOS places it at its estimate of the place, which can lie hundreds of metres from the route, so it adds no vertex, distance, duration or speed, but it still counts in `point_count`.
 4. Neighbours. For `keep` and for interface 5, a point's neighbours are the previous and next point of the same source in the order of rule 2 (hidden or not).
 5. `keep`. A point is `keep` when it, or its raw edge to either neighbour, has a gap of at most `KEEP_MARGIN_M` to a zone circle (set by `ZoneFiltering` on the device) or to a deleted circle (set by delete-area on the hub). The flag is stored per point, so every rebuild keeps it.
 6. Simplification, per segment and level: project the segment around its first point; the forced vertices are both endpoints and every `keep` point; between each pair of consecutive forced vertices run Douglas-Peucker with point-to-segment distance, splitting at the point of greatest distance when that distance is strictly greater than the level's tolerance (the lowest index wins a tie). The output is the forced and split vertices in their original order: a subset of the segment's points, never a join of two segments.
@@ -134,7 +134,7 @@ All three routes: bearer, `GET`, strong `ETag` on every 200 reply, `If-None-Matc
 Inclusive range, `from <= to`, any span (`0001-01-01` to `9999-12-31` reads the whole history; hubs before B13 allowed at most 3660 days); at most 366 days per page, ascending. Only days with at least one stored point appear. Reply `days.schema.json`:
 
 ```json
-{"days":[{"date":"2026-06-14","distance_m":4215.4,"duration_s":840,"max_speed_mps":5.39,"point_count":51}],"cursor":null}
+{"days":[{"date":"2026-06-14","distance_m":4015.4,"duration_s":800,"max_speed_mps":5.39,"point_count":51}],"cursor":null}
 ```
 
 - `distance_m`: sum of haversine distances between consecutive points of every segment (full resolution, displayed points), rounded half up to 0.1 m. Consumers compare within 0.1 m.
@@ -206,11 +206,11 @@ Inputs: `overland-batch--zone-day.json` (53 features, uploaded once), `zones--zo
 | Segment | Points | Distance | Duration | Notes |
 |---|---|---|---|---|
 | A | 10 | 850.0 m | 170 s | ends at the synthetic edge point where the track enters Z |
-| B | 10 | 850.0 m | 170 s | starts at the synthetic edge point with `break_before`; ends at `arrived` |
-| C | 21 | 2015.4 m | 400 s | starts at `left`; detour around D with `keep` on five points |
+| B | 9 | 750.0 m | 150 s | starts at the synthetic edge point with `break_before`; ends before `arrived` |
+| C | 20 | 1915.4 m | 380 s | starts after `left`; detour around D with `keep` on five points |
 | E1 | 3 | 200.0 m | 40 s | ends before the two points deleted inside D |
 | E2 | 4 | 300.0 m | 60 s | first point has `break_before` (it followed a removed point) |
-| Day | 51 stored (48 displayed, 3 hidden health) | 4215.4 m | 840 s | max speed 5.39 m/s on the detour edge (107.7 m in 20 s) |
+| Day | 51 stored (48 displayed, 2 of them visit markers, 3 hidden health) | 4015.4 m | 800 s | max speed 5.39 m/s on the detour edge (107.7 m in 20 s) |
 
 Three health points overlap segment A within 120 s, so only the phone line is drawn. Without the `keep` flags, level 3 would draw C's detour as one straight chord through D; the tests in `tools/contract/test_contract.py` prove both that and that no line at level 0 or 3 enters Z or D or joins across a break.
 
