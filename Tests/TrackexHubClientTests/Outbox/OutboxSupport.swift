@@ -60,6 +60,8 @@ actor ScriptedHub: HubAPI {
     enum Reply: Sendable {
         case success
         case fail(HubError)
+        /// `HubError.unreachable` with the transport error `HubTransport` would have recorded behind it.
+        case unreachableBecause(URLError)
         /// The hub applies the request, then the reply never reaches the phone.
         case applyThenLose
     }
@@ -135,6 +137,10 @@ actor ScriptedHub: HubAPI {
         let deviceID = identity.install
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
+        if case .unreachableBecause(let cause) = reply {
+            HubFailureCause.current?.record(cause)
+            throw HubError.unreachable
+        }
         if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
         }

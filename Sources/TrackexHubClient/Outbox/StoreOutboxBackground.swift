@@ -200,13 +200,18 @@ extension StoreOutbox {
     func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
+        // The transport's own error code survives `HubError.unreachable` only through this binding.
+        let cause = HubFailureCause()
         do {
-            try await hub.ingest(points, identity: identity)
+            try await HubFailureCause.$current.withValue(cause) {
+                try await hub.ingest(points, identity: identity)
+            }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
             ])
         } catch {
             var fields = diagnostics.failure(error)
+            if case HubError.unreachable = error { fields.merge(cause.fields) { _, real in real } }
             fields["duration"] = .double(start.duration(to: .now).timeInterval)
             switch error {
             case HubError.rejected(let status, _, _), HubError.server(let status, _):
