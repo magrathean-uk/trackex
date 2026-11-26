@@ -60,6 +60,36 @@ private struct SplitMix: RandomNumberGenerator {
 @Suite struct ZoneFilterTests {
     private let zone = circle(east: 0, radius: 100)
 
+    @Test func aRawRimVertexStartsTheOutsideFragment() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("fixtures/overland/valid/overland-batch--minimal-and-unknown-properties.json"))
+        let centre = try #require(try OverlandCodec.decodePoints(data).first)
+        let step = 1.0 / 1024
+        var before = centre
+        before.latitude -= 3 * step
+        var rim = centre
+        rim.latitude += step
+        rim.timestamp += 10
+        var after = rim
+        after.latitude += step
+        after.timestamp += 10
+
+        let radius = Geo.planarDistance(from: centre.coordinate, to: rim.coordinate)
+        let filterZone = ZoneCircle(centre: centre.coordinate, radiusMetres: radius)
+        let filtered = run([before, rim, after], [filterZone])
+        let keptRim = try #require(filtered.first { !$0.synthetic && $0.timestamp == rim.timestamp })
+        let startsNewFragment = keptRim.breakBefore
+        #expect(startsNewFragment)
+
+        let clipRadius = (rim.latitude - centre.latitude) * metresPerDegree
+        let clipZone = ZoneCircle(centre: centre.coordinate, radiusMetres: clipRadius)
+        let clipped = CircleClip.outside([before.coordinate, rim.coordinate, after.coordinate], circle: clipZone)
+        let keepsOutsideFragment = clipped.last == [rim.coordinate, after.coordinate]
+        #expect(keepsOutsideFragment)
+    }
+
     @Test func noZonesPassesEverythingThrough() {
         let input = [pt(0, east: 500), pt(10, east: 600)]
         #expect(run(input, []) == input)
