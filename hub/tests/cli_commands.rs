@@ -721,6 +721,37 @@ fn cli_init_writes_a_lan_config_once() {
 }
 
 #[test]
+fn cli_init_can_retry_after_an_interrupted_write() {
+    let hub = Hub::new("interrupted-init");
+    let config = hub.dir.join("new-config.toml");
+    let loopback = std::net::Ipv4Addr::LOCALHOST.to_string();
+    let database = hub.db();
+    let args = [
+        "--config",
+        config.to_str().unwrap(),
+        "init",
+        "--advertise-host",
+        &loopback,
+        "--database",
+        database.to_str().unwrap(),
+    ];
+    let interrupted = Command::new("sh")
+        .args(["-c", "ulimit -f 0 && exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(!interrupted.status.success());
+    assert!(!config.exists(), "interrupted init left a config behind");
+    let retried = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(retried.status.success(), "init could not retry");
+    assert!(hub::config::Config::load(&config).is_ok());
+}
+
+#[test]
 fn cli_status_reports_one_json_line_without_changing_anything() {
     let hub = Hub::new("status");
     let fresh = hub.run(&["status"]);
@@ -856,6 +887,7 @@ fn cli_init_makes_a_shared_config_and_state_directory_private_under_umask_022() 
     ]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(mode_of(&data), 0o700);
+    assert_eq!(mode_of(&config), 0o644);
 }
 
 /// Review blocker: a database created under umask 022 is private, and the hub refuses a state
