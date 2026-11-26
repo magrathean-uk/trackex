@@ -1,5 +1,6 @@
 """Tests for the contract checker, the schema validator and the fixture semantics."""
 import json
+from datetime import datetime
 import math
 import os
 import shutil
@@ -186,7 +187,8 @@ class HistoryFixtureTests(unittest.TestCase):
     def test_detour_needs_the_keep_flags(self):
         """Without keep points, the level 3 chord of the detour segment would cross the deleted circle."""
         days = ref.by_day([dict(p, device_id="fixture-phone") for p in self.detail["points"]])
-        detour = [s for s in ref.segments(days["2026-06-14"]) if s[0]["event"] == "left"][0]
+        left = [p for p in days["2026-06-14"] if p["event"] == "left"][0]
+        detour = [s for s in ref.segments(days["2026-06-14"]) if ref.epoch_ms(s[0]) > ref.epoch_ms(left)][0]
         bare = [dict(p, keep=False) for p in detour]
         line = [[p["lon"], p["lat"]] for p in ref.simplify(bare, 3)]
         self.assertTrue(any(chord_gap(a, b, self.deleted) < 0 for a, b in zip(line, line[1:])))
@@ -207,6 +209,26 @@ class HistoryFixtureTests(unittest.TestCase):
         self.assertEqual(sum(p["break_before"] for p in self.detail["points"]), 2)
         days = load("history", "valid", "days--zone-day.json")["days"]
         self.assertEqual(days[0]["point_count"], len(self.detail["points"]))
+
+    def test_visit_points_are_counted_but_never_drawn_or_measured(self):
+        visits = [p for p in self.detail["points"] if p["event"] is not None]
+        self.assertEqual([p["event"] for p in visits], ["arrived", "left"])
+        segs = ref.segments(self.detail["points"])
+        self.assertFalse(any(p["event"] for s in segs for p in s))
+        # Each visit point ends the segment before it: the walk to the stop and the walk on from it.
+        arrived, left = (ref.epoch_ms(p) for p in visits)
+        self.assertTrue(any(ref.epoch_ms(s[-1]) < arrived and ref.epoch_ms(s[-1]) > arrived - 60_000 for s in segs))
+        self.assertTrue(any(ref.epoch_ms(s[0]) > left and ref.epoch_ms(s[0]) < left + 60_000 for s in segs))
+        for level in (0, 3):
+            track = load("history", "valid", f"tracks--zone-day-level{level}.json")["features"][0]
+            drawn = [tuple(v) for line in track["geometry"]["coordinates"] for v in line]
+            # The visit points share a spot with no other point, so a drawn vertex there is one of them.
+            self.assertFalse(any((p["lon"], p["lat"]) in drawn for p in visits))
+        day = load("history", "valid", "days--zone-day.json")["days"][0]
+        self.assertEqual(day["point_count"], len(self.detail["points"]))
+        # Leaving the stop markers in would add their 100 m and 20 s on each side.
+        with_markers = [dict(p, event=None) for p in self.detail["points"]]
+        self.assertAlmostEqual(ref.day_summary("x", with_markers)["distance_m"] - day["distance_m"], 200.0, delta=0.2)
 
     def test_health_points_are_counted_but_not_drawn(self):
         health = [p for p in self.detail["points"] if p["source"] == "health"]
@@ -240,6 +262,39 @@ class WatchFixtureTests(unittest.TestCase):
             self.assertEqual(context["ack"]["acked_seq"], self.acked(committed), batch_name)
         self.assertEqual(load("watch", "valid", order[2][0]), load("watch", "valid", order[3][0]))
 
+    def test_watch_floor_never_above_last_seq(self):
+        for name in sorted(os.listdir(os.path.join(FIX, "watch", "valid"))):
+            if name.startswith("watch-context--"):
+                context = load("watch", "valid", name)
+                if context["schema"] == 2:
+                    self.assertLessEqual(context["acked_seq"], context["last_seq"], name)
+
+    def test_schema_one_has_no_floor_and_schema_two_requires_it(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        legacy = load("watch", "valid", "watch-context--schema1-legacy.json")
+        self.assertFalse(v.errors(dict(legacy, acked_seq=0), "watch-context.schema.json") == [])
+        floor = load("watch", "valid", "watch-context--schema2-floor.json")
+        self.assertEqual(v.errors(floor, "watch-context.schema.json"), [])
+        self.assertTrue(v.errors({k: x for k, x in floor.items() if k != "acked_seq"}, "watch-context.schema.json"))
+
+    def test_reset_flow_closes_the_gap_in_one_round_trip(self):
+        """DEC-056: the phone store was reset (ack null) while the watch had acked through 3 and holds 4."""
+        reset = load("watch", "valid", "watch-phone-context--after-reset.json")
+        self.assertIsNone(reset["ack"])
+        floor = load("watch", "valid", "watch-context--floor-3.json")
+        batch = load("watch", "valid", "watch-batch--seq4-after-floor.json")
+        after = load("watch", "valid", "watch-phone-context--after-floor.json")
+        self.assertEqual(batch["install_id"], floor["install_id"])
+        self.assertEqual(batch["seq"], floor["acked_seq"] + 1)
+        self.assertLessEqual(batch["seq"], floor["last_seq"])
+        committed = set(range(1, floor["acked_seq"] + 1)) | {batch["seq"]}
+        self.assertEqual(after["ack"], {"install_id": floor["install_id"], "acked_seq": self.acked(committed)})
+
+    def test_sequence_bound(self):
+        self.assertEqual(load("watch", "invalid", "watch-batch--seq-overflow.json")["seq"], ref.MAX_WATCH_SEQ + 1)
+        ctx = load("watch", "invalid", "watch-context--seq-overflow.json")
+        self.assertEqual(ctx["acked_seq"], ref.MAX_WATCH_SEQ + 1)
+
     def test_batch_size_boundaries(self):
         self.assertEqual(len(load("overland", "valid", "overland-batch--max-1000-features.json")["locations"]), 1000)
         self.assertEqual(len(load("overland", "invalid", "overland-batch--1001-features.json")["locations"]), 1001)
@@ -270,6 +325,139 @@ class SwiftConstantsTests(unittest.TestCase):
         self.assertEqual(self.number("visitRadiusMetres"), ref.VISIT_RADIUS_M)
         self.assertEqual(self.number("rimToleranceMetres"), ref.RIM_TOLERANCE_M)
         self.assertEqual(self.number("earthRadiusMetres"), ref.EARTH_RADIUS_M)
+
+    def test_import_device_id_matches_reference(self):
+        import re
+
+        self.assertEqual(self.values["importDeviceID"], json.dumps(ref.IMPORT_DEVICE_ID))
+        with open(os.path.join(ROOT, "hub", "src", "store", "points.rs"), encoding="utf-8") as f:
+            rust = re.search(r'pub const IMPORT_DEVICE_ID: &str = "([^"]*)";', f.read())
+        self.assertIsNotNone(rust)
+        self.assertEqual(rust.group(1), ref.IMPORT_DEVICE_ID)
+
+    def test_watch_sequence_cap_matches_reference_and_leaves_headroom(self):
+        import re
+
+        cap = re.fullmatch(
+            r"Int\(clamping:\s*min\(Int64\(([0-9_]+)\),\s*Int64\(Int\.max\)\s*-\s*1\)\)",
+            self.values["maxWatchSeq"],
+        )
+        self.assertIsNotNone(cap, "Swift must cap the sequence below the platform Int limit")
+        self.assertEqual(int(cap.group(1).replace("_", "")), ref.MAX_WATCH_SEQ)
+
+
+class ImportIdentityTests(unittest.TestCase):
+    """Interface 2 (DEC-054): imports are keyed under one install-independent device_id."""
+
+    def test_upload_device_id_per_source(self):
+        for source in ref.SOURCE_PRIORITY:
+            expected = "import" if source in ("health", "gpx", "timeline") else "install-1"
+            self.assertEqual(ref.upload_device_id(source, "install-1"), expected, source)
+
+    def test_watch_points_go_out_under_their_watch_install(self):
+        # DEC-059: the phone install for phone points, the batch's watch install for watch points.
+        self.assertEqual(ref.upload_device_id("watch", "install-1", "watch-1"), "watch-1")
+        self.assertEqual(ref.upload_device_id("watch", "install-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("phone", "install-1", "watch-1"), "install-1")
+        self.assertEqual(ref.upload_device_id("health", "install-1", "watch-1"), "import")
+        batch = load("overland", "valid", "overland-batch--watch-health-and-file-sources.json")
+        # The import points keep a phone id here on purpose: the hub keys them under `import` whatever they carry.
+        watch = [f["properties"] for f in batch["locations"] if f["properties"]["trackex_source"] == "watch"]
+        self.assertTrue(watch)
+        for p in watch:
+            self.assertEqual(p["device_id"], ref.upload_device_id("watch", "fixture-phone", "fixture-watch"))
+
+    def test_import_sources_fixture_is_all_import(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        sources = {f["properties"]["trackex_source"] for f in batch["locations"]}
+        self.assertEqual(sources, set(ref.IMPORT_SOURCES))
+        for f in batch["locations"]:
+            p = f["properties"]
+            self.assertEqual(p["device_id"], ref.upload_device_id(p["trackex_source"], "any-install"))
+
+
+
+class DeleteKeysTests(unittest.TestCase):
+    """Interface 5 delete-keys (DEC-058): an import undo removes exactly the named import keys."""
+
+    @staticmethod
+    def stored(batch):
+        """The batch as the hub stores it: interface 1 points with their device_id."""
+        points = []
+        for f in batch["locations"]:
+            p = f["properties"]
+            local = datetime.fromisoformat(p["timestamp"])
+            points.append({
+                "timestamp": ref.format_utc(local),
+                "utc_offset_min": int(local.utcoffset().total_seconds() // 60),
+                "lat": f["geometry"]["coordinates"][1], "lon": f["geometry"]["coordinates"][0],
+                "source": p["trackex_source"], "device_id": ref.upload_device_id(p["trackex_source"], "x"),
+                "break_before": bool(p.get("trackex_break", False)),
+                "import_run": p.get("trackex_import_run"),
+            })
+        return points
+
+    def test_gpx_undo_removes_only_named_gpx_keys(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        undo = load("hub", "valid", "delete-keys--gpx-import.json")
+        remaining, deleted, kept, keys = ref.delete_keys(
+            self.stored(batch), undo["source"], undo["run"], undo["timestamps"])
+        self.assertEqual((deleted, kept), (2, 0))
+        self.assertEqual(len(keys), 3)  # the third key is not stored but is still tombstoned
+        self.assertEqual([p["source"] for p in remaining].count("gpx"), 1)
+        self.assertEqual([p["source"] for p in remaining].count("health"), 3)
+        self.assertEqual([p["source"] for p in remaining].count("timeline"), 2)
+        breaks = [(p["source"], p["timestamp"]) for p in remaining if p["break_before"]]
+        self.assertEqual(breaks, [("gpx", "2026-06-16T08:00:40Z")])
+
+    def test_segments_break_across_a_deleted_key_only(self):
+        """DEC-060: a tombstone splits the pair of same-source points around it, in any arrival order."""
+        def pt(second):
+            return {"timestamp": f"2026-06-14T07:00:{second:02d}Z", "utc_offset_min": 0, "lat": 0.0, "lon": 0.0,
+                    "source": "gpx", "device_id": ref.IMPORT_DEVICE_ID, "event": None, "break_before": False}
+        points = [pt(s) for s in (0, 10, 20, 30, 40)]
+        tombstone = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(25)), "gpx")
+        other = (ref.IMPORT_DEVICE_ID, ref.epoch_ms(pt(5)), "health")
+        for order in (points, points[::-1]):
+            segs = ref.segments(order, [tombstone, other])
+            self.assertEqual([[p["timestamp"][-3:-1] for p in seg] for seg in segs], [["00", "10", "20"], ["30", "40"]])
+        self.assertEqual(len(ref.segments(points)), 1)
+
+    def test_rows_of_another_run_or_no_run_are_kept(self):
+        batch = load("overland", "valid", "overland-batch--import-sources.json")
+        undo = load("hub", "valid", "delete-keys--gpx-import.json")
+        for other in ("another-run", None):
+            points = self.stored(batch)
+            for p in points:
+                if p["source"] == "gpx":
+                    p["import_run"] = other
+            remaining, deleted, kept, keys = ref.delete_keys(
+                points, undo["source"], undo["run"], undo["timestamps"])
+            self.assertEqual((deleted, kept), (0, 2))
+            self.assertEqual([p["source"] for p in remaining].count("gpx"), 3)
+            self.assertEqual(len(keys), 1)  # only the key with no stored row is tombstoned
+            self.assertFalse([p for p in remaining if p["break_before"]])
+
+    def test_request_names_no_coordinates(self):
+        schema = strict_load(os.path.join(ROOT, "docs", "api", "schemas", "delete-keys.schema.json"))
+        self.assertEqual(set(schema["properties"]), {"source", "run", "timestamps"})
+        self.assertEqual(set(schema["required"]), {"source", "run", "timestamps"})
+        self.assertEqual(set(schema["properties"]["source"]["enum"]), set(ref.IMPORT_SOURCES))
+        self.assertFalse(schema["additionalProperties"])
+
+    def test_reply_has_exactly_deleted_and_kept(self):
+        schema = strict_load(os.path.join(ROOT, "docs", "api", "schemas", "delete-keys-reply.schema.json"))
+        self.assertEqual(set(schema["properties"]), {"deleted", "kept"})
+        self.assertEqual(set(schema["required"]), {"deleted", "kept"})
+        self.assertFalse(schema["additionalProperties"])
+
+    def test_tracking_sources_are_refused(self):
+        with self.assertRaises(ValueError):
+            ref.delete_keys([], "phone", "R1", ["2026-06-16T08:00:00Z"])
+
+    def test_bad_run_is_refused(self):
+        with self.assertRaises(ValueError):
+            ref.delete_keys([], "gpx", "not a token", ["2026-06-16T08:00:00Z"])
 
 
 if __name__ == "__main__":

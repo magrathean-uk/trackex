@@ -1,28 +1,6 @@
 import Foundation
 import TrackexCore
 
-/// What one `LocationEvent` produced: the points to commit, the diagnostics to record and, when the
-/// fix lay inside excluded zones, the zones the engine sleeps in.
-public struct TrackingStep: Sendable, Hashable {
-    public var points: [Point]
-    public var diagnostics: [DiagnosticsEvent]
-    /// The zones that contain the fix, when it lay inside one: the engine stops location updates and
-    /// waits until the device has left all of them. Empty otherwise.
-    public var sleepZones: [ZoneCircle]
-
-    public init(points: [Point] = [], diagnostics: [DiagnosticsEvent] = [], sleepZones: [ZoneCircle] = []) {
-        self.points = points
-        self.diagnostics = diagnostics
-        self.sleepZones = sleepZones
-    }
-
-    /// The step opened a stay, so the commit releases the point `ZoneFiltering` holds back (the
-    /// `arrived` marker itself). A zone entry does not end the stream: the inside fix already releases
-    /// the held point and places the rim point, and the filter must keep its inside state across the
-    /// sleep so the first fix after the exit gets the re-entry rim point with `breakBefore`.
-    public var endsStream: Bool { points.last?.event == .arrived }
-}
-
 /// An open still period: where G stays and when its `arrived` marker was stamped. The engine persists
 /// it, so a relaunch during a long stay neither repeats the `arrived` marker nor loses the `left` one.
 public struct Stay: Sendable, Hashable, Codable {
@@ -214,13 +192,19 @@ public struct TrackingPipeline: Sendable {
 
     private mutating func handleSample(_ sample: LocationSample, zones: ZoneSet) -> TrackingStep {
         var step = TrackingStep(diagnostics: fixDiagnostics(sample))
-        let speed = speed(of: sample)
         let usable = Self.isUsable(sample)
-        if usable { references.note(sample) }
         var point = Self.point(from: sample)
+        let inside = usable && zones.contains(point)
+        if let open = stay,
+           sample.timestamp < open.arrivedAt || (inside && sample.timestamp == open.arrivedAt) {
+            return step
+        }
+        let speed = speed(of: sample)
+        if usable { references.note(sample) }
         point.speed = speed ?? 0
 
-        if usable, zones.contains(point) {
+        if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside) }
+        if inside {
             step.points = enterZone(point)
             step.sleepZones = zones.circles.filter { ZoneSet(circles: [$0]).contains(point) }
         } else if usable, isStationary, let arrival = pendingArrival {
@@ -267,7 +251,7 @@ public struct TrackingPipeline: Sendable {
             stayLastSeen = max(stayLastSeen ?? point.timestamp, point.timestamp)
             return []
         }
-        guard !isStationary else { return [] }
+        guard !isStationary, point.timestamp > open.arrivedAt else { return [] }
         let seen = [open.movingSince, stayLastSeen].compactMap { $0 }.max() ?? point.timestamp
         var leftTime = min(seen, point.timestamp - Self.timestampStep)
         if hasSpeed {

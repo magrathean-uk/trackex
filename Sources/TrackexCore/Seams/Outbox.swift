@@ -11,10 +11,13 @@ public struct OutboxStatus: Sendable, Hashable {
     /// Deletions not yet confirmed with `{"deleted": n}`.
     public var pendingDeletions: Int
     public var lastUploadAt: Date?
+    /// The hub's error codes of the quarantined operations, each once, in the order they were refused.
+    public var quarantineReasons: [String]
 
     public init(
         pendingPoints: Int = 0, queuedOperations: Int = 0, quarantinedOperations: Int = 0,
-        quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil
+        quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil,
+        quarantineReasons: [String] = []
     ) {
         self.pendingPoints = pendingPoints
         self.queuedOperations = queuedOperations
@@ -22,6 +25,7 @@ public struct OutboxStatus: Sendable, Hashable {
         self.quarantinedPoints = quarantinedPoints
         self.pendingDeletions = pendingDeletions
         self.lastUploadAt = lastUploadAt
+        self.quarantineReasons = quarantineReasons
     }
 }
 

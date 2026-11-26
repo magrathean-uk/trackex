@@ -16,6 +16,46 @@ public enum HistoryCacheCause: Sendable, Hashable {
 
     /// The map's caption for a saved copy served for this cause.
     public var mapCaption: String {
-        self == .slow ? "Showing saved map while the hub catches up" : "Offline: showing cached history"
+        switch self {
+        case .slow: "Showing saved map while the hub catches up"
+        case .unreachable: "Offline: showing cached history"
+        case .notPaired: "Not paired: showing cached history"
+        case .unauthorized: "Pairing expired: showing cached history"
+        case .pinMismatch: "Hub certificate changed: showing cached history"
+        }
+    }
+
+    /// The day screen's label for a saved copy served for this cause.
+    public var dayCaption: String {
+        switch self {
+        case .slow: "Saved copy, hub catching up"
+        case .unreachable: "Saved copy, hub unreachable"
+        case .notPaired: "Saved copy, not paired"
+        case .unauthorized: "Saved copy, pairing expired"
+        case .pinMismatch: "Saved copy, hub certificate changed"
+        }
+    }
+
+    /// The day caption when nothing was saved for the day and only the phone's own points show.
+    public var partialDayCaption: String { "Only this phone's points, \(statusPhrase)" }
+
+    /// The status dot's spoken phrase while a saved copy shows for this cause.
+    public var statusPhrase: String {
+        switch self {
+        case .slow: "hub catching up"
+        case .unreachable: "hub unreachable"
+        case .notPaired: "not paired"
+        case .unauthorized: "pairing expired"
+        case .pinMismatch: "hub certificate changed"
+        }
+    }
+
+    /// The SF Symbol beside a caption for this cause.
+    public var symbolName: String {
+        switch self {
+        case .slow: "clock.arrow.circlepath"
+        case .unreachable: "wifi.slash"
+        case .notPaired, .unauthorized, .pinMismatch: "link.badge.plus"
+        }
     }
 }

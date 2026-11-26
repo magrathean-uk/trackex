@@ -128,9 +128,9 @@ struct NotificationAccess: Equatable {
     let authorization: String
     let alert: String
 
-    /// Whether a posted alert can appear: authorised (provisionally too) and the alert setting not disabled.
+    /// Whether a posted alert can appear: authorised (provisionally too) with the alert setting enabled.
     var alertsEnabled: Bool {
-        (authorization == "authorized" || authorization == "provisional") && alert != "disabled"
+        (authorization == "authorized" || authorization == "provisional") && alert == "enabled"
     }
 
     /// The "Notifications off" warning applies while armed or waiting to be re-armed and alerts are off.
@@ -176,9 +176,13 @@ enum WatchCaption {
             calendar: calendar)
     }
 
-    /// `waiting` counts every point the phone has not acknowledged, whether or not it has been sent yet.
-    static func handover(waiting: Int, last: Date?, now: Date = Date(), calendar: Calendar = .current) -> String {
+    /// `waiting` counts every point the phone has not acknowledged, whether or not it has been sent yet. `unsaved`:
+    /// a failed write left recent fixes only in memory, so nothing may claim they were handed over.
+    static func handover(
+        waiting: Int, unsaved: Bool = false, last: Date?, now: Date = Date(), calendar: Calendar = .current
+    ) -> String {
         let when = last.map { time($0, now: now, calendar: calendar) }
+        if unsaved { return "Recent points not saved yet" }
         if waiting > 0 {
             let count = waiting.formatted()
             guard let when else { return "\(count) waiting · none handed over" }

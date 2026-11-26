@@ -1,9 +1,9 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
-/// The app root: onboarding until it was finished, then always the map as the root of one
-/// `NavigationStack`, with no tab bar. The map's menu pushes Zones, Import and Settings; it and the
-/// map's status dot open the Sync sheet. A lost pairing shows a card over the map, never onboarding.
+/// The app root: onboarding until it was finished, then the three tabs (docs/design/DESIGN.md, "Tab bar and
+/// navigation"). A lost pairing never returns to onboarding: Settings > Hub offers Pair.
 struct RootView: View {
     let model: AppModel
 
@@ -12,88 +12,109 @@ struct RootView: View {
         case .loading:
             ProgressView()
         case .onboarding:
-            NavigationStack { OnboardingView(model: model) }
+            NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:
-            MainStack(model: model)
+            MainTabs(model: model)
         }
     }
 }
 
-private struct MainStack: View {
+/// The three destinations, in this order. Stable raw values: the last chosen tab is stored under
+/// `shell.selectedTab`, and an unknown value falls back to Map.
+enum AppTab: String, Hashable, Sendable {
+    case map, days, settings
+
+    static let storageKey = "shell.selectedTab"
+}
+
+/// One native Liquid Glass `TabView` with a `NavigationStack` per tab, so each keeps its camera, scroll and
+/// pushed screens while the others are chosen. A confirmed stop puts one red badge on Settings; choosing the
+/// badged tab from another one lands on the tracking card with Fix in view.
+private struct MainTabs: View {
     let model: AppModel
-    @State private var path: [MapMenuItem] = []
-    @State private var showSync = false
-    @State private var showPairing = false
+    @AppStorage(AppTab.storageKey) private var storedTab = AppTab.map.rawValue
     @State private var historyFreshness: HistoryFreshness?
+    @State private var settingsPath: [SettingsPage] = []
+    @State private var headerRequest = 0
+    /// Read when the tabs are made, so the first frame already knows whether tracking is stopped.
+    @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var stopCause: MapStopCause? {
+        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+    }
+
+    private var selection: Binding<AppTab> {
+        Binding(
+            get: { AppTab(rawValue: storedTab) ?? .map },
+            set: { next in
+                let previous = AppTab(rawValue: storedTab) ?? .map
+                storedTab = next.rawValue
+                // Badged Settings chosen from another tab: back to its root, scrolled to the tracking card.
+                if next == .settings, previous != .settings, stopCause != nil { showTrackingCard() }
+            })
+    }
+
+    /// Settings at its root, scrolled to the tracking card.
+    private func showTrackingCard() {
+        settingsPath = []
+        headerRequest += 1
+    }
 
     var body: some View {
-        NavigationStack(path: $path) {
-            FeatureHost.entry(MapFeature.self, model.environment)
-                .environment(\.openMapMenuItem, MapMenuAction { item in open(item) })
-                .environment(\.mapShellStatus, MapShellStatus(
-                    outbox: model.outboxStatus, notificationsAllowed: model.notificationAnswer != .refused))
-                .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
-                .overlay(alignment: .bottomLeading) {
-                    if let loss = model.router.pairingLoss {
-                        PairingCard(loss: loss) { showPairing = true }
-                    }
+        TabView(selection: selection) {
+            Tab("Map", systemImage: "map", value: AppTab.map) {
+                NavigationStack {
+                    FeatureHost.entry(MapFeature.self, model.environment)
+                        .environment(\.mapShellStatus, MapShellStatus(
+                            outbox: model.outboxStatus, pairingLoss: model.router.pairingLoss,
+                            notificationsAllowed: model.notificationAnswer != .refused))
+                        .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
+                        .overlay(alignment: .bottom) { MapPairCard(model: model) }
                 }
-                .navigationDestination(for: MapMenuItem.self) { item in destination(item) }
+            }
+            .accessibilityIdentifier("tab.map")
+            Tab("Days", systemImage: "calendar", value: AppTab.days) {
+                DaysRoot(model: model)
+            }
+            .accessibilityIdentifier("tab.days")
+            Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
+                NavigationStack(path: $settingsPath) {
+                    SettingsRoot(
+                        model: model, history: historyFreshness, location: location, path: $settingsPath,
+                        headerRequest: headerRequest)
+                }
+            }
+            .badge(stopCause == nil ? 0 : 1)
+            .accessibilityValue(stopCause == nil ? "" : "Tracking stopped")
+            .accessibilityIdentifier("tab.settings")
         }
-        .pairingSheet(isPresented: $showPairing, model: model)
-        .sheet(isPresented: $showSync) {
-            NavigationStack { SyncSheet(model: model, history: historyFreshness) }
-                .accessibilityIdentifier("sync.sheet")
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(Color.surfaceBase)
+        .tint(Color.trackexAccent)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .onAppear { readLocation() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { readLocation() }
+        }
+        // A stop notification tap: Settings at the tracking card, ahead of the restored tab and stack.
+        .onChange(of: model.settingsFocusPending, initial: true) { _, pending in
+            guard pending, model.takeSettingsFocus() else { return }
+            storedTab = AppTab.settings.rawValue
+            showTrackingCard()
+        }
+        // Another tab asked for a Settings page (Days: Settings > Hub).
+        .onChange(of: model.settingsPagePending) { _, page in
+            guard let page else { return }
+            model.settingsPagePending = nil
+            storedTab = AppTab.settings.rawValue
+            settingsPath = [page]
         }
     }
 
-    private func open(_ item: MapMenuItem) {
-        if item == .sync {
-            showSync = true
-        } else {
-            path.append(item)
-        }
-    }
-
-    @ViewBuilder private func destination(_ item: MapMenuItem) -> some View {
-        switch item {
-        case .zones: FeatureHost.entry(ZonesFeature.self, model.environment)
-        case .importData: FeatureHost.entry(ImportFeature.self, model.environment)
-        case .settings: SettingsScreen(model: model)
-        // Never pushed: open(_:) routes Sync to the sheet; this case only completes the switch.
-        case .sync: SyncSheet(model: model, history: historyFreshness)
-        }
-    }
-}
-
-/// Over the cached map while the pairing is lost: why, and a Pair button. It stops short of the
-/// map's round buttons at the right, so the menu stays reachable, and sits above the speed legend, which
-/// the map draws in the same corner while speed colouring is on (the shell cannot see that switch).
-private struct PairingCard: View {
-    let loss: PairingLoss
-    let pair: () -> Void
-    /// The legend's height and its gap, growing with the text size as the legend does.
-    @ScaledMetric(relativeTo: .caption) private var legendClearance = TTSpace.xl * 4
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
-            Text(loss.cardText)
-                .font(TTType.bannerBody)
-                .foregroundStyle(Color.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Pair", action: pair)
-                .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
-                .accessibilityIdentifier("pairing.card.pair")
-        }
-        .padding(TTSpace.cardPadding)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
-        .padding(.leading, TTLayout.mapEdgeInset)
-        .padding(.bottom, TTLayout.mapEdgeInset + legendClearance)
-        .padding(.trailing, TTLayout.floatingButton + TTLayout.mapEdgeInset * 2)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("pairing.card")
+    /// Tracking runs only with Location set to Always and precise, and stops at a confirmed runtime stop; the
+    /// badge and the card read the same values.
+    private func readLocation() {
+        location = PermissionRequester.currentLocationSetting()
+        model.refreshRuntimeStop()
+        Task { await model.refreshRuntimeStopChecked() }
     }
 }

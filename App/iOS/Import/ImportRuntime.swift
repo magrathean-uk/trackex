@@ -1,6 +1,7 @@
 import Foundation
 import HealthKit
 import TrackexCore
+import TrackexHistory
 import TrackexImport
 import UIKit
 
@@ -55,11 +56,28 @@ final class ImportRuntime {
     private static var instance: ImportRuntime?
 
     let coordinator: HealthImportCoordinator
+    /// The importer the coordinator runs, for the screen's preview before a manual import.
+    let importer: HealthRouteImporter
+    /// The store's dry run behind the import previews; nil when the environment's sink has none, and then
+    /// the screen imports nothing (every import is previewed first).
+    let previewer: (any ImportPreviewing)?
+    /// The store's import runs and their undo; nil when the environment's sink has none (no undo then).
+    let recorder: (any ImportRecording)?
+    /// Whether the owner has confirmed Health importing; launch and background delivery wait for it.
+    let confirmation: HealthConfirmation
+    /// Imports wait until the zones are settled (DEC-055); Health runs started by launch or background delivery
+    /// defer without moving the anchor while it is shut.
+    let zoneGate: ZoneImportGate
+    /// The zone editor, for the gate's "Add zones".
+    let environment: AppEnvironment
     let access: HealthAccess
     let sink: any PointSink
     let defaults: UserDefaults
     /// Starts one outbox flush in the background and returns at once.
     let requestUpload: @Sendable () -> Void
+    /// Sample data's switch (item 12G) when the environment has one: while it is on no Health or GPX import runs.
+    let sampleData: SampleDataSwitch?
+    var sampleOn: Bool { sampleData?.isOn == true }
     /// The one screen model; the screen shows it whenever it is opened.
     private(set) lazy var model = ImportModel(runtime: self)
 
@@ -73,26 +91,70 @@ final class ImportRuntime {
             let time = await BackgroundTime(name: "health-import")
             return { await time.end() }
         }
+        let recorder = environment.plainPointSink as? any ImportRecording
+        // Each Health run (button, launch or background delivery) is one import run, so it can be undone whole.
+        var runSink: (@Sendable () -> any PointSink)?
+        if let recorder {
+            runSink = { recorder.importSink(.health, title: "Health workouts") }
+        }
         let importer = HealthRouteImporter(
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
-            requestUpload: requestUpload, backgroundTime: backgroundTime)
+            requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
+        let zoneGate = ZoneRestore.gate(defaults: defaults)
+        let sampleData = Self.sampleData(in: environment)
         let created = ImportRuntime(
-            coordinator: HealthImportCoordinator(source: source, importer: importer, diagnostics: environment.diagnostics),
+            coordinator: HealthImportCoordinator(
+                source: source, importer: importer, diagnostics: environment.diagnostics,
+                // Shut while sample data is on: launch, background delivery and confirmed runs defer without
+                // moving the anchor, so nothing reaches the store until it is left.
+                zonesSettled: {
+                    guard sampleData?.isOn != true else { return false }
+                    return await zoneGate.zonesSettled()
+                },
+                // A Health delivery in a running process is a wake like any other: check Location on it. The
+                // delivery reports completion only after the check (at most 5 s), so iOS cannot suspend
+                // the app before it finishes.
+                wake: { @MainActor in await ShellLauncher.shared.model?.checkLocationAccessNow(trigger: "health_delivery") }),
+            importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
+            zoneGate: zoneGate, environment: environment,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
-            requestUpload: requestUpload)
+            requestUpload: requestUpload, sampleData: sampleData)
+        // Before anything reads the confirmation: an install from before previews keeps its delivery.
+        created.confirmation.settleUpgrade(
+            askedBefore: created.access.asked,
+            importedBefore: defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
+                || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty)
         instance = created
         return created
     }
 
+    /// True once the owner has confirmed Health importing (a confirmed preview's run has started), or the
+    /// install had asked for or imported Health before previews existed.
+    var healthConfirmed: Bool { confirmation.isConfirmed }
+
+    /// The switch the app's environment carries on its outbox (`AppServices.switched`), if any.
+    nonisolated static func sampleData(in environment: AppEnvironment) -> SampleDataSwitch? {
+        (environment.outbox as? SampleSwitchedOutbox)?.sampleData
+    }
+
     private init(
-        coordinator: HealthImportCoordinator, access: HealthAccess, sink: any PointSink, defaults: UserDefaults,
-        requestUpload: @escaping @Sendable () -> Void
+        coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
+        recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, environment: AppEnvironment, access: HealthAccess,
+        sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void,
+        sampleData: SampleDataSwitch?
     ) {
+        self.sampleData = sampleData
+        self.zoneGate = zoneGate
+        self.environment = environment
         self.coordinator = coordinator
+        self.importer = importer
+        self.previewer = previewer
+        self.recorder = recorder
         self.access = access
         self.sink = sink
         self.defaults = defaults
         self.requestUpload = requestUpload
+        confirmation = HealthConfirmation(defaults: defaults)
     }
 }
 

@@ -1,7 +1,12 @@
 # trackex hub, a native service under its own user. Hardening follows teslatlas-hub.service.
 # The bind address (the WireGuard address only) and the database path come from the config file;
-# the database lives in the state directory. Restart=always also covers a start before the
-# WireGuard address exists.
+# the database lives in the state directory. `serve` waits for a bind address that is not present
+# yet (the WireGuard address can appear after start), so a late address never uses up the start
+# limit; Restart=always covers any other failed start.
+# There is no separate migrate step: `serve` migrates only after it holds the database lock, has
+# reserved its listener and has checked TLS, so the configured port also guards against an older
+# hub (which takes no lock) still serving the same database. A manual `trackex-hub migrate` must
+# run with the service stopped; it refuses unless it can reserve that same address.
 [Unit]
 Description=trackex hub
 After=network-online.target
@@ -15,7 +20,6 @@ User=trackex
 Group=trackex
 StateDirectory=trackex-hub
 StateDirectoryMode=0700
-ExecStartPre=/usr/local/bin/trackex-hub --config /etc/trackex-hub/config.toml migrate
 ExecStart=/usr/local/bin/trackex-hub --config /etc/trackex-hub/config.toml serve
 Restart=always
 RestartMode=direct

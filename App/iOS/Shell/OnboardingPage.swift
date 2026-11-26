@@ -1,0 +1,388 @@
+import SwiftUI
+import TrackexUI
+
+// The shared first-run page (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html): Back and
+// the segmented progress in the safe top inset; the hero tile, title, body and grouped content scrolling
+// together; the primary accent capsule and a secondary text action pinned above the home indicator. Every page
+// file builds its screen from `OnboardingPage` and the small pieces below; the coordinator (`OnboardingView`)
+// supplies the progress and the flow's Back through `\.onboardingChrome`. In the flow, Back and the progress
+// sit in one header that stays put while the pages slide under it (`OnboardingView`); the page only reports
+// what its header needs.
+
+/// What the coordinator hands every page: the progress and the flow's Back (nil where Back is not offered).
+struct OnboardingChrome: Sendable {
+    var progress = OnboardingProgress(index: 1, count: OnboardingFlowState.pageCount)
+    var back: (@MainActor @Sendable () -> Void)?
+    /// Set by `OnboardingView`, which draws the header itself: the page then reports its Back and busy state here
+    /// instead of drawing them. Nil (a preview), the page draws its own header.
+    var reportHeader: (@MainActor @Sendable (OnboardingHeaderRequest) -> Void)?
+}
+
+/// What the page on screen asks of the flow's fixed header: its Back (the flow's, a sub-step's own, or none) and
+/// whether one of its actions is running (Back is disabled meanwhile).
+struct OnboardingHeaderRequest {
+    var back: OnboardingBack = .flow
+    var busy = false
+}
+
+extension EnvironmentValues {
+    /// Set by `OnboardingView` around each page. The default (a preview) shows step 1 without Back.
+    @Entry var onboardingChrome = OnboardingChrome()
+}
+
+/// One pinned action: a title and its work. While `perform` runs both actions are disabled, so a double tap
+/// cannot run it twice.
+struct OnboardingAction {
+    let title: String
+    let identifier: String?
+    let perform: @MainActor () async -> Void
+
+    init(_ title: String, identifier: String? = nil, perform: @escaping @MainActor () async -> Void) {
+        self.title = title
+        self.identifier = identifier
+        self.perform = perform
+    }
+}
+
+/// What the page's Back chevron does: the flow's Back (the default), a page's own sub-step Back, or none.
+enum OnboardingBack {
+    case flow
+    case action(@MainActor () -> Void)
+    case hidden
+}
+
+/// The page container. `hero` is usually `OnboardingHeroTile(symbol:)` (the `symbol:` initialiser); Welcome
+/// passes its brand art.
+struct OnboardingPage<Hero: View, Content: View>: View {
+    let title: String
+    let message: String?
+    let primary: OnboardingAction?
+    let secondary: OnboardingAction?
+    let back: OnboardingBack
+    let hero: Hero
+    let content: Content
+
+    @Environment(\.onboardingChrome) private var chrome
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AccessibilityFocusState private var headingFocused: Bool
+    @State private var busy = false
+
+    init(title: String, message: String? = nil, primary: OnboardingAction?, secondary: OnboardingAction? = nil,
+         back: OnboardingBack = .flow, @ViewBuilder hero: () -> Hero, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.message = message
+        self.primary = primary
+        self.secondary = secondary
+        self.back = back
+        self.hero = hero()
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TTSpace.l) {
+                hero
+                    .padding(.bottom, TTSpace.xs)
+                Text(title)
+                    .font(TTType.pageTitle)
+                    .foregroundStyle(Color.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($headingFocused)
+                    .accessibilityIdentifier("onboarding.title")
+                if let message {
+                    Text(message)
+                        .font(TTType.bodyText)
+                        .foregroundStyle(Color.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                content
+            }
+            .frame(maxWidth: TTLayout.contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, TTSpace.xl)
+            .padding(.vertical, TTSpace.xl)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if chrome.reportHeader == nil {
+                OnboardingHeader(progress: chrome.progress, back: backAction, busy: busy)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { actions }
+        .background(Color.surfaceBase)
+        .toolbar(.hidden, for: .navigationBar)
+        // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
+        .task(id: title) {
+            try? await Task.sleep(for: TTDwell.confirmation)
+            headingFocused = true
+        }
+        // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
+        .onChange(of: headerKey, initial: true) {
+            chrome.reportHeader?(OnboardingHeaderRequest(back: back, busy: busy))
+        }
+    }
+
+    /// What decides the header: the sub-step (its title), the kind of Back and whether an action runs.
+    private var headerKey: [String] {
+        let kind = switch back {
+        case .flow: "flow"
+        case .action: "action"
+        case .hidden: "hidden"
+        }
+        return [title, kind, busy ? "busy" : "idle"]
+    }
+
+    private var backAction: (@MainActor () -> Void)? {
+        switch back {
+        case .flow: chrome.back
+        case let .action(action): action
+        case .hidden: nil
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if primary != nil || secondary != nil {
+            VStack(spacing: TTSpace.xs) {
+                if let primary {
+                    Button { run(primary) } label: {
+                        Text(primary.title)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, TTSpace.l)
+                            .padding(.vertical, TTSpace.s)
+                    }
+                    .buttonStyle(CapsuleButtonStyle())
+                    .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
+                }
+                if let secondary {
+                    OnboardingTextButton(secondary.title, identifier: secondary.identifier ?? "onboarding.secondary") {
+                        run(secondary)
+                    }
+                }
+            }
+            .disabled(busy)
+            .padding(.horizontal, TTSpace.xl)
+            .padding(.top, TTSpace.m)
+            .padding(.bottom, TTSpace.xs)
+            .frame(maxWidth: .infinity)
+            .background(Color.surfaceBase)
+            .overlay(alignment: .top) {
+                Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func run(_ action: OnboardingAction) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            await action.perform()
+            busy = false
+        }
+    }
+}
+
+extension OnboardingPage where Hero == OnboardingHeroTile {
+    /// The usual page: an SF Symbol in the accent hero tile.
+    init(symbol: String, title: String, message: String? = nil, primary: OnboardingAction?,
+         secondary: OnboardingAction? = nil, back: OnboardingBack = .flow, @ViewBuilder content: () -> Content) {
+        self.init(title: title, message: message, primary: primary, secondary: secondary, back: back,
+                  hero: { OnboardingHeroTile(symbol: symbol) }, content: content)
+    }
+}
+
+extension OnboardingPage where Hero == OnboardingHeroTile, Content == EmptyView {
+    /// A page with no grouped content (the notification hand-off, an expired invitation).
+    init(symbol: String, title: String, message: String? = nil, primary: OnboardingAction?,
+         secondary: OnboardingAction? = nil, back: OnboardingBack = .flow) {
+        self.init(title: title, message: message, primary: primary, secondary: secondary, back: back,
+                  hero: { OnboardingHeroTile(symbol: symbol) }, content: { EmptyView() })
+    }
+}
+
+/// The eight segments; `index` of them filled. One accessibility element: "Step N of 8".
+struct OnboardingProgressBar: View {
+    let progress: OnboardingProgress
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let height: CGFloat = 4
+
+    var body: some View {
+        HStack(spacing: TTSpace.xs) {
+            ForEach(1...max(1, progress.count), id: \.self) { segment in
+                Capsule()
+                    .fill(segment <= progress.index ? Color.trackexAccent : Color.surfaceControl)
+                    .frame(height: Self.height)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion), value: progress)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(progress.accessibilityLabel)
+        .accessibilityIdentifier("onboarding.progress")
+    }
+}
+
+/// The page's hero: an SF Symbol in a soft accent tile. Decorative, so hidden from VoiceOver.
+struct OnboardingHeroTile: View {
+    let symbol: String
+
+    @ScaledMetric(relativeTo: .largeTitle) private var tile: CGFloat = 64
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(TTType.heroSymbol)
+            .foregroundStyle(Color.trackexAccent)
+            .frame(width: tile, height: tile)
+            .background(
+                Color.trackexAccent.opacity(TTOpacity.medium),
+                in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
+/// Grouped facts: one raised card with hairlines between its rows (`OnboardingFactRow`, or any row view).
+struct OnboardingFactGroup<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Group(subviews: content) { rows in
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    if index > 0 {
+                        Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+                    }
+                    row
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
+        }
+    }
+}
+
+/// The colour of a fact row's symbol: the accent for plain facts, a status colour where a state is reported
+/// (the connection test and loading stages).
+enum OnboardingFactTone: Sendable {
+    case accent, good, bad, pending
+
+    var color: Color {
+        switch self {
+        case .accent: .trackexAccent
+        case .good: .statusOK
+        case .bad: .statusError
+        case .pending: .textTertiary
+        }
+    }
+}
+
+/// One row of an `OnboardingFactGroup`: an optional symbol, a title, an optional detail line and an optional
+/// trailing accessory (a Copy button). The symbol is decorative; title and detail read as one element.
+struct OnboardingFactRow<Accessory: View>: View {
+    let symbol: String?
+    let title: String
+    let detail: String?
+    let tone: OnboardingFactTone
+    let accessory: Accessory
+
+    init(symbol: String?, title: String, detail: String? = nil, tone: OnboardingFactTone = .accent,
+         @ViewBuilder accessory: () -> Accessory) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.tone = tone
+        self.accessory = accessory()
+    }
+
+    var body: some View {
+        HStack(spacing: TTSpace.m) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(TTType.label)
+                    .foregroundStyle(tone.color)
+                    .frame(minWidth: TTSpace.xl)
+                    .accessibilityHidden(true)
+            }
+            VStack(alignment: .leading, spacing: TTSpace.xs) {
+                Text(title)
+                    .font(TTType.cardTitle)
+                    .foregroundStyle(Color.textPrimary)
+                if let detail {
+                    Text(detail)
+                        .font(TTType.footnote)
+                        .foregroundStyle(Color.textSecondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            accessory
+        }
+        .padding(TTSpace.m)
+        .frame(minHeight: TTLayout.minimumTapTarget + TTSpace.m, alignment: .leading)
+    }
+}
+
+extension OnboardingFactRow where Accessory == EmptyView {
+    init(symbol: String?, title: String, detail: String? = nil, tone: OnboardingFactTone = .accent) {
+        self.init(symbol: symbol, title: title, detail: detail, tone: tone) { EmptyView() }
+    }
+}
+
+/// A plain accent text action with a 44 pt target: the pinned secondary action, and inline actions such as
+/// "Hub setup guide" or "Paste invitation".
+struct OnboardingTextButton: View {
+    let title: String
+    let identifier: String?
+    let action: () -> Void
+
+    init(_ title: String, identifier: String? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.identifier = identifier
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(TTType.label)
+                .foregroundStyle(Color.trackexAccent)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier ?? title)
+    }
+}
+
+/// The large glyph in a soft accent tile on the Settings pairing sheet (`PairingView`).
+struct OnboardingGlyph: View {
+    let symbol: String
+
+    private static let tile: CGFloat = 96
+    private static let tileRadius: CGFloat = 28
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(TTType.heroSymbol)
+            .imageScale(.large)
+            .foregroundStyle(Color.trackexAccent)
+            .frame(width: Self.tile, height: Self.tile)
+            .background(
+                Color.trackexAccent.opacity(TTOpacity.tint),
+                in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
+            )
+            .accessibilityHidden(true)
+    }
+}

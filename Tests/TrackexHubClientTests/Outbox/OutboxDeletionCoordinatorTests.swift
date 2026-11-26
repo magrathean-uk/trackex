@@ -48,8 +48,12 @@ import TrackexStore
         await rig.hub.release()
         await flush.value
         try await eventually("the hub delete") { try await deletions.pending().isEmpty }
-        #expect(await rig.hub.calls.count == 2)
-        #expect(await rig.hub.calls.last.map { if case .deleteArea = $0 { true } else { false } } == true)
+        try await eventually("the survivor's break") { try await rig.store.pendingPoints().isEmpty }
+        let calls = await rig.hub.calls
+        #expect(calls.count == 3)
+        #expect(calls.dropFirst().first.map { if case .deleteArea = $0 { true } else { false } } == true)
+        // The survivor's break was planned while its batch was in flight, so it goes again with the flag (#84).
+        #expect(calls.last == .ingest(1))
         // The hub had all five points from the batch; the area held three of them.
         #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
         #expect(await rig.hub.stored.count == 2)
@@ -142,5 +146,50 @@ import TrackexStore
             try await deletions.state(of: DeletionID(rawValue: batch.id))
         }
         await #expect(throws: StoreError.operationNotAvailable(42)) { try await deletions.state(of: DeletionID(rawValue: 42)) }
+    }
+
+    /// R1-ALERTS: a day deleted with the hub unreachable reaches the hub as soon as the app is opened
+    /// again, even when the open's flush arrives while the earlier attempt is still failing (it used to
+    /// be swallowed, leaving the delete to a backoff timer that a suspended app never runs). Every step
+    /// is logged.
+    @Test func anOfflineDayDeleteIsSentByTheOpenThatArrivesDuringTheFailingAttempt() async throws {
+        let log = TransferLog()
+        let rig = try OutboxRig(diagnostics: log)
+        try await rig.commit(day1Points)
+        await rig.outbox.flush()
+        let deletions = rig.coordinator()
+        let ticket = try await deletions.delete(.day(outboxDay1))
+
+        await rig.hub.script(.fail(.unreachable))
+        await rig.hub.hold()
+        let offline = Task { await rig.outbox.flush() }
+        await rig.hub.waitUntilHeld()
+        let opened = Task { await rig.outbox.flush(trigger: .relaunch) }
+        try await eventually("the open's flush joined the running one") { await rig.outbox.rerun }
+        await rig.hub.release()
+        await offline.value
+        await opened.value
+
+        #expect(await rig.hub.calls.suffix(2) == [.deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
+        #expect(log.names.contains("deletion_queued"))
+        #expect(log.names.filter { $0 == "delete_sending" }.count == 2)
+        #expect(log.names.contains("delete_failed"))
+        #expect(log.names.contains("rerun_after_failure"))
+        #expect(log.events.last { $0.fields["event"] == .string("acknowledged") }?.fields["hub_deleted"] == .int(3))
+    }
+
+    /// R1-ALERTS round 3: deleting a day again while its first delete waits for the hub (the screen
+    /// reopened from the period pill) queues no second hub delete and no second tombstone.
+    @Test func aSecondDeleteOfAPendingDayQueuesNothing() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(day1Points)
+        await rig.outbox.flush()
+        let deletions = rig.coordinator()
+        let first = try await deletions.delete(.day(outboxDay1))
+        let second = try await deletions.delete(.day(outboxDay1))
+        #expect(second.id == first.id)
+        #expect(try await deletions.pending().map(\.id) == [first.id])
+        #expect(try await rig.store.tombstones().count == 1)
     }
 }

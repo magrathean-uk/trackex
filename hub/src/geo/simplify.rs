@@ -73,6 +73,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep,
+            import_run: None,
         }
     }
 

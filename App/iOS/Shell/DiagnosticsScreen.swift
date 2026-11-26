@@ -18,9 +18,10 @@ private struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// The hidden Diagnostics screen (opened by five taps on the Settings build line): build identity, the
-/// pilot watch settings and test zone, "exit in background", "stop relaunch services and exit" for the
-/// device checks, the log export and the zones file for `tools/e2e/day-check.sh`.
+/// The pilot Diagnostics screen (the Settings row, or five taps on the Settings build line; absent from an App
+/// Store install, see `DiagnosticsAccess`): build identity, the watch staleness threshold, "exit in background",
+/// "stop relaunch services and exit" for the device checks, the log export and the zones file for
+/// `tools/e2e/day-check.sh`.
 struct DiagnosticsScreen: View {
     let model: AppModel
     @State private var export: ExportItems?
@@ -28,12 +29,32 @@ struct DiagnosticsScreen: View {
     @State private var exportWarning: String?
     @State private var confirmStop = false
     @State private var exporting = false
+    @State private var zoneBackupText = ZoneRestore.diagnosticsText
 
     var body: some View {
         Form {
             Section("Build") {
                 LabeledContent("Build", value: model.identity.buildNumber)
                 LabeledContent("Commit", value: model.identity.commit)
+            }
+            Section("Zones") {
+                // Read when the screen opens and after each action here; never a coordinate.
+                Text(zoneBackupText)
+                // An unreadable backup is replaced from the Zones page (item 6).
+                if !model.zonesSettled {
+                    Button(ZoneRestoreText.startWithoutZones) {
+                        model.chooseWithoutZones(startWithoutZones: true)
+                        zoneBackupText = ZoneRestore.diagnosticsText
+                    }
+                    Button(ZoneRestoreText.noZonesToRestore) {
+                        model.chooseWithoutZones(startWithoutZones: false)
+                        zoneBackupText = ZoneRestore.diagnosticsText
+                    }
+                }
+                Button("Check zone backup now") {
+                    ZoneRestore.backup?.sync()
+                    zoneBackupText = ZoneRestore.diagnosticsText
+                }
             }
             Section("Watch") {
                 Stepper(
@@ -42,9 +63,6 @@ struct DiagnosticsScreen: View {
                         get: { model.settings.staleAfterSeconds },
                         set: { value in model.update { $0.staleAfterSeconds = value } }),
                     in: PilotSettings.staleRange, step: 30)
-                Stepper(
-                    model.settings.phase.map { "Phase \($0)" } ?? "Phase not set",
-                    value: Binding(get: { model.settings.phase ?? 1 }, set: { model.announcePhase($0) }), in: 1...8)
             }
             Section("Tools") {
                 if model.exitArmed {

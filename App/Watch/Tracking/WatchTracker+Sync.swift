@@ -4,6 +4,12 @@ import TrackexDiagnostics
 import TrackexWatchSync
 import WatchKit
 
+/// The acknowledgement a phone context carried, and whether it deleted a batch.
+struct PhoneContextAck: Sendable {
+    let ack: WatchAck?
+    let deleted: Bool
+}
+
 /// Interface 7 on the watch through TrackexWatchSync: the phone context in, batches and the watch context out.
 extension WatchTracker {
     /// A phone context: threshold, the heartbeat at its own `heartbeat_at`, zones, then the
@@ -37,8 +43,8 @@ extension WatchTracker {
         }
         let ack = context.ack
         enqueue { tracker in
-            await tracker.acknowledge(ack)
-            await tracker.flush(reason: "context")
+            let deleted = await tracker.acknowledge(ack)
+            await tracker.flush(reason: "context", after: PhoneContextAck(ack: ack, deleted: deleted > 0))
             tracker.completeConnectivityTasksIfIdle()
         }
     }
@@ -58,10 +64,13 @@ extension WatchTracker {
         save()
     }
 
-    func acknowledge(_ ack: WatchAck?) async {
-        guard let ack, let queue = openedQueue() else { return }
+    /// Deletes the batches the phone acknowledged; returns how many.
+    @discardableResult
+    func acknowledge(_ ack: WatchAck?) async -> Int {
+        guard let ack, let queue = openedQueue() else { return 0 }
+        var deleted = 0
         do {
-            let deleted = try await queue.acknowledge(ack)
+            deleted = try await queue.acknowledge(ack)
             if deleted > 0 {
                 record(.transfer, ["direction": .string("acked"), "acked_seq": .int(ack.ackedSeq), "batches_deleted": .int(deleted)])
             }
@@ -69,12 +78,14 @@ extension WatchTracker {
             record(.transfer, ["direction": .string("ack_failed"), "error": .string("\(error)")])
         }
         await refreshQueueCounts()
+        return deleted
     }
 
     /// Persists any filter input a failed write left behind, then seals every pending point into batches and
     /// sends them with every unacknowledged batch that has no outstanding transfer. Points stay on the watch
-    /// until the phone acknowledges their batch.
-    func flush(reason: String) async {
+    /// until the phone acknowledges their batch. After a phone context (`reply`) the resends and the context
+    /// republish are throttled (`WatchSyncThrottle`); newly sealed batches still go at once.
+    func flush(reason: String, after reply: PhoneContextAck? = nil) async {
         await persist(nil)
         guard let queue = openedQueue() else { return }
         do {
@@ -82,15 +93,19 @@ extension WatchTracker {
         } catch {
             record(.transfer, ["direction": .string("seal_failed"), "error": .string("\(error)")])
         }
-        await resend(reason: reason)
-        await publishWatchContext()
+        await resend(reason: reason, after: reply)
+        await publishWatchContext(after: reply)
     }
 
-    /// Sends again each unacknowledged batch WatchConnectivity no longer holds.
-    func resend(reason: String = "resend") async {
+    /// Sends again each unacknowledged batch WatchConnectivity no longer holds; after a phone context, only those
+    /// the throttle allows.
+    func resend(reason: String = "resend", after reply: PhoneContextAck? = nil) async {
         guard let queue = openedQueue() else { return }
-        let batches = await queue.batchesToSend(outstanding: link.outstandingSeqs())
+        let now = Date()
+        var batches = await queue.batchesToSend(outstanding: link.outstandingSeqs())
+        if let reply { batches = syncThrottle.resendable(batches, ackDeleted: reply.deleted, now: now) }
         let sent = Set(link.send(batches))
+        syncThrottle.noteSent(Array(sent), unacknowledged: await queue.unacknowledgedSeqs, now: now)
         for batch in batches where sent.contains(batch.seq) {
             record(.transfer, [
                 "direction": .string("sent"), "seq": .int(batch.seq), "count": .int(batch.points.count), "reason": .string(reason)
@@ -99,16 +114,37 @@ extension WatchTracker {
         await refreshQueueCounts()
     }
 
+    /// A failed batch transfer schedules its own resend after that batch's throttle window (`WatchSyncThrottle`), so
+    /// it does not wait for a later context, activation or flush.
     func transferFinished(seq: Int?, error: String?) {
         var fields: [String: DiagnosticsValue] = ["direction": .string(error == nil ? "delivered" : "failed")]
         if let seq { fields["seq"] = .int(seq) }
         if let error { fields["error"] = .string(error) }
         record(.transfer, fields)
+        guard error != nil, let delay = syncThrottle.retryAfterFailure(seq: seq, now: Date()) else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            self?.enqueue { tracker in
+                tracker.syncThrottle.retryRan()
+                await tracker.resend(reason: "retry")
+            }
+        }
     }
 
-    func publishWatchContext() async {
+    /// Publishes the watch context (schema 2, with the floor). After a phone context it goes out only when it
+    /// changed, or when the phone's ack is behind the floor and the last republish is at least 60 s old.
+    func publishWatchContext(after reply: PhoneContextAck? = nil) async {
         guard let queue else { return }
-        link.publish(await queue.context(state: policy.state))
+        // The state is read again after the await: a heartbeat may have changed it meanwhile, and the old state
+        // must not go out after the new one.
+        var state = policy.state
+        var context = await queue.context(state: state)
+        while state != policy.state {
+            state = policy.state
+            context = await queue.context(state: state)
+        }
+        // Only a context WatchConnectivity accepted counts as published; a refused one goes again next time.
+        syncThrottle.publish(context, afterPhoneContext: reply != nil, phoneAck: reply?.ack, now: Date()) { link.publish($0) }
     }
 
     func refreshQueueCounts() async {

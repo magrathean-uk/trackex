@@ -17,9 +17,8 @@ import TrackexCore
                 Fix.event(at: 10, north: 50),
                 Fix.event(at: 20, north: 100),
                 Fix.event(at: 30, north: 150),
-                Fix.event(at: 40, north: 210),              // inside: sleep
-                Fix.event(at: 50, north: 300),              // still buffered when updates stop
-                Fix.event(at: 60, north: 450)
+                Fix.event(at: 40, north: 210),              // inside: the stream is sealed
+                Fix.event(at: 50, north: 300)               // still buffered: drained, and still inside
             ],
             [Fix.event(at: 100, north: 450), Fix.event(at: 110, north: 500)]
         ])
@@ -30,8 +29,8 @@ import TrackexCore
         #expect(source.calls == [.authorization, .beginSessions, .updates, .updatesCancelled, .waitUntilOutside([zone])],
                 "updates stop before the wait, which names only the zone that holds the fix")
         #expect(rig.engine.isZoneSleeping)
-        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40].map(Fix.time),
-                "the inside fix goes to the sink, which drops it and places the rim point; nothing after it")
+        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40, 50].map(Fix.time),
+                "the inside fixes go to the sink, which drops them and places the rim point; the tail is drained")
         #expect(rig.sink.commits.allSatisfy { !$0.endOfStream }, "a zone entry continues the stream")
         #expect(rig.diagnostics.events(.zone).map(\.fields) == [["transition": .string("enter"), "zones": .int(1)]])
 
@@ -44,9 +43,23 @@ import TrackexCore
         #expect(source.calls.last == .updates)
         #expect(!source.calls.contains(.invalidate))
         #expect(!rig.engine.isZoneSleeping)
-        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40, 100, 110].map(Fix.time))
+        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40, 50, 100, 110].map(Fix.time))
         #expect(rig.diagnostics.events(.zone).map { $0.fields["transition"] } == [.string("enter"), .string("exit")])
         #expect(rig.diagnostics.events(.wake).map(\.fields).contains(["trigger": .string("zone_exit")]))
+    }
+
+    @Test func aNewerOutsideFixInTheBufferedTailCancelsTheSleep() async {
+        let source = ScriptedLocationSource(segments: [
+            [Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 150), Fix.event(at: 20, north: 250),
+             Fix.event(at: 30, north: 450)],
+            [Fix.event(at: 40, north: 500)]
+        ])
+        let rig = EngineRig(source, zones: [zone])
+        _ = await rig.run()
+        #expect(!source.calls.contains { if case .waitUntilOutside = $0 { true } else { false } })
+        #expect(source.calls.filter { $0 == .updates }.count == 2, "the sealed stream is replaced at once")
+        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40].map(Fix.time))
+        #expect(rig.diagnostics.events(.zone).isEmpty)
     }
 
     @Test func stopDuringAZoneSleepCancelsTheWait() async {

@@ -10,6 +10,7 @@ final class MemoryInstallStore: WatchInstallStoring {
     private let value = Mutex<UUID?>(nil)
     func load() -> UUID? { value.withLock { $0 } }
     func save(_ id: UUID) { value.withLock { $0 = id } }
+    func clear() { value.withLock { $0 = nil } }
 }
 
 /// WatchConnectivity's `updateApplicationContext` on the phone: records each context that left the
@@ -55,6 +56,10 @@ final class CrashingSink: PointSink {
     }
 
     func ackedSeq(installID: UUID) async throws -> Int { try await base.ackedSeq(installID: installID) }
+
+    func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        try await base.raiseFloor(installID: installID, ackedThrough: ackedThrough)
+    }
 }
 
 /// One phone process: a store opened on the database file, its sink and the receiver.
@@ -74,7 +79,8 @@ final class ReceiverHarness {
     private(set) var watch: WatchBatchQueue
     private(set) var phone: PhoneProcess
 
-    var databasePath: String { directory.appendingPathComponent("trackex.sqlite").path }
+    private var databaseName = "trackex.sqlite"
+    var databasePath: String { directory.appendingPathComponent(databaseName).path }
 
     init(zones: [ZoneCircle] = []) async throws {
         directory = FileManager.default.temporaryDirectory
@@ -111,6 +117,13 @@ final class ReceiverHarness {
 
     func storedZones() async throws -> [ZoneCircle] {
         try await phone.store.zoneStore.zones().map(\.circle)
+    }
+
+    /// The phone app deleted and reinstalled: a new empty database and no stored install, same watch.
+    func resetPhone() throws {
+        databaseName = "trackex-\(UUID().uuidString).sqlite"
+        installs.clear()
+        phone = Self.process(store: try PhoneStore(path: databasePath), installs: installs, link: link)
     }
 
     func restartWatch() throws { watch = try WatchBatchQueue(persistence: watchStorage) }

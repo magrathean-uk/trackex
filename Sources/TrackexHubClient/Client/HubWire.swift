@@ -167,6 +167,12 @@ enum HubWire {
         try WireObject.parse(data, "deleted reply", required: ["deleted"]).integer("deleted")
     }
 
+    /// `delete-keys-reply.schema.json`: `{"deleted": n, "kept": m}`.
+    static func deleteKeysReply(_ data: Data) throws -> DeleteKeysReply {
+        let reply = try WireObject.parse(data, "delete-keys reply", required: ["deleted", "kept"])
+        return DeleteKeysReply(deleted: try reply.integer("deleted"), kept: try reply.integer("kept"))
+    }
+
     /// `error.schema.json`: the code and message of `{"error":{"code","message"}}`.
     static func errorEnvelope(_ data: Data) throws -> (code: String, message: String) {
         let outer = try WireObject.parse(data, "error reply", required: ["error"])
@@ -176,8 +182,10 @@ enum HubWire {
         return (try inner.string("code", pattern: errorCodePattern), message)
     }
 
-    /// `invitation.schema.json`.
+    /// `invitation.schema.json`. An object member named twice is refused: JSONSerialization keeps only one
+    /// of the values, so the confirmation card could show a host other than the one some reader would take.
     static func invitation(_ data: Data) throws -> HubInvitation {
+        guard !JSONMembers.hasDuplicate(data) else { throw HubWireError("invitation repeats a member") }
         let object = try WireObject.parse(data, "invitation", required: ["hub_url", "tls_pin", "code", "expires_at"])
         let text = try object.string("hub_url", pattern: "^https://")
         guard let url = URL(string: text), url.host() != nil else { throw HubWireError("hub_url is not a URL") }
@@ -190,5 +198,66 @@ extension HubInvitation {
     /// Parses the JSON line `trackex-hub invite` prints (`invitation.schema.json`).
     public init(invitationJSON data: Data) throws {
         self = try HubWire.invitation(data)
+    }
+}
+
+/// Finds an object member named twice anywhere in a JSON text (names compared after unescaping). Only the
+/// structure is followed here; whether the text is valid JSON is left to `JSONSerialization`.
+struct JSONMembers {
+    /// One open object (its names so far, and whether a name comes next) or array (nil).
+    private var stack: [(names: Set<String>, expectingName: Bool)?] = []
+    private let bytes: [UInt8]
+
+    private init(_ data: Data) { bytes = [UInt8](data) }
+
+    static func hasDuplicate(_ data: Data) -> Bool {
+        var scanner = JSONMembers(data)
+        return scanner.findDuplicate()
+    }
+
+    private mutating func findDuplicate() -> Bool {
+        var index = 0
+        while index < bytes.count {
+            switch bytes[index] {
+            case UInt8(ascii: "{"): stack.append((names: [], expectingName: true))
+            case UInt8(ascii: "["): stack.append(nil)
+            case UInt8(ascii: "}"), UInt8(ascii: "]"): _ = stack.popLast()
+            case UInt8(ascii: ","): setExpectingName(true)
+            case UInt8(ascii: ":"): setExpectingName(false)
+            case UInt8(ascii: "\""):
+                guard let end = stringEnd(from: index) else { return false }
+                if noteName(Data(bytes[index...end])) { return true }
+                index = end
+            default: break
+            }
+            index += 1
+        }
+        return false
+    }
+
+    private mutating func setExpectingName(_ expecting: Bool) {
+        guard let top = stack.last, let object = top else { return }
+        stack[stack.count - 1] = (names: object.names, expectingName: expecting)
+    }
+
+    /// The index of the quote closing the string that opens at `start`.
+    private func stringEnd(from start: Int) -> Int? {
+        var index = start + 1
+        while index < bytes.count, bytes[index] != UInt8(ascii: "\"") {
+            index += bytes[index] == UInt8(ascii: "\\") ? 2 : 1
+        }
+        return index < bytes.count ? index : nil
+    }
+
+    /// Records `raw` (a quoted string) when it is a member name; true when the object already had it.
+    private mutating func noteName(_ raw: Data) -> Bool {
+        guard let top = stack.last, let object = top, object.expectingName else { return false }
+        guard let name = (try? JSONSerialization.jsonObject(with: raw, options: .fragmentsAllowed)) as? String else {
+            return false
+        }
+        var names = object.names
+        guard names.insert(name).inserted else { return true }
+        stack[stack.count - 1] = (names: names, expectingName: false)
+        return false
     }
 }

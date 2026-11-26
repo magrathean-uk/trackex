@@ -5,12 +5,17 @@ import TrackexCore
 /// changes and on every launch, so no update drops another field: a zone edit keeps the latest
 /// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones or
 /// threshold change. A publish that throws leaves the state as set; `publish()` sends it again.
+///
+/// `zonesGeneration` rises with every zone update, so a launch whose zone snapshot was read before a
+/// newer update (`launch(zones:ack:zonesAsOf:)`) keeps the newer zones and still takes the acknowledgement.
 public actor PhoneContextPublisher {
     public typealias Send = @Sendable (PhoneContext) async throws -> Void
 
     private var zones: [ZoneCircle]
     private var staleAfterSeconds: Int
     private var configVersion: Int
+    /// Rises with every zone update; Int64 so it cannot wrap on a 32-bit watch build.
+    public private(set) var zonesGeneration: Int64 = 0
     private var ack: WatchAck?
     private let now: @Sendable () -> Date
     private let send: Send
@@ -35,9 +40,13 @@ public actor PhoneContextPublisher {
     }
 
     /// Every launch: sends the stored settings and acknowledgement (`ack` nil keeps the one held).
+    /// `zonesAsOf` is the `zonesGeneration` read before `zones` was: after a newer zone update the
+    /// snapshot is dropped and the held zones go out. Nil applies `zones` unconditionally.
     @discardableResult
-    public func launch(zones: [ZoneCircle]? = nil, ack: WatchAck? = nil) async throws -> PhoneContext {
-        if let zones { replaceZones(zones) }
+    public func launch(
+        zones: [ZoneCircle]? = nil, ack: WatchAck? = nil, zonesAsOf: Int64? = nil
+    ) async throws -> PhoneContext {
+        if let zones, zonesAsOf.map({ $0 == zonesGeneration }) ?? true { replaceZones(zones) }
         if let ack { self.ack = Self.newer(ack, than: self.ack) }
         return try await publish()
     }
@@ -74,6 +83,7 @@ public actor PhoneContextPublisher {
     }
 
     private func replaceZones(_ new: [ZoneCircle]) {
+        zonesGeneration += 1
         guard new != zones else { return }
         zones = new
         configVersion += 1
@@ -85,5 +95,18 @@ public actor PhoneContextPublisher {
     private static func newer(_ new: WatchAck, than held: WatchAck?) -> WatchAck {
         guard let held, held.installID == new.installID else { return new }
         return new.ackedSeq >= held.ackedSeq ? new : held
+    }
+}
+
+/// The phone's settings that every context carries besides the heartbeat and the acknowledgement.
+public struct PhoneContextSettings: Sendable, Hashable {
+    public var zones: [ZoneCircle]
+    public var staleAfterSeconds: Int
+    public var configVersion: Int
+
+    public init(zones: [ZoneCircle], staleAfterSeconds: Int, configVersion: Int) {
+        self.zones = zones
+        self.staleAfterSeconds = staleAfterSeconds
+        self.configVersion = configVersion
     }
 }

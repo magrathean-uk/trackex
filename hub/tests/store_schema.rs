@@ -74,6 +74,7 @@ fn point(ts_ms: i64) -> NewPoint {
         synthetic: false,
         break_before: false,
         keep: false,
+        import_run: None,
     }
 }
 
@@ -100,6 +101,9 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         "day_geometry",
         "day_index",
         "day_summary",
+        "day_bounds",
+        "tiles",
+        "day_line_boxes",
     ] {
         assert!(!columns(conn, table).is_empty(), "missing table {table}");
     }
@@ -214,6 +218,7 @@ fn store_duplicate_key_insert_changes_no_row() {
         event: Some(Event::Arrived),
         break_before: true,
         keep: true,
+        import_run: None,
         ..point(1_781_420_570_000)
     };
     assert!(insert_point(conn, &first).unwrap());
@@ -254,6 +259,7 @@ fn store_duplicate_key_insert_changes_no_row() {
         event: None,
         break_before: false,
         keep: false,
+        import_run: None,
         ..first.clone()
     };
     assert!(!insert_point(conn, &second).unwrap());
@@ -419,9 +425,12 @@ fn store_geometry_is_per_day_and_level() {
     assert_eq!(geometry::get(conn, "2026-06-14", 0).unwrap(), None);
 }
 
+/// `(day, point_count)` rows.
+type DayCounts = Vec<(String, i64)>;
+
 /// `day_index` as `(day, point_count)`, and the same counted from the points.
-fn day_counts(conn: &Connection) -> (Vec<(String, i64)>, Vec<(String, i64)>) {
-    let rows = |sql: &str| -> Vec<(String, i64)> {
+fn day_counts(conn: &Connection) -> (DayCounts, DayCounts) {
+    let rows = |sql: &str| -> DayCounts {
         let mut stmt = conn.prepare(sql).unwrap();
         stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
             .unwrap()
@@ -502,13 +511,52 @@ fn store_migration_3_indexes_the_days_already_stored() {
                 .unwrap();
         }
         for t in [1_781_420_400_000, 1_781_420_405_000, 1_781_506_800_000] {
-            insert_point(&conn, &point(t)).unwrap();
+            // Raw insert: this database has no `import_run` column yet (migration 5).
+            conn.execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                     horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('dev', ?1, 0, ?2, 50.0, 10.0, 5.0, 1.0, -1.0, 'phone', 0, 0, 0)",
+                rusqlite::params![t, store::points::day_key(t, 0)],
+            )
+            .unwrap();
         }
     }
     let store = Store::open(&db.0).unwrap();
     let (index, counted) = day_counts(store.conn());
     assert_eq!(index, counted);
     assert_eq!(index.len(), 2);
+}
+
+/// Migration 5 drops every cached line and makes every stored day summary stale once, so nothing
+/// cached before breaks across tombstones were derived survives the upgrade (DEC-060).
+#[test]
+fn store_migration_5_clears_cached_geometry_and_raises_generations() {
+    let db = TempDb::new("migrate-5");
+    let day = "2026-06-14";
+    let before = {
+        let conn = Connection::open(&db.0).unwrap();
+        for (i, sql) in migrations::MIGRATIONS[..4].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        for t in [1_781_420_400_000_i64, 1_781_420_405_000] {
+            // Raw insert: this database has no `import_run` column yet.
+            conn.execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                     horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('dev', ?1, 60, ?2, 50.0, 10.0, 5.0, 1.0, -1.0, 'phone', 0, 0, 0)",
+                rusqlite::params![t, day_key(t, 60)],
+            )
+            .unwrap();
+        }
+        geometry::put(&conn, day, 0, "{}", 2).unwrap();
+        generation(&conn, day)
+    };
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert_eq!(geometry::get(conn, day, 0).unwrap(), None);
+    assert_eq!(generation(conn, day), before + 1);
 }
 
 fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> String {
@@ -569,4 +617,108 @@ fn store_history_queries_use_their_indexes() {
         "{points}"
     );
     assert!(!points.contains("SCAN points"), "{points}");
+}
+
+#[test]
+fn store_import_run_column_is_null_or_one_to_64_characters() {
+    let db = TempDb::new("import-run");
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert!(columns(conn, "points").contains(&"import_run".to_owned()));
+    let with = |ts_ms: i64, run: Option<String>| NewPoint {
+        import_run: run,
+        source: Source::Gpx,
+        device_id: "import".to_owned(),
+        ..point(ts_ms)
+    };
+    assert!(insert_point(conn, &with(1, None)).unwrap());
+    assert!(insert_point(conn, &with(2, Some("a".repeat(64)))).unwrap());
+    assert!(insert_point(conn, &with(3, Some(String::new()))).is_err());
+    assert!(insert_point(conn, &with(4, Some("a".repeat(65)))).is_err());
+    // The first write wins: a duplicate never changes the stored token.
+    assert!(!insert_point(conn, &with(2, Some("b".to_owned()))).unwrap());
+    let run: String = conn
+        .query_row("SELECT import_run FROM points WHERE ts_ms = 2", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(run, "a".repeat(64));
+}
+
+/// Migration 6 on a version 5 database with rows: the backfilled boxes are the ones the deletion
+/// paths take again, every point lies inside a box of its day, and cached geometry stays.
+#[test]
+fn store_migration_6_boxes_the_points_already_stored() {
+    let db = TempDb::new("migrate-6");
+    let points = [
+        (1_781_420_400_000_i64, 50.0, 10.0),
+        (1_781_420_405_000, 50.01, 10.2),
+        (1_781_420_410_000, -33.9, -151.3),
+        (1_781_506_800_000, 84.5, 179.9),
+        (1_781_506_805_000, 0.0, 0.0),
+    ];
+    {
+        let conn = Connection::open(&db.0).unwrap();
+        for (i, sql) in migrations::MIGRATIONS[..5].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        for &(t, lat, lon) in &points {
+            insert_point(
+                &conn,
+                &NewPoint {
+                    lat,
+                    lon,
+                    ..point(t)
+                },
+            )
+            .unwrap();
+        }
+        geometry::put(&conn, &day_key(points[0].0, 60), 0, "{}", 2).unwrap();
+    }
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    let rows = |conn: &Connection| -> Vec<(i64, f64, f64, f64, f64, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, min_lon, max_lon, min_lat, max_lat, day FROM day_bounds ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let migrated = rows(conn);
+    assert_eq!(migrated.len(), 5, "one box per day and cell");
+    for &(t, lat, lon) in &points {
+        let day = day_key(t, 60);
+        assert!(
+            migrated.iter().any(|b| b.5 == day
+                && b.1 <= lon
+                && lon <= b.2
+                && b.3 <= lat
+                && lat <= b.4),
+            "a point outside every box of its day"
+        );
+    }
+    for day in ["2026-06-14", "2026-06-15"] {
+        store::tiles::retake_bounds(conn, day).unwrap();
+    }
+    assert_eq!(rows(conn), migrated);
+    // Migration 7 drops geometry built without line boxes; the warmer builds it again.
+    assert_eq!(
+        geometry::get(conn, &day_key(points[0].0, 60), 0).unwrap(),
+        None
+    );
 }

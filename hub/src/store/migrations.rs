@@ -9,6 +9,12 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0001_initial.sql"),
     include_str!("../../migrations/0002_hub_secret.sql"),
     include_str!("../../migrations/0003_day_index.sql"),
+    include_str!("../../migrations/0004_import_identity.sql"),
+    include_str!("../../migrations/0005_import_run.sql"),
+    include_str!("../../migrations/0006_tiles.sql"),
+    include_str!("../../migrations/0007_line_boxes.sql"),
+    include_str!("../../migrations/0008_tile_summary.sql"),
+    include_str!("../../migrations/0009_visit_stop_markers.sql"),
 ];
 
 /// The schema version this build writes and reads.

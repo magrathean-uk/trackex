@@ -1,0 +1,113 @@
+import Foundation
+import TrackexCore
+
+/// Tap-to-day on the hub route tiles (payload v2): the day of the drawn segment nearest a tap, read from
+/// the tiles in memory alone, so a large history needs no loaded tracks to open a day.
+///
+/// The tiles are those the map draws for the tap's zoom (`RouteTileGeometry.drawable`): the tile at the
+/// zoom whose pixels match the screen, its z12 ancestor when that tile is saturated, or a cached ancestor
+/// up to two zooms up while it loads. Rules as `MapHitTest`: nothing inside a clip circle, the nearest
+/// segment within the tolerance, and of days equally near (within the tie slack) the newest.
+public enum RouteTileHitTest {
+    /// The tap tolerance in screen points (`GlowMapView.tapTolerancePoints`), which also gives the zoom:
+    /// the map draws tiles at about one tile pixel per screen point.
+    public static let tolerancePoints: Double = 22
+    /// Web Mercator's equatorial circumference, metres (MapKit's projection).
+    static let worldMetres = 2 * Double.pi * 6_378_137
+    static let maxLatitude = 85.051_128_78
+    /// Above this zoom a saturated tile is drawn from its ancestor here (`RouteTileGeometry`).
+    static let saturatedFallbackZoom: Int32 = 12
+    /// Zooms up a missing tile looks for a cached ancestor (`RouteTileGeometry`).
+    static let placeholderLevels: Int32 = 2
+
+    /// The day of the tile segment nearest `coordinate` within `toleranceMetres` (the tap tolerance at the
+    /// current zoom), or nil when none is near, the tiles carry no days (v1) or the tap is in a clip circle.
+    public static func day(
+        at coordinate: Coordinate, toleranceMetres: Double, tiles cache: (RouteTileKey) -> RouteTile?,
+        clipCircles: [ZoneCircle]
+    ) -> LocalDay? {
+        guard toleranceMetres > 0, coordinate.latitude.isFinite, coordinate.longitude.isFinite,
+              !clipCircles.contains(where: { MapHitTest.distance(coordinate, $0.centre) < $0.radiusMetres })
+        else { return nil }
+        let latitude = min(maxLatitude, max(-maxLatitude, coordinate.latitude))
+        let cosine = cos(latitude * .pi / 180)
+        let metresPerPoint = toleranceMetres / tolerancePoints
+        let zoom = self.zoom(metresPerPoint: metresPerPoint, latitude: latitude)
+        let worldPixels = Double(Int64(1) << zoom) * RouteTilePayload.tilePixels
+        let metresPerPixel = worldMetres * cosine / worldPixels
+        let tolerance = toleranceMetres / metresPerPixel
+        let slack = MapHitTest.tieSlackMetres(toleranceMetres: toleranceMetres) / metresPerPixel
+        let radians = latitude * .pi / 180
+        let wx = (coordinate.longitude + 180) / 360 * worldPixels
+        let wy = (1 - log(tan(radians) + 1 / cos(radians)) / .pi) / 2 * worldPixels
+
+        var nearest: [(day: LocalDay, pixels: Double)] = []
+        for tile in tiles(around: (wx, wy), tolerance: tolerance, zoom: zoom, cache: cache) where tile.hasDetail {
+            // Tile pixels per pixel at `zoom`: a coarser tile has fewer.
+            let scale = pow(2, Double(tile.key.z - zoom))
+            let px = wx * scale - Double(tile.key.x) * RouteTilePayload.tilePixels
+            let py = wy * scale - Double(tile.key.y) * RouteTilePayload.tilePixels
+            let reach = tolerance * scale
+            for index in 0..<tile.segmentCount {
+                let s = tile.segment(index)
+                let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
+                if max(x1, x2) < px - reach || min(x1, x2) > px + reach || max(y1, y2) < py - reach
+                    || min(y1, y2) > py + reach { continue }
+                let pixels = distance(from: (px, py), to: (x1, y1), (x2, y2)) / scale
+                if pixels <= tolerance, let day = tile.day(index) { nearest.append((day, pixels)) }
+            }
+        }
+        guard let best = nearest.map(\.pixels).min() else { return nil }
+        return nearest.filter { $0.pixels <= best + slack }.map(\.day).max()
+    }
+
+    /// The tile zoom whose pixels are closest to one screen point of `metresPerPoint` at `latitude`.
+    static func zoom(metresPerPoint: Double, latitude: Double) -> Int32 {
+        let raw = log2(worldMetres * cos(latitude * .pi / 180) / (RouteTilePayload.tilePixels * metresPerPoint))
+        guard raw.isFinite else { return RouteTileKey.maxZoom }
+        return min(RouteTileKey.maxZoom, max(RouteTileKey.minZoom, Int32(raw.rounded())))
+    }
+
+    /// The tiles the map draws around world pixel `point` at `zoom`, each once.
+    static func tiles(
+        around point: (x: Double, y: Double), tolerance: Double, zoom: Int32, cache: (RouteTileKey) -> RouteTile?
+    ) -> [RouteTile] {
+        let last = Double((Int64(1) << zoom) - 1)
+        func index(_ v: Double) -> Int32 { Int32(min(last, max(0, (v / RouteTilePayload.tilePixels).rounded(.down)))) }
+        var seen = Set<RouteTileKey>()
+        var result: [RouteTile] = []
+        func add(_ tile: RouteTile) { if seen.insert(tile.key).inserted { result.append(tile) } }
+        for y in index(point.y - tolerance)...index(point.y + tolerance) {
+            for x in index(point.x - tolerance)...index(point.x + tolerance) {
+                guard let key = RouteTileKey(z: zoom, x: x, y: y) else { continue }
+                if let tile = cache(key) {
+                    let fallback = saturatedFallbackZoom
+                    if tile.isSaturated, key.z > fallback,
+                       let coarse = key.ancestor(levels: key.z - fallback), let coarseTile = cache(coarse) {
+                        add(coarseTile)
+                    } else {
+                        add(tile)
+                    }
+                    continue
+                }
+                for level in 1...placeholderLevels {
+                    if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) {
+                        add(tile)
+                        break
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static func distance(
+        from p: (x: Double, y: Double), to a: (x: Double, y: Double), _ b: (x: Double, y: Double)
+    ) -> Double {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        let t = lengthSquared > 0 ? min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared)) : 0
+        let x = a.x + t * dx - p.x, y = a.y + t * dy - p.y
+        return (x * x + y * y).squareRoot()
+    }
+}

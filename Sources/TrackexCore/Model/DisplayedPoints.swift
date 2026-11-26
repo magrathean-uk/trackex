@@ -12,8 +12,8 @@ public enum DisplayedPoints {
     /// The points that are shown, in the order given. `points` is one day's points; hidden points stay
     /// in the day's detail and its point count, but never in its route, distance or speeds.
     public static func displayed(_ points: [Point]) -> [Point] {
-        let window = Int((Contract.sourceOverlapSeconds * 1000).rounded())
-        var timesByPriority: [Int: [Int]] = [:]
+        let window = Int64((Contract.sourceOverlapSeconds * 1000).rounded())
+        var timesByPriority: [Int: [Int64]] = [:]
         for point in points {
             timesByPriority[point.source.priority, default: []].append(point.timestamp.epochMilliseconds)
         }
@@ -37,7 +37,7 @@ public enum DisplayedPoints {
     }
 
     /// True when sorted `times` holds a value in `lower...upper`.
-    private static func hasTime(in times: [Int], from lower: Int, through upper: Int) -> Bool {
+    private static func hasTime(in times: [Int64], from lower: Int64, through upper: Int64) -> Bool {
         var low = 0
         var high = times.count
         while low < high {

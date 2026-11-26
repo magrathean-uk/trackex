@@ -1,82 +1,69 @@
 import SwiftUI
+import UIKit
 import TrackexCore
 import TrackexUI
 
-/// The all-time map screen and the root of the shell's one `NavigationStack`. A tapped route pushes the
-/// `DayFeature` entry for its day; coming back reads the history again, so a day deleted there is gone
-/// from the map. The menu button opens Zones, Import, Sync and Settings through `openMapMenuItem`; the
-/// status dot top left opens Sync the same way. While Location is not Always and precise, the stop banner
-/// sits under the top row (above the bottom right buttons while the time strip is open) and the status
-/// dot is red. The overlay draws with
-/// `GlowRenderCore` itself rather than `environment.renderer`, which the shell still fills with a
-/// stand-in that draws nothing.
+/// The pure all-time map (docs/design/DESIGN.md, "Pure Map"), the root of the Map tab's `NavigationStack`:
+/// every clipped, speed-coloured route edge to edge under the status area and the tab bar, with no bar,
+/// filter, strip, speed switch or banner. The one control is the route speed key (`MapSpeedLegend`), anchored
+/// bottom-leading inside the safe area above the tab bar, with a row left free below it for MapKit's logo and
+/// Legal link; it shows in every state, loading and empty included. A tapped route pushes the `DayFeature`
+/// entry for its day; coming back reads the history again, so a day deleted there is gone. Loading, failure
+/// and emptiness are spoken as the map's accessibility value; Days owns their visible states. The overlay
+/// draws with `GlowRenderCore` itself rather than
+/// `environment.renderer`, which the shell still fills with a stand-in that draws nothing.
 struct MapRoot: View {
     let environment: AppEnvironment
     @State private var model: MapModel
-    @State private var freshness: HistoryFreshnessBox
-    @State private var location: LocationSetting?
-    @Environment(\.openMapMenuItem) private var openMenuItem
     @Environment(\.mapShellStatus) private var shellStatus
     @Environment(\.reportHistoryFreshness) private var reportFreshness
     @Environment(\.scenePhase) private var scenePhase
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        let freshness = HistoryFreshnessBox()
-        _freshness = State(initialValue: freshness)
-        let history = HistoryFreshnessRecorder(base: environment.history, box: freshness)
-        _model = State(initialValue: MapModel(history: history, zones: environment.zones))
+        _model = State(initialValue: MapModel(
+            history: environment.history, zones: SampleReaderZones.of(environment), tiles: environment.routeTiles))
     }
 
     var body: some View {
-        ZStack(alignment: .top) {
-            GlowMapView(model: model, renderer: GlowRenderCore())
+        ZStack(alignment: .bottomLeading) {
+            GlowMapView(model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue)
                 .ignoresSafeArea()
-            MapControls(model: model) {
-                if let cause = stopCause {
-                    MapStopBanner(cause: cause) { PermissionRequester.openSystemSettings() }
-                }
-            }
-                .padding(.horizontal, TTSpace.screenPadding)
-                .padding(.top, TTLayout.mapPillTop)
-            if model.colourBySpeed {
-                VStack {
-                    Spacer()
-                    MapSpeedLegend()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(TTSpace.screenPadding)
-                }
-            }
-            status
+            MapSpeedLegend()
+                .padding(.horizontal, TTLayout.mapEdgeInset)
+                .padding(.top, TTLayout.mapEdgeInset)
+                .padding(.bottom, TTLayout.mapAttributionClearance + TTSpace.xs)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
         .overlay(alignment: .topLeading) {
-            MapStatusDot(state: dotState) { openMenuItem(.sync) }
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapChromeTop)
-        }
-        .overlay(alignment: .bottomTrailing) {
-            menu.padding(TTLayout.mapEdgeInset)
+            if DemoMode.isOnNow { SampleDataChip() }
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $model.openedDay) { day in
             FeatureHost.entry(DayFeature.self, environment)
                 .environment(\.openedDay, day)
+                .toolbar(.hidden, for: .tabBar)
         }
         .onChange(of: model.openedDay) { previous, current in
-            // A day may have been deleted there: read again at once. One reload runs at a time, so this
-            // and the foreground refresh below never double the requests.
-            if previous != nil, current == nil { Task { await model.reloadIfStale(maxAge: 0) } }
+            // A day may have been deleted there: every mounted reader (this map and Days) reads again at
+            // once through `HistoryChanges`. One reload runs at a time, so this and the foreground
+            // refresh below never double the requests.
+            if previous != nil, current == nil { HistoryChanges.post() }
         }
         .task { await model.load() }
         .task { await model.followZones() }
-        .onAppear {
-            readTracking()
+        .onAppear { Task { await model.reloadIfStale() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model.trimForBackground() }
+            guard phase == .active else { return }
             Task { await model.reloadIfStale() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
-            readTracking()
-            Task { await model.reloadIfStale() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            model.trimForBackground()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HistoryChanges.didChange)) { _ in
+            // Days pulled to refresh or a day was deleted from another tab: read the geometry again.
+            Task { await model.reloadIfStale(maxAge: 0) }
         }
         .onChange(of: shellStatus.outbox?.lastUploadAt) {
             // New points reached the hub: show them, without waiting for the next foreground.
@@ -88,73 +75,83 @@ struct MapRoot: View {
             // reads the history once; its upload ticks are coalesced above.
             Task { await model.refreshAfterImport() }
         }
-        .onChange(of: freshness.value, initial: true) { _, value in reportFreshness(value) }
+        .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
     }
 
-    private var dotState: MapStatusDotState {
-        MapStatusDotState(MapStatusInputs(
-            outbox: shellStatus.outbox, history: freshness.value,
-            notificationsAllowed: shellStatus.notificationsAllowed, trackingRuns: trackingRuns))
-    }
-
-    /// Tracking runs only with Location set to Always and precise; the stop banner names the cause.
-    private func readTracking() {
-        location = PermissionRequester.currentLocationSetting()
-    }
-
-    private var trackingRuns: Bool { location?.allowsTracking ?? true }
-
-    private var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
-
-    /// Shown over the empty map: the design's caption, or a note that the first points are still on the phone.
-    private var emptyCaption: String {
-        (shellStatus.outbox?.pendingPoints ?? 0) > 0
-            ? "Your first points are waiting to upload."
-            : "No routes yet. Trackex records as you move."
-    }
-
-    private var menu: some View {
-        Menu {
-            ForEach(MapMenuItem.allCases) { item in
-                Button { openMenuItem(item) } label: { Label(item.title, systemImage: item.systemImage) }
-                    .accessibilityIdentifier("map.menu.\(item.rawValue)")
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-                .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
-                .background(TTUI.barSurface, in: Circle())
-                .overlay { Circle().stroke(TTUI.hairline, lineWidth: 0.5) }
-        }
-        .accessibilityLabel("Menu")
-        .accessibilityIdentifier("map.menu")
-    }
-
-    @ViewBuilder private var status: some View {
+    /// Loading, failed, empty, saved history or the number of recorded days, for VoiceOver and the UI tests.
+    private var accessibilityValue: String {
         switch model.phase {
-        case .loading:
-            ProgressView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case let .failed(message):
-            ContentUnavailableView {
-                Label("No history", systemImage: "map")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Try again") { Task { await model.reload() } }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .loading: return "Loading history"
+        case .failed: return "History could not be loaded"
         case .ready:
-            if model.allDays.isEmpty {
-                Text(emptyCaption)
-                    .font(TTType.footnote)
-                    .foregroundStyle(Color.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, TTSpace.screenPadding)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-                    .accessibilityIdentifier("map.empty")
-            }
+            let count = model.recordedDayCount
+            if count == 0 { return "No recorded days" }
+            let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
+            return model.isStale ? "\(days), saved history" : days
         }
+    }
+}
+
+/// Posted when a view changed or retried the history (Days refresh, back from a Day) and after every local
+/// deletion (`BroadcastingDeletions`, with its target), so every mounted reader of the history reads it again
+/// and a deleted day leaves at once, offline included.
+enum HistoryChanges {
+    static let didChange = Notification.Name("trackex.historyDidChange")
+    static let deletionKey = "deletion"
+
+    /// `sender` is the reader that already read again itself; it skips its own notice.
+    @MainActor static func post(deletion: DeletionTarget? = nil, sender: AnyObject? = nil) {
+        NotificationCenter.default.post(
+            name: didChange, object: sender, userInfo: deletion.map { [deletionKey: $0] })
+    }
+
+    /// Whether `reader` should read again for this notice: always, unless it sent it itself.
+    static func concerns(_ notification: Notification, reader: AnyObject) -> Bool {
+        (notification.object as AnyObject?) !== reader
+    }
+
+    /// The local deletion a notification reports, if any.
+    static func deletion(in notification: Notification) -> DeletionTarget? {
+        notification.userInfo?[deletionKey] as? DeletionTarget
+    }
+}
+
+/// The app's `DeletionCoordinator`: every local deletion the store accepted is announced through
+/// `HistoryChanges`, whichever screen made it, so Map and Days drop the day or area at once.
+struct BroadcastingDeletions: DeletionCoordinator {
+    let base: any DeletionCoordinator
+
+    func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
+        let ticket = try await base.delete(target)
+        await MainActor.run { HistoryChanges.post(deletion: target) }
+        return ticket
+    }
+
+    func state(of id: DeletionID) async throws -> DeletionState { try await base.state(of: id) }
+    func updates(for id: DeletionID) -> AsyncStream<DeletionState> { base.updates(for: id) }
+    func pending() async throws -> [DeletionTicket] { try await base.pending() }
+}
+
+/// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js
+/// "sample"): the map, Days and a Day.
+struct SampleDataLabel: View {
+    var body: some View {
+        Text(DemoText.chip)
+            .font(TTType.caption)
+            .foregroundStyle(Color.textPrimary)
+            .padding(.vertical, TTSpace.s)
+            .padding(.horizontal, TTSpace.m)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+            .accessibilityIdentifier("sampleData.label")
+    }
+}
+
+/// The map's placement of the label.
+struct SampleDataChip: View {
+    var body: some View {
+        SampleDataLabel()
+            .padding(.top, TTLayout.mapChromeTop)
+            .padding(.leading, TTLayout.mapEdgeInset)
+            .accessibilityIdentifier("map.sampleChip")
     }
 }

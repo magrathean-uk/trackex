@@ -56,6 +56,9 @@ public enum TTOpacity {
     /// timeline alone would freeze the pulse mid-sweep at an arbitrary opacity; this is the
     /// full-width fill it settles to instead. Promoted out of TTProgressBar's literal by §3.5.
     public static let reducedMotionFill: Double = 0.48
+    /// The neutral veil over base cartography: `surfaceRaised` at this opacity, drawn above the map's land
+    /// cover and roads and below its labels, the routes and the zone rings.
+    public static let mapVeil: Double = 0.50
 }
 
 public enum TTLayout {
@@ -67,28 +70,31 @@ public enum TTLayout {
     public static let ctaHorizontalPadding: CGFloat = 16
     public static let ctaVerticalPadding: CGFloat = 8
     public static let minimumTapTarget: CGFloat = 44
+    /// Settings and Sync rows are 44 pt tall at the default text size (22 pt line, 11 pt above and below);
+    /// iOS 26's own grouped rows are about 50 pt.
+    public static let listRowVerticalInset: CGFloat = 11
     /// Round map buttons and the back button.
     public static let floatingButton: CGFloat = 44
     /// Distance from the safe area to floating map chrome.
     public static let mapEdgeInset: CGFloat = TTSpace.m
-    public static let pillHeight: CGFloat = 40
-    /// Distance from the top safe area to the top row of floating map chrome (tokens.css: the
-    /// status dot and the back button at 57 px under a 54 px status bar).
+    /// The smallest drawn height of a single-line bar (the map and day bars, the stop row and the Zones add
+    /// capsule). Its background is centred in a layout row of at least `minimumTapTarget`, so the 4 pt above
+    /// and below belong to the controls' hit cells.
+    public static let compactBarHeight: CGFloat = 36
+    /// What a compact bar's background is inset from its 44 pt row at the top and the bottom.
+    public static let compactBarInset: CGFloat = (minimumTapTarget - compactBarHeight) / 2
+    /// Height of the vertical hairline before Status in a single-row map bar.
+    public static let barDivider: CGFloat = 16
+    /// Distance from the top safe area to the top row of floating map chrome.
     public static let mapChromeTop: CGFloat = 3
-    /// Top of the period pill below the safe area: centred on the 44 pt buttons beside it (59 px).
-    public static let mapPillTop: CGFloat = mapChromeTop + (floatingButton - pillHeight) / 2
-    public static let statusDot: CGFloat = 10
+    /// Room kept above the bottom edge for Apple Maps' own logo and "Legal" link, which sit bottom left.
+    public static let mapAttributionClearance: CGFloat = 28
     public static let stripBarMaxHeight: CGFloat = 22
     public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5
     public static let zoneStrokeSelected: CGFloat = 3
-    /// Height of the Zones map below the navigation bar; the map also runs up behind the bar
-    /// (zones.html: map 470 px tall, navigation bar ending at 98 px).
-    public static let zonesMapHeight: CGFloat = 372
-    /// The day strip floats this far from the screen's sides (tokens.css `.daystrip`).
-    public static let dayStripSideInset: CGFloat = TTSpace.s
-    /// The day strip's distance from the screen's bottom edge, inside the home indicator's safe area.
-    public static let dayStripBottomInset: CGFloat = 26
+    /// Full rows the resting Zones list shows before it scrolls in place.
+    public static let zonePeekRows = 3
 }
 
 public enum TTTabScrollClearance {
@@ -171,7 +177,7 @@ public enum TTType {
     public static let mapPillDetail = Font.system(.caption, weight: .medium).monospacedDigit()
     /// Time strip chips, legend ticks, chart axes. caption2 semibold, tabular.
     public static let stripLabel = Font.system(.caption2, weight: .semibold).monospacedDigit()
-    /// Stop banner and Sync sheet header. subheadline semibold.
+    /// Stop row and Status headline. subheadline semibold.
     public static let bannerTitle = Font.system(.subheadline, weight: .semibold)
     /// Stop banner cause line. footnote.
     public static let bannerBody = Font.system(.footnote)
@@ -183,9 +189,11 @@ public enum TTType {
     public static let watchCaption = Font.system(.footnote).monospacedDigit()
     /// Watch control label. body semibold.
     public static let watchControl = Font.system(.body, weight: .semibold)
-    /// Watch pilot state line. The plain headline text style.
+    /// Watch pilot state line. The plain headline text style. Only DesignSystemTests uses it: the visible state word
+    /// uses `watchState`, and the long-press diagnostics list uses `pilotDetail`.
     public static let pilotState = Font.headline
-    /// Watch pilot detail line. The plain footnote text style.
+    /// Watch pilot detail line, the hidden diagnostics list (`WatchDiagnosticsView`). The plain footnote text style.
+    /// Not in docs/design/mockups/watch.html, which shows the status screen only.
     public static let pilotDetail = Font.footnote
 
     /// Onboarding step title. Dynamic-Type-aware .title2 (22pt) rather than

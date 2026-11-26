@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Trackex | iPhone tabs</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="tabs.css">
+  <script defer src="mock.js"></script>
+  <script defer src="tabs.js"></script>
+</head>
+<body>
+  <main class="study">
+    <aside>
+      <nav class="study-links" aria-label="Design references">
+        <a href="index.html">Design index</a><a href="../DESIGN.md">Specification</a>
+      </nav>
+      <h1 class="t-pageTitle">iPhone tabs</h1>
+      <nav class="states" aria-label="Fixture screens">
+        <section><h2 class="t-cardTitle">Map</h2>
+          <a href="#map">All-time map</a><a href="#key">Expanded key</a><a href="#miles">UK units</a><a href="#key-ax5">Key at AX5</a><a href="#sample">Sample data</a><a href="#unpaired">Set up later</a><a href="#badge">Tracking stopped</a>
+        </section>
+        <section><h2 class="t-cardTitle">Days</h2>
+          <a href="#days">Recorded days</a><a href="#empty">Empty</a><a href="#offline">Offline, saved days</a>
+          <a href="#unreachable">Hub unreachable</a><a href="#loading">First load</a>
+        </section>
+        <section><h2 class="t-cardTitle">Settings</h2>
+          <a href="#settings">Recording</a><a href="#watch">Watch details</a><a href="#choose">Delete a day</a><a href="#export">Export a day</a><a href="licences.html">Licences</a><a href="#sleeping">Sleeping in a zone</a>
+          <a href="#stopped">Stopped</a><a href="#ax5">Stopped at AX5</a>
+        </section>
+      </nav>
+    </aside>
+    <figure class="shot">
+      <div class="phone"><div class="screen" id="device">
+        <div id="scene"></div><nav id="tabs" aria-label="iPhone tabs"></nav>
+      </div></div>
+      <figcaption id="caption" aria-live="polite"></figcaption>
+    </figure>
+  </main>
+</body>
+</html>

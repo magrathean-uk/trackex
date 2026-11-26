@@ -1,0 +1,159 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.002,
+          50.003
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T08:00:00+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.002,
+          50.0034
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T08:00:20+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.002,
+          50.0038
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T08:00:40+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "health"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.003,
+          50.004
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T09:00:00+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0035,
+          50.004
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T09:00:20+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.004,
+          50.004
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T09:00:40+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "gpx",
+        "trackex_import_run": "0E3B6F8A-1C2D-4E5F-8A9B-0C1D2E3F4A5B"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.004,
+          50.005
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T10:00:00+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "timeline"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.004,
+          50.005300000000005
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-16T10:00:30+01:00",
+        "speed": 1.5,
+        "horizontal_accuracy": 10.0,
+        "altitude": 200.0,
+        "course": -1.0,
+        "device_id": "import",
+        "trackex_source": "timeline"
+      }
+    }
+  ]
+}

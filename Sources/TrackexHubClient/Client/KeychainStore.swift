@@ -17,18 +17,24 @@ public enum KeychainStoreError: Error, Equatable, Sendable {
     case invalidItemFormat
 }
 
-/// Generic-password items in one Keychain service, this device only, never synchronised.
+/// Generic-password items in one Keychain service. By default this device only and never synchronised (the
+/// hub bearer). With `synchronizable` the items go to iCloud Keychain when it is on, and otherwise stay on this
+/// phone across deleting and reinstalling the app (the zone snapshot, DEC-055); a synchronisable item cannot be
+/// ThisDeviceOnly, so it is readable after the first unlock.
 public struct KeychainStore: SecureItemStore {
     public let service: String
+    public let synchronizable: Bool
 
-    public init(service: String = "com.magrathean.trackex.hub") {
+    public init(service: String = "com.magrathean.trackex.hub", synchronizable: Bool = false) {
         self.service = service
+        self.synchronizable = synchronizable
     }
 
     /// Shared by insert and update so a replacement cannot weaken protection.
-    static var protection: [String: Any] { [
-        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        kSecAttrSynchronizable as String: kCFBooleanFalse as Any
+    var protection: [String: Any] { [
+        kSecAttrAccessible as String: synchronizable
+            ? kSecAttrAccessibleAfterFirstUnlock : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        kSecAttrSynchronizable as String: (synchronizable ? kCFBooleanTrue : kCFBooleanFalse) as Any
     ] }
 
     private func lookup(_ account: String) -> [String: Any] {
@@ -36,17 +42,17 @@ public struct KeychainStore: SecureItemStore {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            kSecAttrSynchronizable as String: kCFBooleanFalse as Any
+            kSecAttrSynchronizable as String: (synchronizable ? kCFBooleanTrue : kCFBooleanFalse) as Any
         ]
     }
 
     public func save(_ data: Data, account: String) throws {
         var query = lookup(account)
-        query.merge(Self.protection) { _, new in new }
+        query.merge(protection) { _, new in new }
         query[kSecValueData as String] = data
         let status = SecItemAdd(query as CFDictionary, nil)
         if status == errSecDuplicateItem {
-            var attributes = Self.protection
+            var attributes = protection
             attributes[kSecValueData as String] = data
             // Accessibility belongs in the update payload, not the lookup predicate.
             let update = SecItemUpdate(lookup(account) as CFDictionary, attributes as CFDictionary)

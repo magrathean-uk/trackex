@@ -5,15 +5,20 @@ import TrackexCore
 import TrackexUI
 import UIKit
 
-/// The day as a full map: the muted dark `MKMapView` of the main map, fitted to the day's route
+/// The day as a full map: the muted dark, veiled `MKMapView` of the main map, fitted to the day's route
 /// clear of the chrome, with the route drawn by `GlowRenderCore` in the day style, coloured by
-/// speed and with every clip circle cut out.
+/// speed and with every clip circle cut out. While Day details is open the route is fitted once above the
+/// sheet's settled height, and the camera from before the sheet comes back when it closes.
 struct DayMapView: UIViewRepresentable {
     let day: LocalDay
     let lines: [TrackLine]
     let clipCircles: [ZoneCircle]
     /// Space the floating chrome covers; the route is fitted inside the rest.
     let chromeInsets: UIEdgeInsets
+    /// The settled height of Day details from the screen's bottom edge; nil while it is closed.
+    var sheetHeight: CGFloat?
+    /// False under Reduce Motion: refits and the camera restore are not animated.
+    var animated = true
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -34,9 +39,13 @@ struct DayMapView: UIViewRepresentable {
     }
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
+        // MapKit keeps its logo and "Legal" link above the bottom layout margin, so the strip never covers them.
+        // With Day details open, they stay in the map above the sheet.
+        mapView.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: sheetHeight ?? chromeInsets.bottom, right: 0)
+        context.coordinator.animated = animated
         context.coordinator.show(
             DayOverlayContent(day: day, lines: lines.filter { $0.coordinates.count >= 2 }, clipCircles: clipCircles),
-            insets: chromeInsets, on: mapView)
+            insets: chromeInsets, sheetHeight: sheetHeight, on: mapView)
     }
 
     static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
@@ -50,28 +59,61 @@ struct DayMapView: UIViewRepresentable {
         private var routeBounds = MKMapRect.null
         private var fittedInsets: UIEdgeInsets?
         private var insets = UIEdgeInsets.zero
+        /// The sheet height the route was last fitted above, and the camera to restore when the sheet closes.
+        private var fittedSheetHeight: CGFloat?
+        private var cameraBeforeSheet: MKMapCamera?
+        var animated = true
+
+        /// The smallest map height worth fitting the route into above the sheet.
+        private static let minimumRouteRoom: CGFloat = 120
 
         func attach(to mapView: MKMapView) {
             // The delegate must be in place before the overlay is added, or MapKit caches an empty renderer.
             mapView.delegate = self
+            MapVeilOverlay.install(on: mapView)  // under the route: added first at the same level
             mapView.addOverlay(overlay, level: .aboveRoads)
         }
 
-        /// Swaps the drawn route when it changed, then fits it whenever the chrome insets change.
-        func show(_ content: DayOverlayContent, insets: UIEdgeInsets, on mapView: MKMapView) {
+        /// Swaps the drawn route when it changed, then fits it whenever the chrome insets change, once above
+        /// a newly settled sheet, and back to the earlier camera when the sheet closes.
+        func show(_ content: DayOverlayContent, insets: UIEdgeInsets, sheetHeight: CGFloat?, on mapView: MKMapView) {
             if renderer.show(content) {
                 routeBounds = content.bounds
                 fittedInsets = nil
             }
             self.insets = insets
-            fitIfNeeded(on: mapView)
+            if let sheetHeight {
+                fitAboveSheet(sheetHeight, on: mapView)
+            } else {
+                if let camera = cameraBeforeSheet {
+                    mapView.setCamera(camera, animated: animated)
+                    cameraBeforeSheet = nil
+                }
+                fittedSheetHeight = nil
+                fitIfNeeded(on: mapView)
+            }
         }
 
-        /// Fits the route once the view has a size, and again (animated) when the strip resizes.
+        private func fitAboveSheet(_ height: CGFloat, on mapView: MKMapView) {
+            guard fittedSheetHeight != height, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
+            fittedSheetHeight = height
+            if cameraBeforeSheet == nil { cameraBeforeSheet = mapView.camera.copy() as? MKMapCamera }
+            var above = insets
+            above.bottom = height + TTSpace.m
+            // Too little map left above the sheet: leave the camera where it is.
+            guard mapView.bounds.height - above.top - above.bottom >= Self.minimumRouteRoom else { return }
+            fit(on: mapView, insets: above, animated: animated)
+        }
+
+        /// Fits the route once the view has a size, and again when the chrome resizes.
         private func fitIfNeeded(on mapView: MKMapView) {
             guard !routeBounds.isNull, mapView.bounds.width > 0, fittedInsets != insets else { return }
-            let animated = fittedInsets != nil
+            let animate = fittedInsets != nil && animated
             fittedInsets = insets
+            fit(on: mapView, insets: insets, animated: animate)
+        }
+
+        private func fit(on mapView: MKMapView, insets: UIEdgeInsets, animated: Bool) {
             // A single point or a short route still gets a readable neighbourhood around it.
             let minimum = MKMapPointsPerMeterAtLatitude(routeBounds.origin.coordinate.latitude) * 500
             let width = max(routeBounds.width, minimum)
@@ -82,11 +124,13 @@ struct DayMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            overlay === self.overlay ? renderer : MKOverlayRenderer(overlay: overlay)
+            if overlay === self.overlay { return renderer }
+            if overlay is MapVeilOverlay { return MapVeilRenderer(overlay: overlay) }
+            return MKOverlayRenderer(overlay: overlay)
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            fitIfNeeded(on: mapView)
+            if fittedSheetHeight == nil { fitIfNeeded(on: mapView) }
         }
     }
 }
@@ -138,7 +182,7 @@ final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
             projection: DayMapPointProjection(origin: overlay.boundingMapRect.origin),
             clipCircles: content.clipCircles,
             style: GlowStyle(
-                lineWidth: TTRoute.dayLineWidth / zoomScale, baseAlpha: TTRoute.dayBaseAlpha, colourBySpeed: true))
+                lineWidth: TTRoute.dayLineWidth / zoomScale, baseAlpha: TTRoute.dayBaseAlpha))
     }
 }
 

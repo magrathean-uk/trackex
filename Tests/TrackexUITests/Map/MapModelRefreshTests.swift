@@ -57,8 +57,6 @@ struct MapModelRefreshTests {
 
         await model.reload()
         #expect(await history.trackCalls.count == 5)
-        model.selectPeriod(.year)
-        #expect(await history.trackCalls.count == 5)
     }
 
     @Test("The saved copy's caption follows why it is showing")

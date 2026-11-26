@@ -8,30 +8,41 @@ import TrackexUI
 private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
-@Suite struct SyncHeadlineTests {
+@Suite struct StatusHeadlineTests {
     @Test func stoppedTrackingComesBeforeEverythingElse() {
         let quiet = OutboxStatus()
-        let stopped = SyncHeadline(quiet, history: hubFresh, stopped: .locationOff)
+        let stopped = StatusHeadline(quiet, history: hubFresh, stopped: .locationOff)
         #expect(stopped.title == "Tracking stopped" && stopped.tone == .error)
         let withTrouble = OutboxStatus(pendingPoints: 5, quarantinedPoints: 3)
-        #expect(SyncHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
-        #expect(SyncHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
+        #expect(StatusHeadline(withTrouble, history: savedCopy, stopped: .whileUsing).title == "Tracking stopped")
+        #expect(StatusHeadline(nil, history: nil, stopped: .preciseOff).tone == .error)
     }
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(SyncHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
-        #expect(SyncHeadline(quiet, history: hubFresh).tone == .ok)
-        let unknown = SyncHeadline(quiet, history: nil)
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
+        let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
     }
 
     @Test func heldBackPointsUsePlainWords() {
-        let held = SyncHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
+        let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
         #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(SyncHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
+        #expect(note.contains("Send again"))
+        #expect(note.hasSuffix("Held back deletions are not sent again."))
+    }
+
+    @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
+        let held = OutboxStatus(quarantinedOperations: 2, quarantinedPoints: 3, quarantineReasons: ["invalid_body", "payload_too_large"])
+        #expect(SyncText.hasHeldBack(held) && !SyncText.hasHeldBack(OutboxStatus()) && !SyncText.hasHeldBack(nil))
+        #expect(SyncText.heldBackReason(held) == "invalid_body, payload_too_large")
+        #expect(SyncText.heldBackReason(OutboxStatus(quarantinedOperations: 1)) == nil)
+        #expect(SyncText.sendAgainLabel(held) == "Send 3 points held back again")
+        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send held back uploads again")
     }
 
     @Test func theQueueCountsItemsNotOperations() {
@@ -105,6 +116,48 @@ private final class FakeZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
+/// A zone store whose save waits until the test releases it, and says when a save has started.
+private final class HeldZones: ZoneStoring, @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [Zone]
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+    let entered: AsyncStream<Void>
+    private let enteredContinuation: AsyncStream<Void>.Continuation
+
+    init(_ zones: [Zone] = []) {
+        stored = zones
+        (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    }
+
+    func zones() async throws -> [Zone] { lock.withLock { stored } }
+    func save(_ zone: Zone) async throws {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if released { return true }
+                held = continuation
+                return false
+            }
+            enteredContinuation.yield()
+            if resumeNow { continuation.resume() }
+        }
+        lock.withLock {
+            stored.removeAll { $0.id == zone.id }
+            stored.append(zone)
+        }
+    }
+    func release() {
+        let continuation = lock.withLock {
+            released = true
+            defer { held = nil }
+            return held
+        }
+        continuation?.resume()
+    }
+    func remove(id: UUID) async throws {}
+    func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
+}
+
 private struct NoDeletions: DeletionCoordinator {
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
     func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
@@ -138,6 +191,38 @@ private struct NoDeletions: DeletionCoordinator {
         #expect(model.draft?.circle.centre == Coordinate(latitude: 11, longitude: 21))
     }
 
+    @Test func aLateSaveLeavesANewerDraftAloneAndOffersNoPurgeForAnExistingZone() async throws {
+        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
+        let store = HeldZones([zone])
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginEdit(zone)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        let newer = model.draft
+        store.release()
+        await save.value
+        #expect(model.draft == newer && newer != nil)
+        #expect(model.offer == nil)
+    }
+
+    @Test func aLateSaveOfANewZoneStillOffersItsPurge() async throws {
+        let store = HeldZones()
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginNew(at: here)
+        let saved = try #require(model.draft)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.cancelDraft()
+        let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
+        model.beginEdit(existing)
+        store.release()
+        await save.value
+        #expect(model.draft == existing)
+        #expect(model.offer?.id == saved.id && model.offer?.outcome == .offered)
+    }
+
     @Test func aZoneIsRemovedOnlyAfterConfirming() async {
         let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
         let store = FakeZones([zone])
@@ -151,4 +236,109 @@ private struct NoDeletions: DeletionCoordinator {
         await model.confirmDelete()
         #expect(store.removed == [zone.id] && model.pendingDelete == nil)
     }
+}
+
+/// Item 4: no Units setting. Days, Day figures and the speed key all follow the region through `DayFormat`;
+/// a UK or US region reads miles and mph, a metric one kilometres (or metres under 1 km) and km/h.
+@Suite struct DistanceUnitsFollowTests {
+    private let metric = Locale(identifier: "de_DE")
+    private let us = Locale(identifier: "en_US")
+    private let uk = Locale(identifier: "en_GB")
+
+    @Test func daysUseTheRegionsUnits() {
+        #expect(DaysText.distance(16_093.44, locale: uk) == "10.0 mi")
+        #expect(DaysText.speed(10, locale: uk) == "22 mph")
+        #expect(DaysText.spokenSpeed(10, locale: uk) == "22 miles per hour")
+        #expect(DaysText.distance(12_345, locale: metric) == "12,3 km", "decimal separator follows the region")
+        #expect(DaysText.speed(10, locale: metric) == "36 km/h")
+        #expect(DaysText.spokenDistance(12_345, locale: metric) == "12,3 kilometres")
+        #expect(DaysText.distance(850, locale: metric) == "850 m")
+        #expect(DaysText.distance(50, locale: us) == "164 ft")
+    }
+
+    @Test func daysAndDayDetailsAgree() {
+        for locale in [metric, us, uk, Locale(identifier: "fr_FR")] {
+            for metres in [0.0, 120, 999, 1_500, 42_195] {
+                #expect(DaysText.distance(metres, locale: locale) == DayFormat.distance(metres, locale: locale))
+            }
+            let figures = DayFigure.all(DayStats(points: []), includeMean: true, locale: locale)
+            #expect(figures.first { $0.title == "Distance" }?.value == DaysText.distance(0, locale: locale))
+            #expect(DaysText.speed(10, locale: locale) == DayFormat.speed(10, locale: locale))
+        }
+        #expect(DayFormat.usesMiles(uk) && DayFormat.usesMiles(us) && !DayFormat.usesMiles(metric))
+    }
+
+    @Test func anUnknownSpeedIsADash() {
+        #expect(DaysText.speed(nil, locale: uk) == "-" && DaysText.speed(-1, locale: uk) == "-")
+        #expect(DayFormat.speed(-1, locale: metric) == "-")
+        #expect(DaysText.spokenSpeed(-1, locale: metric) == "Not available")
+        #expect(DayFormat.speedSpoken(-1, locale: metric) == "not available")
+    }
+}
+
+/// Item 2: the Stop alerts row shows only while alerts are off or were never asked.
+@Suite struct StopAlertsRowTests {
+    @Test func theRowShowsOnlyWhenSomethingCanBeDone() {
+        #expect(StopAlertsText.showsRow(.refused) && StopAlertsText.showsRow(.notAsked))
+        #expect(!StopAlertsText.showsRow(.granted) && !StopAlertsText.showsRow(.limited) && !StopAlertsText.showsRow(nil))
+        #expect(StopAlertsText.value(.refused) == "Off" && StopAlertsText.value(.notAsked) == "Not requested")
+    }
+}
+
+/// Item 6: Diagnostics stays for debug, development, ad hoc and TestFlight installs, and only an App Store
+/// production install (no provisioning profile, a receipt named "receipt") hides it.
+@Suite struct DiagnosticsAccessTests {
+    @Test func onlyAnAppStoreInstallHidesDiagnostics() {
+        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "receipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "sandboxReceipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true, receiptName: "receipt"))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: nil))
+        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false, receiptName: "receipt"))
+        // The test host is a debug simulator build.
+        #expect(DiagnosticsAccess.isAvailable)
+    }
+}
+
+/// Build 13 Days states: "Offline" only on a known disconnection, "Hub unreachable" otherwise.
+@Suite struct DaysStateTextTests {
+    @Test func unavailableWithoutSavedDays() {
+        let offline = DaysStateText.unavailable(offline: true)
+        #expect(offline.title == "Offline" && offline.detail == "No saved days on this iPhone.")
+        let unreachable = DaysStateText.unavailable(offline: false)
+        #expect(unreachable.title == "Hub unreachable" && unreachable.detail == "Days could not be loaded.")
+    }
+
+    @Test func savedNoticeCause() {
+        #expect(DaysStateText.savedReason(.unreachable, offline: true) == "Offline")
+        #expect(DaysStateText.savedReason(.unreachable, offline: false) == "Hub unreachable")
+        #expect(DaysStateText.savedReason(.slow, offline: true) == "Hub catching up")
+        #expect(DaysStateText.savedReason(.notPaired, offline: true).hasPrefix("Pairing needed"))
+    }
+
+    @MainActor @Test func modelRecordsTheConnectionWhenTheResultArrives() async {
+        var offline = true
+        let model = DaysModel(
+            history: DaysUITestHistory(base: NoHistory(), mode: .unreachable), zones: nil, isOffline: { offline })
+        await model.load()
+        #expect(model.phase == .failed && model.offline)
+        offline = false
+        await model.load()
+        #expect(model.phase == .failed && !model.offline)
+    }
+
+    @MainActor @Test func emptySuccessIsNotAnError() async {
+        let model = DaysModel(history: DaysUITestHistory(base: NoHistory(), mode: .empty), zones: nil, isOffline: { false })
+        await model.load()
+        #expect(model.phase == .ready && model.days.isEmpty && !model.isSaved)
+    }
+}
+
+/// A history that is never read: the UI-test stand-ins answer before reaching it.
+private struct NoHistory: HistoryReading {
+    struct Unused: Error {}
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> { throw Unused() }
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> { throw Unused() }
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw Unused() }
+    func clipCircles() async throws -> [ZoneCircle] { [] }
+    func invalidate(after target: DeletionTarget) async {}
 }

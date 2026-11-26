@@ -5,6 +5,9 @@ import TrackexCore
 public enum OutboxOperationKind: Sendable, Hashable {
     case batch
     case delete(DeletionTarget)
+    /// The hub delete of an import undo (DEC-058): the keys of the import run's points, in chunks of at
+    /// most 1000 per operation (`PhoneStore.undoKeys(operation:)`).
+    case undoImport(Int64)
 }
 
 public enum OutboxOperationState: String, Sendable, Hashable {
@@ -42,6 +45,17 @@ extension PhoneStore {
         }
     }
 
+    /// The newest `limit` pending-upload points, in commit order: what the map draws on top of the tiles,
+    /// bounded so an offline import of millions of points is never read for a draw.
+    public func recentPendingPoints(limit: Int) async throws -> [Point] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+                ORDER BY point.id DESC LIMIT ?
+                """, arguments: [max(0, limit)]).map(PointRows.point).reversed()
+        }
+    }
+
     /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
     public func pendingPoints(on day: LocalDay) async throws -> [Point] {
         try await writer.read { db in
@@ -52,14 +66,46 @@ extension PhoneStore {
         }
     }
 
-    /// The points of one batch operation, in commit order.
+    /// The points of one batch operation, in commit order, each import point with its run's token.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
-        try await writer.read { db in
-            try Row.fetchAll(db, sql: """
-                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
-                WHERE pending_upload.batch_id = ? ORDER BY point.id
-                """, arguments: [id]).map(PointRows.point)
+        try await writer.read { db in try Self.batchUpload(id, db).points }
+    }
+
+    /// Runs `body` with the batch's points as they stand (and the watch install of each watch point, as
+    /// `batchUpload`), holding the store's write lock, so no deletion or import undo commits between the read and
+    /// what `body` does with them (DEC-060: the background uploader creates its upload task in `body`, so a point
+    /// an undo removed is never submitted). Synchronous on purpose: nothing can suspend between the read and the
+    /// upload task.
+    public func withCurrentBatch<T>(
+        _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
+    ) throws -> T {
+        try writer.write { db in try body(Self.batchUpload(id, db)) }
+    }
+
+    /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
+    /// install each watch point came from (by timestamp, which names one watch point in the store), so each goes out
+    /// under its own `device_id` (DEC-059). A watch point stored before that has none and goes out under the phone
+    /// install.
+    public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
+        try await writer.read { db in try Self.batchUpload(id, db) }
+    }
+
+    private static func batchUpload(_ id: Int64, _ db: Database) throws -> (points: [Point], watchInstalls: [Date: String]) {
+        var watchInstalls: [Date: String] = [:]
+        let points = try Row.fetchAll(db, sql: """
+            SELECT \(PointRows.columns), point.watch_install, import_run.token AS import_token
+            FROM point JOIN pending_upload ON pending_upload.point_id = point.id
+            LEFT JOIN import_run ON import_run.id = point.import_id
+            WHERE pending_upload.batch_id = ? ORDER BY point.id
+            """, arguments: [id]).map { row in
+            var point = PointRows.point(row)
+            point.importRun = row["import_token"]
+            if point.source == .watch, let install: String = row["watch_install"] {
+                watchInstalls[point.timestamp] = install
+            }
+            return point
         }
+        return (points, watchInstalls)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
@@ -72,12 +118,20 @@ extension PhoneStore {
     /// oldest first, so a large import never delays live tracking. Live points are looked for among the
     /// newest `liveScanWindow` unbatched rows only, so the write lock is never held for a scan of a
     /// whole import backlog; a live point older than that window goes out in its place among the rest.
-    /// Nil when no such row exists.
+    /// Rows an area delete holds back are skipped (`notHeld`). Nil when no such row exists.
     public func formBatch(limit: Int = Contract.maxOverlandFeatures) async throws -> OutboxOperation? {
         try await formBatch(limit: limit, liveScanWindow: Self.liveScanWindow)
     }
 
     static let liveScanWindow = 20_000
+
+    /// A pending-upload row no area delete holds back: a held point is never batched while held, since it would go
+    /// after the delete that judged it as already on the hub (`AreaDeleteHolds`, `markBreak`). A refused delete holds
+    /// nothing.
+    static let notHeld = """
+        (pending_upload.held_by IS NULL OR EXISTS (SELECT 1 FROM outbox_operation d
+            WHERE d.id = pending_upload.held_by AND d.state = 'quarantined'))
+        """
 
     func formBatch(limit: Int, liveScanWindow: Int) async throws -> OutboxOperation? {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
@@ -86,7 +140,8 @@ extension PhoneStore {
             var ids = try Int64.fetchAll(
                 db, sql: """
                     SELECT window.point_id
-                    FROM (SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id DESC LIMIT ?) AS window
+                    FROM (SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld)
+                          ORDER BY point_id DESC LIMIT ?) AS window
                     JOIN point ON point.id = window.point_id
                     WHERE point.source IN ('phone', 'watch')
                     ORDER BY window.point_id LIMIT ?
@@ -96,7 +151,7 @@ extension PhoneStore {
                 // The oldest `limit` unbatched rows hold at least `limit - ids.count` that are not yet chosen.
                 let chosen = Set(ids)
                 let rest = try Int64.fetchAll(
-                    db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL ORDER BY point_id LIMIT ?",
+                    db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld) ORDER BY point_id LIMIT ?",
                     arguments: [limit])
                 ids += rest.filter { !chosen.contains($0) }.prefix(limit - ids.count)
             }
@@ -111,10 +166,18 @@ extension PhoneStore {
         }
     }
 
-    /// Marks a queued operation as sent. A batch in flight is no longer an unsent batch.
+    /// Marks a queued operation as sent. A batch in flight is no longer an unsent batch. Only the head of the FIFO
+    /// can be claimed: when an earlier operation became sendable after the caller read the queue (Send again put a
+    /// batch back in its old place), this throws `operationNotAvailable` and the caller reads the queue again (#28).
     public func markInFlight(_ id: Int64) async throws {
         try await writer.write { db in
-            try db.execute(sql: "UPDATE outbox_operation SET state = 'in_flight' WHERE id = ? AND state = 'queued'", arguments: [id])
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'in_flight' WHERE id = ? AND state = 'queued'
+                  AND NOT EXISTS (SELECT 1 FROM outbox_operation e WHERE e.state IN ('queued', 'in_flight')
+                      AND (COALESCE(e.order_key, e.id) < COALESCE(outbox_operation.order_key, outbox_operation.id)
+                           OR (COALESCE(e.order_key, e.id) = COALESCE(outbox_operation.order_key, outbox_operation.id)
+                               AND e.id < outbox_operation.id)))
+                """, arguments: [id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
         }
     }
@@ -142,16 +205,19 @@ extension PhoneStore {
     static func fetchOperations(_ db: Database, where filter: String, arguments: StatementArguments) throws
         -> [OutboxOperation] {
         try Row.fetchAll(db, sql: """
-            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.local_deleted,
+            SELECT o.id, o.kind, o.state, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m, o.delete_import,
+                   o.local_deleted,
                    o.hub_deleted, o.error_code,
                    (SELECT COUNT(*) FROM pending_upload p WHERE p.batch_id = o.id) AS point_count
-            FROM outbox_operation o \(filter) ORDER BY o.id
+            FROM outbox_operation o \(filter) ORDER BY COALESCE(o.order_key, o.id), o.id
             """, arguments: arguments).map { row in
             let kindText: String = row["kind"]
             let stateText: String = row["state"]
             var kind = OutboxOperationKind.batch
             if kindText == "delete" {
-                if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
+                if let run: Int64 = row["delete_import"] {
+                    kind = .undoImport(run)
+                } else if let dayText: String = row["delete_day"], let day = LocalDay(dayText) {
                     kind = .delete(.day(day))
                 } else {
                     kind = .delete(.area(ZoneCircle(

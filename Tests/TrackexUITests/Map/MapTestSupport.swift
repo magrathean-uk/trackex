@@ -43,6 +43,9 @@ actor MapStubHistory: HistoryReading {
     private var failing = false
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
+    private var deletions: [LocalDay: Int64] = [:]
+    /// The newest local deletion, as the tombstone row id; a tracks read is scrubbed up to it.
+    private var deletionSequence: Int64 = 0
 
     init(levels: [Int: [DayTrack]], circles: [ZoneCircle] = []) {
         sets = levels
@@ -55,6 +58,11 @@ actor MapStubHistory: HistoryReading {
     func setFailing(_ failing: Bool) { self.failing = failing }
     func setSummaries(_ summaries: [DaySummary]) { self.summaries = summaries }
     func setDaysFailing(_ failing: Bool) { daysFailing = failing }
+    /// A day deleted on the phone, next in store order. Reads already returned keep it; later reads drop it.
+    func deleteDay(_ day: LocalDay) {
+        deletionSequence += 1
+        deletions[day] = deletionSequence
+    }
     /// The next tracks read answers with what is stored now, but only after `release()`.
     func holdNextTracks() { holdNext = true }
     var isHolding: Bool { held != nil }
@@ -78,9 +86,12 @@ actor MapStubHistory: HistoryReading {
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
         trackCalls.append((period, level))
         if failing { throw MapStubError() }
+        let deleted = deletions
+        var days = sets[level] ?? []
+        if case let .day(day) = period { days = days.filter { $0.date == day } }
         let value = HistoryValue(
-            value: TrackSet(period: period, level: level, days: sets[level] ?? []),
-            origin: origin, fetchedAt: Date(), cacheCause: cacheCause)
+            value: TrackSet(period: period, level: level, days: days.filter { deleted[$0.date] == nil }),
+            origin: origin, fetchedAt: Date(), cacheCause: cacheCause, deletionSequence: deletionSequence)
         if holdNext {
             holdNext = false
             await withCheckedContinuation { held = $0 }
@@ -93,7 +104,13 @@ actor MapStubHistory: HistoryReading {
         return circles
     }
 
+    private var areas: [PurgedArea] = []
+    func setPurgedAreas(_ areas: [PurgedArea]) { self.areas = areas }
+    func purgedAreas() async throws -> [PurgedArea] { areas }
+
     func invalidate(after target: DeletionTarget) async {}
+
+    func dayDeletions() async throws -> [LocalDay: Int64] { deletions }
 }
 
 /// `ZoneStoring` whose updates stream emits the given zone lists, then finishes.

@@ -1,0 +1,84 @@
+import Foundation
+import Testing
+@testable import TrackexCore
+
+/// `GET /v1/tiles/summary` (B3b): the small reply tile mode reads instead of the whole-history tracks.
+@Suite struct RouteTileSummaryTests {
+    @Test func aHubSummaryDecodesWithUnknownFieldsIgnored() throws {
+        // Bits 0 and 3 of the first byte, bit 1 of the second: 2016-02-27, 2016-03-01 (leap year) and 2016-03-07.
+        let body = Data("""
+            {"revision":"0123456789abcdef0123456789abcdef","deletions":7,\
+            "days":{"first":"2016-02-27","span":10,"bits":"CQI="},"day_count":3,"vertices":1234567,\
+            "points":20000000,"cold":2,"bounds":{"west":18.9,"south":47.4,"east":19.2,"north":47.6},"later":true}
+            """.utf8)
+        let summary = try RouteTileSummary.decode(body)
+        #expect(summary.revision == "0123456789abcdef0123456789abcdef")
+        #expect(summary.days == ["2016-02-27", "2016-03-01", "2016-03-07"].map { LocalDay($0)! })
+        #expect(summary.deletions == 7)
+        #expect(summary.vertices == 1_234_567)
+        #expect(summary.points == 20_000_000)
+        #expect(summary.cold == 2)
+        #expect(summary.bounds == .init(west: 18.9, south: 47.4, east: 19.2, north: 47.6))
+    }
+
+    @Test func anEmptyHubHasNoDaysAndNoBounds() throws {
+        let summary = try RouteTileSummary.decode(Data(#"""
+            {"revision":"r","deletions":0,"days":null,"day_count":0,"vertices":0,"points":0,"cold":0,"bounds":null}
+            """#.utf8))
+        #expect(summary.days.isEmpty)
+        #expect(summary.bounds == nil)
+    }
+
+    @Test func civilDayNumbersRoundTripOverTheWholeCalendar() {
+        for text in ["0001-01-01", "1600-02-29", "1970-01-01", "2000-02-29", "2026-11-25", "9999-12-31"] {
+            let day = LocalDay(text)!
+            #expect(LocalDay(civilDayNumber: day.civilDayNumber) == day, "\(text)")
+        }
+        #expect(LocalDay("1970-01-01")!.civilDayNumber == 0)
+        #expect(LocalDay("9999-12-31")!.civilDayNumber - LocalDay("0001-01-01")!.civilDayNumber + 1 == RouteTileSummary.maxSpan)
+        #expect(LocalDay(civilDayNumber: LocalDay("9999-12-31")!.civilDayNumber + 1) == nil)
+    }
+
+    @Test func fourHundredThousandDaysDecodeFromASmallReply() throws {
+        // Blocker 6 (review of d436696): 400,000 drawable days were 5.2 MB of date strings, past the phone's cap.
+        let span = 400_000
+        let bits = Data(repeating: 0xFF, count: span / 8).base64EncodedString()
+        let body = Data(#"""
+            {"revision":"r","deletions":0,"days":{"first":"1000-01-01","span":\#(span),"bits":"\#(bits)"},\#
+            "day_count":\#(span),"vertices":0,"points":0,"cold":0,"bounds":null}
+            """#.utf8)
+        #expect(body.count < 100_000)
+        let summary = try RouteTileSummary.decode(body)
+        #expect(summary.days.count == span)
+        #expect(summary.days.first == LocalDay("1000-01-01"))
+        #expect(summary.days.last == LocalDay(civilDayNumber: LocalDay("1000-01-01")!.civilDayNumber + span - 1))
+    }
+
+    @Test func aMalformedSummaryIsRefused() {
+        let tail = #""vertices":0,"points":0,"cold":0,"bounds":null}"#
+        for body in [
+            #"{"deletions":0,"days":null,"day_count":0,"# + tail,
+            #"{"revision":"r","days":null,"day_count":0,"# + tail,
+            #"{"revision":"r","deletions":0,"days":["2026-01-01"],"day_count":1,"# + tail,
+            #"{"revision":"r","deletions":0,"days":{"first":"2026-13-01","span":1,"bits":"AQ=="},"day_count":1,"# + tail,
+            #"{"revision":"r","deletions":0,"days":{"first":"2026-01-01","span":9,"bits":"AQ=="},"day_count":1,"# + tail,
+            #"{"revision":"r","deletions":0,"days":{"first":"2026-01-01","span":1,"bits":"AQ=="},"day_count":2,"# + tail,
+            #"{"revision":"r","deletions":0,"days":{"first":"2026-01-01","span":0,"bits":""},"day_count":0,"# + tail,
+            #"{"revision":"r","deletions":0,"days":{"first":"9999-12-31","span":2,"bits":"Ag=="},"day_count":1,"# + tail,
+            #"{"revision":"r","deletions":0,"days":null,"day_count":0,"vertices":-1,"points":0,"cold":0,"bounds":null}"#,
+            #"{"revision":"r","deletions":0,"days":null,"day_count":0,"vertices":0,"points":0,"cold":0,"#
+                + #""bounds":{"west":10,"south":0,"east":5,"north":1}}"#,
+            #"{"revision":"r","deletions":0,"days":null,"day_count":0,"vertices":0,"points":0,"cold":0,"#
+                + #""bounds":{"west":0,"south":-91,"east":5,"north":1}}"#,
+            "not json"
+        ] {
+            #expect(throws: (any Error).self, "\(body)") { try RouteTileSummary.decode(Data(body.utf8)) }
+        }
+    }
+
+    @Test func theSegmentBudgetMatchesTheHubsLowerCap() {
+        // Review input (B3b): a saturated 65,536-segment city tile drew in about 300 ms on the Mac; the hub's
+        // `MAX_SEGMENTS_PER_TILE` came down to a quarter so a dense tile draws in about 100 ms.
+        #expect(RouteTilePayload.segmentBudget == 16_384)
+    }
+}

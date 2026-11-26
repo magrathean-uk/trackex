@@ -1,7 +1,8 @@
 //! Interface 3 rules 1 to 3 and the interface 4 day summary.
 
-use crate::store::points::{Event, NewPoint};
+use crate::store::points::NewPoint;
 
+use super::gaps::DeletedGaps;
 use super::{OVERLAP_GAP_MS, SEGMENT_GAP_MS, haversine_m, rank, round_half_up};
 
 /// Indices of the displayed points of one local day, in order: a point is hidden when a point
@@ -29,18 +30,30 @@ pub fn displayed(points: &[NewPoint]) -> Vec<usize> {
 }
 
 /// Splits displayed points (indices into `points`) into route segments: a segment ends before a
-/// `break_before` point, after an `arrived` point, at a gap over 600 s and at a source switch.
-pub fn segments(points: &[NewPoint], shown: &[usize]) -> Vec<Vec<usize>> {
+/// `break_before` point, at a visit point, at a gap over 600 s, at a source switch and where a
+/// tombstoned key of the source lies between two of its points (`gaps`, DEC-060).
+///
+/// A visit point (`arrived` or `left`) is a stop marker, never a vertex: it carries iOS's estimate
+/// of the place, which can lie hundreds of metres from where the phone was, so joining it to the
+/// fixes either side would draw a spike and count distance that was never travelled. It still ends
+/// the segment before it, so no line crosses a stay.
+pub fn segments(points: &[NewPoint], shown: &[usize], gaps: &DeletedGaps) -> Vec<Vec<usize>> {
     let mut out: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
     for &i in shown {
         let p = &points[i];
+        if p.event.is_some() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
         if let Some(&last) = current.last() {
             let prev = &points[last];
             if p.break_before
-                || prev.event == Some(Event::Arrived)
                 || p.ts_ms - prev.ts_ms > SEGMENT_GAP_MS
                 || p.source != prev.source
+                || gaps.between(p.source, prev.ts_ms, p.ts_ms)
             {
                 out.push(std::mem::take(&mut current));
             }
@@ -90,14 +103,16 @@ pub struct DaySummary {
     pub point_count: usize,
 }
 
-/// The interface 4 summary of one local day's points (interface 3 rule 2 order).
-pub fn summary(points: &[NewPoint]) -> DaySummary {
+/// The interface 4 summary of one local day's points (interface 3 rule 2 order), with the
+/// tombstoned keys between them.
+pub fn summary(points: &[NewPoint], gaps: &DeletedGaps) -> DaySummary {
     let shown = displayed(points);
-    let segs = segments(points, &shown);
+    let segs = segments(points, &shown, gaps);
     let distance: f64 = segs.iter().map(|s| segment_distance(points, s)).sum();
     let duration_ms: i64 = segs.iter().map(|s| segment_duration_ms(points, s)).sum();
-    let max_speed = shown
+    let max_speed = segs
         .iter()
+        .flatten()
         .map(|&i| points[i].speed)
         .filter(|s| (0.0..=MAX_PLAUSIBLE_SPEED_MPS).contains(s))
         .fold(None, |m: Option<f64>, s| Some(m.map_or(s, |m| m.max(s))));
@@ -112,7 +127,7 @@ pub fn summary(points: &[NewPoint]) -> DaySummary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::points::Source;
+    use crate::store::points::{Event, Source};
 
     fn pt(t_s: i64, source: Source) -> NewPoint {
         NewPoint {
@@ -130,6 +145,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         }
     }
 
@@ -142,16 +158,22 @@ mod tests {
         pts[1].speed = 7.5;
         pts[2].speed = 4384.29;
         pts[3].speed = 340.01;
-        assert_eq!(summary(&pts).max_speed_mps, Some(7.5));
+        assert_eq!(
+            summary(&pts, &DeletedGaps::default()).max_speed_mps,
+            Some(7.5)
+        );
         assert_eq!(pts[2].speed, 4384.29);
         // The limit itself is still plausible.
         pts[2].speed = MAX_PLAUSIBLE_SPEED_MPS;
-        assert_eq!(summary(&pts).max_speed_mps, Some(340.0));
+        assert_eq!(
+            summary(&pts, &DeletedGaps::default()).max_speed_mps,
+            Some(340.0)
+        );
         // With nothing plausible left the maximum is unknown.
         for p in &mut pts {
             p.speed = 5000.0;
         }
-        assert_eq!(summary(&pts).max_speed_mps, None);
+        assert_eq!(summary(&pts, &DeletedGaps::default()).max_speed_mps, None);
     }
 
     #[test]
@@ -181,8 +203,57 @@ mod tests {
         pts[8].source = Source::Watch;
         let shown: Vec<usize> = (0..pts.len()).collect();
         assert_eq!(
-            segments(&pts, &shown),
-            vec![vec![0, 1], vec![2, 3], vec![4], vec![5, 6, 7], vec![8]]
+            segments(&pts, &shown, &DeletedGaps::default()),
+            vec![vec![0, 1], vec![2], vec![4], vec![5, 6, 7], vec![8]]
+        );
+    }
+
+    #[test]
+    fn visit_points_end_segments_but_are_never_vertices_distance_or_speed() {
+        // A walk east (about 71 m per 10 s), an `arrived` estimate 350 m north at 30 s, a stay,
+        // a `left` estimate there at 300 s, then the walk on east.
+        let mut pts: Vec<NewPoint> = [0, 10, 20, 30, 300, 310, 320]
+            .iter()
+            .map(|&t| pt(t, Source::Phone))
+            .collect();
+        for i in [3, 4] {
+            pts[i].lat += 350.0 / 111_195.0;
+            pts[i].speed = 99.0;
+        }
+        pts[3].event = Some(Event::Arrived);
+        pts[4].event = Some(Event::Left);
+        let shown: Vec<usize> = (0..pts.len()).collect();
+        let segs = segments(&pts, &shown, &DeletedGaps::default());
+        assert_eq!(segs, vec![vec![0, 1, 2], vec![5, 6]]);
+        let walked: f64 = segs.iter().map(|s| segment_distance(&pts, s)).sum();
+        let sum = summary(&pts, &DeletedGaps::default());
+        assert_eq!(sum.distance_m, round_half_up(walked, 1));
+        assert!(
+            sum.distance_m < 250.0,
+            "no spike to the estimate: {}",
+            sum.distance_m
+        );
+        assert_eq!(sum.duration_s, 30);
+        assert_eq!(sum.max_speed_mps, Some(1.0));
+        assert_eq!(sum.point_count, 7, "visit points stay stored and counted");
+    }
+
+    #[test]
+    fn history_segments_end_where_a_tombstoned_key_of_the_source_lies_between() {
+        let pts: Vec<NewPoint> = [0, 10, 20, 30, 40]
+            .iter()
+            .map(|&t| pt(t, Source::Gpx))
+            .collect();
+        let shown: Vec<usize> = (0..pts.len()).collect();
+        // A gpx key at 25 s splits 20..30; a phone key at 5 s and a gpx key at 40 s (not strictly
+        // between) split nothing.
+        let gaps = DeletedGaps::from_keys(vec![
+            (Source::Phone, vec![5_000]),
+            (Source::Gpx, vec![25_000, 40_000]),
+        ]);
+        assert_eq!(
+            segments(&pts, &shown, &gaps),
+            vec![vec![0, 1, 2], vec![3, 4]]
         );
     }
 }

@@ -44,43 +44,78 @@ extension StoreOutbox {
     private func apply(_ outcome: BackgroundUploadOutcome, to operation: Int64) async throws -> Bool {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
-        guard try await store.operation(operation)?.state == .inFlight else { return false }
+        guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
+        let refusedInProcess = batch.errorCode
+        // A task with no reply at all is what an unreachable hub looks like on the background path.
+        noteReach(outcome == .lost ? HubError.unreachable : nil)
         switch outcome {
         case .acknowledged:
             try await step(.replied(operation))
             try await store.acknowledgeBatch(operation)
             diagnostics.record("acknowledged", operation: operation)
         case .rejected(let code):
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
+            try await refused(operation, code: code)
         case .unverified:
             try await sendUnverified(operation)
-        case .failed:
-            failed()
-            return false
+        case .unverifiedRefusal:
+            if let refusedInProcess {
+                try await refused(operation, code: refusedInProcess)
+            } else if try await store.countUnverifiedRefusal(operation) >= Self.maxUnverifiedRefusals {
+                try await refused(operation, code: Self.unverifiedRefusalCode)
+            } else {
+                failed()
+                return false
+            }
+        case .failed, .lost:
+            return try await settleUnlanded(operation, lost: outcome == .lost, refusedInProcess: refusedInProcess)
         }
         return true
     }
+
+    /// The task ended without landing. Without a kept refusal this backs off. With one, a reply settles
+    /// it (the hub refused this exact body in process); no reply settles nothing, since the hub may still
+    /// finish the task's request, so the batch and everything behind it wait until a relaunch finds the
+    /// task gone (`sendBatch`).
+    private func settleUnlanded(_ operation: Int64, lost: Bool, refusedInProcess: String?) async throws -> Bool {
+        guard let refusedInProcess else {
+            failed()
+            return false
+        }
+        guard !lost else {
+            lostAfterRefusal.insert(operation)
+            diagnostics.record("refused_task_lost", operation: operation)
+            return false
+        }
+        try await refused(operation, code: refusedInProcess)
+        return true
+    }
+
+    /// Refusal-class replies without pin proof that one batch may have before the last is taken as a
+    /// refusal (split under the same budget, or held).
+    static let maxUnverifiedRefusals = 3
+    /// The quarantine reason of a batch held after `maxUnverifiedRefusals` such replies.
+    static let unverifiedRefusalCode = "unverified_refusal"
 
     /// A 2xx without the task's own pin proof: the batch's points are sent once in process through
     /// `HubAPI.ingest`, a freshly pinned connection, and acknowledged on its success. A failure backs
     /// off; a refusal quarantines, since the background task has already finished.
     func sendUnverified(_ operation: Int64) async throws {
-        let points = try await store.batchPoints(operation)
+        let (points, watchInstalls) = try await store.batchUpload(operation)
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         diagnostics.record("unverified_reply", operation: operation)
         do {
             if points.isEmpty {
                 // A deletion emptied it while the task ran; that task has now finished.
                 try await store.acknowledgeEmptyBatch(operation)
             } else {
-                try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
+                try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points, identity: identity) }
                 try await step(.replied(operation))
                 try await store.acknowledgeBatch(operation)
             }
             diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
+            try await refused(operation, code: code)
         }
     }
 
@@ -116,29 +151,45 @@ extension StoreOutbox {
     /// that exact body is sent once through `HubAPI.ingest` (a freshly pinned connection), even when
     /// a deletion has since emptied the batch, so a following hub delete covers every point the task
     /// could still deliver. On success the batch is acknowledged, and only then is the stale task
-    /// cancelled. Anything else leaves the batch with its task, as before the rescue existed: no body
-    /// to read means no rescue, and a failed or refused attempt cancels nothing, quarantines nothing
-    /// and releases nothing; the task's own completion decides, and one more attempt may follow no
-    /// sooner than `staleUploadAge` later.
+    /// cancelled. A permanent refusal does not settle what the task itself will do, so the refusal's
+    /// code is kept on the batch (`PhoneStore.holdRefusal`), the task is left running and nothing
+    /// behind the batch is released: the task's completion settles it (an acknowledgement stands; any
+    /// other reply goes through `refused` with the kept code). A task that ends with no reply settles
+    /// nothing, since the hub may still finish its request; the first pass of a later process that finds
+    /// the task gone applies the kept code. Anything else leaves the batch with its task, as before the rescue existed: no body
+    /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
+    /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
+        // While the process can send itself, a task left from a suspension is not waited for at all.
+        let limit = await sendsInProcess() ? 0 : Self.staleUploadAge
         guard let age = await uploader.runningUploadAge(operation) else { throw OutboxWaiting() }
-        guard age >= Self.staleUploadAge else {
-            scheduleStaleCheck(in: Self.staleUploadAge - age)
+        guard age >= limit else {
+            scheduleStaleCheck(in: limit - age)
             throw OutboxWaiting()
         }
         if let last = rescueAttempts[operation], now().timeIntervalSince(last) < Self.staleUploadAge {
             scheduleStaleCheck(in: Self.staleUploadAge - now().timeIntervalSince(last))
             throw OutboxWaiting()
         }
-        guard let body = await uploader.submittedBody(operation), let points = try? OverlandCodec.decodePoints(body) else {
+        guard let body = await uploader.submittedBody(operation), let records = try? OverlandCodec.decode(body) else {
             throw OutboxWaiting()
         }
+        // The exact body again, each point under the device_id it carried (a watch point's is its watch install).
+        let points = records.map(\.point)
+        var watchInstalls: [Date: String] = [:]
+        for record in records where record.point.source == .watch { watchInstalls[record.point.timestamp] = record.deviceID }
+        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {
-            try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points) }
+            try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points, identity: identity) }
         } catch is CancellationError {
             throw CancellationError()
+        } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
+            rescueAttempts[operation] = nil
+            try await store.holdRefusal(operation, errorCode: code)
+            diagnostics.record("rescue_refused", operation: operation)
+            throw OutboxWaiting()
         } catch {
             scheduleStaleCheck(in: Self.staleUploadAge)
             throw OutboxWaiting()
@@ -150,16 +201,23 @@ extension StoreOutbox {
         await uploader.cancelUploads(operation)
     }
 
-    func foregroundUpload(_ operation: Int64, points: [Point]) async throws {
+    func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
+        // The transport's own error code survives `HubError.unreachable` only through this binding.
+        let cause = HubFailureCause()
         do {
-            try await hub.ingest(points, deviceID: deviceID)
+            try await HubFailureCause.$current.withValue(cause) {
+                try await hub.ingest(points, identity: identity)
+            }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
             ])
+            noteReach(nil)
         } catch {
+            noteReach(error)
             var fields = diagnostics.failure(error)
+            if case HubError.unreachable = error { fields.merge(cause.fields) { _, real in real } }
             fields["duration"] = .double(start.duration(to: .now).timeInterval)
             switch error {
             case HubError.rejected(let status, _, _), HubError.server(let status, _):

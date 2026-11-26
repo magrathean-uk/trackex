@@ -67,7 +67,7 @@ struct ChartsDayStatsTests {
         #expect(stats.meanSpeed != nil)
     }
 
-    @Test("Segments split at break, arrived, gap and source switch")
+    @Test("Segments split at break, visit point, gap and source switch; visit points are never in one")
     func segmentRules() {
         let points = [
             ChartsFixture.point(0), ChartsFixture.point(10, event: .arrived),
@@ -75,7 +75,7 @@ struct ChartsDayStatsTests {
             ChartsFixture.point(40), ChartsFixture.point(50, source: .watch),
             ChartsFixture.point(700)
         ]
-        #expect(DayRoute.segments(of: points).map(\.count) == [2, 1, 2, 1, 1])
+        #expect(DayRoute.segments(of: points).map(\.count) == [1, 1, 2, 1, 1])
     }
 
     @Test("Lines skip single-point segments and carry the mean speed")
@@ -313,6 +313,8 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.duration(120) == "2 min")
         #expect(DayFormat.speed(10, locale: metric) == "36 km/h")
         #expect(DayFormat.speed(nil, locale: metric) == "-")
+        #expect(DayFormat.speedSpoken(nil, locale: metric) == "not available")
+        #expect(DayFormat.speedSpoken(10, locale: metric) == "36 kilometres per hour")
     }
 
     @Test("Miles locales get miles and mph, with the map legend's rule")
@@ -326,7 +328,7 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.speedUnit(locale: metric) == "km/h")
         for identifier in ["en_GB", "en_US", "en_IE", "de_DE", "fr_FR", "ja_JP"] {
             let locale = Locale(identifier: identifier)
-            #expect(DayFormat.usesMiles(locale) == (MapSpeedLegend.title(locale: locale) == "Speed, mph"), "\(identifier)")
+            #expect(DayFormat.usesMiles(locale) == (SpeedBandScale.edgeLabels(locale: locale).first == "4"), "\(identifier)")
         }
     }
 }

@@ -1,0 +1,43 @@
+# Pair your phone
+
+Pairing gives your phone the hub's address, the hub's certificate fingerprint (which the phone pins, so it only ever talks to your hub) and a single-use code that it trades for its own key. You do it once per phone, on the same network as the hub (or over your VPN).
+
+## 1. Make an invitation
+
+| Hub | How |
+| --- | --- |
+| pipx | `trackex-hub invite --qr` (`trackex-hub setup` also ends with a code) |
+| Mac app | menu bar > **Pair a Phone** (the window shows the QR code; **New Code** makes another) |
+| Debian | `sudo trackex-hub invite --qr` |
+| Docker | `docker compose exec hub trackex-hub invite --qr` |
+
+A QR code is valid for 15 minutes, and an invitation without `--qr` (a single line of text) for an hour. `--minutes <n>` sets another lifetime, up to 1440 (a day). The code works once. Treat it like a password until it is used: anyone on your network who has it before your phone can pair a device of their own.
+
+If the terminal is too narrow for the QR code, `invite --qr` says so and writes nothing. Widen the window, or use `invite` without `--qr` and paste the line instead.
+
+## 2. Scan it in Trackex
+
+1. Trackex shows **Pair with your hub** until it is paired.
+2. Choose **Scan** and point the camera at the QR code, or **Paste** the invitation line. **Picture** reads the QR code from a screenshot or photo instead.
+3. Trackex pairs and starts uploading.
+4. When iPhone asks whether Trackex may find devices on your local network, choose **Allow**. Without it the phone cannot reach a hub on your LAN.
+
+The Mac's **Pair a Phone** window closes by itself once the phone has paired.
+
+## Paired devices
+
+```sh
+trackex-hub devices              # list paired phones and watches
+trackex-hub revoke <device-id>   # stop one from uploading or reading
+```
+
+Use the same `sudo` or `docker compose exec hub` prefix as above. On a Mac, run the command inside the app ([install-mac.md](install-mac.md)).
+
+Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
+
+## If pairing fails
+
+- **Expired or already used**: make a new invitation.
+- **Cannot reach the hub**: the phone must be on the same network as the hub or connected through your VPN, and Local Network access must be on (iPhone Settings > Privacy & Security > Local Network > Trackex).
+- **Too many attempts**: after repeated wrong codes from one address the hub makes that address wait before it tries again. A correct, unused invitation always works.
+- **The hub's address changed**: phones connect to the address they paired with. Give the hub a fixed address (a DHCP reservation) or a name, then pair again.

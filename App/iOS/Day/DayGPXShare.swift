@@ -1,0 +1,48 @@
+import SwiftUI
+import TrackexCore
+import TrackexImport
+import TrackexUI
+import UIKit
+
+/// The system share sheet for one GPX file; `onFinish` runs when it closes, completed or not.
+struct DayGPXShareSheet: UIViewControllerRepresentable {
+    let file: GPXTempFile
+    let onFinish: () -> Void
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let controller = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onFinish() }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+private struct DayGPXExportHost: ViewModifier {
+    @Bindable var export: GPXExportJob
+    let day: LocalDay
+    let allowed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            // Leaving the screen or switching day abandons a pending export and deletes a finished one.
+            .onDisappear { export.cancel() }
+            .onChange(of: day) { export.cancel() }
+            .onChange(of: allowed) { _, now in
+                // A deletion has started: dismiss any open share sheet and delete its file.
+                if !now { export.close() }
+            }
+            .sheet(item: $export.file) { file in
+                DayGPXShareSheet(file: file) { export.close() }
+            }
+            .alert("No GPX file could be made for this day", isPresented: $export.failed) {
+                Button("OK", role: .cancel) {}
+            }
+    }
+}
+
+extension View {
+    func dayGPXExport(_ export: GPXExportJob, day: LocalDay, allowed: Bool) -> some View {
+        modifier(DayGPXExportHost(export: export, day: day, allowed: allowed))
+    }
+}

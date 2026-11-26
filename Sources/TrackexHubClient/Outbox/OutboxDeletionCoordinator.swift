@@ -23,7 +23,14 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
     }
 
     public func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
-        let ticket = try await store.deleteLocally(target)
+        let ticket: DeletionTicket
+        do {
+            ticket = try await store.deleteLocally(target)
+        } catch {
+            outbox.recordDeletion("deletion_failed", target: target, error: error)
+            throw error
+        }
+        outbox.recordDeletion("deletion_queued", target: target, ticket: ticket)
         outbox.storeChanged()
         if flushOnDelete {
             let outbox = outbox
@@ -108,5 +115,15 @@ public struct FlushingPointSink: PointSink {
 
     public func ackedSeq(installID: UUID) async throws -> Int {
         try await base.ackedSeq(installID: installID)
+    }
+
+    public func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
+        let receipt = try await base.raiseFloor(installID: installID, ackedThrough: ackedThrough)
+        if receipt.stored > 0 {
+            outbox.storeChanged()
+            let outbox = outbox
+            Task { await outbox.flush(trigger: .newPoints) }
+        }
+        return receipt
     }
 }

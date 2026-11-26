@@ -4,46 +4,6 @@ import Testing
 import TrackexCore
 @testable import TrackexUI
 
-@Suite("Map period filter")
-struct MapPeriodFilterTests {
-    private let days = ["2024-12-31", "2025-01-01", "2025-01-31", "2025-02-01", "2026-11-13"].map(MapFixture.day)
-
-    @Test("Each period contains exactly the days of its year, month or day")
-    func contains() {
-        let anchor = MapFixture.day("2025-01-31")
-        #expect(days.filter(MapPeriodFilter(period: .allTime).contains).count == days.count)
-        #expect(days.filter(MapPeriodFilter(period: .year, anchor: anchor).contains).map(\.description)
-            == ["2025-01-01", "2025-01-31", "2025-02-01"])
-        #expect(days.filter(MapPeriodFilter(period: .month, anchor: anchor).contains).map(\.description)
-            == ["2025-01-01", "2025-01-31"])
-        #expect(days.filter(MapPeriodFilter(period: .day, anchor: anchor).contains).map(\.description)
-            == ["2025-01-31"])
-        #expect(days.filter(MapPeriodFilter(period: .month, anchor: nil).contains).isEmpty)
-    }
-
-    @Test("Stepping skips periods without data and returns nil past either end")
-    func stepping() {
-        let month = MapPeriodFilter(period: .month, anchor: MapFixture.day("2025-02-01"))
-        #expect(month.stepped(-1, through: days) == MapFixture.day("2025-01-31"))
-        #expect(month.stepped(1, through: days) == MapFixture.day("2026-11-13"))
-        let year = MapPeriodFilter(period: .year, anchor: MapFixture.day("2024-12-31"))
-        #expect(year.stepped(-1, through: days) == nil)
-        #expect(year.stepped(1, through: days) == MapFixture.day("2025-01-01"))
-        #expect(MapPeriodFilter(period: .allTime, anchor: days[0]).stepped(1, through: days) == nil)
-        #expect(MapPeriodFilter(period: .day, anchor: nil).stepped(1, through: days) == nil)
-    }
-
-    @Test("Titles name the selected period")
-    func titles() {
-        let anchor = MapFixture.day("2026-11-13")
-        #expect(MapPeriodFilter(period: .allTime, anchor: anchor).title == "All time")
-        #expect(MapPeriodFilter(period: .year, anchor: anchor).title == "2026")
-        #expect(MapPeriodFilter(period: .month, anchor: anchor).title.contains("2026"))
-        #expect(MapPeriodFilter(period: .day, anchor: anchor).title.contains("13"))
-        #expect(MapPeriodFilter(period: .day, anchor: nil).title == "Day")
-    }
-}
-
 @Suite("Map simplification level")
 struct MapSimplificationTests {
     @Test("The coarsest level whose tolerance fits one screen point", arguments: [
@@ -126,39 +86,44 @@ struct MapHitTestTests {
 
 @Suite("Map speed legend")
 struct MapSpeedLegendTests {
-    @Test("The legend samples the renderer's own speed colours from end to end")
-    func matchesRenderer() {
-        let stops = MapSpeedLegend.stops
-        #expect(stops.first?.location == 0)
-        #expect(stops.last?.location == 1)
-        #expect(stops.first?.colour == TTRoute.speedColour(0))
-        #expect(stops.last?.colour == TTRoute.speedColour(TTRoute.speedScaleTop))
+    @Test("The strip's edge labels are the band edges in the system unit: km/h, or rounded mph")
+    func edgeLabels() {
+        #expect(SpeedBandScale.edgeLabels(locale: Locale(identifier: "de_DE")) == ["7", "15", "35", "90"])
+        #expect(SpeedBandScale.edgeLabels(locale: Locale(identifier: "en_IE")) == ["7", "15", "35", "90"])
+        #expect(SpeedBandScale.edgeLabels(locale: Locale(identifier: "en_GB")) == ["4", "9", "22", "56"])
+        #expect(SpeedBandScale.edgeLabels(locale: Locale(identifier: "en_US")) == ["4", "9", "22", "56"])
+        // Equal-width bands: the edges sit at the joins.
+        #expect((0..<4).map(SpeedBandScale.edgeLocation) == [0.2, 0.4, 0.6, 0.8])
     }
 
-    @Test("Ticks sit at their ramp positions, in the locale's unit")
-    func ticks() {
-        let kmh = MapSpeedLegend.tickSpeeds(locale: Locale(identifier: "de_DE"))
-        #expect(kmh.map { ($0 * 3.6).rounded() } == [5, 20, 50, 100])
-        #expect(MapSpeedLegend.tickSpeeds(locale: Locale(identifier: "en_US")).map { ($0 * 2.236_936).rounded() } == [5, 10, 30, 60])
-        let positions = kmh.map(MapSpeedLegend.tickLocation)
-        #expect(positions == positions.sorted() && positions.allSatisfy { $0 > 0 && $0 < 1 })
-        #expect(abs(positions[3] - (100 / 3.6 / 36).squareRoot()) < 1e-5)
+    @Test("Each band row reads its typical range in the system unit")
+    func ranges() {
+        let metric = Locale(identifier: "de_DE")
+        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, locale: metric) }
+            == ["Under 7 km/h", "7 to <15 km/h", "15 to <35 km/h", "35 to <90 km/h", "90+ km/h"])
+        let uk = Locale(identifier: "en_GB")
+        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, locale: uk) }
+            == ["Under 4 mph", "4 to <9 mph", "9 to <22 mph", "22 to <56 mph", "56+ mph"])
+        #expect(SpeedBand.allCases.map(\.name) == ["Walk", "Run", "Cycle", "Drive", "Fast"])
     }
 
-    @Test("Labels use the locale's road speed unit")
-    func labels() {
-        #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "de_DE")) == "126 km/h")
-        #expect(MapSpeedLegend.label(35, locale: Locale(identifier: "en_US")) == "78 mph")
+    @Test("VoiceOver hears the unit, every mode with its boundaries and the unknown-speed colour")
+    func spoken() {
+        let metric = Locale(identifier: "de_DE")
+        #expect(MapSpeedLegend.spokenTitle(locale: metric) == "Route speed, kilometres per hour")
+        #expect(MapSpeedLegend.spokenTitle(locale: Locale(identifier: "en_GB")) == "Route speed, miles per hour")
+        #expect(MapSpeedLegend.spokenScale(locale: metric) == "Typical speeds: Walk under 7, Run 7 to under 15, "
+            + "Cycle 15 to under 35, Drive 35 to under 90, Fast 90 and over. Amber: no speed recorded.")
+        #expect(SpeedBandRows.rowSpoken(.fast, locale: Locale(identifier: "en_US")) == "Fast, 56 miles per hour and over")
+        #expect(SpeedBandRows.rowSpoken(.run, locale: metric) == "Run, 7 to under 15 kilometres per hour")
     }
 
-    @Test("The heading names the unit and the ticks are bare numbers, as in the mockup")
-    func headingAndTicks() {
-        let metric = Locale(identifier: "en_IE")
-        #expect(MapSpeedLegend.title(locale: metric) == "Speed, km/h")
-        #expect(MapSpeedLegend.title(locale: Locale(identifier: "en_US")) == "Speed, mph")
-        #expect(MapSpeedLegend.tickSpeeds(locale: metric).map { MapSpeedLegend.tickText($0, locale: metric) }
-            == ["5", "20", "50", "100"])
-        let us = Locale(identifier: "en_US")
-        #expect(MapSpeedLegend.tickSpeeds(locale: us).map { MapSpeedLegend.tickText($0, locale: us) } == ["5", "10", "30", "60"])
+    @Test("The legend's miles rule is DayFormat's")
+    func milesRule() {
+        for identifier in ["en_GB", "en_US", "en_IE", "de_DE", "fr_FR", "ja_JP"] {
+            let locale = Locale(identifier: identifier)
+            let miles = SpeedBandScale.edgeLabels(locale: locale) == ["4", "9", "22", "56"]
+            #expect(DayFormat.usesMiles(locale) == miles, "\(identifier)")
+        }
     }
 }

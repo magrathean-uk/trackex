@@ -10,23 +10,42 @@ import VisionKit
 
 /// Turns pasted text or a QR code image into a `HubInvitation` (the JSON line `trackex-hub invite` prints).
 enum InvitationInput {
+    /// What a pasted, scanned or picked piece of text amounts to. An expired invitation is told apart from
+    /// something that is not an invitation at all, so first run can ask for a fresh one instead of an error.
+    enum Intake: Equatable {
+        case ready(HubInvitation)
+        case expired
+        case unrecognised(Failure)
+    }
+
     enum Failure: Error, Equatable, CustomStringConvertible {
         case empty
         case unreadable
         case expired
         case noCode
+        case tooLong
+        case photoTooLarge
 
         var description: String {
             switch self {
             case .empty: "Paste the invitation or scan its QR code."
-            case .unreadable: "This is not a trackex invitation. Paste the whole line `trackex-hub invite` printed."
-            case .expired: "This invitation has expired. Create a new one with `trackex-hub invite`."
+            case .tooLong: "This is too long to be a Trackex invitation. Paste only the line your hub printed."
+            case .photoTooLarge: "That picture is too large. Take a screenshot of the QR code and choose that."
+            case .unreadable: "This is not a Trackex invitation. Paste the whole line your hub printed, or scan its QR code."
+            case .expired: "This invitation has expired. Create a new one on your hub."
             case .noCode: "No QR code was found in that image."
             }
         }
     }
 
+    /// Ceilings checked before any parsing: an invitation line is about 200 bytes; a photo of its QR code
+    /// needs nothing like a 48 megapixel or 25 MB image.
+    static let maxTextBytes = 4096
+    static let maxPhotoBytes = 25 * 1024 * 1024
+    static let maxPhotoPixels = 48_000_000
+
     static func parse(_ text: String, now: Date = Date()) throws -> HubInvitation {
+        guard text.utf8.count <= maxTextBytes else { throw Failure.tooLong }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw Failure.empty }
         let invitation: HubInvitation
@@ -39,15 +58,30 @@ enum InvitationInput {
         return invitation
     }
 
-    /// Whether a scanned code is a trackex invitation. Only its shape counts: an expired invitation is still
+    static func intake(_ text: String, now: Date = Date()) -> Intake {
+        do {
+            return .ready(try parse(text, now: now))
+        } catch Failure.expired {
+            return .expired
+        } catch let failure as Failure {
+            return .unrecognised(failure)
+        } catch {
+            return .unrecognised(.unreadable)
+        }
+    }
+
+    /// Whether a scanned code is a Trackex invitation. Only its shape counts: an expired invitation is still
     /// accepted here, so Pair then says it has expired, rather than the scanner ignoring it.
     static func isInvitation(_ text: String) -> Bool {
+        guard text.utf8.count <= maxTextBytes else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return (try? HubInvitation(invitationJSON: Data(trimmed.utf8))) != nil
     }
 
     /// The text of the first QR code in an image.
+    /// The byte count and the pixel count (read from the image header, before any decoding) are checked first.
     static func qrText(in imageData: Data) throws -> String {
+        try checkPhotoSize(imageData)
         guard let image = CIImage(data: imageData),
               let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]),
               let text = detector.features(in: image).compactMap({ ($0 as? CIQRCodeFeature)?.messageString }).first
@@ -61,13 +95,18 @@ enum PairingMessage {
     static func text(for error: any Error) -> String {
         switch error {
         case let HubError.rejected(status, code, _) where status == 401 && code == "invitation_invalid":
-            "This invitation was already used or has expired. Run `trackex-hub invite` again."
+            "This invitation was already used or has expired. Create a new one on your hub."
+        case let HubError.rejected(status, code, _) where status == 429 || code == "too_many_attempts":
+            tooManyAttempts
+        case is HubPairingSuperseded:
+            "A newer pairing replaced this one."
         case HubError.rejected, HubError.unauthorized, HubError.notPaired:
-            "The hub did not accept the invitation. Run `trackex-hub invite` again."
+            "The hub did not accept the invitation. Create a new one on your hub."
         case HubError.pinMismatch:
-            "The hub's certificate does not match the invitation. Run `trackex-hub invite` again."
+            "The hub's certificate does not match the invitation. Create a new one on your hub."
         case HubError.unreachable:
-            "The hub cannot be reached. Check that WireGuard is connected."
+            "The hub cannot be reached. Check that it is on and on the same network as this iPhone. "
+                + "Away from home, connect with Tailscale or WireGuard first."
         case HubError.server, HubError.malformedReply:
             "The hub answered unexpectedly. Try again."
         default:
@@ -75,12 +114,16 @@ enum PairingMessage {
         }
     }
 
-    static let cameraRestricted = "The camera is restricted on this iPhone, so trackex cannot scan. Paste the invitation instead."
+    /// The hub's pairing back-off (429 `too_many_attempts`).
+    static let tooManyAttempts = "Too many attempts. Wait a minute and try again."
+
+    static let cameraRestricted =
+        "The camera is restricted on this iPhone, so Trackex cannot scan. Paste the invitation or choose a photo of its QR code."
 
     /// Why the live scanner could not start.
     static func cameraText(for error: any Error) -> String {
         if (error as? DataScannerViewController.ScanningUnavailable) == .cameraRestricted { return cameraRestricted }
-        return "The camera could not start. Paste the invitation instead."
+        return "The camera could not start. Paste the invitation or choose a photo of its QR code."
     }
 }
 
@@ -94,7 +137,7 @@ extension PairingLoss {
         }
     }
 
-    /// The Sync sheet's headline while the pairing is lost.
+    /// The Status headline while the pairing is lost.
     var headline: String {
         switch self {
         case .notPaired: "Not paired"
@@ -127,6 +170,7 @@ struct PairingView: View {
     @State private var scanning = false
     @State private var scanIgnoredOther = false
     @State private var busy = false
+    @State private var inputTurn = InvitationInputTurn()
 
     init(model: AppModel, reason: PairingLoss? = nil, notNow: (() -> Void)? = nil, paired: @escaping () async -> Void) {
         self.model = model
@@ -151,7 +195,7 @@ struct PairingView: View {
                         .foregroundStyle(Color.statusPending)
                         .multilineTextAlignment(.center)
                 }
-                Text("Run `trackex-hub invite` on the hub, then scan its QR code with the camera or paste the line it prints.")
+                Text("Create an invitation on your hub, then scan its QR code with the camera or paste the line it prints.")
                     .font(TTType.bodyText)
                     .foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
@@ -205,6 +249,7 @@ struct PairingView: View {
                     accepts: InvitationInput.isInvitation,
                     ignored: { scanIgnoredOther = true },
                     found: { code in
+                        _ = inputTurn.next()
                         text = code
                         error = nil
                         scanning = false
@@ -229,8 +274,8 @@ struct PairingView: View {
     /// Under the camera: what to point at, and after another kind of code, that it was ignored.
     private var scanHint: some View {
         Text(scanIgnoredOther
-            ? "That is not a trackex invitation. Point the camera at the QR code from `trackex-hub invite`."
-            : "Point the camera at the QR code from `trackex-hub invite`.")
+            ? "That is not a Trackex invitation. Point the camera at the invitation's QR code on your hub."
+            : "Point the camera at the invitation's QR code on your hub.")
             .font(TTType.bodyText)
             .foregroundStyle(Color.textPrimary)
             .multilineTextAlignment(.center)
@@ -242,7 +287,10 @@ struct PairingView: View {
 
     /// Paste, the camera where the device has a scanner, and the photo picker as the fallback.
     @ViewBuilder private var inputButtons: some View {
-        Button("Paste") { text = UIPasteboard.general.string ?? "" }
+        Button("Paste") {
+            _ = inputTurn.next()
+            text = UIPasteboard.general.string ?? ""
+        }
         if DataScannerViewController.isSupported {
             Button("Scan") { startCameraScan() }
                 .accessibilityLabel("Scan the QR code with the camera")
@@ -280,43 +328,29 @@ struct PairingView: View {
     /// Asks for the camera the first time, then opens the live scanner; says what to do when it cannot.
     private func startCameraScan() {
         Task {
-            cameraBlocked = false
-            switch AVCaptureDevice.authorizationStatus(for: .video) {
-            case .notDetermined:
-                guard await AVCaptureDevice.requestAccess(for: .video) else { return blockCamera() }
-            case .denied:
-                return blockCamera()
-            case .restricted:
-                // Screen Time or a device profile: the Settings page cannot change it.
-                error = PairingMessage.cameraRestricted
-                return
-            default:
-                break
-            }
-            guard DataScannerViewController.isAvailable else {
-                error = "The camera cannot scan here. Paste the invitation instead."
-                return
-            }
-            error = nil
+            let access = await CameraAccess.request()
+            error = access.message
+            cameraBlocked = access == .denied
+            guard access == .ready else { return }
             scanIgnoredOther = false
             scanning = true
         }
     }
 
-    private func blockCamera() {
-        error = "Camera access is off for trackex. Turn it on in Settings, or paste the invitation."
-        cameraBlocked = true
-    }
-
     private func scan(_ item: PhotosPickerItem) async {
+        let turn = inputTurn.next()
+        let typed = text
+        photo = nil
         do {
             guard let data = try await item.loadTransferable(type: Data.self) else { throw InvitationInput.Failure.noCode }
+            // Read after the await: something pasted, scanned or typed meanwhile is newer and stays.
+            guard inputTurn.isCurrent(turn), text == typed else { return }
             text = try InvitationInput.qrText(in: data)
             error = nil
         } catch {
+            guard inputTurn.isCurrent(turn), text == typed else { return }
             self.error = String(describing: error)
         }
-        photo = nil
     }
 
     private func pair() {

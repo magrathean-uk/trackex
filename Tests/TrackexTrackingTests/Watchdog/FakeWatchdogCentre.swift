@@ -10,6 +10,10 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var delivered: [WatchdogNotification] = []
         var scheduledIdentifiers: [String] = []
         var removedIdentifiers: [String] = []
+        var failures = 0
+        var fired: Set<String> = []
+        var refusal: String?
+        var refusalReads = 0
     }
 
     private let state = Mutex(State())
@@ -27,6 +31,32 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         }
     }
 
+    /// Notifications not allowed (`denied`, `not_determined`), or allowed again with nil.
+    func refuse(_ status: String?) { state.withLock { $0.refusal = status } }
+    var refusalReads: Int { state.withLock { $0.refusalReads } }
+
+    func notificationRefusal() async -> String? {
+        state.withLock { state in
+            state.refusalReads += 1
+            return state.refusal
+        }
+    }
+
+    /// The next `count` adds fail as the notification centre would refuse them.
+    func failNextAdds(_ count: Int) { state.withLock { $0.failures = count } }
+
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        if let refusal = state.withLock({ $0.refusal }) { return .notAuthorised(refusal) }
+        let fail = state.withLock { state -> Bool in
+            guard state.failures > 0 else { return false }
+            state.failures -= 1
+            return true
+        }
+        if fail { return .failed("UNErrorDomain 1") }
+        await schedule(notification)
+        return .scheduled(alertSetting: nil)
+    }
+
     func remove(identifiers: [String]) async {
         state.withLock { state in
             for id in identifiers {
@@ -36,6 +66,11 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
             }
         }
     }
+
+    /// The system showed the time-triggered notification `id` (it is in Notification Centre).
+    func markFired(_ id: String) { state.withLock { _ = $0.fired.insert(id) } }
+
+    func isDelivered(_ identifier: String) async -> Bool? { state.withLock { $0.fired.contains(identifier) } }
 
     func seedLegacy() {
         let note = WatchdogNotification(
@@ -68,10 +103,10 @@ enum WatchdogFixtures {
 @MainActor
 final class FakeWatchdogRegionMonitor: WatchdogRegionMonitoring {
     private(set) var circles: [ZoneCircle] = []
-    private var onExit: (@Sendable (WatchdogRegionExit) async -> Void)?
-    func start(onExit: @escaping @Sendable (WatchdogRegionExit) async -> Void) { self.onExit = onExit }
+    private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
+    func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void) { self.onExit = onExit }
     func monitor(_ circle: ZoneCircle) { circles.append(circle) }
-    func exit(_ event: WatchdogRegionExit) async { await onExit?(event) }
+    func exit(_ event: WatchdogRegionExit) { onExit?(event) }
 }
 
 actor WatchdogDelay {

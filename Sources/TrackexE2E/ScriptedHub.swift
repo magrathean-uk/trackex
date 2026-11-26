@@ -44,14 +44,14 @@ final class ScriptedHub: HubAPI, Sendable {
         }
     }
 
-    func ingest(_ points: [Point], deviceID: String) async throws {
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws {
         let (call, hooks) = state.withLock { s in
             s.ingestCalls += 1
             s.payloads.append(points)
             return (s.ingestCalls, s.hooks)
         }
         try await hooks.beforeIngest?(call, points)
-        try await recording { try await real.ingest(points, deviceID: deviceID) }
+        try await recording { try await real.ingest(points, identity: identity) }
         try await hooks.afterIngest?(call, points)
     }
 
@@ -61,6 +61,10 @@ final class ScriptedHub: HubAPI, Sendable {
 
     func deleteArea(_ circle: ZoneCircle) async throws -> Int {
         try await deleting(.area(circle)) { try await real.deleteArea(circle) }
+    }
+
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        try await recording { try await real.deleteKeys(source: source, run: run, timestamps: timestamps) }
     }
 
     private func deleting(_ target: DeletionTarget, _ send: () async throws -> Int) async throws -> Int {

@@ -6,110 +6,6 @@ import TrackexHubClient
 import TrackexTracking
 import UIKit
 
-/// Decides the root: onboarding until its last step (`ImportFeature`) was finished, then always the main
-/// stack. A pairing lost after that does not send G back to onboarding: `pairingLoss` says why, for a card
-/// or sheet over the cached map.
-@MainActor @Observable
-final class ShellRouter {
-    static let finishedKey = "shell.onboardingFinished"
-    /// The pin of the paired hub whose certificate no longer matched; cleared by a successful call.
-    static let certificateChangedKey = "shell.certificateChangedPin"
-
-    @ObservationIgnored private let readConnection: @Sendable () async -> HubConnectionState
-    @ObservationIgnored nonisolated(unsafe) private let defaults: UserDefaults
-    private(set) var connection: HubConnectionState?
-    private(set) var onboardingFinished: Bool
-    private var certificateChangedPin: String?
-    @ObservationIgnored private let log: (any DiagnosticsLog)?
-
-    /// `connection` reads the pairing with its re-pair flag (`HubClient.connectionState`); without it the
-    /// router knows only paired or unpaired from `hub`.
-    init(hub: any HubAPI, defaults: UserDefaults, connection: (@Sendable () async -> HubConnectionState)? = nil,
-         log: (any DiagnosticsLog)? = nil) {
-        self.log = log
-        if let connection {
-            readConnection = connection
-        } else {
-            readConnection = {
-                switch await hub.pairingState() {
-                case .unpaired: return .unpaired
-                case let .paired(credential): return .paired(credential)
-                }
-            }
-        }
-        self.defaults = defaults
-        onboardingFinished = defaults.bool(forKey: Self.finishedKey)
-        certificateChangedPin = defaults.string(forKey: Self.certificateChangedKey)
-    }
-
-    var route: ShellRoute {
-        guard connection != nil else { return .loading }
-        return onboardingFinished ? .main : .onboarding
-    }
-
-    /// `.unpaired` also while a re-pair is required, as `HubClient.pairingState` reports it.
-    var pairing: PairingState? {
-        switch connection {
-        case nil: nil
-        case let .paired(credential)?: .paired(credential)
-        case .unpaired?, .rePairRequired?: .unpaired
-        }
-    }
-
-    var isPaired: Bool {
-        if case .paired? = pairing { return true }
-        return false
-    }
-
-    /// Nil while the pairing works (or before the first refresh).
-    var pairingLoss: PairingLoss? {
-        switch connection {
-        case nil: nil
-        case .unpaired?: .notPaired
-        case .rePairRequired?: .expiredOrRevoked
-        case let .paired(credential)?: credential.tlsPin == certificateChangedPin ? .certificateChanged : nil
-        }
-    }
-
-    func refresh() async {
-        let previous = connection
-        let next = await readConnection()
-        connection = next
-        guard Self.stateName(previous) != Self.stateName(next) else { return }
-        log?.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("pairing_state"), "state": .string(Self.stateName(next)),
-            "previous": .string(Self.stateName(previous))
-        ]))
-    }
-
-    /// Short fixed words only: no credential field reaches the log.
-    private static func stateName(_ connection: HubConnectionState?) -> String {
-        switch connection {
-        case nil: "unknown"
-        case .unpaired?: "unpaired"
-        case .paired?: "paired"
-        case .rePairRequired?: "re_pair_required"
-        }
-    }
-
-    func finishOnboarding() {
-        defaults.set(true, forKey: Self.finishedKey)
-        onboardingFinished = true
-    }
-
-    /// A call to the hub paired with `pin` met another certificate.
-    func noteCertificateChanged(pin: String) {
-        defaults.set(pin, forKey: Self.certificateChangedKey)
-        certificateChangedPin = pin
-    }
-
-    /// A call to the hub succeeded, or the pairing was replaced or removed.
-    func clearCertificateChanged() {
-        defaults.removeObject(forKey: Self.certificateChangedKey)
-        certificateChangedPin = nil
-    }
-}
-
 /// The app shell built once per process: the `AppEnvironment` for the feature entries, the tracking
 /// engine, the watchdog wiring, onboarding state, Settings and Diagnostics. `ShellLauncher` builds and
 /// starts it from `didFinishLaunching`, or once the store can be opened after a restart.
@@ -127,10 +23,25 @@ final class AppModel {
 
     private(set) var settings: PilotSettings
     private(set) var outboxStatus: OutboxStatus?
+    /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
+    private(set) var hubUnreachable = false
     private(set) var notificationAnswer: PermissionAnswer?
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
+    /// False only on a fresh install waiting for its zones (DEC-062): tracking, watch zones and imports wait.
+    var zonesSettled: Bool
+    /// A confirmed runtime stop (open stopped episode, no zone sleep): badge and "Recording is paused".
+    var runtimeStopped = false
+    /// A stop notification tap: the tabs show Settings at the tracking card, ahead of restored navigation.
+    var settingsFocusPending = false
+    /// A Settings page another tab asked for (Days: Settings > Hub when pairing is needed).
+    var settingsPagePending: SettingsPage?
+    /// The engine's healthy zone sleep, followed through its activity; the tracking card reads it.
+    var zoneSleeping = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    /// Looks at the hub's reach again when the notice would first show, if nothing changes before.
+    @ObservationIgnored private var reachCheck: Task<Void, Never>?
+    @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
     @ObservationIgnored var rotation: Task<Void, Never>?
     @ObservationIgnored var changingPairing = false
@@ -151,9 +62,11 @@ final class AppModel {
         let services = try AppServices.make(
             lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
             authorizationChanged: { authorization in
-                Task { @MainActor in ShellLauncher.shared.model?.checkLocationAccess(authorization) }
+                Task { @MainActor in
+                    ShellLauncher.shared.model?.checkLocationAccess(authorization, trigger: "authorization_change")
+                }
             },
-            relaunchEvent: { Task { @MainActor in ShellLauncher.shared.model?.reviveTracking() } })
+            relaunchEvent: { event in Task { @MainActor in ShellLauncher.shared.model?.reviveTracking(event) } })
         return AppModel(services: services)
     }
 
@@ -162,6 +75,7 @@ final class AppModel {
         identity = services.environment.build
         settingsStore = PilotSettingsStore(defaults: .standard)
         settings = settingsStore.current
+        zonesSettled = services.zoneBackup.settled
         let hub = services.hub
         router = ShellRouter(hub: hub, defaults: .standard, connection: { await hub.connectionState() },
                              log: services.log)
@@ -172,6 +86,17 @@ final class AppModel {
                 log.flush()
                 kill(getpid(), SIGKILL)
             })
+        // Leaving sample data ("Connect your own hub") reopens onboarding at Hub setup; nothing else starts.
+        services.demo.returnToHubSetup = { [weak self] in self?.router.reopenOnboarding(at: .hubSetup) }
+        services.watchdog.onStoppedEpisodeChange = { [weak self] _ in self?.refreshRuntimeStop() }
+        // The engine's state, not only stored points: a zone sleep starting (or ending) updates the card and
+        // the badge at once. The watchdog keeps its own handler first.
+        let engineActivity = services.engine.onActivity
+        services.engine.onActivity = { [weak self] activity in
+            engineActivity?(activity)
+            self?.refreshRuntimeStop()
+        }
+        refreshRuntimeStop()
     }
 
     /// `didFinishLaunching`, background relaunches included: launches every feature entry, starts the
@@ -180,8 +105,16 @@ final class AppModel {
     func launch(reason: LaunchReason) {
         FeatureHost.launchAll(environment)
         if permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
+        // A fresh install starts recording once its zones are settled (DEC-062).
+        services.zoneBackup.onSettled { [weak self] in Task { @MainActor in self?.zonesDidSettle() } }
         let watchdog = services.watchdog, location = environment.location, outbox = services.outbox
         Task { await watchdog.appDidLaunch(authorization: location.authorization()) }
+        // Each unlock re-checks Location: an app that lost Always gets no location wake (R1-ALERTS).
+        unlockObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { ShellLauncher.shared.model?.checkLocationAccess(trigger: "unlock") }
+        }
         firstFlushPending = true
         Task { await firstFlush() }
         Task {
@@ -192,6 +125,7 @@ final class AppModel {
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
                 self.outboxStatus = status
+                await self.refreshHubReach()
                 // A flush that changed something in a live process also retries a due bearer refresh.
                 Task { await self.rotateBearerIfDue() }
             }
@@ -204,19 +138,20 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
-    /// A significant-change or visit event arrived while recording had ended (after a location outage).
-    func reviveTracking() {
-        guard !services.engine.isRunning, permissions.locationAnswer() != .notAsked else { return }
-        services.engine.start(launch: .location)
+    /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
+    func reviveTracking(_ event: UnheardLocationEvent) {
+        checkLocationAccess(trigger: "location_event")
+        guard permissions.locationAnswer() != .notAsked else { return }
+        services.engine.recover(unheard: event)
     }
 
-    /// The app came to the front: restarts a recording that ended, checks location access, retries the
-    /// upload queue, then refreshes the pairing and, when due, the hub bearer.
+    /// The app came to the front: recovers a recording that ended or stayed silent (never after a stop),
+    /// checks location access, retries the upload queue, then refreshes the pairing and the hub bearer.
     func sceneBecameActive() {
         exitInBackground.appDidBecomeActive()
-        services.engine.recordWake(.foreground)
-        if !services.engine.isRunning { startTrackingIfAllowed() }
-        checkLocationAccess()
+        let engine = services.engine
+        if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
+        checkLocationAccess(trigger: "foreground")
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
         Task {
@@ -228,29 +163,41 @@ final class AppModel {
 
     func sceneEnteredBackground() { exitInBackground.appDidEnterBackground() }
 
-    /// Location access changed while the app runs (`authorization`), or the app came to the front (nil:
-    /// read it now). The watchdog alerts once per episode while tracking cannot run. Skipped until
-    /// onboarding is finished, so granting While Using before Always raises no alert.
-    func checkLocationAccess(_ authorization: LocationAuthorization? = nil) {
+    /// Sets `hubUnreachable` from the outbox, and when it is not shown yet but a failure is running, looks
+    /// again when it would be. A success ticks the status stream, which clears it.
+    func refreshHubReach() async {
+        let since = await services.outbox.hubUnreachableSince()
+        let pending = outboxStatus?.pendingPoints ?? 0
+        hubUnreachable = HubReachNotice.shows(unreachableSince: since, pendingPoints: pending, now: Date())
+        reachCheck?.cancel()
+        reachCheck = nil
+        guard !hubUnreachable, pending > 0, let due = HubReachNotice.showsAt(unreachableSince: since) else { return }
+        reachCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 1)) } catch { return }
+            await self?.refreshHubReach()
+        }
+    }
+
+    /// Location access changed (`authorization`), or the app woke for anything else (nil: read it now);
+    /// `trigger` names the wake in the log. One alert per episode; skipped until onboarding is finished.
+    func checkLocationAccess(_ authorization: LocationAuthorization? = nil, trigger: String = "onboarding") {
         guard router.onboardingFinished else { return }
         let watchdog = services.watchdog
         let current = authorization ?? environment.location.authorization()
-        Task { await watchdog.appDidLaunch(authorization: current) }
+        Task { await watchdog.checkLocationAccess(current, trigger: trigger) }
     }
 
-    /// A watchdog notification tap: re-arms tracking or opens the Location settings.
-    func handleNotificationTap(reason raw: String?) async {
-        guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
-        switch await services.watchdog.handleTap(reason) {
-        case .rearmTracking: startTrackingIfAllowed()
-        case .openLocationSettings: PermissionRequester.openSystemSettings()
-        }
+    /// `checkLocationAccess`, returning once the check has finished (a wake that must not end first).
+    func checkLocationAccessNow(trigger: String) async {
+        guard router.onboardingFinished else { return }
+        await services.watchdog.checkLocationAccess(environment.location.authorization(), trigger: trigger)
     }
 
     /// `handleEventsForBackgroundURLSession`. Calls `completion` itself when the identifier is not the
     /// uploader's. Events that arrive during a launch wait for the launch's first flush, which hands them
     /// over before it opens the upload session, so the system's completion is installed first.
     func handleBackgroundSession(identifier: String, completion: @escaping @Sendable () -> Void) {
+        checkLocationAccess(trigger: "upload_session")
         let events = SessionEvents(identifier: identifier, completion: completion)
         if firstFlushPending {
             pendingSessionEvents.append(events)
@@ -281,18 +228,29 @@ final class AppModel {
         return router.isPaired
     }
 
+    /// "Send again": the held back point batches go back to the outbox once and are flushed; one the
+    /// hub refuses again is held back again. Held back deletions stay held.
+    func sendHeldBackAgain() async {
+        _ = try? await services.outbox.sendQuarantinedAgain()
+    }
+
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }
 
     /// Redeems the invitation; nil on success, else the message to show. Waits for a bearer refresh in
     /// flight, so its reply cannot replace the new pairing.
     func pair(_ invitation: HubInvitation) async -> String? {
+        await pairFailure(invitation).map(Self.message(for:))
+    }
+
+    /// `pair(_:)` with the error itself (nil on success), for a page that words some failures on its own.
+    func pairFailure(_ invitation: HubInvitation) async -> (any Error)? {
         changingPairing = true
         defer { changingPairing = false }
         await rotation?.value
         do {
             _ = try await services.hub.pair(invitation, deviceName: UIDevice.current.name)
         } catch {
-            return Self.message(for: error)
+            return error
         }
         BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
@@ -320,8 +278,6 @@ final class AppModel {
         return nil
     }
 
-    func finishOnboarding() { router.finishOnboarding() }
-
     static func message(for error: any Error) -> String {
         PairingMessage.text(for: error)
     }
@@ -334,13 +290,6 @@ final class AppModel {
         if settings.contextSettings != before { WatchFeature.settingsChanged() }
     }
 
-    func announcePhase(_ phase: Int) {
-        update { $0.phase = phase }
-        services.log.record(DiagnosticsEvent(kind: .session, fields: [
-            "event": .string("phase"), "phase": .int(phase), "mechanism": .string("A")
-        ]))
-    }
-
     func armExitInBackground() {
         exitInBackground.arm()
         exitArmed = true
@@ -351,21 +300,6 @@ final class AppModel {
         exitArmed = false
     }
 
-    /// For the device checks: stops the engine, which ends the service session and the
-    /// significant-change and visit monitoring that would relaunch the app, and the pause region, waits
-    /// for its last commit, logs and exits. The watchdog's monitored circle stays registered with iOS.
-    func stopRelaunchServicesAndExit() {
-        let engine = services.engine, log = services.log
-        engine.stop()
-        engine.stopPauseRegion()
-        Task {
-            await engine.finished()
-            recordSession("stop_relaunch_services_exit", withFix: false)
-            log.flush()
-            exit(0)
-        }
-    }
-
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = AppServices.watchLogDirectory()
@@ -374,16 +308,9 @@ final class AppModel {
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
-    /// Writes the zones file `tools/e2e/day-check.sh` reads and returns its URL for the share sheet.
-    func exportZones() async throws -> URL {
-        let zones = try await environment.zones.zones()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zones.json")
-        try ZonesExport.data(zones.map(\.circle)).write(to: url, options: .atomic)
-        return url
-    }
-
-    private func recordSession(_ event: String, withFix: Bool) {
+    func recordSession(_ event: String, withFix: Bool, waited: String? = nil) {
         var fields: [String: DiagnosticsValue] = ["event": .string(event)]
+        if let waited { fields["waited"] = .string(waited) }
         if withFix, let fix = lastFix {
             fields["lat"] = .double(fix.latitude)
             fields["lon"] = .double(fix.longitude)

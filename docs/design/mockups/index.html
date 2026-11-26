@@ -24,9 +24,6 @@
   .sw .meta { padding: 8px 10px 10px; font-size: 12px; line-height: 1.45; }
   .sw .meta b { font-size: 13px; display: block; font-family: var(--mono); font-weight: 500; }
   .sw .meta span { color: var(--textSecondary); font-family: var(--mono); }
-  .rampbig { height: 22px; border-radius: 11px; background: linear-gradient(90deg, var(--speedRamp0) 0%, var(--speedRamp1) 25%, var(--speedRamp2) 50%, var(--speedRamp3) 75%, var(--speedRamp4) 100%); }
-  .rampticks { position: relative; height: 34px; margin-top: 6px; color: var(--textSecondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-  .rampticks span { position: absolute; transform: translateX(-50%); text-align: center; line-height: 1.3; }
   .type td:first-child { font-family: var(--mono); font-size: 12px; }
   .type td:nth-child(3) { color: var(--textSecondary); font-size: 12px; white-space: nowrap; }
 </style>
@@ -35,57 +32,45 @@
 <div class="page">
   <header>
     <h1>Trackex design</h1>
-    <p>Night instrument: near-black surfaces, quiet grey chrome, and one warm amber that is both the glow of your routes and the accent. Dark only. The map is the product; everything else floats over it or gets out of its way. Agreed with G on 13 November 2026; the written spec is <code>docs/design/DESIGN.md</code>. Everything here is a fictional city with fictional data.</p>
+    <p>Three tabs on iPhone, with compact Day and Zones views and the existing Watch layout. All routes, dates, counts and zone names in these frames are fixtures. <a href="../DESIGN.md">Read the implementation spec</a>.</p>
   </header>
-  <nav class="top"><a class="here" href="index.html">Overview and tokens</a><a href="map.html">Map</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="sync.html">Sync sheet</a><a href="screens.html">Import, Settings, onboarding</a><a href="watch.html">Watch</a></nav>
+  <nav class="top"><a class="here" href="index.html">Overview and tokens</a><a href="tabs.html#map">Map</a><a href="tabs.html#days">Days</a><a href="day.html">Day view</a><a href="zones.html">Zones</a><a href="tabs.html#settings">Settings</a><a href="screens.html">Import and pairing</a><a href="watch.html">Watch</a></nav>
 
   <div class="cards">
-    <a class="linkcard" href="map.html"><canvas class="map" data-period="all"></canvas><div class="lc">All-time map<span>Floating pill, round buttons, status dot, time strip, stop banner, empty states.</span></div></a>
-    <a class="linkcard" href="day.html"><canvas class="map" data-view="day" data-top-pad="12" data-bottom-pad="12" data-side-pad="20"></canvas><div class="lc">Day view<span>Full map coloured by speed, figures strip that expands to the chart and delete.</span></div></a>
-    <a class="linkcard" href="zones.html"><canvas class="map" data-view="zones"></canvas><div class="lc">Zones<span>Long press as now, amber rings, list and editor below the map, purge result.</span></div></a>
-    <a class="linkcard" href="sync.html"><canvas class="map" data-period="year"></canvas><div class="lc">Sync sheet<span>Outbox, pending deletions, quarantine, cached history.</span></div></a>
-    <a class="linkcard" href="screens.html"><canvas class="map" data-period="none"></canvas><div class="lc">Import, Settings, onboarding<span>Dark grouped lists, accent buttons, pairing.</span></div></a>
-    <a class="linkcard" href="watch.html"><canvas class="map" data-period="month" data-mode="speed"></canvas><div class="lc">Watch and complication<span>Minimal state screen; glyph-first complication that reads in night mode.</span></div></a>
+    <a class="linkcard" href="onboarding.html"><div class="lc">First run<span>Welcome, hub pairing, Health and the hand-off to Map.</span></div></a>
+    <a class="linkcard" href="licences.html"><div class="lc">Licences<span>Offline app inventory with search and a licence-family filter.</span></div></a>
+    <a class="linkcard" href="speed-study.html"><div class="lc">Route colours<span>Mixed routes, repeat visits and three colour-vision simulations.</span></div></a>
+    <a class="linkcard" href="tabs.html#map"><canvas class="map" data-mode="speed" data-period="all"></canvas><div class="lc">iPhone tabs<span>Full-bleed Map, day summaries and Settings, including recovery and AX5.</span></div></a>
+    <a class="linkcard" href="day.html"><canvas class="map" data-view="day" data-top-pad="12" data-bottom-pad="12" data-side-pad="20"></canvas><div class="lc">Day view<span>Three readings beside the route. Chart, export and deletion in Day details.</span></div></a>
+    <a class="linkcard" href="zones.html"><canvas class="map" data-view="zones"></canvas><div class="lc">Zones<span>Full-height map with a list or editor sized to its contents.</span></div></a>
+    <a class="linkcard" href="screens.html"><canvas class="map" data-period="none"></canvas><div class="lc">Import and pairing<span>Import and pairing detail.</span></div></a>
+    <a class="linkcard" href="watch.html"><canvas class="map" data-period="month" data-mode="speed"></canvas><div class="lc">Watch and complication<span>Glyph and state on one line, phone and handover below, one control.</span></div></a>
   </div>
 
-  <h2>Decisions</h2>
+  <h2>Capture states</h2>
   <table>
-    <tr><td>Mood</td><td>Night instrument; amber is the route and the accent; the routes are the only colour on the map.</td></tr>
-    <tr><td>Appearance</td><td>Dark only, phone and watch.</td></tr>
-    <tr><td>Route colour</td><td>One amber glow, brighter with visit frequency (additive).</td></tr>
-    <tr><td>Speed colour</td><td>Perceptual warm ramp on a square-root scale: slow is dim violet, fast is pale yellow.</td></tr>
-    <tr><td>Map chrome</td><td>Floating minimal, no tab bar: period pill, speed and menu buttons, status dot.</td></tr>
-    <tr><td>Period</td><td>Pill with chevrons; tap opens a time strip of years, months and a day calendar with distance bars.</td></tr>
-    <tr><td>Zones, deleted areas</td><td>Invisible on the map and the day view; routes simply stop. Drawn only on the Zones screen.</td></tr>
-    <tr><td>Sync state</td><td>Status dot (hidden, amber, red) opening the Sync sheet.</td></tr>
-    <tr><td>Stop alert</td><td>Pinned banner on the map with cause and Fix until tracking runs; red dot.</td></tr>
-    <tr><td>Day view</td><td>Full map with a floating figures strip that expands.</td></tr>
-    <tr><td>Zones editing</td><td>Long press as now, restyled.</td></tr>
-    <tr><td>Numbers</td><td>SF Pro with tabular figures; no SF Rounded.</td></tr>
-    <tr><td>Watch</td><td>Minimal: glyph, word, one caption, one control.</td></tr>
-    <tr><td>Complication</td><td>Glyph first; shape carries the state.</td></tr>
+    <tr><th>Screen</th><th>Fixture views</th></tr>
+    <tr><td>Map</td><td><a href="tabs.html#map">All-time map</a> · <a href="tabs.html#badge">Settings badge</a></td></tr>
+    <tr><td>Days</td><td><a href="tabs.html#days">Populated</a> · <a href="tabs.html#empty">Empty</a> · <a href="tabs.html#offline">Offline with saved days</a> · <a href="tabs.html#unreachable">Hub unreachable</a> · <a href="tabs.html#loading">Loading</a></td></tr>
+    <tr><td>Day</td><td><a href="day.html#collapsed">Collapsed</a> · <a href="day.html#details">Details</a> · <a href="day.html#details-large">Large detent</a> · <a href="day.html#cache">Saved copy</a> · <a href="day.html#delete">Delete confirmation</a></td></tr>
+    <tr><td>Settings</td><td><a href="tabs.html#settings">Recording</a> · <a href="tabs.html#sleeping">Zone sleep</a> · <a href="tabs.html#stopped">Stopped</a> · <a href="tabs.html#ax5">Stopped at AX5</a></td></tr>
+    <tr><td>Zones</td><td><a href="zones.html#idle">Idle</a> · <a href="zones.html#empty">No zones</a> · <a href="zones.html#editing">Editing</a> · <a href="zones.html#new">New zone</a></td></tr>
+    <tr><td>Watch</td><td><a href="watch.html#not-armed">Not armed</a> · <a href="watch.html#tracking">Tracking</a></td></tr>
   </table>
+  <p class="c-secondary">Single-line Day and Zones bars draw at 36 pt inside separate 44 pt hit targets. The neutral map veil uses surfaceRaised at 50% between cartography and routes.</p>
 
   <h2>Colour tokens</h2>
   <div class="swatches" id="swatches"></div>
 
-  <h2>Speed ramp</h2>
-  <div class="rampbig"></div>
-  <div class="rampticks">
-    <span style="left:0%;transform:none">0</span>
-    <span style="left:19.6%">5 km/h<br>walk</span>
-    <span style="left:39.3%">20 km/h<br>cycle</span>
-    <span style="left:62.1%">50 km/h<br>town</span>
-    <span style="left:87.8%">100 km/h<br>A-road</span>
-    <span style="left:100%;transform:translateX(-100%);text-align:right">130 km/h<br>motorway</span>
-  </div>
-  <p class="c-secondary" style="font-size:14px;line-height:1.5">Position on the ramp is the square root of speed over 36 m/s (about 130 km/h), so everyday speeds spread across the whole ramp instead of crowding into its slow end. Unknown speed draws in the route glow colour.</p>
+  <h2>Route speed</h2>
+  <div class="day-key"></div>
+  <p class="t-label c-secondary">Typical speeds, measured in km/h. Amber marks stretches with no speed recorded.</p>
 
   <h2>Type tokens</h2>
   <table class="type">
     <tr><th>token</th><th>sample</th><th>style</th></tr>
     <tr><td>pageTitle</td><td class="t-pageTitle">Pair with your hub</td><td>largeTitle bold</td></tr>
-    <tr><td>sheetTitle</td><td class="t-sheetTitle">Sync</td><td>title bold</td></tr>
+    <tr><td>sheetTitle</td><td class="t-sheetTitle">Day details</td><td>title bold</td></tr>
     <tr><td>section</td><td class="t-section">Apple Health</td><td>title2 bold</td></tr>
     <tr><td>heroMetric</td><td class="t-heroMetric">1,284 days</td><td>title semibold, tabular</td></tr>
     <tr><td>metricValue</td><td class="t-metricValue">42.7 km</td><td>title2 semibold, tabular</td></tr>
@@ -99,8 +84,7 @@
     <tr><td>bannerBody</td><td class="t-bannerBody">Location is set to While Using</td><td>footnote</td></tr>
     <tr><td>footnote</td><td class="t-footnote">New workout routes are added automatically.</td><td>footnote medium</td></tr>
     <tr><td>caption</td><td class="t-caption">12,400 points read, 11,950 kept</td><td>caption medium, tabular</td></tr>
-    <tr><td>mapPillDetail</td><td class="t-mapPillDetail">214 days</td><td>caption medium, tabular</td></tr>
-    <tr><td>stripLabel</td><td class="t-stripLabel">2026 · 5 · 20 · 50 · 100</td><td>caption2 semibold, tabular</td></tr>
+    <tr><td>stripLabel</td><td class="t-stripLabel">2026 · 7 · 15 · 35 · 90</td><td>caption2 semibold, tabular</td></tr>
     <tr><td>code</td><td class="t-code">trackex-hub invite</td><td>caption monospaced</td></tr>
   </table>
 </div>
@@ -112,19 +96,19 @@
     ["mapBackdrop", "#0B0D10", "behind the map before tiles"],
     ["textPrimary", "#F2F3F5", "titles, values"],
     ["textSecondary", "#A1A5AD", "labels, captions"],
-    ["textTertiary", "#6A6F77", "hints, disabled, axes"],
+    ["textTertiary", "#868B93", "hints, disabled, axes"],
     ["hairline", "#FFFFFF 8 %", "separators, floating border"],
     ["trackexAccent", "#FFA845", "accent, zone rings, tracking glyph"],
     ["onFill", "#17100A", "text on accent and status fills"],
-    ["routeGlow", "#FF9E33", "all-time glow"],
+    ["routeGlow", "#FF9E33", "route with unknown speed"],
     ["statusPending", "#F4C452", "something waits"],
-    ["statusError", "#FF6159", "stopped, quarantined, destructive"],
+    ["statusError", "#FF6159", "stopped, held back, reported errors"],
     ["statusOK", "#5FD49B", "everything on the hub"],
-    ["speedRamp0", "#5B2A9E", "0 km/h"],
-    ["speedRamp1", "#A23593", "walking"],
-    ["speedRamp2", "#E2486A", "cycling"],
-    ["speedRamp3", "#FA8E3F", "town driving"],
-    ["speedRamp4", "#FCE68E", "motorway"],
+    ["speedRamp0", "#92A2FF", "walk"],
+    ["speedRamp1", "#F29BBF", "run"],
+    ["speedRamp2", "#45D593", "cycle"],
+    ["speedRamp3", "#AEDEFF", "drive"],
+    ["speedRamp4", "#D8F47B", "fast"],
   ];
   document.getElementById("swatches").innerHTML = sw.map(([n, h, u]) =>
     `<div class="sw"><div class="chipc" style="background:var(--${n})"></div><div class="meta"><b>${n}</b><span>${h}</span><br>${u}</div></div>`).join("");

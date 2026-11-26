@@ -49,11 +49,13 @@ enum WatchFeature: FeatureEntry {
 }
 
 /// Settings > Watch: a read-only status screen from the last context the phone received from the watch (the
-/// words and times are `WatchPhoneStatus`). It refreshes when a new context arrives.
+/// words and times are `WatchPhoneStatus`). It refreshes when a new context or anything else from the watch
+/// arrives.
 struct WatchStatusScreen: View {
     let environment: AppEnvironment
     private let store: ReceivedWatchContextStore
     @State private var status: WatchPhoneStatus?
+    @State private var reloads = LatestReload()
 
     init(environment: AppEnvironment, store: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
         self.environment = environment
@@ -65,7 +67,8 @@ struct WatchStatusScreen: View {
             if let status {
                 Section {
                     row("State", status.stateText())
-                    row("Last contact", status.contactText())
+                    row(WatchPhoneStatus.reportTitle, status.reportText())
+                    row(WatchPhoneStatus.heardTitle, status.heardText())
                     row(WatchPhoneStatus.batchesTitle, status.batchesText)
                 } header: {
                     TTListSectionHeader("Watch")
@@ -130,13 +133,14 @@ struct WatchStatusScreen: View {
 
     /// The saved context, with the phone's acknowledged sequence for that watch install (nil when the phone's
     /// store cannot be read, which the row says as Unknown rather than as a count).
+    /// Only the latest reload publishes, so one suspended at the await never overwrites a newer saved state.
     private func reload() async {
-        guard let context = store.load() else {
-            status = nil
-            return
-        }
-        let acked = try? await environment.pointSink.ackedSeq(installID: context.installID)
-        status = WatchPhoneStatus(context, ackedSeq: acked)
+        let store = store, sink = environment.pointSink
+        await reloads.run({ () async -> WatchPhoneStatus? in
+            guard let context = store.load() else { return nil }
+            let acked = try? await sink.ackedSeq(installID: context.installID)
+            return WatchPhoneStatus(context, ackedSeq: acked)
+        }, publish: { status = $0 })
     }
 }
 
@@ -160,30 +164,36 @@ struct WatchRuntime {
     static func start(
         _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
     ) -> WatchRuntime {
-        let watchLogs = AppServices.supportDirectory().deletingLastPathComponent()
-            .appendingPathComponent("Pilot/watch-logs", isDirectory: true)
-        let link = WatchConnectivityLink(watchLogDirectory: watchLogs)
+        let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let context = ContextPublisher(
-            zoneStore: environment.zones, settings: settings, send: { try link.send($0) })
+            zoneStore: environment.zones, settings: settings, restored: { await ZoneRestore.settled() },
+            send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.presence", body) })
+        // The last watch context (its floor) is applied after the launch context and before newer deliveries.
+        receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)
-        let zones = environment.zones
+        let zones = environment.zones, publisher = context.publisher
+        // Each snapshot carries the zone generation read before it, so a zone edit published meanwhile wins.
         // A context sent before activation fails; once activated, the launch context goes out again.
         link.setOnActivated {
             Task {
+                await ZoneRestore.settled()
+                let asOf = await publisher.zonesGeneration
                 let stored = try? await zones.zones().map(\.circle)
-                _ = try? await receiver.launch(zones: stored)
+                _ = try? await receiver.launch(zones: stored, zonesAsOf: asOf)
             }
         }
         link.activate()
         // The launch context (stored zones and acked_seq) goes out before any batch is handled, so no
         // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
         let run = Task {
+            await ZoneRestore.settled()
+            let asOf = await publisher.zonesGeneration
             let stored = try? await zones.zones().map(\.circle)
-            await receiver.run(zones: stored)
+            await receiver.run(zones: stored, zonesAsOf: asOf)
         }
         context.launch(ack: nil)
         return WatchRuntime(link: link, context: context, receiver: receiver, run: run)

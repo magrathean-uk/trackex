@@ -104,7 +104,7 @@ import TrackexCore
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
         ]])
         #expect(rig.diagnostics.events(.session).first?.fields == [
-            "state": .string("started"), "launch": .string(reason.rawValue), "tier_m": .int(10)
+            "state": .string("started"), "launch": .string(reason.rawValue)
         ])
         rig.engine.stop()
     }

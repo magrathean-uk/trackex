@@ -73,10 +73,14 @@ struct AppServices {
     let hub: HubClient
     let watchdog: PhoneWatchdog
     let engine: PhoneTrackingEngine
+    /// The zone snapshot in the synchronisable Keychain item (DEC-055), restored before anything reads the zones.
+    let zoneBackup: ZoneBackup
     let supportDirectory: URL
     let lastPhonePoint: @Sendable () async -> Point?
     /// True once the engine has handed over a real fix in this process (not only a restored state).
     let hasLiveFix: @Sendable () async -> Bool
+    /// Sample data (item 12G): "Try with sample data" calls `await demo.enter()`.
+    let demo: DemoMode
 
     static func supportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -104,7 +108,8 @@ struct AppServices {
     /// The location source with the shell's two callbacks: a change of location access, and a
     /// significant-change or visit event that arrives while no recording is running.
     static func locationSource(
-        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void, relaunchEvent: @escaping @Sendable () -> Void
+        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void,
+        relaunchEvent: @escaping @Sendable (UnheardLocationEvent) -> Void
     ) -> CoreLocationSampleSource {
         let location = CoreLocationSampleSource()
         location.setAuthorizationChangeHandler(authorizationChanged)
@@ -125,6 +130,72 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
+    /// The outbox, sending in process while `InProcessSending` allows it and through a background upload
+    /// session otherwise, and nothing while sample data is on.
+    static func makeOutbox(
+        store: PhoneStore, hub: HubClient, keychain: KeychainStore, installID: String, log: JSONLinesDiagnosticsLog
+    ) -> (SampleDataSwitch) -> StoreOutbox {
+        let root = supportDirectory()
+        let uploader = BackgroundBatchUploader(
+            secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
+            diagnostics: log)
+        return { sampleData in
+            StoreOutbox(
+                store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
+                runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) },
+                paused: { sampleData.isOn }, sendsInProcess: { await InProcessSending.allowed })
+        }
+    }
+
+    /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
+    /// imports or the watch context can use the empty list of a fresh store; a fresh install with no snapshot
+    /// holds them until one arrives or the owner chooses (DEC-062).
+    static func openStore(in root: URL, defaults: UserDefaults) throws -> (PhoneStore, ZoneBackup) {
+        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
+        return (store, ZoneRestore.start(store: store, defaults: defaults))
+    }
+
+    /// Sample data's gate (item 12G): entered only on a fresh phone, never paired, not recording and with
+    /// nothing in its store (points, outbox rows, import runs, deletions or zones).
+    static func sampleEntryAllowed(
+        store: PhoneStore, hub: HubClient, engine: PhoneTrackingEngine
+    ) -> @MainActor () async -> Bool {
+        { [weak engine] in
+            guard let engine, !engine.isRunning else { return false }
+            guard case .unpaired = await hub.connectionState() else { return false }
+            return (try? await store.holdsNothingRecorded()) == true
+        }
+    }
+
+    /// The engine's zone gate: shut while sample data is on, so nothing (launch, foreground, watchdog, region
+    /// exit or a user start) starts recording then.
+    static func recordingGate(
+        zonesSettled: @escaping @Sendable () -> Bool, sampleData: SampleDataSwitch
+    ) -> @Sendable () -> Bool {
+        { !sampleData.isOn && zonesSettled() }
+    }
+
+    /// The features' environment with every seam sample data affects switched (`DemoMode`), and deletions
+    /// announced to every reader (`BroadcastingDeletions`). The import sink stays the store's own: imports cast
+    /// it to its preview and undo seams; `ImportRuntime` refuses every import while sample data is on.
+    static func switched(by sampleData: SampleDataSwitch, _ base: AppEnvironment) -> AppEnvironment {
+        var environment = base
+        environment.pointSink = SampleSwitchedSink(real: base.pointSink, sampleData: sampleData)
+        environment.zones = SampleSwitchedZones(real: base.zones, sampleData: sampleData)
+        environment.outbox = SampleSwitchedOutbox(real: base.outbox, sampleData: sampleData)
+        environment.deletions = BroadcastingDeletions(
+            base: SampleSwitchedDeletions(real: base.deletions, sampleData: sampleData))
+        environment.history = switchedHistory(base.history, sampleData: sampleData)
+        environment.routeTiles = base.routeTiles.map { SampleSwitchedRouteTiles(real: $0, sampleData: sampleData) }
+        return environment
+    }
+
+    /// The history the features read: the owner's, or the in-memory sample while sample data is on.
+    static func switchedHistory(_ history: any HistoryReading, sampleData: SampleDataSwitch) -> any HistoryReading {
+        let sample = DemoHistory(today: DemoHistory.today(), utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60)
+        return SampleSwitchedHistory(real: history, sample: sample, sampleData: sampleData)
+    }
+
     /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
     /// each change of location access while the app runs. Opens the store first, before the settings, the
     /// install id or any other folder is read or written: before the first unlock after a restart that open
@@ -133,11 +204,11 @@ struct AppServices {
     static func make(
         defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
         authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in },
-        relaunchEvent: @escaping @Sendable () -> Void = {}
+        relaunchEvent: @escaping @Sendable (UnheardLocationEvent) -> Void = { _ in }
     ) throws -> AppServices {
         let root = supportDirectory()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
+        let (store, zoneBackup) = try openStore(in: root, defaults: defaults)
         let identity = BuildInfo.identity()
         let installID = InstallIdentity.load(defaults: defaults)
         let log = JSONLinesDiagnosticsLog(
@@ -146,60 +217,90 @@ struct AppServices {
         _ = backupExcludedDirectory(watchLogDirectory())
         let keychain = KeychainStore()
         let hub = HubClient(secureStore: keychain, diagnostics: log)
-        let uploader = BackgroundBatchUploader(
-            secureStore: keychain, directory: backupExcludedDirectory(root.appendingPathComponent("uploads", isDirectory: true)),
-            diagnostics: log)
-        let outbox = StoreOutbox(
-            store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
-            runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) })
+        // Sample data (DemoMode): read before the outbox and the engine, so a relaunch in sample mode sends and
+        // records nothing. `DemoMode` sets it again from the same flag (or the UI tests' argument).
+        let sampleData = SampleDataSwitch(isOn: defaults.bool(forKey: DemoMode.key))
+        let outbox = makeOutbox(store: store, hub: hub, keychain: keychain, installID: installID, log: log)(sampleData)
         // The history cache is derived data: a folder that cannot be set up must not stop tracking, and the
         // cache copes with a missing folder (it just stays empty), so the build carries on without it.
         let history = HistoryStore(
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
-        let sink = FlushingPointSink(base: store.pointSink, outbox: outbox)
-        let zones = store.zoneStore
+        let sink = FlushingPointSink(base: store.pointSink, outbox: outbox), zones = store.zoneStore
         let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
         let tracking = WatchdogTrackingState(defaults: defaults)
         let regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
-            regionMonitor: regionMonitor, recentPoint: { await tracking.lastRecordedAt },
-            engineRunning: { await tracking.isRunning }, restart: { await tracking.restart() }, log: log,
+            regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
+            engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: tracking.restoreProbedSleep(probe:),
+            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled,
+            currentAuthorization: { location.authorization() }, log: log,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
-        regionMonitor.start { [weak watchdog] event in await watchdog?.regionDidExit(event) }
+        regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
-            source: location, sink: RecordingPointSink(
-                base: sink, watchdog: watchdog, lastFix: lastFix, recorded: { await tracking.didRecord($0) },
-                seen: { await tracking.noteFix($0) }), zones: zones,
-            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor)
+            source: location, sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
+            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
+            zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
+        engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
+        // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
+        // when it pauses, sleeps in a zone or is stopped.
+        engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
+        // Every usable fix pushes it, stored or not (an open stay stores nothing within its radius).
+        engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         tracking.engine = engine
-        let environment = AppEnvironment(
+        // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
+        let environment = switched(by: sampleData, AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
-            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink)
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink,
+            routeTiles: RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())))
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
-            supportDirectory: root,
-            lastPhonePoint: {
+            zoneBackup: zoneBackup, supportDirectory: root, lastPhonePoint: {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()
-            }, hasLiveFix: { await tracking.lastFix != nil })
+            }, hasLiveFix: { await tracking.lastFix != nil },
+            demo: DemoMode(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
+    }
+}
+
+/// Whether the outbox may send a batch in process: the app is not in the background, or the engine holds
+/// an open location stream, which keeps the process running there. In a zone sleep, or after a background
+/// launch for the upload session, the process can be suspended at any moment, so the batch goes to the
+/// background session.
+@MainActor
+enum InProcessSending {
+    static var allowed: Bool {
+        if UIApplication.shared.applicationState != .background { return true }
+        guard let engine = ShellLauncher.shared.model?.services.engine else { return false }
+        return engine.isRunning && !engine.isZoneSleeping
     }
 }
 
 /// Extra running time from the system (`UIApplication` background task) for work that must not be cut
-/// off by a suspension, such as the outbox's in-process send of a stale upload. The task always ends,
-/// when the work finishes or fails, or when the system's time runs out.
+/// off by a suspension, such as the outbox's in-process sends. The task always ends, when the work
+/// finishes or fails, or shortly after the system's time runs out: the expiration handler sets the
+/// `BackgroundTimeExpiry` bound around the work, so an upload in flight is handed to the background
+/// session, and the task ends once the work returns or `handOverAllowance` has passed.
 @MainActor
 final class BackgroundTimeGrant {
+    /// What the expiration handler leaves the work to hand its batch over (a file write and a task start).
+    static let handOverAllowance: Duration = .seconds(1)
+
     private var identifier: UIBackgroundTaskIdentifier = .invalid
 
-    private func begin(named name: String) {
+    private func begin(named name: String, expiry: BackgroundTimeExpiry) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
-            MainActor.assumeIsolated { self.end() }
+            MainActor.assumeIsolated {
+                expiry.expire()
+                Task { @MainActor in
+                    try? await Task.sleep(for: Self.handOverAllowance)
+                    self.end()
+                }
+            }
         }
     }
 
@@ -210,13 +311,14 @@ final class BackgroundTimeGrant {
     }
 
     nonisolated static func run(named name: String, _ body: @Sendable () async throws -> Void) async throws {
+        let expiry = BackgroundTimeExpiry()
         let grant = await MainActor.run {
             let grant = BackgroundTimeGrant()
-            grant.begin(named: name)
+            grant.begin(named: name, expiry: expiry)
             return grant
         }
         do {
-            try await body()
+            try await BackgroundTimeExpiry.$current.withValue(expiry) { try await body() }
         } catch {
             await grant.end()
             throw error

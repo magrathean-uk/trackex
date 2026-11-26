@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The single-use invitation printed by `trackex-hub invite` (interface 6).
 public struct HubInvitation: Sendable, Hashable {
@@ -73,13 +74,20 @@ public struct DaySummary: Sendable, Hashable {
     /// Nil when no displayed point has a known speed.
     public var maxSpeed: Double?
     public var pointCount: Int
+    /// Set by the phone, never sent by the hub: an area deletion the hub had not confirmed when this summary
+    /// was requested may cover some of its points, so its figures may still count removed points.
+    public var figuresPending: Bool
 
-    public init(date: LocalDay, distanceMetres: Double, durationSeconds: Int, maxSpeed: Double?, pointCount: Int) {
+    public init(
+        date: LocalDay, distanceMetres: Double, durationSeconds: Int, maxSpeed: Double?, pointCount: Int,
+        figuresPending: Bool = false
+    ) {
         self.date = date
         self.distanceMetres = distanceMetres
         self.durationSeconds = durationSeconds
         self.maxSpeed = maxSpeed
         self.pointCount = pointCount
+        self.figuresPending = figuresPending
     }
 }
 
@@ -170,9 +178,9 @@ public protocol HubAPI: Sendable {
     func rotate() async throws -> HubCredential
     /// Revokes the bearer on the hub (401 counts as already revoked) and removes it from the Keychain.
     func revoke() async throws
-    /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`.
-    /// `deviceID` is the app install's stable identifier, part of the idempotency key.
-    func ingest(_ points: [Point], deviceID: String) async throws
+    /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`. Each point goes out
+    /// under `identity.deviceID(for:)`, part of the idempotency key.
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage>
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
@@ -181,12 +189,43 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
-    /// How many connections to the hub have been verified (TLS handshake accepted against the pin) since
-    /// launch. A read that is still waiting for its first reply while this has risen did reach the hub,
-    /// which is therefore slow rather than unreachable. Defaults to 0 for a hub that cannot tell.
-    func contactCount() async -> Int
+    /// `POST /v1/points/delete-keys` (DEC-058, DEC-060): removes and tombstones the keys (`import`, timestamp,
+    /// `source`) of an undone import that its own run (`run`, the `trackex_import_run` token) wrote or that the
+    /// hub does not hold yet; 1 to 1000 timestamps of one import source, no coordinates.
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
+}
+
+/// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because
+/// another import run (or a client from before run tokens) wrote them (DEC-060).
+public struct DeleteKeysReply: Sendable, Hashable {
+    public var deleted: Int
+    public var kept: Int
+
+    public init(deleted: Int, kept: Int) {
+        self.deleted = deleted
+        self.kept = kept
+    }
+}
+
+/// Whether one history read's own connection got through TLS verification against the pin. A read binds a
+/// probe with `HubReach.$current` around its requests; the hub client marks it when a connection made for
+/// a request of that read is verified. A read that is still waiting for its first reply with the probe
+/// marked did reach the hub, which is therefore slow rather than unreachable. Requests made outside the
+/// read (an upload) never see the probe, so they cannot mark it.
+public final class HubReach: Sendable {
+    @TaskLocal public static var current: HubReach?
+
+    private let reached = OSAllocatedUnfairLock(initialState: false)
+
+    public init() {}
+
+    public var hasReached: Bool { reached.withLock { $0 } }
+    public func markReached() { reached.withLock { $0 = true } }
 }
 
 extension HubAPI {
-    public func contactCount() async -> Int { 0 }
+    /// `ingest` from the phone install `deviceID`, with no recorded watch installs.
+    public func ingest(_ points: [Point], deviceID: String) async throws {
+        try await ingest(points, identity: UploadIdentity(install: deviceID))
+    }
 }

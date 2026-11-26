@@ -1,12 +1,15 @@
 import Foundation
 import Synchronization
 
-/// Why a flush starts. New points respect the backoff; a relaunch or a background URLSession wake
-/// is a fresh chance the system granted, so it clears the backoff first.
+/// Why a flush starts. New points and Send again respect the backoff; a relaunch or a background
+/// URLSession wake is a fresh chance the system granted, so it clears the backoff first.
 public enum OutboxFlushTrigger: Sendable, Hashable {
     case newPoints
     case relaunch
     case backgroundSession
+    case sendAgain
+
+    var clearsBackoff: Bool { self == .relaunch || self == .backgroundSession }
 }
 
 /// Points in a flush where a test can stop the outbox as if the process died (see `CrashSafety`).
@@ -43,6 +46,41 @@ public struct OutboxBackoff: Sendable, Hashable {
 /// Runs `body` with time the system grants to finish it (in the app, a `UIApplication` background
 /// task). The default simply runs it.
 public typealias OutboxBackgroundTime = @Sendable (_ body: @Sendable () async throws -> Void) async throws -> Void
+
+/// Set when the time `OutboxBackgroundTime` granted is about to run out: the app is about to be suspended.
+/// The app's grant binds one as `current` around the body it runs and calls `expire()` from the system's
+/// expiration handler; the outbox then cancels an in-process upload and hands its batch to the background
+/// session before the body returns.
+public final class BackgroundTimeExpiry: Sendable {
+    @TaskLocal public static var current: BackgroundTimeExpiry?
+
+    private let state = Mutex<(expired: Bool, handlers: [@Sendable () -> Void])>((false, []))
+
+    public init() {}
+
+    public var hasExpired: Bool { state.withLock { $0.expired } }
+
+    /// Runs every registered handler once; later calls do nothing.
+    public func expire() {
+        let handlers = state.withLock { state -> [@Sendable () -> Void] in
+            guard !state.expired else { return [] }
+            state.expired = true
+            defer { state.handlers = [] }
+            return state.handlers
+        }
+        for handler in handlers { handler() }
+    }
+
+    /// Runs `handler` on expiry, or at once when it has already expired.
+    func onExpiry(_ handler: @escaping @Sendable () -> Void) {
+        let now = state.withLock { state -> Bool in
+            if state.expired { return true }
+            state.handlers.append(handler)
+            return false
+        }
+        if now { handler() }
+    }
+}
 
 /// Thrown by the test fault hook: the outbox stops as if the process died, writing nothing more.
 struct OutboxAbort: Error {}

@@ -207,6 +207,7 @@ mod tests {
             synthetic: false,
             break_before: false,
             keep: false,
+            import_run: None,
         }
     }
 

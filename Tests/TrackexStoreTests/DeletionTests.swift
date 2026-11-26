@@ -128,6 +128,25 @@ import TrackexCore
         #expect(try store.rowCount("outbox_operation") == 0)
     }
 
+    @Test func aPolarPurgeIncludesTheFullLongitudeRange() async throws {
+        let store = try PhoneStore.inMemory()
+        let centre = Coordinate(latitude: 90, longitude: -180)
+        let circle = ZoneCircle(centre: centre, radiusMetres: 100)
+        var inside = makePoint(0)
+        inside.latitude = centre.latitude
+        inside.longitude = 180
+        var outside = makePoint(10)
+        outside.latitude = centre.latitude - 1
+        outside.longitude = inside.longitude
+        let receipt = try await store.pointSink.commit([inside, outside], origin: .phone, endOfStream: true)
+        try #require(receipt.stored == 2)
+
+        let ticket = try await store.deleteLocally(.area(circle))
+        #expect(ticket.localDeleted == 1)
+        #expect(try await store.pendingPoints().map(\.timestamp) == [outside.timestamp])
+        #expect(try store.rowCount("point") == 1)
+    }
+
     @Test func tombstonesArePermanentAcrossReopening() async throws {
         let db = try TempDatabase()
         let clock = TestClock()
@@ -139,5 +158,21 @@ import TrackexCore
         let receipt = try await store.pointSink.commit([makePoint(-60)], origin: .phone, endOfStream: true)
         #expect(receipt.droppedByTombstone == 1)
         #expect(try await store.tombstones().count == 1)
+    }
+
+    /// R1-ALERTS round 4: deleting a day again by date after the hub acknowledged its delete, with no local
+    /// points left, queues no second delete or tombstone and returns the acknowledged ticket.
+    @Test func deletingAnAcknowledgedDeletedDayAgainQueuesNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        let first = try await store.deleteLocally(.day(day1))
+        try await store.markInFlight(first.id.rawValue)
+        try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 2)
+        let second = try await store.deleteLocally(.day(day1))
+        #expect(second.id == first.id)
+        #expect(second.localDeleted == 0)
+        #expect(try store.rowCount("tombstone") == 1)
+        #expect(try await store.operations().isEmpty)
+        #expect(try store.rowCount("outbox_operation") == 1)
     }
 }

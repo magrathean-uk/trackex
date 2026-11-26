@@ -88,6 +88,40 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out[1].timestamp < out[2].timestamp)
     }
 
+    /// #12: two outside fixes whose chord would cross the zone, either side of a discontinuity, whole or split
+    /// between calls: both raw fixes pass, the break stays, no rim point and no line across.
+    @Test(arguments: [false, true])
+    func zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap(splitCalls: Bool) {
+        var broken = pt(30, east: 300, north: 20)
+        broken.breakBefore = true
+        let late = pt(30 + Int(Contract.segmentGapSeconds) + 1, east: 300, north: 20)
+        for (second, expectedBreaks) in [(broken, [false, true]), (late, [false, false])] {
+            let input = [pt(0, east: -300, north: 20), second]
+            var out: [Point]
+            if splitCalls {
+                var state = ZoneFilterState()
+                let f = ZoneFilter()
+                out = f.filter([input[0]], zones: [zone], state: &state)
+                out += f.filter([input[1]], zones: [zone], state: &state)
+                out += f.finish(zones: [zone], state: &state)
+            } else {
+                out = run(input, [zone])
+            }
+            #expect(out.map(\.timestamp) == input.map(\.timestamp))
+            #expect(out.map(\.synthetic) == [false, false])
+            #expect(out.map(\.breakBefore) == expectedBreaks)
+            #expect(RouteSegments.split(out).allSatisfy { $0.count == 1 }, "no line across the discontinuity")
+        }
+    }
+
+    @Test func zoneFilterBreakOnAHiddenFixPassesToTheNextOneEmitted() {
+        var hidden = pt(30, east: 0, north: 0)
+        hidden.breakBefore = true
+        let out = run([pt(0, east: -300, north: 20), hidden, pt(60, east: 300, north: 20)], [zone])
+        #expect(out.first?.breakBefore == false)
+        #expect(out.count >= 2 && out[1].breakBefore, "the first point after the hidden break starts a segment")
+    }
+
     @Test func farAwayChordIsNotSplitNorKept() {
         let out = run([pt(0, east: -300, north: 300), pt(30, east: 300, north: 300)], [zone])
         #expect(out.count == 2 && out.allSatisfy { !$0.keep && !$0.synthetic })
@@ -138,6 +172,44 @@ private struct SplitMix: RandomNumberGenerator {
                 + f.finish(zones: [zone], state: &state)
             #expect(out == whole, "cut at \(cut)")
         }
+    }
+
+    /// COR-5: a zone added between two calls must not let the point held under the old zones through.
+    @Test func zoneAddedAfterTheHeldPointDropsIt() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [], state: &state)
+        #expect(first.map(\.timestamp) == [pt(0, east: 0).timestamp], "the last point waits")
+        let added = circle(east: 100, radius: 30)
+        let second = f.filter([pt(20, east: 300)], zones: [added], state: &state) + f.finish(zones: [added], state: &state)
+        #expect(!second.contains { gap($0.coordinate, added) < 0 }, "no stored point lies inside the new zone")
+        #expect(second.first?.synthetic == true && second.first?.breakBefore == true,
+                "the track starts again at the new zone's rim with a break")
+        #expect(second.last?.timestamp == pt(20, east: 300).timestamp)
+    }
+
+    /// COR-5 review: the end-of-stream commit judges the held point against the current zones too.
+    @Test func finishDropsAHeldPointInsideAZoneAddedSince() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [], state: &state)
+        #expect(first.map(\.timestamp) == [pt(0, east: 0).timestamp], "the last point waits")
+        let added = circle(east: 100, radius: 30)
+        #expect(f.finish(zones: [added], state: &state).isEmpty, "the held point now lies inside a zone")
+    }
+
+    /// COR-5 review: a point hidden by zone A, then A removed while the next edge enters zone B. The
+    /// first point emitted after the hidden one must still carry the break.
+    @Test func removingTheZoneOfAHiddenPointKeepsTheBreakWhenAnotherZoneHidesTheNextEdge() {
+        let f = ZoneFilter()
+        var state = ZoneFilterState()
+        let zoneA = circle(east: 100, radius: 30), zoneB = circle(east: 300, radius: 30)
+        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [zoneA, zoneB], state: &state)
+        #expect(first.last?.synthetic == true, "the track stops at A's rim")
+        let second = f.filter([pt(20, east: 400)], zones: [zoneB], state: &state)
+        #expect(!second.isEmpty)
+        #expect(second.first?.breakBefore == true, "a hidden point lies between A's rim and the next emitted point")
+        #expect(second.allSatisfy { gap($0.coordinate, zoneB) >= 0 })
     }
 
     @Test func finishStartsAFreshStream() {

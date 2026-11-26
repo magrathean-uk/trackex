@@ -1,0 +1,46 @@
+/* Shared iPhone sheet for first run and the offline licence reader. */
+.release-page { position: absolute; inset: 56px 0 30px; display: flex; flex-direction: column; }
+.release-top { display: flex; align-items: center; gap: 12px; padding: 0 20px; min-height: 48px; }
+.release-top a { display: inline-flex; min-height: 44px; align-items: center; gap: 3px; }
+.step-track { display: flex; flex: 1; gap: 4px; }
+.step-track i { flex: 1; height: 4px; border-radius: 2px; background: var(--surfaceControl); }
+.step-track i.done { background: var(--trackexAccent); }
+.release-body { flex: 1; min-height: 0; overflow: auto; padding: 20px; scrollbar-width: thin; }
+.release-body h2 { margin: 16px 0 8px; text-wrap: balance; }
+.release-body h3 { margin: 20px 0 8px; }
+.release-body p { margin: 0 0 16px; }
+.release-body a, .release-bottom a { text-decoration: none; }
+.hero-tile { width: 64px; height: 64px; border-radius: var(--radiusFloating); display: grid; place-items: center;
+  background: color-mix(in srgb, var(--trackexAccent) 12%, var(--surfaceBase)); color: var(--trackexAccent); }
+.hero-tile svg { width: 32px; height: 32px; stroke-width: 1.7; }
+.welcome-art { position: relative; height: 210px; overflow: hidden; border: 1px solid var(--hairline); border-radius: var(--radiusFloating); background: var(--mapBackdrop); }
+.welcome-art canvas { width: 100%; height: 100%; opacity: .65; }
+.welcome-art img { position: absolute; bottom: 16px; left: 16px; width: 74px; border-radius: var(--radiusFloating); }
+.release-bottom { padding: 12px 20px 4px; border-top: 1px solid var(--hairline); background: var(--surfaceBase); display: grid; gap: 4px; }
+.release-bottom a, .inline-action { display: flex; justify-content: center; align-items: center; gap: 8px; text-align: center; min-height: 44px; }
+.release-bottom a.primary { border-radius: 24px; min-height: 50px; background: var(--trackexAccent); color: var(--onFill); }
+.fact, .legal-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 12px; }
+.fact + .fact, .legal-row + .legal-row { border-top: 1px solid var(--hairline); }
+.fact > svg { color: var(--trackexAccent); }
+.fact small, .legal-row small { display: block; color: var(--textSecondary); margin-top: 3px; }
+.fact .good { color: var(--statusOK); }
+.fact .bad { color: var(--statusError); }
+.fact .pending { color: var(--textTertiary); }
+.fact button { margin-left: auto; background: var(--surfaceControl); border: 0; border-radius: 8px; min-height: 44px; padding: 4px 10px; cursor: pointer; }
+.fact .t-code { overflow-wrap: anywhere; }
+.fixture-note { background: var(--surfaceRaised); border-radius: var(--radiusCard); padding: 14px; }
+.release-body .fixture-note p:last-child { margin: 0; }
+.finder { width: 100%; height: 148px; border-radius: var(--radiusFloating); background: var(--mapBackdrop); display: grid; place-items: center; border: 1px solid var(--hairline); }
+.finder svg { width: 88px; height: 88px; stroke-width: 1; color: var(--textSecondary); }
+.fallbacks, .filters { display: flex; align-items: center; gap: 8px; }
+.fallbacks a { flex: 1; }
+.release-body progress { width: 100%; accent-color: var(--trackexAccent); height: 6px; }
+.legal-row { color: var(--textPrimary); }
+.legal-row > .i:first-child { color: var(--trackexAccent); }
+.legal-row > .i:last-child { margin-left: auto; color: var(--textTertiary); }
+.release-body input { width: 100%; min-height: 44px; background: var(--surfaceControl); border-radius: var(--radiusCard); border: 1px solid var(--hairline); padding: 8px 12px; }
+.filters { margin: 6px 0 12px; }
+.filters button { border: none; background: none; padding: 4px 0; min-height: 44px; cursor: pointer; }
+.filters span { display: block; padding: 4px 12px; border-radius: 18px; background: var(--surfaceControl); }
+.filters [aria-pressed="true"] span { background: var(--trackexAccent); color: var(--onFill); }
+.release-body blockquote { padding: 12px 16px; margin: 8px 0; border-left: 2px solid var(--hairline); }

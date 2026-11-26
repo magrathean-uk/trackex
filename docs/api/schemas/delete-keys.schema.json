@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/points/delete-keys request (interface 5, import undo)",
+  "description": "Keys (import, timestamp, source) of one import run's points; a stored row goes only when its import_run equals run. No coordinates.",
+  "type": "object",
+  "properties": {
+    "source": {
+      "enum": [
+        "health",
+        "gpx",
+        "timeline"
+      ]
+    },
+    "run": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,64}$",
+      "description": "The import run token the phone sent as trackex_import_run."
+    },
+    "timestamps": {
+      "type": "array",
+      "items": {
+        "$ref": "defs.schema.json#/$defs/utc_timestamp"
+      },
+      "minItems": 1,
+      "maxItems": 1000
+    }
+  },
+  "required": [
+    "source",
+    "run",
+    "timestamps"
+  ],
+  "additionalProperties": false
+}

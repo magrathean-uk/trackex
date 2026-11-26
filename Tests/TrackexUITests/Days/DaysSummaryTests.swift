@@ -1,0 +1,53 @@
+import Testing
+import TrackexCore
+@testable import TrackexUI
+
+@Suite struct DaysSummaryTests {
+    private func day(_ text: String, metres: Double = 1000, speed: Double? = 5) -> DaySummary {
+        DaySummary(date: LocalDay(text)!, distanceMetres: metres, durationSeconds: 600, maxSpeed: speed, pointCount: 10)
+    }
+
+    @Test func periodsCountThisMonthAndYear() {
+        let days = [day("2026-11-01", metres: 1500.4), day("2026-11-24", metres: 2000.3), day("2026-03-02"), day("2025-11-24")]
+        let summary = DaysSummary(days: days, today: LocalDay("2026-11-24")!)
+        #expect(summary.thisMonth.days == 2)
+        #expect(abs(summary.thisMonth.metres - 3500.7) < 0.0001)
+        #expect(summary.thisYear.days == 3)
+    }
+
+    @Test func emptyIndexHasZeroPeriodsAndNoRecords() {
+        let summary = DaysSummary(days: [], today: LocalDay("2026-11-24")!)
+        #expect(summary.thisMonth == DaysSummary.Period(days: 0, metres: 0))
+        #expect(summary.longest == nil && summary.fastest == nil && summary.streak == nil)
+    }
+
+    @Test func recordsPreferTheMostRecentTieAndSkipUnknownSpeed() {
+        let days = [
+            day("2026-01-01", metres: 5000, speed: 30), day("2026-02-01", metres: 5000, speed: 30),
+            day("2026-03-01", metres: 100, speed: nil)
+        ]
+        let summary = DaysSummary(days: days, today: LocalDay("2026-11-24")!)
+        #expect(summary.longest?.date == LocalDay("2026-02-01"))
+        #expect(summary.fastest?.date == LocalDay("2026-02-01"))
+        let unknown = DaysSummary(days: [day("2026-03-01", speed: nil)], today: LocalDay("2026-11-24")!)
+        #expect(unknown.fastest == nil)
+    }
+
+    @Test func streakCrossesMonthAndYearBoundaries() {
+        let days = [
+            day("2025-12-30"), day("2025-12-31"), day("2026-01-01"), day("2026-03-28"), day("2026-03-29"),
+            day("2026-03-30"), day("2026-03-31"), day("2024-02-28"), day("2024-02-29"), day("2024-03-01")
+        ]
+        let summary = DaysSummary(days: days, today: LocalDay("2026-11-24")!)
+        #expect(summary.streak?.length == 4)
+        #expect(summary.streak?.end == LocalDay("2026-03-31"))
+        #expect(DaysSummary.next(LocalDay("2024-02-28")!) == LocalDay("2024-02-29"))
+    }
+
+    @Test func monthsGroupNewestFirstAndDropDuplicates() {
+        let days = [day("2026-10-05"), day("2026-11-02"), day("2026-11-20"), day("2026-11-02"), day("2025-11-20")]
+        let groups = DaysMonth.groups(days)
+        #expect(groups.map(\.id) == ["2026-11", "2026-10", "2025-11"])
+        #expect(groups[0].days.map(\.date) == [LocalDay("2026-11-20")!, LocalDay("2026-11-02")!])
+    }
+}

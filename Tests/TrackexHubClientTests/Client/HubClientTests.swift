@@ -219,7 +219,8 @@ struct HubClientPairingTests {
         let stub = try await pairingStub(certificate) { _ in .json(401, #"{"error":{"code":"unauthorized","message":"x"}}"#) }
         let log = TransferLog()
         let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5, diagnostics: log)
-        _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
+        let invite = invitation(stub, pin: certificate.pin)
+        _ = try await client.pair(invite, deviceName: "G iPhone")
         await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
         await #expect(throws: HubError.unauthorized) { try await client.deleteDay(day) }
         try await client.forgetPairing(source: "settings")
@@ -229,6 +230,7 @@ struct HubClientPairingTests {
         #expect(log.events.allSatisfy { $0.kind == .session })
         let text = String(describing: log.events)
         #expect(!text.contains(certificate.pin) && !text.contains("127.0.0.1"))
+        #expect(!text.contains(invite.code) && !text.contains("trkx_fixturetokenNOTREAL_000000000000000"))
     }
 
     @Test func aRefusedPairingWritesPairFailedWithTheStatus() async throws {
@@ -267,6 +269,26 @@ struct HubClientPairingTests {
         stub.stop()
         await #expect(throws: HubError.unreachable) { try await client.revoke() }
         if case .paired = await client.pairingState() {} else { Issue.record("bearer dropped before the hub confirmed") }
+    }
+
+    @Test func anUnreachableHubKeepsTheURLErrorBehindHubErrorUnreachable() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"result":"ok"}"#) }
+        let client = try await pairedClient(stub, certificate)
+        stub.stop()
+        let cause = HubFailureCause()
+        await #expect(throws: HubError.unreachable) {
+            try await HubFailureCause.$current.withValue(cause) {
+                try await client.ingest(outboxTrack(from: 0, count: 1), deviceID: outboxDeviceID)
+            }
+        }
+        let recorded = try #require(cause.recorded)
+        #expect(recorded.domain == NSURLErrorDomain)
+        #expect(recorded.code < 0)
+        #expect(Set(cause.fields.keys).isSubset(of: [
+            "error_domain", "error_code", "underlying_error_domain", "underlying_error_code"
+        ]))
+        #expect(!String(describing: cause.fields).contains("127.0.0.1"))
     }
 
     @Test func callsBeforePairingFailWithNotPaired() async throws {

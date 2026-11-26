@@ -71,7 +71,7 @@ private struct Tile {
 struct MapOverlayTests {
     private func renderer(_ days: [DayTrack], clip: [ZoneCircle]) -> GlowOverlayRenderer {
         let renderer = GlowOverlayRenderer(overlay: GlowOverlay(), renderer: GlowRenderCore())
-        renderer.show(GlowOverlayContent(days: days, clipCircles: clip, colourBySpeed: true, revision: 1))
+        renderer.show(GlowOverlayContent(days: days, clipCircles: clip, revision: 1))
         return renderer
     }
 
@@ -115,20 +115,48 @@ struct MapOverlayTests {
         #expect(tile.totalLit() == 0)
     }
 
-    @Test("A 5 km clip circle covers its whole zone, measured on the contract sphere", arguments: [0.0, 51, 70, -45])
+    @Test(
+        "A 5 km clip circle covers its whole zone, measured on the contract sphere",
+        arguments: [0.0, 51, 70, -45, 84, -84])
     func clipScaleCoversZone(latitude: Double) {
         let projection = MapPointProjection(origin: MKMapRect.world.origin)
         let centre = Coordinate(latitude: latitude, longitude: 10)
         let radiusMetres = 5000.0
-        let drawn = Double(projection.unitsPerMetre(at: centre)) * radiusMetres
+        let drawn = Double(projection.unitsPerMetre(across: ZoneCircle(centre: centre, radiusMetres: radiusMetres))) * radiusMetres
         let middle = projection.point(for: centre)
         for bearing in stride(from: 0.0, to: 360, by: 15) {
             let rim = projection.point(for: destination(from: centre, metres: radiusMetres, bearing: bearing))
             let distance = Double(hypot(rim.x - middle.x, rim.y - middle.y))
             #expect(distance <= drawn, "bearing \(bearing)")
         }
-        // The margin stays small: under half a percent of the radius at every latitude tested.
-        #expect(drawn <= radiusMetres * sphereUnitsPerMetre(latitude) * 1.005)
+        // The margin stays small: under half a percent over the scale at the zone's poleward edge.
+        let edge = abs(latitude) + radiusMetres / Contract.earthRadiusMetres * 180 / .pi
+        #expect(drawn <= radiusMetres * sphereUnitsPerMetre(edge) * 1.005)
+    }
+
+    @Test("A route just inside a 5 km zone at the latitude limit is clipped out of the drawing")
+    func clipHoldsAtLatitudeLimit() throws {
+        // Review of d436696, blocker 4: 4,998 m poleward of a zone centred at 84 degrees projects beyond a circle
+        // scaled at the centre (5,016.75 m against 5,012.50 m), so the route showed inside its zone.
+        for latitude in [ZoneCircle.maxZoneCentreLatitude, -ZoneCircle.maxZoneCentreLatitude] {
+            let projection = MapPointProjection(origin: MKMapRect.world.origin)
+            let zone = ZoneCircle(centre: Coordinate(latitude: latitude, longitude: 10), radiusMetres: 5000)
+            let inside = projection.point(for: destination(from: zone.centre, metres: 4998, bearing: latitude > 0 ? 0 : 180))
+            let size = 64
+            let context = try #require(CGContext(
+                data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+            // One pixel per 10 map points (about 0.15 m here), centred on the point.
+            context.translateBy(x: CGFloat(size / 2), y: CGFloat(size / 2))
+            context.scaleBy(x: 0.1, y: 0.1)
+            context.translateBy(x: -inside.x, y: -inside.y)
+            GlowRenderCore.clipOut([zone], projection: projection, in: context)
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: inside.x - 20, y: inside.y - 20, width: 40, height: 40))
+            let data = try #require(context.data)
+            let lit = data.load(fromByteOffset: (size / 2) * context.bytesPerRow + size / 2, as: UInt8.self)
+            #expect(lit == 0, "latitude \(latitude)")
+        }
     }
 }
 

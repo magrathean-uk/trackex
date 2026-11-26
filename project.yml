@@ -30,6 +30,10 @@ targets:
     sources:
       - path: App/iOS
         excludes: [Info.plist, Trackex.entitlements]
+      - path: LICENSE
+        buildPhase: resources
+      - path: NOTICE
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex

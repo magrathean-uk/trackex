@@ -1,0 +1,43 @@
+# PyPI package of the hub: platform wheels that carry the trackex-hub binary (maturin "bin"
+# bindings, the way ruff and uv ship), so `pipx install trackex-hub` works on macOS, Linux and
+# WSL without Rust. Build with hub/scripts/build-wheels.sh, which stages this file with the crate,
+# the PyPI readme and the licence files into a build directory: the readme and licence files
+# named below exist only there, so maturin is never run in hub/ itself.
+[build-system]
+requires = ["maturin==1.16.0"]
+build-backend = "maturin"
+
+[project]
+name = "trackex-hub"
+dynamic = ["version"]
+description = "Self-hosted hub for Trackex location history: the phone uploads, the hub stores and serves the map"
+readme = "PYPI-README.md"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"]
+requires-python = ">=3.9"
+authors = [{ name = "Magrathean UK Ltd" }]
+keywords = ["location", "self-hosted", "gps", "history", "sqlite"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Rust",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+]
+
+[project.urls]
+Homepage = "https://magrathean.uk/solutions/trackex/"
+Documentation = "https://magrathean.uk/solutions/trackex/"
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "Cargo.toml"
+locked = true
+strip = true
+
+# No CycloneDX SBOM in the wheel: it would name the build directory, and the wheel carries only
+# the binary, METADATA and the licence files (the dependency list ships in THIRD-PARTY-NOTICES.md).
+[tool.maturin.sbom]
+rust = false

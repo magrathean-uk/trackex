@@ -62,6 +62,23 @@ private struct WatchdogForwardingSink: PointSink {
         #expect(monitor.circles.map(\.centre) == [Fix.sample(at: 5, north: 0).coordinate])
     }
 
+    /// The silent-tracking alert follows the engine: moving while streaming, quiet on a pause, moving again
+    /// on the pause exit, quiet on the stop.
+    @Test func activityFollowsPauseResumeAndStop() async {
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource(segments: [[
+            Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
+        ], [.stationary(false), Fix.event(at: 400, north: 400)]], holdsOpen: true), pauseRegion: monitor)
+        var seen: [TrackingActivity] = []
+        rig.engine.onActivity = { seen.append($0) }
+        rig.engine.start(launch: .user)
+        await rig.settle { !monitor.circles.isEmpty }
+        rig.engine.pauseRegionDidExit(at: nil)
+        await rig.settle { rig.sink.points.contains { $0.timestamp == Fix.time(400) } }
+        rig.engine.stop()
+        #expect(seen == [.moving, .quiet(.pause), .moving, .quiet(.stop)])
+    }
+
     @Test func anExitWhilePausedResumesLiveUpdates() async {
         let monitor = FakePauseRegionMonitor()
         let rig = await pausedRig(monitor)
@@ -110,6 +127,17 @@ private struct WatchdogForwardingSink: PointSink {
         #expect(monitor.circles.map(\.centre) == [0, 500].map { Fix.sample(at: 0, north: $0).coordinate })
         let lines = rig.diagnostics.events(.session).filter { field($0, "state") == .string("pause_region") }
         #expect(lines.map { field($0, "recentred") } == [.bool(false), .bool(true)])
+    }
+
+    @Test func aDelayedSampleDoesNotConsumeThePauseRecentre() async {
+        let monitor = FakePauseRegionMonitor()
+        let recent = Fix.sample(at: 10, north: 0)
+        let next = Fix.sample(at: 20, north: 500)
+        let rig = EngineRig(ScriptedLocationSource([
+            .sample(recent), .stationary(true), Fix.event(at: 5, north: 200), .sample(next)
+        ]), pauseRegion: monitor)
+        _ = await rig.run()
+        #expect(monitor.circles.map(\.centre) == [recent.coordinate, next.coordinate])
     }
 
     @Test func aUsableFixFarFromANewerFixIsNotTheCentre() async {

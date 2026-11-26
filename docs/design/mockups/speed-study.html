@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trackex | Route colours</title><link rel="stylesheet" href="tokens.css"><script defer src="mock.js"></script>
+<style>
+main { max-width: 1060px; margin: auto; padding: 32px; }
+h1, h2, p { margin: 8px 0 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 12px; }
+figure { margin: 0; border: 1px solid var(--hairline); border-radius: var(--radiusCard); overflow: hidden; background: var(--surfaceRaised); }
+figcaption { padding: 12px; }
+figure canvas { display: block; width: 100%; height: 240px; }
+.swatch { padding: 10px; }
+.protan { filter:url(#p); } .deutan { filter:url(#d); } .tritan { filter:url(#t); }
+.comparison { margin-top: 24px; }
+.crossing { width: 100%; background: var(--mapBackdrop); border-radius: var(--radiusCard); }
+.crossing g { isolation: isolate; } .crossing path { mix-blend-mode: screen; fill: none; }
+.metrics { display: flex; justify-content: space-between; color: var(--textSecondary); }
+</style></head><body><main>
+<a href="index.html" class="t-label">Design index</a><h1 class="t-pageTitle">Route colours</h1>
+<p class="t-bodyText c-secondary">The same fictional day in each view. Five bands in order from walk to fast.</p>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+<filter id="p" color-interpolation-filters="linearRGB"><feColorMatrix values=".152286 1.052583 -.204868 0 0 .114503 .786281 .099216 0 0 -.003882 -.048116 1.051998 0 0 0 0 0 1 0"/></filter>
+<filter id="d" color-interpolation-filters="linearRGB"><feColorMatrix values=".367322 .860646 -.227968 0 0 .280085 .672501 .047413 0 0 -.01182 .04294 .968881 0 0 0 0 0 1 0"/></filter>
+<filter id="t" color-interpolation-filters="linearRGB"><feColorMatrix values="1.255528 -.076749 -.178779 0 0 -.078411 .930809 .147602 0 0 .004733 .691367 .3039 0 0 0 0 0 1 0"/></filter>
+</defs></svg>
+<div class="grid" id="samples"></div><section class="comparison"><h2 class="t-section">Repeat visits and crossings</h2>
+<p class="t-label c-secondary">Walk, cycle and drive at a shared crossing. The core brightens where routes overlap.</p>
+<div class="grid" id="crossings"></div></section>
+<script>
+const views = [['Original',''],['Protanopia','protan'],['Deuteranopia','deutan'],['Tritanopia','tritan']];
+document.querySelector('#samples').innerHTML = views.map(([name, cls]) =>
+  `<figure><div class="${cls}"><canvas class="map" data-view="day" data-mode="speed" data-top-pad="15" data-bottom-pad="15" data-side-pad="12"></canvas>
+  <div class="swatch"><div class="band-strip"></div></div></div><figcaption class="t-cardTitle">${name}</figcaption></figure>`).join('');
+const routes = [['M8 12L56 51H104L131 30H180',0],['M8 90L56 51H104L135 79H180',2],['M8 62L56 51H104L138 12H180',3]];
+document.querySelector('#crossings').innerHTML = [['One visit',.6,'round'],['Repeated visits',.92,'round'],['Overzoomed tile',.92,'butt']].map(([label, alpha, cap]) =>
+  `<figure><svg class="crossing" viewBox="0 0 190 100" aria-label="${label}"><g>${routes.map(([path, i]) =>
+    [9,3].map(width => `<path d="${path}" stroke="var(--speedRamp${i})" opacity="${width === 9 ? alpha*.4 : alpha}" stroke-width="${width}" stroke-linecap="${cap}"/>`).join('')).join('')}</g></svg>
+    <figcaption class="t-cardTitle">${label}</figcaption></figure>`).join('');
+</script></main></body></html>

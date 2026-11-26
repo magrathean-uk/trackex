@@ -7,7 +7,8 @@ import Foundation
 /// re-entry one with `breakBefore`); `keep` is set on every point that, or whose raw edge to a
 /// neighbour, lies within `Contract.keepMarginMetres` of a zone. The last outside point waits in
 /// `ZoneFilterState.held` until its successor's raw edge is known. `finish` releases it and starts a
-/// fresh stream: no raw edge is drawn from before a `finish` to after it.
+/// fresh stream: no raw edge is drawn from before a `finish` to after it, nor across a point with
+/// `breakBefore` or a gap over `Contract.segmentGapSeconds`.
 public struct ZoneFilter: ZoneFiltering {
     public init() {}
 
@@ -15,29 +16,47 @@ public struct ZoneFilter: ZoneFiltering {
         let circles = ZoneSet(circles: zones).circles
         var out: [Point] = []
         for p in points {
+            if let prev = state.previousRaw,
+               p.breakBefore || p.timestamp.timeIntervalSince(prev.timestamp) > Contract.segmentGapSeconds {
+                // A segment break or a sampling gap: no raw edge joins the two, so no rim point or line
+                // crosses it (#12). The held point is released under the current zones and this point starts
+                // a fresh stream; a break on a point that is then hidden passes to the next one emitted.
+                if let h = state.held, !Self.isInside(h, circles) { out.append(h) }
+                state = ZoneFilterState()
+            }
             let inside = circles.contains { Self.gap(of: p.coordinate, to: $0) < 0 }
             let pointNear = circles.contains { Self.gap(of: p.coordinate, to: $0) <= Contract.keepMarginMetres }
             var candidate = p
             candidate.keep = p.keep || pointNear
             if let prev = state.previousRaw {
                 let edge = Self.analyse(from: prev.coordinate, to: p.coordinate, circles: circles)
-                if var h = state.held {
+                // The zones may have changed since the previous call (an edit): the held point and the
+                // inside flag were computed against the old ones, so judge the previous point again.
+                let prevInside = state.previousRawInside || circles.contains { Self.gap(of: prev.coordinate, to: $0) < 0 }
+                if var h = state.held, !Self.isInside(h, circles) {
                     h.keep = h.keep || edge.near
                     out.append(h)
                 }
-                var entryEmitted = false
+                // A hidden point lies between the last emitted point and the next one, whichever zones hid
+                // it: the next point this edge emits carries the break.
+                var breakPending = prevInside
+                func emit(_ point: Point) {
+                    var point = point
+                    if breakPending { point.breakBefore = true }
+                    breakPending = false
+                    out.append(point)
+                }
                 for (start, end) in edge.intervals {
                     if start > 0 {
-                        out.append(Self.rimPoint(t: start, from: prev, to: p, circles: circles, entry: false))
+                        emit(Self.rimPoint(t: start, from: prev, to: p, circles: circles, entry: false))
                     }
                     if end < 1 {
-                        out.append(Self.rimPoint(t: end, from: prev, to: p, circles: circles, entry: true))
-                        entryEmitted = true
+                        emit(Self.rimPoint(t: end, from: prev, to: p, circles: circles, entry: true))
                     }
                 }
                 if !inside {
                     candidate.keep = candidate.keep || edge.near
-                    if state.previousRawInside && !entryEmitted { candidate.breakBefore = true }
+                    if breakPending { candidate.breakBefore = true }
                 }
             }
             state.previousRaw = p
@@ -48,12 +67,18 @@ public struct ZoneFilter: ZoneFiltering {
     }
 
     public func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
-        let released = state.held.map { [$0] } ?? []
+        // The zones may have changed since the point was held: judge it against the current ones.
+        let circles = ZoneSet(circles: zones).circles
+        let released = state.held.flatMap { Self.isInside($0, circles) ? nil : [$0] } ?? []
         state = ZoneFilterState()
         return released
     }
 
     // MARK: Geometry
+
+    private static func isInside(_ point: Point, _ circles: [ZoneCircle]) -> Bool {
+        circles.contains { gap(of: point.coordinate, to: $0) < 0 }
+    }
 
     /// Metres from the circle's rim to the point: negative inside.
     private static func gap(of c: Coordinate, to circle: ZoneCircle) -> Double {
@@ -130,7 +155,7 @@ public struct ZoneFilter: ZoneFiltering {
         var p = entry ? to : from
         p.latitude = c.latitude
         p.longitude = c.longitude
-        p.timestamp = Date(epochMilliseconds: t0 + Int((Double(t1 - t0) * u).rounded()))
+        p.timestamp = Date(epochMilliseconds: t0 + Int64((Double(t1 - t0) * u).rounded()))
         p.event = nil
         p.synthetic = true
         p.breakBefore = entry

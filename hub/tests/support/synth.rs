@@ -62,15 +62,26 @@ impl Reply {
 }
 
 impl Hub {
-    /// A hub on a fresh database with one paired device.
+    /// A hub on a fresh database with one paired device and no background warmer: tests warm
+    /// the day geometry with [`Hub::warm`].
     pub async fn start(tag: &str) -> Self {
+        Self::start_with(tag, false).await
+    }
+
+    /// [`Hub::start`], with the background day geometry warmer when `warmer`.
+    pub async fn start_with(tag: &str, warmer: bool) -> Self {
         let dir =
             std::env::temp_dir().join(format!("trackex-history-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("hub.sqlite");
         drop(Store::open(&db).unwrap());
-        let state = ApiState::with_clock(db.clone(), std::sync::Arc::new(|| T0));
+        let clock = std::sync::Arc::new(|| T0);
+        let state = if warmer {
+            ApiState::with_clock_and_warmer(db.clone(), clock)
+        } else {
+            ApiState::with_clock(db.clone(), clock)
+        };
         let app = hub::cli::app_with(state, db);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -105,6 +116,13 @@ impl Hub {
 
     pub fn db(&self) -> Connection {
         Connection::open(self.dir.join("hub.sqlite")).unwrap()
+    }
+
+    /// Builds the geometry of every cold day now, as the background warmer would.
+    pub fn warm(&self) {
+        let db = self.db();
+        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        hub::geo::day::warm_step(&db, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
     }
 
     pub async fn get(&self, path: &str) -> Reply {
@@ -656,6 +674,7 @@ pub fn insert_direct(conn: &mut Connection, points: &[Point], device_id: &str) {
             synthetic: p.synthetic,
             break_before: p.break_before,
             keep: p.keep,
+            import_run: None,
         };
         assert!(insert_point(&tx, &np).unwrap());
     }

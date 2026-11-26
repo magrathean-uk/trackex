@@ -14,6 +14,8 @@ import Testing
     @Test func reduceMotionResolvesToTheFade() {
         #expect(TTMotion.acknowledge(reduceMotion: true) == TTMotion.fade)
         #expect(TTMotion.valueChange(reduceMotion: true) == TTMotion.fade)
+        #expect(TTMotion.pageSlide(reduceMotion: true) == TTMotion.fade)
+        #expect(TTMotion.pageSlide(reduceMotion: false) == TTMotion.pageCurve)
         #expect(TTMotion.acknowledge(reduceMotion: false) == TTMotion.acknowledgeCurve)
         #expect(!TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: true))
         #expect(TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: false))
@@ -81,8 +83,12 @@ import Testing
         #expect(TTLayout.floatingButton == 44)
         #expect(TTLayout.mapEdgeInset == TTSpace.m)
         #expect(TTLayout.mapEdgeInset == 12)
-        #expect(TTLayout.pillHeight == 40)
-        #expect(TTLayout.statusDot == 10)
+        #expect(TTLayout.compactBarHeight == 36)
+        #expect(TTLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
+        #expect(TTLayout.barDivider == 16)
+        #expect(TTLayout.zonePeekRows == 3)
+        #expect(TTLayout.mapChromeTop == 3)
+        #expect(TTLayout.minimumTapTarget - 2 * TTLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
         #expect(TTLayout.stripBarMaxHeight == 22)
         #expect(TTLayout.legendWidth == 200)
         #expect(TTLayout.zoneStroke == 1.5)
@@ -137,7 +143,7 @@ import Testing
         Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),
         Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1),
         Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1),
-        Swatch(.textTertiary, "TextTertiary", 0x6A6F77, 1),
+        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1),
         Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08),
         Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),
         Swatch(.onFill, "OnFill", 0x17100A, 1),
@@ -145,11 +151,11 @@ import Testing
         Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
         Swatch(.statusError, "StatusError", 0xFF6159, 1),
         Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
-        Swatch(.speedRamp0, "SpeedRamp0", 0x5B2A9E, 1),
-        Swatch(.speedRamp1, "SpeedRamp1", 0xA23593, 1),
-        Swatch(.speedRamp2, "SpeedRamp2", 0xE2486A, 1),
-        Swatch(.speedRamp3, "SpeedRamp3", 0xFA8E3F, 1),
-        Swatch(.speedRamp4, "SpeedRamp4", 0xFCE68E, 1)
+        Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),
+        Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),
+        Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),
+        Swatch(.speedRamp3, "SpeedRamp3", 0xAEDEFF, 1),
+        Swatch(.speedRamp4, "SpeedRamp4", 0xD8F47B, 1)
     ]
 
     static let catalogue = URL(filePath: #filePath)
@@ -214,6 +220,116 @@ import Testing
         }
     }
 
+    /// Tertiary labels are small text on every surface they sit on (A11-14).
+    @Test(arguments: [Color.surfaceBase, Color.surfaceRaised, Color.surfaceControl])
+    func tertiaryTextMeetsAA(surface: Color) {
+        #expect(Self.contrast(.textTertiary, surface) >= 4.5)
+    }
+
+    /// Every band colour is a graphic on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and faster
+    /// bands are brighter, so the scale reads without hue (A11-14).
+    @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
+    func speedBandColoursStayVisible(surface: Color) {
+        for band in Color.speedBandColours { #expect(Self.contrast(band, surface) >= 3) }
+        let luminances = Color.speedBandColours.map(Self.luminance)
+        #expect(luminances == luminances.sorted() && Set(luminances).count == luminances.count)
+    }
+
+    /// The renderer's band colours are the colour sets', in band order.
+    @Test func rendererBandsMatchTheColourSets() {
+        #expect(TTRoute.speedStops.count == SpeedBand.allCases.count)
+        #expect(Color.speedBandColours.count == SpeedBand.allCases.count)
+        for (stop, token) in zip(TTRoute.speedStops, Color.speedBandColours) {
+            let resolved = token.resolve(in: EnvironmentValues())
+            let c = (stop.components ?? []).map(Double.init)
+            #expect(abs(Double(resolved.red) - c[0]) < 0.002 && abs(Double(resolved.green) - c[1]) < 0.002
+                && abs(Double(resolved.blue) - c[2]) < 0.002)
+        }
+    }
+
+    /// One colour, one meaning: no band is amber. Each band's hue is at least 30 degrees from the unknown
+    /// speed amber and the accent.
+    @Test func noBandIsAmber() {
+        func hue(_ hex: UInt32) -> Double {
+            let c = Self.srgb(hex)
+            let high = c.max()!, low = c.min()!, d = high - low
+            guard d > 0 else { return 0 }
+            let h: Double
+            if high == c[0] {
+                h = (c[1] - c[2]) / d
+            } else if high == c[1] {
+                h = (c[2] - c[0]) / d + 2
+            } else {
+                h = (c[0] - c[1]) / d + 4
+            }
+            return (h * 60 + 360).truncatingRemainder(dividingBy: 360)
+        }
+        let bands = Self.palette.filter { $0.set.hasPrefix("SpeedRamp") }.map(\.hex)
+        #expect(bands.count == 5)
+        for amber in [UInt32(0xFF9E33), 0xFFA845] {
+            for band in bands {
+                let gap = abs(hue(band) - hue(amber))
+                #expect(min(gap, 360 - gap) >= 30, "#\(String(band, radix: 16))")
+            }
+        }
+    }
+
+    /// sRGB components (0 to 1) of a hex value.
+    static func srgb(_ hex: UInt32) -> [Double] {
+        [Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255]
+    }
+
+    static func contrast(_ a: [Double], _ b: [Double]) -> Double {
+        func luminance(_ rgb: [Double]) -> Double {
+            let l = rgb.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+            return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        }
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// The colour at the centre of a line as drawn: the halo, then the core, each added to what is
+    /// beneath (`GlowRenderCore` draws with `plusLighter`), so the core opacity and halo count.
+    static func drawn(_ stop: CGColor, over backdrop: [Double], base: CGFloat, visits: Int) -> [Double] {
+        let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
+        let core = Double(TTRoute.coreAlpha(base: base, visits: visits))
+        let halo = core * Double(TTRoute.haloAlpha)
+        return (0..<3).map { min(1, min(1, backdrop[$0] + colour[$0] * halo) + colour[$0] * core) }
+    }
+
+    /// A single visit in every band colour, composited as drawn, stays 3:1 against the map. The
+    /// backdrops are the colour set and the lightest muted-dark land the map shows.
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    func everyBandAsDrawnReachesThreeToOne(backdrop: UInt32) {
+        let surface = Self.srgb(backdrop)
+        for base in [TTRoute.allTimeBaseAlpha, TTRoute.dayBaseAlpha] {
+            for stop in TTRoute.speedStops {
+                let drawn = Self.drawn(stop, over: surface, base: base, visits: 1)
+                #expect(Self.contrast(drawn, surface) >= 3, "base \(base) over \(String(backdrop, radix: 16))")
+            }
+        }
+    }
+
+    /// DESIGN.md's conservative check: the core alone at the 0.6 minimum alpha, composited source-over in
+    /// sRGB on the map backdrop, `surfaceRaised` and the lightest road, reaches 3:1 for every band (the
+    /// table's 3.02 to 6.11).
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    func everyBandCoreAloneAtMinimumAlphaReachesThreeToOne(backdrop: UInt32) {
+        let surface = Self.srgb(backdrop)
+        let alpha = Double(TTRoute.minimumCoreAlpha)
+        for stop in TTRoute.speedStops {
+            let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
+            let composited = (0..<3).map { colour[$0] * alpha + surface[$0] * (1 - alpha) }
+            #expect(Self.contrast(composited, surface) >= 3, "over \(String(backdrop, radix: 16))")
+        }
+    }
+
+    @Test func theAllTimeBaseStillStartsBelowTheMinimum() {
+        // The floor, not the base, decides a single visit; repeated visits still brighten up to opaque.
+        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 1) == TTRoute.minimumCoreAlpha)
+        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 3) == 1)
+    }
+
     @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])
     func textAndAccentKeepTheirContrast(surface: Color) {
         #expect(Self.contrast(.textPrimary, surface) >= 4.5)
@@ -226,8 +342,8 @@ import Testing
         #expect(abs(Self.contrast(.textSecondary, .surfaceRaised) - 7.40) < 0.05)
         #expect(abs(Self.contrast(.trackexAccent, .surfaceBase) - 10.38) < 0.05)
         #expect(abs(Self.contrast(.surfaceBase, .surfaceBase) - 1) < 0.001)
-        // A grey that fails 4.5:1 on surfaceRaised must measure below it.
-        #expect(Self.contrast(.textTertiary, .surfaceRaised) < 4.5)
+        // Two near-black surfaces must measure far below 4.5:1.
+        #expect(Self.contrast(.surfaceControl, .surfaceBase) < 2)
     }
 
     @Test func backgroundAndSurfacesUseThePalette() {

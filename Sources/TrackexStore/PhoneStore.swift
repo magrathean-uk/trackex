@@ -7,10 +7,16 @@ public enum StoreError: Error, Sendable, Equatable {
     case invalidSequence(Int)
     /// A zone or delete-area radius outside `Contract.circleRadiusRange`.
     case radiusOutOfRange(Double)
+    /// A zone centred beyond `ZoneCircle.maxZoneCentreLatitude`, near where the map cannot clip it out.
+    case zoneBeyondMapLatitudes
     /// A batch limit below 1 or above `Contract.maxOverlandFeatures`.
     case invalidBatchLimit(Int)
     /// The operation does not exist or is not in a state that allows the change.
     case operationNotAvailable(Int64)
+    /// The import run was undone; nothing more is stored under it.
+    case importUndone
+    /// The zones or deletions changed since the import preview the commit was bound to; nothing was written.
+    case rulesChanged
 }
 
 /// Points in each write transaction where a test can abort it (see `CrashSafetyTests`).
@@ -22,6 +28,8 @@ enum StoreStep: String, Sendable, CaseIterable {
     case batchHeld
     // Local deletion, in order.
     case matchingPointsDeleted, unsentBatchesPruned, deleteOperationQueued, tombstoneWritten
+    // Zone records applied from a merged snapshot, just before the transaction commits.
+    case zoneRecordsApplied
 
     static let commitSteps: [StoreStep] = [
         .batchChecked, .zonesApplied, .tombstonesApplied, .pointsWritten, .markersWritten,
@@ -42,10 +50,38 @@ public final class PhoneStore: Sendable {
     let clock: @Sendable () -> Date
     let zoneFilter: any ZoneFiltering
     let fault: (@Sendable (StoreStep) throws -> Void)?
+    /// Runs every zone edit when the zone backup is attached (DEC-062): the backup reads the Keychain, writes the
+    /// merged snapshot there and then applies it in a short transaction. Unset, edits only touch the store.
+    public let zoneEditHook = ZoneEditHook()
+
+    /// The data-protection class of the store's folder, file and journal (item 10C), set explicitly instead of
+    /// inherited: readable after the first unlock since boot, so background recording and uploads can write while
+    /// the phone is locked. Never `.complete`, which would make every locked-phone write fail.
+    public static let fileProtection = FileProtectionType.completeUntilFirstUserAuthentication
 
     /// Opens (creating when absent) the database file and applies pending migrations.
     public convenience init(path: String, clock: @escaping @Sendable () -> Date = { Date() }) throws {
+        Self.protect(directoryOf: path)
         try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
+        Self.protect(databaseAt: path)
+    }
+
+    /// Sets `fileProtection` on the folder first, so the file and every journal SQLite creates later inherit it.
+    /// A failure is ignored: the class asked for is also the system default, so the store stays readable as before.
+    static func protect(directoryOf path: String) {
+        #if os(iOS) || os(watchOS)
+        let directory = (path as NSString).deletingLastPathComponent
+        try? FileManager.default.setAttributes([.protectionKey: fileProtection], ofItemAtPath: directory)
+        #endif
+    }
+
+    /// Sets `fileProtection` on the database file and any journal present, for a store created by an older build.
+    static func protect(databaseAt path: String) {
+        #if os(iOS) || os(watchOS)
+        for file in [path, path + "-journal", path + "-wal", path + "-shm"] where FileManager.default.fileExists(atPath: file) {
+            try? FileManager.default.setAttributes([.protectionKey: fileProtection], ofItemAtPath: file)
+        }
+        #endif
     }
 
     /// A private in-memory database, for previews and tests.
@@ -61,7 +97,27 @@ public final class PhoneStore: Sendable {
         self.clock = clock
         self.zoneFilter = zoneFilter
         self.fault = fault
+        let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
         try Schema.migrator.migrate(writer)
+        if !before.isEmpty, !before.contains(Schema.zoneRecordsMigration) {
+            // Upgraded now (DEC-062): an earlier build's store is never a fresh install, even an empty one.
+            try writer.write { db in try db.execute(sql: "UPDATE zone_restore SET created_empty = 0") }
+        }
+    }
+
+    /// True for a store this build created empty (DEC-062) that has not adopted a zone snapshot since: the only
+    /// kind that waits for its zones.
+    public func isFreshInstall() throws -> Bool {
+        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT created_empty FROM zone_restore WHERE id = 1") ?? false }
+    }
+
+    /// Keeps an adopted zone snapshot (N22 fix 3): a relaunch no longer waits for the zones.
+    public func markZonesAdopted() throws {
+        try writer.write { db in try Self.markZonesAdopted(db) }
+    }
+
+    static func markZonesAdopted(_ db: Database) throws {
+        try db.execute(sql: "UPDATE zone_restore SET created_empty = 0")
     }
 
     /// The `PointSink` over this store.
@@ -69,6 +125,18 @@ public final class PhoneStore: Sendable {
 
     /// The `ZoneStoring` over this store.
     public var zoneStore: GRDBZoneStore { GRDBZoneStore(store: self) }
+
+    /// True when nothing was ever recorded or queued here: no points, outbox rows, pending uploads, held watch
+    /// batches, import runs, deletions or zones. Sample data (item 12G) may be entered only then.
+    public func holdsNothingRecorded() async throws -> Bool {
+        try await writer.read { db in
+            let tables = ["point", "outbox_operation", "pending_upload", "watch_held", "import_run", "tombstone", "zone"]
+            for table in tables where try Int.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM \(table))") == 1 {
+                return false
+            }
+            return true
+        }
+    }
 
     func step(_ s: StoreStep) throws {
         try fault?(s)

@@ -1,10 +1,14 @@
 [package]
 name = "trackex-hub"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
-description = "Self-hosted hub for trackex location history"
+description = "Self-hosted hub for Trackex location history: the phone uploads, the hub stores and serves the map"
+authors = ["Magrathean UK Ltd"]
+homepage = "https://magrathean.uk/solutions/trackex/"
+keywords = ["location", "self-hosted", "gps", "history", "sqlite"]
+categories = ["command-line-utilities", "web-programming::http-server"]
 publish = false
 
 [lib]
@@ -15,13 +19,34 @@ path = "src/lib.rs"
 name = "trackex-hub"
 path = "src/main.rs"
 
+[features]
+# Builds the v1.1 map-at-scale benchmark (examples/v11_bench); off by default, so cargo test skips it.
+bench = []
+
+[[example]]
+name = "v11_bench"
+path = "examples/v11_bench/main.rs"
+required-features = ["bench"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 rusqlite = { version = "0.42", features = ["bundled"] }
+qrcode = { version = "0.14", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "io-util"] }
 toml = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Release binaries (packaging): one codegen unit and full LTO for size and speed, symbols
+# stripped. Panics still unwind: a request task that panics must not take the hub down.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

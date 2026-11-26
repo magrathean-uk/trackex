@@ -113,7 +113,6 @@ actor ScriptedHub: HubAPI {
     private var stalling = false
     private var delays: [String: Duration] = [:]
     private var notModifiedAlways = false
-    private var contacts = 0
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -159,6 +158,9 @@ actor ScriptedHub: HubAPI {
 
     /// Delays (cancellably) every reply to `cursor` (nil for the first page) by `delay`.
     func delayReplies(to cursor: String?, by delay: Duration) { delays[cursor ?? ""] = delay }
+
+    /// Stops parking new replies; those already parked wait for `release()`.
+    func pass() { holding = false }
 
     func waitUntilParked(_ count: Int) async {
         if parked.count >= count { return }
@@ -209,7 +211,7 @@ actor ScriptedHub: HubAPI {
         _ route: String, _ script: [String?: (page: Page, etag: String)], cursor: String?, ifNoneMatch: String?
     ) async throws -> HubResult<Page> {
         requests.append(Request(route: route, cursor: cursor, ifNoneMatch: ifNoneMatch))
-        if !silent { contacts += 1 }
+        if !silent { HubReach.current?.markReached() }
         if holding {
             await withCheckedContinuation { continuation in
                 parked.append(continuation)
@@ -230,17 +232,18 @@ actor ScriptedHub: HubAPI {
         return notModifiedAlways || reply.etag == ifNoneMatch ? .notModified : .fresh(reply.page, etag: reply.etag)
     }
 
-    func contactCount() async -> Int { contacts }
-
     // MARK: Not used by history
 
     func pairingState() async -> PairingState { .unpaired }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
-    func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
 }
 
 /// A history store over a scripted hub, an in-memory phone store and a temporary cache directory.

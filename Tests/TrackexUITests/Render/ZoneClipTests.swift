@@ -61,7 +61,7 @@ private struct Canvas {
 }
 
 private let testDay = LocalDay(year: 2026, month: 1, day: 1)!
-private let style = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: false)
+private let style = GlowStyle(lineWidth: 6, baseAlpha: 0.5)
 private let projection = TestProjection(scale: 1)  // 1 unit per metre, 1000 m canvas
 
 private func line(_ metres: [(Double, Double)], speed: Double? = nil, visits: Int = 1) -> TrackLine {
@@ -148,36 +148,50 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
         #expect(canvas.level(x: 700, y: 500) > 0)
     }
 
-    @Test func speedColourFollowsTheRampOnASquareRootScale() {
-        func rgb(_ speed: Double) -> [CGFloat] { TTRoute.speedColour(speed).components! }
-        func hex(_ r: Int, _ g: Int, _ b: Int) -> [CGFloat] { [CGFloat(r) / 255, CGFloat(g) / 255, CGFloat(b) / 255] }
-        func close(_ a: [CGFloat], _ b: [CGFloat]) -> Bool { zip(a.prefix(3), b.prefix(3)).allSatisfy { abs($0 - $1) < 0.002 } }
-        #expect(close(rgb(0), hex(0x5B, 0x2A, 0x9E)))  // standing: the first stop
-        #expect(close(rgb(2.25), hex(0xA2, 0x35, 0x93)))  // 2.25 m/s sits at position 0.25
-        #expect(close(rgb(9), hex(0xE2, 0x48, 0x6A)))  // 9 m/s sits at position 0.5
-        #expect(close(rgb(20.25), hex(0xFA, 0x8E, 0x3F)))  // 20.25 m/s sits at position 0.75
-        #expect(close(rgb(36), hex(0xFC, 0xE6, 0x8E)))  // the top of the scale
-        #expect(rgb(500) == rgb(36))
-        // Walking (1.4 m/s), cycling (5.5), 50 km/h and 130 km/h separate and grow brighter.
-        let samples = [0, 1.4, 5.5, 50 / 3.6, 130 / 3.6].map(rgb)
-        for (slow, fast) in zip(samples, samples.dropFirst()) { #expect(slow != fast) }
-        #expect(abs(TTRoute.speedPosition(9) - 0.5) < 1e-12)
-        #expect(TTRoute.speedPosition(-3) == 0 && TTRoute.speedPosition(.nan) == 0)
+    @Test func speedColourIsTheBandOfFiveFixedBands() {
+        func kmh(_ value: Double) -> Double { value / 3.6 }
+        // Walk below 7 km/h, run 7 to 15, cycle 15 to 35, drive 35 to 90, fast 90 and over; an edge
+        // belongs to the faster band.
+        let cases: [(Double, SpeedBand)] = [
+            (0, .walk), (kmh(6.99), .walk), (kmh(7), .run), (kmh(14.99), .run), (kmh(15), .cycle),
+            (kmh(34.99), .cycle), (kmh(35), .drive), (kmh(89.99), .drive), (kmh(90), .fast), (kmh(300), .fast)
+        ]
+        for (speed, band) in cases {
+            #expect(TTRoute.band(for: speed) == band, "\(speed * 3.6) km/h")
+            #expect(TTRoute.speedColour(speed) == TTRoute.speedStops[band.rawValue])
+        }
+        // Walking (1.4 m/s), running (3), cycling (5.5), 50 km/h and 130 km/h each get their own colour.
+        let colours = [1.4, 3, 5.5, kmh(50), kmh(130)].map(TTRoute.speedColour)
+        #expect(Set(colours.map { $0.components ?? [] }).count == 5)
+        // Missing, negative and non-finite speeds have no band.
+        for speed in [nil, -1, -0.001, .nan, .infinity] as [Double?] {
+            #expect(TTRoute.band(for: speed) == nil)
+            #expect(TTRoute.speedColour(speed) == TTRoute.glow)
+        }
+    }
+
+    @Test func dayRouteSplitsAtTheBandEdges() {
+        // 6 and 8 km/h fell on one ramp stop under the old scale; they are walk and run now.
+        let a = ChartsFixture.point(0)
+        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 100)) == .walk)
+        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 134)) == .run)
+        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 400)) == .cycle)
     }
 
     @Test func unknownSpeedFallsBackToTheGlowColour() {
         let unknown = line([(0, 0), (10, 0)], speed: nil)
-        let styled = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: true)
-        #expect(GlowRenderCore.colour(for: unknown, style: styled) == TTRoute.glow)
+        #expect(GlowRenderCore.colour(for: unknown) == TTRoute.glow)
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: -1)) == TTRoute.glow)
     }
 
-    @Test func colourBySpeedChangesTheDrawnColour() {
+    /// Build 13: speed colour is the only mode; a known speed never draws in the plain glow colour.
+    @Test func knownSpeedAlwaysDrawsTheSpeedColour() {
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: 36)) == TTRoute.speedColour(36))
         func pixel(speed: Double) -> Int {
             let canvas = Canvas()
-            let styled = GlowStyle(lineWidth: 6, baseAlpha: 0.5, colourBySpeed: true)
             GlowRenderCore().draw(
                 [DayTrack(date: testDay, lines: [line([(-300, 0), (300, 0)], speed: speed)])],
-                in: canvas.context, projection: projection, clipCircles: [], style: styled)
+                in: canvas.context, projection: projection, clipCircles: [], style: style)
             let data = canvas.context.data!.assumingMemoryBound(to: UInt8.self)
             let i = (Canvas.size - 1 - 500) * canvas.context.bytesPerRow + 500 * 4
             return Int(data[i]) - Int(data[i + 2])  // red minus blue

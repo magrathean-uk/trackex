@@ -19,6 +19,15 @@ expect_fail() {
   ok "$name fails ($(echo "$out" | tail -n 1))"
 }
 
+wait_for_hub() {
+  local url="$1"
+  for _ in $(seq 1 50); do
+    "$script" "$url" >/dev/null 2>&1 && return
+    sleep 0.1
+  done
+  "$script" "$url" >&2 || die "healthy hub failed"
+}
+
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 printf 'bind = "127.0.0.1:%s"\ndatabase = "%s"\n' "$port" "$work/hub.sqlite" > "$work/hub.toml"
 cargo build -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub
@@ -26,13 +35,12 @@ bin="$(cargo metadata -q --format-version 1 --manifest-path "$hub_dir/Cargo.toml
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/trackex-hub"
 "$bin" --config "$work/hub.toml" serve 2>"$work/serve.log" &
 pid=$!
-for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$port/healthz" && break; sleep 0.1; done
-url="http://127.0.0.1:$port"
+url="https://127.0.0.1:$port"
 
-"$script" "$url" >/dev/null || die "healthy hub failed"
+wait_for_hub "$url"
 ok "healthy hub passes"
-expect_fail "closed port" "$script" "http://127.0.0.1:1"
-expect_fail "missing port" "$script" "http://127.0.0.1"
+expect_fail "closed port" "$script" "https://127.0.0.1:1"
+expect_fail "missing port" "$script" "https://127.0.0.1"
 expect_fail "wrong body" "$script" "$url/nope"
 
 mkdir -p "$work/bin"
@@ -67,12 +75,13 @@ if python3 -c 'import socket; socket.socket(socket.AF_INET6).bind(("::1",0))' 2>
   printf 'bind = "[::1]:%s"\ndatabase = "%s"\n' "$port6" "$work/hub.sqlite" > "$work/hub6.toml"
   "$bin" --config "$work/hub6.toml" serve 2>"$work/serve6.log" &
   pid=$!
-  for _ in $(seq 1 50); do curl -s -o /dev/null "http://[::1]:$port6/healthz" && break; sleep 0.1; done
+  url6="https://[::1]:$port6"
+  wait_for_hub "$url6"
   write_stub "LISTEN 0 1024 [::1]:$port6 [::]:*" "::1"
-  PATH="$work/bin:$PATH" "$script" "http://[::1]:$port6" --live >/dev/null || die "--live with an IPv6 address failed"
+  PATH="$work/bin:$PATH" "$script" "$url6" --live >/dev/null || die "--live with an IPv6 address failed"
   ok "--live passes for an IPv6 hub address"
   write_stub "LISTEN 0 1024 [::]:$port6 [::]:*" "::1"
-  expect_fail "--live IPv6 wildcard listener" env PATH="$work/bin:$PATH" "$script" "http://[::1]:$port6" --live
+  expect_fail "--live IPv6 wildcard listener" env PATH="$work/bin:$PATH" "$script" "$url6" --live
   kill "$pid"; wait "$pid" 2>/dev/null || true; pid=""
 fi
 echo "smoke tests: $pass passed"

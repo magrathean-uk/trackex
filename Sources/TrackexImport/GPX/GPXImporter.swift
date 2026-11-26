@@ -23,15 +23,40 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+/// How far a GPX import has got: points committed of the points parsed. Sent first with `done` 0, once
+/// the file is parsed and the total is known, then after every committed track.
+public struct GPXImportProgress: Sendable, Hashable {
+    public var done: Int
+    public var total: Int
+
+    public init(done: Int, total: Int) {
+        self.done = done
+        self.total = total
+    }
+}
+
 public struct GPXImportSummary: Sendable, Hashable {
+    /// Tracks in the file.
     public var tracks: Int
     public var segments: Int
     public var parsedPoints: Int
     public var receipt: PointSinkReceipt
     /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
     public var skippedPoints: Int
+    /// Tracks committed; fewer than `tracks` only when the import was cancelled or the zones or deletions
+    /// changed since the preview (`receipt` counts those).
+    public var tracksImported: Int
+    public var cancelled: Bool
+    /// The zones or deletions changed since the preview, so the import stopped before the next track.
+    public var rulesChanged: Bool
 
-    public init(tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0) {
+    public init(
+        tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0,
+        tracksImported: Int? = nil, cancelled: Bool = false, rulesChanged: Bool = false
+    ) {
+        self.tracksImported = tracksImported ?? tracks
+        self.cancelled = cancelled
+        self.rulesChanged = rulesChanged
         self.tracks = tracks
         self.segments = segments
         self.parsedPoints = parsedPoints
@@ -46,7 +71,7 @@ public struct GPXImporter: Sendable {
     public static let maximumFileBytes = 200_000_000
 
     private let sink: any PointSink
-    private let utcOffsetMinutes: @Sendable (Date) -> Int
+    let utcOffsetMinutes: @Sendable (Date) -> Int
 
     /// GPX times carry no zone, so `utcOffsetMinutes` gives each point the owner's local offset (the
     /// local day it is filed under), as the Health importer does.
@@ -58,7 +83,7 @@ public struct GPXImporter: Sendable {
         self.utcOffsetMinutes = utcOffsetMinutes
     }
 
-    struct Parsed {
+    struct Parsed: Sendable {
         var tracks: [[Point]]
         var segments: Int
         var skipped: Int
@@ -95,31 +120,71 @@ public struct GPXImporter: Sendable {
     }
 
     /// Reads the file off the main actor, refuses one above `maximumFileBytes`, then imports it.
-    public func importFile(at url: URL, fileID: String) async throws -> GPXImportSummary {
-        let data = try await Task.detached(priority: .userInitiated) { () throws -> Data in
+    public func importFile(
+        at url: URL, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
+    ) async throws -> GPXImportSummary {
+        try await importFile(Self.read(url), fileID: fileID, progress: progress)
+    }
+
+    /// The file's bytes, read off the main actor; a file above `maximumFileBytes` is refused.
+    static func read(_ url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) { () throws -> Data in
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= Self.maximumFileBytes else {
                 throw GPXImportError.tooLarge(megabytes: (size + 999_999) / 1_000_000)
             }
             return try Data(contentsOf: url, options: .mappedIfSafe)
         }.value
-        return try await importFile(data, fileID: fileID)
+    }
+
+    static func origin(_ fileID: String, _ track: Int) -> PointOrigin {
+        .gpx(routeID: "\(fileID)#\(track)")
     }
 
     /// Commits every track of the file. `fileID` names the file; routes are `<fileID>#<track index>`.
-    public func importFile(_ data: Data, fileID: String) async throws -> GPXImportSummary {
-        let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
+    /// A cancelled task stops between tracks: each track is one whole commit, so what was written stays
+    /// and the summary says how many tracks that was; importing the file again adds only the rest.
+    public func importFile(
+        _ data: Data, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)? = nil
+    ) async throws -> GPXImportSummary {
+        try await commit(Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes), fileID: fileID, progress: progress)
+    }
+
+    func commit(
+        _ parsed: Parsed, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)?,
+        rulesUnchanged: (() async throws -> Bool)? = nil
+    ) async throws -> GPXImportSummary {
+        let totalPoints = parsed.tracks.reduce(0) { $0 + $1.count }
         var total = PointSinkReceipt()
+        var done = 0
+        var imported = 0
+        var cancelled = false
+        var rulesChanged = false
+        progress?(GPXImportProgress(done: 0, total: totalPoints))
         for (index, points) in parsed.tracks.enumerated() {
-            let r = try await sink.commit(points, origin: .gpx(routeID: "\(fileID)#\(index)"), endOfStream: true)
+            if Task.isCancelled {
+                cancelled = true
+                break
+            }
+            if let rulesUnchanged, try await !rulesUnchanged() {
+                rulesChanged = true
+                break
+            }
+            // A task of its own, which a cancel does not reach: a track is committed whole or not started.
+            let sink = sink
+            let origin = Self.origin(fileID, index)
+            let r = try await Task { try await sink.commit(points, origin: origin, endOfStream: true) }.value
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone
             total.droppedByTombstone += r.droppedByTombstone
             total.duplicates += r.duplicates
+            imported += 1
+            done += points.count
+            progress?(GPXImportProgress(done: done, total: totalPoints))
         }
         return GPXImportSummary(
-            tracks: parsed.tracks.count, segments: parsed.segments,
-            parsedPoints: parsed.tracks.reduce(0) { $0 + $1.count }, receipt: total, skippedPoints: parsed.skipped)
+            tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: total,
+            skippedPoints: parsed.skipped, tracksImported: imported, cancelled: cancelled, rulesChanged: rulesChanged)
     }
 
     /// One segment as points; fixes with an impossible position or time are dropped first (and counted),
@@ -128,12 +193,13 @@ public struct GPXImporter: Sendable {
         -> (points: [Point], skipped: Int) {
         let usable = segment.filter { fix in
             guard let time = fix.time else { return false }
-            return ImportSanity.plausible(time) && ImportSanity.validCoordinate(fix.latitude, fix.longitude)
+            return (fix.timeInRange ?? ImportSanity.plausible(time))
+                && ImportSanity.validCoordinate(fix.latitude, fix.longitude)
         }
         let raw = usable.enumerated().map { i, fix in
             let time = fix.time ?? Date(timeIntervalSince1970: 0)
             return Point(
-                timestamp: time, utcOffsetMinutes: utcOffsetMinutes(time),
+                timestamp: time, utcOffsetMinutes: fix.utcOffsetMinutes ?? utcOffsetMinutes(time),
                 latitude: fix.latitude, longitude: fix.longitude, altitude: ImportSanity.altitude(fix.elevation),
                 horizontalAccuracy: -1, speed: ImportSanity.nonNegative(fix.speed),
                 course: ImportSanity.course(fix.course), source: .gpx, breakBefore: i == 0)
@@ -158,29 +224,73 @@ struct GPXFix {
     var longitude: Double
     var elevation: Double?
     var time: Date?
+    /// Whether the time's instant (before rounding to the millisecond) is in 1990 to 2100; nil when the
+    /// time is CoreGPX's reading, which is checked as it stands.
+    var timeInRange: Bool?
     var speed: Double?
     var course: Double?
+    /// The capture offset a Trackex export kept (`trackex:offset`); nil for any other file, which takes the
+    /// importer's local offset.
+    var utcOffsetMinutes: Int?
 }
 
 /// Reads CoreGPX (1.1 model, or the legacy model for 1.0 so `speed` and `course` survive).
 enum GPXTrackReader {
-    /// tracks, then segments, then fixes.
-    static func read(_ data: Data) throws -> [[[GPXFix]]] {
-        if declaredVersion(data) == "1.0" {
+    /// tracks, then segments, then fixes. Times come from the raw `<time>` text (`GPXTime`), because
+    /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
+    /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
+    static func read(_ file: Data) throws -> [[[GPXFix]]] {
+        let data = GPXNamespace.unprefixed(file) ?? file
+        let raw = try RawTrack.read(data)
+        let isLegacy = declaredVersion(data) == "1.0"
+        let tracks: [[[GPXFix?]]]
+        if isLegacy {
             guard let root = GPXParser(withData: data).legacyParsingData() else { throw GPXImportError.notGPX }
-            // CoreGPX's 1.0 reader drops `speed` and `course`, so they come from a second pass over the XML.
-            var extras = TrackPointExtras.read(data)[...]
-            return root.tracks.map {
-                $0.segments.map {
-                    $0.points.compactMap { point in
-                        let extra = extras.popFirst() ?? (nil, nil)
-                        return fix(point, speed: extra.0, course: extra.1)
+            tracks = root.tracks.enumerated().map { t, track in
+                track.segments.enumerated().map { s, segment in
+                    // CoreGPX's 1.0 reader drops `speed` and `course`, so they come from the second pass over the XML.
+                    let extras = raw.points(track: t, segment: s)
+                    let aligned = extras?.count == segment.points.count ? extras : nil
+                    return segment.points.enumerated().map { i, point in
+                        fix(point, speed: aligned?[i].speed, course: aligned?[i].course)
                     }
                 }
             }
+        } else {
+            guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
+            tracks = root.tracks.map { $0.segments.map { $0.points.map(fix) } }
         }
-        guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
-        return root.tracks.map { $0.segments.map { $0.points.compactMap(fix) } }
+        return tracks.enumerated().map { t, track in
+            track.enumerated().map { s, segment in
+                correctingTimes(of: segment, from: raw.points(track: t, segment: s))
+            }
+        }
+    }
+
+    /// One segment's fixes with each time replaced by the one parsed from its raw text (a GPX point with no
+    /// GPX `time` child is untimed, whatever CoreGPX made of a vendor one); a point without a
+    /// position is dropped, as CoreGPX's reader does. The raw list is built by the rule that gives CoreGPX
+    /// its points (one entry per point, positionless ones included), so it lines up point for point; if a
+    /// segment's counts still differ, that segment alone keeps CoreGPX's times.
+    private static func correctingTimes(of segment: [GPXFix?], from raw: [RawPoint]?) -> [GPXFix] {
+        let fixes = segment.compactMap { $0 }
+        guard let raw, raw.count == segment.count else { return fixes }
+        return zip(segment, raw).compactMap { fix, entry in
+            guard var fix else { return nil }
+            guard entry.isGPX else { return fix }
+            fix.utcOffsetMinutes = entry.utcOffsetMinutes
+            if let text = entry.time {
+                if let exact = GPXTime.parseChecked(text) {
+                    fix.time = exact.date
+                    fix.timeInRange = exact.inRange
+                } else if entry.hasForeignTime {
+                    fix.time = nil  // CoreGPX may have read the vendor time instead of the unreadable GPX one.
+                }
+            } else {
+                fix.time = nil  // no GPX `time` child: whatever CoreGPX read is a vendor element.
+            }
+            return fix
+        }
     }
 
     private static func declaredVersion(_ data: Data) -> String? {
@@ -215,41 +325,5 @@ enum GPXTrackReader {
             if let v = number(named: name, in: e.children) { return v }
         }
         return nil
-    }
-}
-
-/// `(speed, course)` of every `trkpt` in document order (GPX 1.0 children).
-private final class TrackPointExtras: NSObject, XMLParserDelegate {
-    private var result: [(Double?, Double?)] = []
-    private var current: (Double?, Double?)?
-    private var text = ""
-
-    static func read(_ data: Data) -> [(Double?, Double?)] {
-        let reader = TrackPointExtras()
-        let parser = XMLParser(data: data)
-        parser.delegate = reader
-        parser.parse()
-        return reader.result
-    }
-
-    func parser(
-        _ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
-        attributes: [String: String] = [:]
-    ) {
-        if name == "trkpt" { current = (nil, nil) }
-        text = ""
-    }
-
-    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
-
-    func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        switch name {
-        case "speed": current?.0 = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        case "course": current?.1 = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        case "trkpt":
-            if let current { result.append(current) }
-            current = nil
-        default: break
-        }
     }
 }

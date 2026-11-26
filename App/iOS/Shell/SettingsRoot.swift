@@ -1,0 +1,359 @@
+import SwiftUI
+import TrackexCore
+import TrackexUI
+import TrackexWatchSync
+
+/// A destination on the Settings stack.
+enum SettingsPage: Hashable {
+    case upload, hub, watch, zones, diagnostics, licences
+    /// A page below Licences: the Trackex licence, the components and one package, or the notices.
+    case licence(LicencesPage)
+    /// The Import view, scrolled to Apple Health or Files.
+    case importData(ImportFocus)
+    /// "Choose a day" for Export GPX or Delete a day.
+    case chooseDay(ChooseDayPurpose)
+    /// A Day opened from the chooser.
+    case day(LocalDay, ChooseDayPurpose)
+}
+
+enum ChooseDayPurpose: String, Hashable {
+    case export, delete
+}
+
+/// Settings (docs/design/DESIGN.md, "Settings"): the tracking card, then Tracking, Sync and hub, Data,
+/// Advanced and About on one scrolling page. It holds everything the build 12 Status sheet held: the upload
+/// readings, Upload details, Watch, Hub and Pair, zone restore, imports and Diagnostics. Distances and speeds
+/// follow the phone's region (item 4); Diagnostics shows only where `DiagnosticsAccess` allows it (item 6).
+struct SettingsRoot: View {
+    let model: AppModel
+    let history: HistoryFreshness?
+    let location: LocationSetting?
+    @Binding var path: [SettingsPage]
+    /// Bumped by the shell when badged Settings is chosen from another tab: scroll to the tracking card.
+    let headerRequest: Int
+    @State private var showPairing = false
+    @State private var taps = 0
+    @State private var watchSummary = StatusWatchSummary.load()
+    @State private var zoneCount: Int?
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+
+    private var stopCause: MapStopCause? {
+        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: TTSpace.l) {
+                    TrackingCard(state: trackingState, fix: fix)
+                        .id(Self.headerID)
+                    if model.services.demo.isOn {
+                        // Sample data (item 12G): only the way out and About; nothing here records or uploads.
+                        sampleHub
+                    } else {
+                        tracking
+                        sync
+                        data
+                        if DiagnosticsAccess.isAvailable { advanced }
+                    }
+                    about
+                }
+                .padding(.horizontal, TTSpace.l)
+                .padding(.bottom, TTSpace.xl)
+            }
+            .onChange(of: headerRequest) { proxy.scrollTo(Self.headerID, anchor: .top) }
+        }
+        .background(Color.surfaceBase)
+        .accessibilityIdentifier("settings.list")
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.large)
+        .navigationDestination(for: SettingsPage.self) { page in destination(page) }
+        .pairingSheet(isPresented: $showPairing, model: model)
+        .task {
+            refresh()
+            await model.refreshNotificationAnswer()
+            await model.router.refresh()
+            await readZoneCount()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            refresh()
+            Task { await model.refreshNotificationAnswer() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
+            watchSummary = StatusWatchSummary.load()
+        }
+        .onAppear { Task { await readZoneCount() } }
+    }
+
+    private static let headerID = "settings.header"
+
+    private func refresh() {
+        watchSummary = StatusWatchSummary.load()
+        model.refreshRuntimeStop()
+        Task { await model.refreshRuntimeStopChecked() }
+    }
+
+    private func readZoneCount() async {
+        zoneCount = try? await model.environment.zones.zones().count
+    }
+
+    // MARK: Sections
+
+    private var tracking: some View {
+        SettingsSection("Tracking") {
+            SettingsRow(symbol: "applewatch", title: "Watch", value: watchSummary) { path.append(.watch) }
+                .accessibilityIdentifier("settings.watch")
+            SettingsDivider()
+            SettingsRow(symbol: "circle.dashed", title: "Zones", value: zonesValue) { path.append(.zones) }
+                .accessibilityIdentifier("settings.zones")
+            if !model.zonesSettled {
+                ZoneRestoreCard(
+                    zones: model.environment.zones, addZones: { path.append(.zones) },
+                    choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
+                    .padding(.horizontal, TTSpace.l)
+                    .padding(.bottom, TTSpace.m)
+            }
+            // Only while alerts are off or never asked (item 2): the tap asks, or opens the system settings.
+            if StopAlertsText.showsRow(model.notificationAnswer) {
+                SettingsDivider()
+                SettingsRow(
+                    symbol: model.notificationAnswer == .refused ? "bell.slash" : "bell", title: "Stop alerts",
+                    value: StopAlertsText.value(model.notificationAnswer),
+                    symbolTint: model.notificationAnswer == .refused ? .statusPending : nil
+                ) { fixStopAlerts() }
+                .accessibilityIdentifier("settings.stopAlerts")
+            }
+        }
+    }
+
+    private func fixStopAlerts() {
+        guard model.notificationAnswer == .notAsked else {
+            PermissionRequester.openSystemSettings()
+            return
+        }
+        let model = model
+        Task {
+            _ = await model.permissions.requestNotifications()
+            await model.refreshNotificationAnswer()
+        }
+    }
+
+    private var zonesValue: String {
+        if !model.zonesSettled { return ZoneRestoreText.title }
+        guard let zoneCount else { return "-" }
+        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
+    }
+
+    private var sync: some View {
+        let status = model.outboxStatus
+        let leading = StatusHeadline(
+            status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss)
+        return SettingsSection("Sync and hub") {
+            SettingsReading(
+                symbol: "arrow.up.circle", title: "Waiting", value: status.map { SyncText.points($0.pendingPoints) },
+                tint: (status?.pendingPoints ?? 0) > 0 ? .statusPending : nil, identifier: "settings.waiting")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "exclamationmark.triangle", title: "Held back",
+                value: status.map { SyncText.points($0.quarantinedPoints) },
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil, identifier: "settings.heldBack")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "trash", title: "Deletions",
+                value: status.map { $0.pendingDeletions == 1 ? "1 deletion" : "\($0.pendingDeletions) deletions" },
+                tint: (status?.pendingDeletions ?? 0) > 0 ? .statusPending : nil, identifier: "settings.deletions")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "clock", title: "Last upload", value: status == nil ? nil : SyncText.lastUploadReading(status),
+                spoken: SyncText.lastUploadSpoken(status), identifier: "settings.lastUpload")
+            SettingsDivider()
+            SettingsRow(
+                symbol: "link", title: "Hub",
+                value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
+                symbolTint: model.router.pairingLoss == nil ? nil : .statusPending
+            ) { path.append(.hub) }
+            .accessibilityIdentifier("settings.hub")
+            if model.router.pairingLoss != nil {
+                Button("Pair") { showPairing = true }
+                    .font(TTType.rowTitle.weight(.semibold))
+                    .foregroundStyle(Color.trackexAccent)
+                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                    .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("sync.pair")
+            }
+            SettingsDivider()
+            SettingsRow(
+                symbol: "arrow.triangle.2.circlepath", title: "Upload details",
+                value: leading.short, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
+                valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
+            ) { path.append(.upload) }
+            .accessibilityIdentifier("settings.upload")
+            if model.hubUnreachable { SettingsRowNote(text: SyncText.hubUnreachable, identifier: "settings.hubUnreachable") }
+        }
+    }
+
+    private var data: some View {
+        SettingsSection("Data") {
+            SettingsRow(symbol: "heart", title: "Import Health", value: nil) {
+                path.append(.importData(.health))
+            }
+                .accessibilityIdentifier("settings.importHealth")
+            SettingsDivider()
+            SettingsRow(symbol: "square.and.arrow.down", title: "Import GPX", value: nil) {
+                path.append(.importData(.files))
+            }
+                .accessibilityIdentifier("settings.importGPX")
+            SettingsDivider()
+            SettingsRow(symbol: "square.and.arrow.up", title: "Export GPX", value: nil) {
+                path.append(.chooseDay(.export))
+            }
+            .accessibilityIdentifier("settings.export")
+            SettingsDivider()
+            SettingsRow(symbol: "trash", title: "Delete a day", value: nil) { path.append(.chooseDay(.delete)) }
+                .accessibilityIdentifier("settings.delete")
+        }
+    }
+
+    private var advanced: some View {
+        SettingsSection("Advanced") {
+            SettingsRow(symbol: "stethoscope", title: "Diagnostics", value: nil) { path.append(.diagnostics) }
+                .accessibilityIdentifier("settings.diagnostics")
+        }
+    }
+
+    private var about: some View {
+        SettingsSection("About") {
+            if DiagnosticsAccess.isAvailable {
+                // Five taps and the accessibility action are aliases of the Diagnostics row.
+                build
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        taps += 1
+                        if taps >= 5 {
+                            taps = 0
+                            path.append(.diagnostics)
+                        }
+                    }
+                    .accessibilityAction(named: "Open diagnostics") { path.append(.diagnostics) }
+            } else {
+                build
+            }
+            SettingsDivider()
+            SettingsRow(symbol: "doc.text", title: "Licences", value: nil) { path.append(.licences) }
+                .accessibilityIdentifier("settings.licences")
+            SettingsDivider()
+            // The published pages (docs/legal/app-store-urls.md) and the NOTICE source offer.
+            SettingsRow(symbol: "lock", title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
+                .accessibilityHint("Opens the privacy notice in Safari")
+                .accessibilityIdentifier("settings.privacy")
+            SettingsDivider()
+            SettingsRow(symbol: "link", title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
+                .accessibilityHint("Opens the support page in Safari")
+                .accessibilityIdentifier("settings.support")
+            SettingsDivider()
+            SettingsRow(symbol: "doc", title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
+                .accessibilityHint("Writes an email asking for the source code")
+                .accessibilityIdentifier("settings.sourceCode")
+        }
+    }
+
+    private var build: some View {
+        SettingsReading(
+            symbol: "number", title: "Build", value: model.identity.buildNumber,
+            spoken: "Build \(model.identity.buildNumber)", identifier: "settings.build")
+    }
+
+    // MARK: Destinations
+
+    /// The destinations that need nothing from the stack.
+    @ViewBuilder private func plainDestination(_ page: SettingsPage) -> some View {
+        switch page {
+        case .diagnostics: if DiagnosticsAccess.isAvailable { DiagnosticsScreen(model: model) }
+        case .licences: LicencesScreen()
+        case let .licence(page): LicencesDestination(page: page)
+        case let .importData(focus):
+            FeatureHost.entry(ImportFeature.self, model.environment).environment(\.importFocus, focus)
+        default: EmptyView()
+        }
+    }
+
+    @ViewBuilder private func destination(_ page: SettingsPage) -> some View {
+        switch page {
+        case .upload: StatusUploadDetail(model: model, history: history)
+        case .hub: StatusHubDetail(model: model)
+        case .watch: FeatureHost.entry(WatchFeature.self, model.environment)
+        case .zones:
+            FeatureHost.entry(ZonesFeature.self, model.environment)
+                .toolbar(.hidden, for: .tabBar)
+                .onDisappear { Task { await readZoneCount() } }
+        case .diagnostics, .licences, .licence, .importData: plainDestination(page)
+        case let .chooseDay(purpose):
+            ChooseDayScreen(model: model, purpose: purpose) { path.append(.day($0, purpose)) }
+        case let .day(date, purpose):
+            FeatureHost.entry(DayFeature.self, model.environment)
+                .environment(\.openedDay, date)
+                .environment(\.dayOrigin, .chooser(purpose))
+                .toolbar(.hidden, for: .tabBar)
+        }
+    }
+}
+
+extension SettingsRoot {
+    // MARK: Sample data
+
+    /// Sample data's only Settings section besides About (docs/design/mockups/tabs.js, "sample-settings").
+    var sampleHub: some View {
+        SettingsSection("Hub") {
+            SettingsRow(symbol: "link", title: DemoText.connect, value: nil) { connectOwnHub() }
+                .accessibilityIdentifier("settings.connectHub")
+        }
+    }
+
+    /// Leaves sample data; the shell shows onboarding's hub setup, or, without its hand-over, Hub offers Pair.
+    private func connectOwnHub() {
+        guard !model.services.demo.leave() else { return }
+        path = [.hub]
+    }
+
+    // MARK: Tracking card
+
+    var trackingState: TrackingCard.State {
+        if model.services.demo.isOn { return .sample }
+        if let stopCause { return .stopped(stopCause) }
+        if !model.zonesSettled { return .restoring }
+        if location == nil { return .checking }
+        if model.zoneSleeping { return .sleeping }
+        return .recording
+    }
+
+    /// A permission cause opens the system settings; a confirmed runtime stop re-arms tracking.
+    var fix: () -> Void {
+        let model = model, rearms = stopCause?.fixRearms == true
+        return {
+            if rearms {
+                Task { await model.rearmTracking() }
+            } else {
+                PermissionRequester.openSystemSettings()
+            }
+        }
+    }
+}
+
+enum StopAlertsText {
+    /// The Stop alerts row shows only while alerts are off or were never asked; allowed or unknown hides it.
+    static func showsRow(_ answer: PermissionAnswer?) -> Bool {
+        answer == .refused || answer == .notAsked
+    }
+
+    static func value(_ answer: PermissionAnswer?) -> String {
+        switch answer {
+        case .granted?, .limited?: "Allowed"
+        case .refused?: "Off"
+        case .notAsked?: "Not requested"
+        case nil: "-"
+        }
+    }
+}

@@ -41,6 +41,8 @@ final class WatchStatusModel {
     var lastHeard: Date? { tracker.policy.lastHeartbeat }
     /// Every point the phone has not acknowledged: not yet sent, or sent and waiting for the acknowledgement.
     var waitingPoints: Int { tracker.unacknowledgedPoints }
+    /// Accepted fixes a failed write left only in memory, waiting for a storage retry.
+    var unsavedPoints: Bool { tracker.persistFailing }
 
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
@@ -73,6 +75,7 @@ final class WatchStatusModel {
         withObservationTracking {
             _ = tracker.policy.state
             _ = tracker.unacknowledgedPoints
+            _ = tracker.persistFailing
             _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
             _ = tracker.notificationAccess

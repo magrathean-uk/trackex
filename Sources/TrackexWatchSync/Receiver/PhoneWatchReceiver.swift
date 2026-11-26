@@ -13,6 +13,9 @@ public enum WatchInbound: Sendable, Hashable {
     case batch(Data)
     /// The watch's own application context.
     case watchContext(Data)
+    /// A watch context the phone already had: its saved copy at launch, or WatchConnectivity's
+    /// `receivedApplicationContext` at activation. It applies only to its own install (`receive(watchContext:replay:)`).
+    case storedWatchContext(Data)
     /// A presence ping: the watch asks whether the phone is near.
     case presencePing(PresencePing)
 }
@@ -103,9 +106,10 @@ public actor PhoneWatchReceiver {
 
     /// Call once per process launch: publishes the launch context, then handles every delivery in
     /// arrival order until `finishInbox`. A failure is recorded and the next delivery is handled.
-    public func run(zones: [ZoneCircle]?) async {
+    /// `zonesAsOf` is as for `launch`.
+    public func run(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async {
         do {
-            try await launch(zones: zones)
+            try await launch(zones: zones, zonesAsOf: zonesAsOf)
         } catch {
             record(.heartbeat, ["direction": .string("sent"), "failed": .bool(true), "op": .string("launch"),
                                 "error": .string("\(error)")])
@@ -120,7 +124,9 @@ public actor PhoneWatchReceiver {
                                        "error": .string("\(error)")])
                 }
             case .watchContext(let body):
-                receive(watchContext: body)
+                await receive(watchContext: body)
+            case .storedWatchContext(let body):
+                await receive(watchContext: body, replay: true)
             case .presencePing(let ping):
                 await answer(ping)
             }
@@ -130,17 +136,23 @@ public actor PhoneWatchReceiver {
     /// Every launch: publishes the whole context with `zones` (nil keeps the held ones) and the stored
     /// `acked_seq` of the install the phone last received from. When the store cannot be read the
     /// context still goes out, with the acknowledgement held, and the error is thrown afterwards.
+    ///
+    /// `zonesAsOf` is the publisher's `zonesGeneration` read before the `zones` snapshot; nil reads it on
+    /// entry. A zone update published meanwhile (during the acknowledgement read) wins over the snapshot.
     @discardableResult
-    public func launch(zones: [ZoneCircle]?) async throws -> PhoneContext {
-        guard let installID = installs.load() else { return try await publisher.launch(zones: zones) }
+    public func launch(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async throws -> PhoneContext {
+        var asOf = zonesAsOf
+        if asOf == nil { asOf = await publisher.zonesGeneration }
+        guard let installID = installs.load() else { return try await publisher.launch(zones: zones, zonesAsOf: asOf) }
         let acked: Int
         do {
             acked = try await sink.ackedSeq(installID: installID)
         } catch {
-            _ = try? await publisher.launch(zones: zones)
+            _ = try? await publisher.launch(zones: zones, zonesAsOf: asOf)
             throw error
         }
-        return try await publisher.launch(zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked))
+        return try await publisher.launch(
+            zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked), zonesAsOf: asOf)
     }
 
     /// Decodes and receives one `transferUserInfo` body.
@@ -169,17 +181,70 @@ public actor PhoneWatchReceiver {
         return receipt
     }
 
-    /// The watch's own application context, recorded for Diagnostics.
-    public func receive(watchContext body: Data) {
+    /// The watch's own application context, recorded for Diagnostics. A schema 2 context with a floor above 0
+    /// raises the stored `acked_seq` to it (`applyFloor`); a failure is recorded and changes nothing. `replay` marks a
+    /// context the phone already had (`WatchInbound.storedWatchContext`).
+    public func receive(watchContext body: Data, replay: Bool = false) async {
+        let context: WatchContext
         do {
-            let context = try WatchPayloadCodec.decodeWatchContext(body)
-            record(.heartbeat, [
-                "direction": .string("watch_context"), "install_id": .string(context.installID.uuidString),
-                "state": .string(context.state.rawValue), "last_seq": .int(context.lastSeq)
-            ])
+            context = try WatchPayloadCodec.decodeWatchContext(body)
         } catch {
             record(.heartbeat, ["direction": .string("watch_context"), "error": .string("\(error)")])
+            return
         }
+        var fields: [String: DiagnosticsValue] = [
+            "direction": .string("watch_context"), "install_id": .string(context.installID.uuidString),
+            "state": .string(context.state.rawValue), "last_seq": .int(context.lastSeq)
+        ]
+        if let floor = context.ackedSeq { fields["acked_seq"] = .int(floor) }
+        if replay { fields["replay"] = .bool(true) }
+        record(.heartbeat, fields)
+        do {
+            try await applyFloor(context, replay: replay)
+        } catch {
+            record(.transfer, ["direction": .string("floor"), "install_id": .string(context.installID.uuidString),
+                               "committed": .bool(false), "error": .string("\(error)")])
+        }
+    }
+
+    /// The watch's floor (DEC-056): every batch `1...ackedSeq` was acknowledged and deleted on the watch. Raises
+    /// the stored `acked_seq` to it, committing the held batches it releases, then publishes the whole context with
+    /// the new acknowledgement, as after a batch commit. It also publishes when the floor did not move but the
+    /// held acknowledgement is not the stored one for this install (the phone lost its install record). Returns nil
+    /// for a schema 1 context or a floor of 0.
+    ///
+    /// A `replay` of another install than the current one raises only that install's stored floor: it never replaces
+    /// the current install or publishes that install's ack, which would supersede the current install's delivery.
+    @discardableResult
+    public func applyFloor(_ context: WatchContext, replay: Bool = false) async throws -> PointSinkReceipt? {
+        guard let floor = context.ackedSeq, floor > 0 else { return nil }
+        let installID = context.installID
+        if replay, let current = installs.load(), current != installID {
+            return try await sink.raiseFloor(installID: installID, ackedThrough: floor)
+        }
+        // Saved first, so a launch after any later step republishes this install's stored value.
+        installs.save(installID)
+        let receipt = try await sink.raiseFloor(installID: installID, ackedThrough: floor)
+        var acked = receipt.ackedSeq ?? 0
+        if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: installID) }
+        let held = await publisher.current().ack
+        guard receipt.floorRaised || held?.installID != installID || (held?.ackedSeq ?? 0) < acked else { return receipt }
+        if receipt.floorRaised {
+            record(.transfer, [
+                "direction": .string("floor"), "install_id": .string(installID.uuidString), "floor": .int(floor),
+                "stored": .int(receipt.stored), "committed": .bool(true), "acked_seq": .int(acked)
+            ])
+        }
+        try await publisher.setAck(WatchAck(installID: installID, ackedSeq: acked))
+        return receipt
+    }
+
+    /// At launch: the last watch context the phone received, applied again after the launch context, so a floor
+    /// that arrived before a crash or a store reset is not lost (WatchConnectivity does not redeliver an
+    /// unchanged context). As a replay it applies only to its own install.
+    public nonisolated func deliverStored(_ stored: ReceivedWatchContext?) {
+        guard let stored, stored.ackedSeq != nil, let body = try? WatchPayloadCodec.encode(stored.context) else { return }
+        deliver(.storedWatchContext(body))
     }
 
     /// A presence ping: first the answer, which echoes the ping id and carries the phone's last known fix so
@@ -216,7 +281,7 @@ public actor PhoneWatchReceiver {
 
     /// The `ts` of each point, UTC epoch milliseconds, comma-separated: the watch's `fix` line carries the same.
     static func timestamps(of batch: WatchBatch) -> String {
-        batch.points.map { String(Int(($0.timestamp.timeIntervalSince1970 * 1000).rounded())) }.joined(separator: ",")
+        batch.points.map { String(Int64(($0.timestamp.timeIntervalSince1970 * 1000).rounded())) }.joined(separator: ",")
     }
 
     private func record(_ kind: DiagnosticsKind, _ fields: [String: DiagnosticsValue]) {

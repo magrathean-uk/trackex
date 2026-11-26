@@ -1,0 +1,53 @@
+#!/bin/sh
+# trackex-hub postinst: service user, state directory, first-install config, then the systemd
+# enable and start steps debhelper's dh_installsystemd would generate.
+set -e
+
+user=trackex-hub
+conf=/etc/trackex-hub/config.toml
+state=/var/lib/trackex-hub
+bin=/usr/lib/trackex-hub/trackex-hub
+unit=trackex-hub.service
+
+if [ "$1" = configure ]; then
+  if ! getent passwd "$user" >/dev/null; then
+    adduser --system --group --quiet --home "$state" --no-create-home \
+      --shell /usr/sbin/nologin "$user"
+  fi
+  install -d -m 0755 /etc/trackex-hub
+  install -d -m 0700 -o "$user" -g "$user" "$state"
+  if [ ! -e "$conf" ]; then
+    # TRACKEX_HUB_ADVERTISE_HOST and TRACKEX_HUB_PORT, when set in the installing environment,
+    # override the detected LAN address and the default port 8443.
+    if "$bin" --config "$conf" init \
+        ${TRACKEX_HUB_PORT:+--port "$TRACKEX_HUB_PORT"} \
+        ${TRACKEX_HUB_ADVERTISE_HOST:+--advertise-host "$TRACKEX_HUB_ADVERTISE_HOST"}; then
+      chmod 0644 "$conf"
+    else
+      echo "trackex-hub: no config written, so the service stays stopped. Run:" >&2
+      echo "  sudo trackex-hub init --advertise-host <this machine's LAN address or name>" >&2
+      echo "  sudo systemctl start trackex-hub" >&2
+    fi
+  fi
+  if [ -e "$conf" ]; then
+    echo "trackex-hub: pair a phone with: sudo trackex-hub invite --qr"
+  fi
+fi
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-deconfigure ] || [ "$1" = abort-remove ]; then
+  deb-systemd-helper unmask "$unit" >/dev/null || true
+  # was-enabled is true on a first install, so new installs are enabled.
+  if deb-systemd-helper --quiet was-enabled "$unit"; then
+    deb-systemd-helper enable "$unit" >/dev/null || true
+  else
+    deb-systemd-helper update-state "$unit" >/dev/null || true
+  fi
+  if [ -d /run/systemd/system ]; then
+    systemctl --system daemon-reload >/dev/null || true
+    # An upgrade restarts the hub; `serve` snapshots the database first when it is behind.
+    if [ -n "$2" ]; then action=restart; else action=start; fi
+    deb-systemd-invoke "$action" "$unit" >/dev/null || true
+  fi
+fi
+
+exit 0

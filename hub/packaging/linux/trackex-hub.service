@@ -1,0 +1,48 @@
+# trackex hub for a public Debian install (LAN shape), installed by the trackex-hub package.
+# G's VPS keeps hub/packaging/trackex-hub.service (WireGuard address only); this unit is separate.
+# The config (/etc/trackex-hub/config.toml, written by `trackex-hub init` on first install) binds
+# 0.0.0.0 with `lan = true`, so the hub refuses every peer that is not loopback, private (RFC 1918,
+# 100.64/10), IPv6 ULA or link-local before the TLS handshake. The database, certificate, key and
+# pre-upgrade snapshots live in the state directory. Without a config the unit is skipped.
+[Unit]
+Description=trackex hub (LAN)
+Documentation=https://magrathean.uk/solutions/trackex/
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/trackex-hub/config.toml
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=trackex-hub
+Group=trackex-hub
+StateDirectory=trackex-hub
+StateDirectoryMode=0700
+ExecStart=/usr/lib/trackex-hub/trackex-hub --config /etc/trackex-hub/config.toml serve
+Restart=always
+RestartSec=5
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectKernelLogs=true
+ProtectClock=true
+ProtectHostname=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/trackex-hub
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

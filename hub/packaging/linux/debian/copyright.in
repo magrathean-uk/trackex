@@ -1,0 +1,8 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: trackex-hub
+Upstream-Contact: Magrathean UK Ltd <contact+trackex@magrathean.uk>
+Source: https://magrathean.uk/solutions/trackex/
+
+Files: *
+Copyright: 2026 Magrathean UK Ltd
+License: AGPL-3.0-only

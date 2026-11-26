@@ -56,6 +56,21 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(abs((phone.distance(watch: fix(north: 300)) ?? 0) - 300) < 1)
     }
 
+    /// Review of round 3: a near verdict proves proximity only from two current fixes at most 150 m apart, never
+    /// from the fallback (no phone fix, a stale one, no watch fix, or a gap inside the accuracies' allowance).
+    @Test func onlyCurrentFixesWithinOneHundredAndFiftyMetresProveNear() {
+        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
+        #expect(phone.provesNear(watch: fix(north: 150), at: arrival))
+        #expect(!phone.provesNear(watch: fix(north: 165), at: arrival))
+        #expect(phone.verdict(watch: fix(north: 165), at: arrival) == .near)
+        #expect(!phone.provesNear(watch: nil, at: arrival))
+        let bare = PresenceAnswer(pingID: UUID(), fix: nil)
+        #expect(bare.verdict(watch: fix(north: 0), at: arrival) == .near && !bare.provesNear(watch: fix(north: 0), at: arrival))
+        let old = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60))
+        #expect(!old.provesNear(watch: fix(north: 0), at: arrival))
+        #expect(!phone.provesNear(watch: fix(north: 0, at: -60), at: arrival))
+    }
+
     /// A phone fix the phone does not vouch for as current reads near, however far it lies.
     @Test func aStalePhoneFixReadsNear() {
         let old = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60))

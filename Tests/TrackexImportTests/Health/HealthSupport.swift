@@ -6,17 +6,27 @@ import TrackexStore
 /// A fake Health store: routes saved over time, an anchor that is the count of routes seen, and a lock switch.
 final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     private let lock = NSLock()
+    private let failFirstRegistration: Bool
     private var saved: [(id: UUID, points: [HealthRoutePoint])] = []
     private var locked = false
     private(set) var pointReads: [UUID] = []
+    /// How many anchored queries were made.
+    private(set) var routeQueries = 0
     private(set) var deliveryHandler: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     private(set) var registrations = 0
+    /// When set, registration opens `entered` and waits for `release` (first-time setup still running).
+    var registrationHold: (entered: Latch, release: Latch)?
+
+    init(failFirstRegistration: Bool = false) {
+        self.failFirstRegistration = failFirstRegistration
+    }
 
     func save(_ id: UUID, _ points: [HealthRoutePoint]) { lock.withLock { saved.append((id, points)) } }
     func setLocked(_ value: Bool) { lock.withLock { locked = value } }
 
     func routes(since anchor: Data?) async throws -> HealthRouteBatch {
         try lock.withLock {
+            routeQueries += 1
             if locked { throw HealthImportError.storeInaccessible }
             let seen = anchor.flatMap { String(data: $0, encoding: .utf8) }.flatMap(Int.init) ?? 0
             return HealthRouteBatch(
@@ -35,9 +45,15 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     func startBackgroundDelivery(
         onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
     ) async throws {
-        lock.withLock {
+        let hold = try lock.withLock { () -> (entered: Latch, release: Latch)? in
             registrations += 1
+            if failFirstRegistration, registrations == 1 { throw HealthImportError.storeInaccessible }
             deliveryHandler = onChange
+            return registrationHold
+        }
+        if let hold {
+            hold.entered.open()
+            await hold.release.wait()
         }
     }
 }
@@ -87,4 +103,32 @@ func makeImporter(
     _ health: any HealthRouteSource, _ store: PhoneStore, sink: (any PointSink)? = nil
 ) -> HealthRouteImporter {
     HealthRouteImporter(source: health, state: store, sink: sink ?? store.pointSink, utcOffsetMinutes: { _ in 60 })
+}
+
+/// A one-shot gate: `wait()` returns once `open()` has been called, at once if it already has. Not
+/// cancellable, like a HealthKit query that ignores task cancellation.
+final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func open() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isOpen = true
+            defer { waiters = [] }
+            return waiters
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock { () -> Bool in
+                if isOpen { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if now { continuation.resume() }
+        }
+    }
 }

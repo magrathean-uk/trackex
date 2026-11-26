@@ -30,7 +30,7 @@ struct ScriptedHub: HubAPI {
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
-    func ingest(_ points: [Point], deviceID: String) async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage> { throw HubError.notPaired }
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
@@ -40,6 +40,9 @@ struct ScriptedHub: HubAPI {
         -> HubResult<TracksPage> { throw HubError.notPaired }
     func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
 }
 
 let credential = HubCredential(
@@ -97,31 +100,6 @@ private let paired = PairingState.paired(credential)
         await relaunched.refresh()
         #expect(relaunched.route == .main)
         #expect(SettingsText.hubAddress(relaunched.pairing) == "https://10.8.0.1:8443")
-    }
-}
-
-@Suite struct OnboardingStepTests {
-    private let nothing = PermissionFacts(location: .notAsked, notifications: .notAsked)
-
-    @Test func asksLocationNotificationsThenPairsThenImports() {
-        var facts = nothing
-        var step = OnboardingStep.first(facts: facts, paired: false)
-        var order = [step]
-        facts.location = .granted
-        step = step.next(facts: facts, paired: false); order.append(step)
-        facts.notifications = .refused
-        step = step.next(facts: facts, paired: false); order.append(step)
-        step = step.next(facts: facts, paired: true); order.append(step)
-        #expect(order == [.location, .notifications, .pairing, .importHistory])
-        #expect(OnboardingStep.allCases.count == 4)
-    }
-
-    @Test func aRefusalMovesOnAndAnsweredStepsAreSkipped() {
-        let answered = PermissionFacts(location: .limited, notifications: .refused)
-        #expect(OnboardingStep.first(facts: answered, paired: false) == .pairing)
-        #expect(OnboardingStep.first(facts: answered, paired: true) == .importHistory)
-        #expect(OnboardingStep.location.next(facts: nothing, paired: false) == .notifications)
-        #expect(OnboardingStep.importHistory.next(facts: answered, paired: true) == .importHistory)
     }
 }
 
@@ -275,7 +253,10 @@ private enum NotAFeature {}
     @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
         #expect(FeatureHost.adopts(ZonesFeature.self))
         #expect(!FeatureHost.adopts(NotAFeature.self))
-        #expect(FeatureHost.launched.count == 4)
+        // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
+        let expected: [Any.Type] = [WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self]
+        #expect(FeatureHost.launched.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
+        #expect(FeatureHost.launched.allSatisfy(FeatureHost.adopts))
     }
 }
 
@@ -285,7 +266,6 @@ private enum NotAFeature {}
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
-        #expect(store.update { $0.phase = 3 }.configVersion == before)
         #expect(store.update { $0.staleAfterSeconds = 120 }.configVersion == before + 1)
     }
 

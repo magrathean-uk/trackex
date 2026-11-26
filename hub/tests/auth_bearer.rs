@@ -234,6 +234,7 @@ async fn auth_pair_refuses_unknown_expired_and_malformed_requests() {
         format!(r#"{{"code":"{code}","device_name":""}}"#),
         format!(r#"{{"code":"{code}","device_name":"x","extra":1}}"#),
         format!(r#"{{"code":"{code}","code":"{code}","device_name":"x"}}"#),
+        format!(r#"["{code}","G iPhone"]"#),
         r#"{"code":"short","device_name":"x"}"#.to_owned(),
     ] {
         hub.send("POST", "/v1/pair", None, &body)
@@ -339,6 +340,14 @@ async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successo
     let (device_id, b0) = hub.pair().await;
 
     hub.set_time(T0 + DAY);
+    hub.send("POST", "/v1/device/rotate", Some(&b0), "{}")
+        .await
+        .assert_error(400, "invalid_body");
+    assert_eq!(
+        hub.probe(&b0).await,
+        404,
+        "a refused rotate changed the bearer"
+    );
     let first = hub.rotate(&b0).await;
     assert_eq!(first.status, 200, "{}", first.raw);
     assert_eq!(first.field("device_id"), device_id);
@@ -376,6 +385,50 @@ async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successo
         .query_row("SELECT count(*) FROM hub_secret", [], |r| r.get(0))
         .unwrap();
     assert_eq!(secrets, 1);
+}
+
+#[tokio::test]
+async fn auth_grace_never_outlives_the_pairing_deadline() {
+    let hub = Hub::start("grace-cap").await;
+    let (_, previous) = hub.pair().await;
+    let maximum = T0 + 180 * DAY;
+
+    // Put the current bearer just before its hard deadline. Authentication slides the current
+    // expiry to the cap, while rotate still sees that the pre-use expiry can move and succeeds.
+    hub.db()
+        .execute(
+            "UPDATE devices SET expires_ms = ?2 WHERE bearer_hash = ?1",
+            rusqlite::params![token::sha256(previous.as_bytes()), maximum - 1],
+        )
+        .unwrap();
+    hub.set_time(maximum - 2);
+    let rotated = hub.rotate(&previous).await;
+    assert_eq!(rotated.status, 200, "{}", rotated.raw);
+    let current = rotated.field("token");
+    let stored_grace: i64 = hub
+        .db()
+        .query_row(
+            "SELECT previous_valid_until_ms FROM devices WHERE previous_bearer_hash = ?1",
+            [token::sha256(previous.as_bytes()).as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_grace, maximum, "new grace exceeded the pairing cap");
+
+    // Existing rows may already contain a later grace deadline. Classification still enforces
+    // the pairing cap independently of that stored value.
+    hub.db()
+        .execute(
+            "UPDATE devices SET previous_valid_until_ms = ?2 WHERE previous_bearer_hash = ?1",
+            rusqlite::params![token::sha256(previous.as_bytes()), maximum + DAY],
+        )
+        .unwrap();
+    hub.set_time(maximum - 1);
+    assert_eq!(hub.probe(&previous).await, 404);
+    assert_eq!(hub.probe(&current).await, 404);
+    hub.set_time(maximum);
+    assert_eq!(hub.probe(&previous).await, 401);
+    assert_eq!(hub.probe(&current).await, 401);
 }
 
 #[tokio::test]

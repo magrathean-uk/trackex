@@ -1,65 +1,13 @@
 import Foundation
 import TrackexCore
 
-/// One day's figures, computed from its full-resolution points with the contract's segment rule
-/// (interface 3), so a gap or a break never counts as distance travelled or time moving. The caller
-/// passes the day's displayed points (`DisplayedPoints.displayed`); `pointCount` is the count given,
-/// so a caller that wants the hub's full count sets it afterwards.
-public struct DayStats: Sendable, Hashable {
-    public var distanceMetres: Double
-    /// Time inside route segments, in seconds.
-    public var durationSeconds: Double
-    /// Metres per second; nil when no point has a known speed.
-    public var maxSpeed: Double?
-    /// Distance over duration, metres per second; nil without any duration.
-    public var meanSpeed: Double?
-    public var pointCount: Int
-
-    public init(points: [Point]) {
-        let segments = DayRoute.segments(of: points)
-        var distance = 0.0
-        var duration = 0.0
-        for segment in segments {
-            for (a, b) in zip(segment, segment.dropFirst()) {
-                distance += a.distance(to: b)
-                duration += b.timestamp.timeIntervalSince(a.timestamp)
-            }
-        }
-        distanceMetres = distance
-        durationSeconds = duration
-        maxSpeed = points.lazy.compactMap(DisplayedPoints.plausibleSpeed(of:)).max()
-        meanSpeed = duration > 0 ? distance / duration : nil
-        pointCount = points.count
-    }
-}
-
 /// Route segments of a day's points and the lines the glow renderer draws.
 public enum DayRoute {
-    /// Splits time-ordered points by interface 3: before a `breakBefore` point, after an `arrived`
-    /// point, where consecutive points are more than `Contract.segmentGapSeconds` apart, and at a
-    /// source switch.
-    public static func segments(of points: [Point]) -> [[Point]] {
-        var result: [[Point]] = []
-        var current: [Point] = []
-        for point in points.sorted(by: { $0.timestamp < $1.timestamp }) {
-            if let last = current.last {
-                let splits = point.breakBefore
-                    || last.event == .arrived
-                    || point.timestamp.timeIntervalSince(last.timestamp) > Contract.segmentGapSeconds
-                    || point.source != last.source
-                if splits {
-                    result.append(current)
-                    current = []
-                }
-            }
-            current.append(point)
-        }
-        if !current.isEmpty { result.append(current) }
-        return result
-    }
+    /// Splits points into route segments by interface 3 (`RouteSegments.split`).
+    public static func segments(of points: [Point]) -> [[Point]] { RouteSegments.split(points) }
 
     /// The day's lines: each segment of at least two points is cut into stretches whose edges fall
-    /// on the same stop of the speed ramp, one line per stretch with the stretch's mean speed, so the
+    /// on the same speed band, one line per stretch with the stretch's mean speed, so the
     /// route changes colour along its way (DEC-017: mean speed per line, no per-coordinate speed).
     /// Neighbouring stretches share their boundary point, so the route stays continuous.
     public static func lines(of points: [Point]) -> [TrackLine] {
@@ -73,16 +21,21 @@ public enum DayRoute {
     }
 
     /// Stretches shorter than this are merged into a neighbour, so a speed hovering on the edge of a
-    /// colour stop does not flicker along the route.
+    /// speed band does not flicker along the route.
     static let minimumStretchSeconds: TimeInterval = 30
 
-    /// Runs of consecutive edges of one segment on the same speed stop, short runs merged into the
+    /// Runs of consecutive edges of one segment on the same speed band, short runs merged into the
     /// longer neighbour; empty below two points. Neighbouring stretches share their boundary point.
     static func stretches(of segment: [Point]) -> [[Point]] {
+        mergingShortStretches(runs(of: segment))
+    }
+
+    /// Runs of consecutive edges of one segment on the same speed band, before any merging.
+    static func runs(of segment: [Point]) -> [[Point]] {
         guard segment.count >= 2 else { return [] }
         var result: [[Point]] = []
         var current = [segment[0]]
-        var currentBand: Int?
+        var currentBand: SpeedBand?
         for (a, b) in zip(segment, segment.dropFirst()) {
             let band = speedBand(from: a, to: b)
             if current.count >= 2, band != currentBand {
@@ -93,29 +46,58 @@ public enum DayRoute {
             current.append(b)
         }
         result.append(current)
-        return mergingShortStretches(result)
+        return result
     }
 
     /// Repeatedly folds the shortest stretch under `minimumStretchSeconds` into its longer neighbour,
-    /// until none is short or one stretch is left.
-    private static func mergingShortStretches(_ stretches: [[Point]]) -> [[Point]] {
-        var result = stretches
-        func seconds(_ stretch: [Point]) -> TimeInterval {
-            guard let first = stretch.first, let last = stretch.last else { return 0 }
+    /// until none is short or one stretch is left. Ties go to the earliest stretch, and a tie between
+    /// the neighbours goes to the earlier one. A min-heap with lazy invalidation and a linked list of
+    /// neighbours keep this linear-logarithmic, however many runs a dense route has.
+    static func mergingShortStretches(_ runs: [[Point]]) -> [[Point]] {
+        let count = runs.count
+        guard count > 1 else { return runs }
+        // Each live stretch covers runs lo...hi, which share their boundary points.
+        var lo = Array(0..<count), hi = Array(0..<count)
+        var previous = (0..<count).map { $0 - 1 }
+        var next = (0..<count).map { $0 + 1 < count ? $0 + 1 : -1 }
+        var alive = [Bool](repeating: true, count: count)
+        var version = [Int](repeating: 0, count: count)
+        func seconds(_ node: Int) -> TimeInterval {
+            guard let first = runs[lo[node]].first, let last = runs[hi[node]].last else { return 0 }
             return last.timestamp.timeIntervalSince(first.timestamp)
         }
-        while result.count > 1,
-              let shortest = result.indices.filter({ seconds(result[$0]) < minimumStretchSeconds })
-                  .min(by: { seconds(result[$0]) < seconds(result[$1]) }) {
-            let before = shortest > 0 ? seconds(result[shortest - 1]) : -1
-            let after = shortest + 1 < result.count ? seconds(result[shortest + 1]) : -1
+        var heap = StretchHeap()
+        for node in 0..<count where seconds(node) < minimumStretchSeconds {
+            heap.push(StretchHeap.Item(seconds: seconds(node), node: node, version: 0))
+        }
+        var remaining = count
+        while remaining > 1, let item = heap.pop() {
+            let shortest = item.node
+            guard alive[shortest], version[shortest] == item.version else { continue }
+            let before = previous[shortest] >= 0 ? seconds(previous[shortest]) : -1
+            let after = next[shortest] >= 0 ? seconds(next[shortest]) : -1
+            let target: Int
             if before >= after {
-                result[shortest - 1] += result[shortest].dropFirst()
-                result.remove(at: shortest)
+                target = previous[shortest]
+                hi[target] = hi[shortest]
             } else {
-                result[shortest + 1] = result[shortest] + result[shortest + 1].dropFirst()
-                result.remove(at: shortest)
+                target = next[shortest]
+                lo[target] = lo[shortest]
             }
+            alive[shortest] = false
+            remaining -= 1
+            if previous[shortest] >= 0 { next[previous[shortest]] = next[shortest] }
+            if next[shortest] >= 0 { previous[next[shortest]] = previous[shortest] }
+            version[target] += 1
+            if seconds(target) < minimumStretchSeconds {
+                heap.push(StretchHeap.Item(seconds: seconds(target), node: target, version: version[target]))
+            }
+        }
+        var result: [[Point]] = []
+        for node in 0..<count where alive[node] {
+            var stretch = runs[lo[node]]
+            for run in lo[node] + 1..<hi[node] + 1 { stretch += runs[run].dropFirst() }
+            result.append(stretch)
         }
         return result
     }
@@ -131,13 +113,56 @@ public enum DayRoute {
         return duration > 0 ? distance / duration : nil
     }
 
-    /// The nearest of the ramp's stops for an edge's speed (distance over time, else the end
-    /// point's reported speed); nil when neither is known.
-    static func speedBand(from a: Point, to b: Point) -> Int? {
+    /// The speed band (`TTRoute.band(for:)`) of an edge's speed (distance over time, else the end point's
+    /// reported speed); nil when neither is known.
+    static func speedBand(from a: Point, to b: Point) -> SpeedBand? {
         let seconds = b.timestamp.timeIntervalSince(a.timestamp)
         let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : DisplayedPoints.plausibleSpeed(of: b)
-        guard let speed else { return nil }
-        return Int((TTRoute.speedPosition(speed) * Double(TTRoute.speedStops.count - 1)).rounded())
+        return TTRoute.band(for: speed)
+    }
+}
+
+/// Min-heap of stretches by (duration, original order).
+private struct StretchHeap {
+    struct Item {
+        let seconds: TimeInterval
+        let node: Int
+        let version: Int
+    }
+
+    private var items: [Item] = []
+
+    private static func before(_ a: Item, _ b: Item) -> Bool {
+        a.seconds != b.seconds ? a.seconds < b.seconds : a.node < b.node
+    }
+
+    mutating func push(_ item: Item) {
+        items.append(item)
+        var child = items.count - 1
+        while child > 0 {
+            let parent = (child - 1) / 2
+            guard Self.before(items[child], items[parent]) else { break }
+            items.swapAt(child, parent)
+            child = parent
+        }
+    }
+
+    mutating func pop() -> Item? {
+        guard let top = items.first else { return nil }
+        let last = items.removeLast()
+        if !items.isEmpty {
+            items[0] = last
+            var parent = 0
+            while true {
+                var best = parent
+                for child in [2 * parent + 1, 2 * parent + 2]
+                where child < items.count && Self.before(items[child], items[best]) { best = child }
+                if best == parent { break }
+                items.swapAt(best, parent)
+                parent = best
+            }
+        }
+        return top
     }
 }
 

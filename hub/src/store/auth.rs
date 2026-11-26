@@ -6,6 +6,8 @@
 //! pairing; after a rotation the replaced bearer stays valid for [`GRACE_MS`], and only the
 //! bearer replaced by the latest rotation has such a window.
 
+use std::fmt;
+
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::StoreError;
@@ -116,7 +118,7 @@ fn device_by_bearer(conn: &Connection, hash: &[u8]) -> Result<Option<DeviceRow>,
 
 /// The presented bearer's standing at `now_ms`, or `None` for an unknown, expired or revoked one.
 fn classify(row: &DeviceRow, now_ms: i64) -> Option<BearerKind> {
-    if row.revoked_ms.is_some() {
+    if row.revoked_ms.is_some() || now_ms >= row.max_expires_ms {
         return None;
     }
     if row.is_current {
@@ -165,12 +167,28 @@ pub fn authenticate(
 }
 
 /// The outcome of a rotation request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Rotation {
     /// A successor bearer, newly issued or re-derived for a retry with the replaced bearer.
     Successor { token: String, expires_ms: i64 },
     /// The expiry cannot move later: nothing was issued and the presented bearer stays current.
     MaxLifetime { expires_ms: i64 },
+}
+
+impl fmt::Debug for Rotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Successor { expires_ms, .. } => f
+                .debug_struct("Successor")
+                .field("token", &"[redacted]")
+                .field("expires_ms", expires_ms)
+                .finish(),
+            Self::MaxLifetime { expires_ms } => f
+                .debug_struct("MaxLifetime")
+                .field("expires_ms", expires_ms)
+                .finish(),
+        }
+    }
 }
 
 /// Derives a successor bearer: `(secret, device_id, replaced bearer hash) -> (token, token hash)`.
@@ -233,7 +251,7 @@ pub fn rotate_bearer(
                         row.device_id,
                         hash,
                         token_hash.as_slice(),
-                        now_ms.saturating_add(GRACE_MS),
+                        now_ms.saturating_add(GRACE_MS).min(row.max_expires_ms),
                         new_expiry
                     ],
                 )?;

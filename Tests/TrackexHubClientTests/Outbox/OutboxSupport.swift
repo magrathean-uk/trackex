@@ -40,6 +40,17 @@ struct HubKey: Hashable, Sendable {
     }
 }
 
+/// An import key as the hub's delete-keys names it: milliseconds and source (device `import`).
+struct UndoneKey: Hashable, Sendable {
+    let milliseconds: Int64
+    let source: PointSource
+
+    init(_ timestamp: Date, _ source: PointSource) {
+        milliseconds = Int64((timestamp.timeIntervalSince1970 * 1000).rounded())
+        self.source = source
+    }
+}
+
 struct SimulatedCrash: Error {}
 
 /// A scripted `HubAPI` that stores ingested points idempotently by key and deletes them by day or
@@ -49,6 +60,10 @@ actor ScriptedHub: HubAPI {
     enum Reply: Sendable {
         case success
         case fail(HubError)
+        /// `HubError.unreachable` with the transport error `HubTransport` would have recorded behind it.
+        case unreachableBecause(URLError)
+        /// No reply until the call is cancelled, which it then throws (a send cut off by a suspension).
+        case waitForCancellation
         /// The hub applies the request, then the reply never reaches the phone.
         case applyThenLose
     }
@@ -57,19 +72,40 @@ actor ScriptedHub: HubAPI {
         case ingest(Int)
         case deleteDay(LocalDay)
         case deleteArea(ZoneCircle)
+        /// An import undo: its source and how many keys it named.
+        case deleteKeys(PointSource, Int)
     }
 
     private var replies: [Reply] = []
     private(set) var calls: [Call] = []
     private(set) var stored: [HubKey: Point] = [:]
+    /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
+    private(set) var undoneKeys: Set<UndoneKey> = []
     /// Features received that the hub already held (a resent batch).
     private(set) var repeatedFeatures = 0
+    /// Points the hub refuses as invalid: an ingest holding any of them is refused whole, as the hub does
+    /// (all or nothing), and stores nothing.
+    private var refused: Set<HubKey> = []
+    private var refuseEverything = false
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdWaiters: [CheckedContinuation<Void, Never>] = []
 
     func script(_ replies: Reply...) {
         self.replies += replies
+    }
+
+    func refuse(_ points: [Point]) {
+        refused.formUnion(points.map { HubKey($0) })
+    }
+
+    func refuseEverything(_ value: Bool = true) {
+        refuseEverything = value
+    }
+
+    func stopRefusing() {
+        refused = []
+        refuseEverything = false
     }
 
     func hold() {
@@ -99,10 +135,19 @@ actor ScriptedHub: HubAPI {
         return replies.isEmpty ? .success : replies.removeFirst()
     }
 
-    func ingest(_ points: [Point], deviceID: String) async throws {
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws {
+        let deviceID = identity.install
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
-        for point in points {
+        if case .waitForCancellation = reply { try await Task.sleep(for: .seconds(600)) }
+        if case .unreachableBecause(let cause) = reply {
+            HubFailureCause.current?.record(cause)
+            throw HubError.unreachable
+        }
+        if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
+        }
+        for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
             let key = HubKey(point, device: deviceID)
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
         }
@@ -116,6 +161,29 @@ actor ScriptedHub: HubAPI {
     func deleteArea(_ circle: ZoneCircle) async throws -> Int {
         let set = ZoneSet(circles: [circle])
         return try await delete(.deleteArea(circle)) { set.contains($0) }
+    }
+
+    /// The hub's rule (DEC-060): a named key stored by this run is removed and tombstoned, one not stored is
+    /// tombstoned, one stored by another run or without a run is kept.
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        let reply = await receive(.deleteKeys(source, timestamps.count))
+        if case .fail(let error) = reply { throw error }
+        var deleted = 0
+        var kept = 0
+        for t in timestamps {
+            let named = UndoneKey(t, source)
+            if let key = stored.keys.first(where: { UndoneKey($0.timestamp, $0.source) == named }) {
+                guard stored[key]?.importRun == run else {
+                    kept += 1
+                    continue
+                }
+                stored[key] = nil
+                deleted += 1
+            }
+            undoneKeys.insert(named)
+        }
+        if case .applyThenLose = reply { throw SimulatedCrash() }
+        return DeleteKeysReply(deleted: deleted, kept: kept)
     }
 
     private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {
@@ -194,7 +262,8 @@ struct OutboxRig {
 
     init(
         store: PhoneStore? = nil, hub: ScriptedHub = ScriptedHub(), clock: OutboxClock = OutboxClock(),
-        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil
+        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil,
+        paused: @escaping @Sendable () -> Bool = { false }
     ) throws {
         let store = try store ?? PhoneStore.inMemory(clock: clock.function)
         let retries = RetryRecorder()
@@ -204,7 +273,7 @@ struct OutboxRig {
         self.retries = retries
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics)
+            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics, paused: paused)
     }
 
     func commit(_ points: [Point]) async throws {

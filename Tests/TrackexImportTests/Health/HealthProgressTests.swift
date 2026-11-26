@@ -13,14 +13,18 @@ final class UpdateLog: @unchecked Sendable {
 
 @Suite struct HealthProgressTests {
     static func step(_ run: Int, _ done: Int, of total: Int = 10) -> HealthImportUpdate {
-        HealthImportUpdate(run: run, progress: HealthImportProgress(done: done, total: total, pointsRead: done * 5))
+        HealthImportUpdate(run: run, .progress(HealthImportProgress(done: done, total: total, pointsRead: done * 5)))
+    }
+
+    static func finished(_ run: Int) -> HealthImportUpdate {
+        HealthImportUpdate(run: run, .finished(.deferred(HealthImportReport())))
     }
 
     @Test func aFinishedRunClearsTheBarAndLateStepsOfItAreIgnored() {
         var tracker = HealthProgressTracker()
         tracker.apply(Self.step(1, 3))
         #expect(tracker.shown?.done == 3)
-        tracker.apply(HealthImportUpdate(run: 1, finished: true))
+        tracker.apply(Self.finished(1))
         #expect(tracker.shown == nil)
         // A step of the finished run that hops to the main actor after its end shows nothing.
         tracker.apply(Self.step(1, 4))
@@ -34,8 +38,8 @@ final class UpdateLog: @unchecked Sendable {
         #expect(tracker.finishedRuns == 0)
         tracker.apply(Self.step(1, 3))
         #expect(tracker.finishedRuns == 0)
-        tracker.apply(HealthImportUpdate(run: 1, finished: true))
-        tracker.apply(HealthImportUpdate(run: 2, finished: true))
+        tracker.apply(Self.finished(1))
+        tracker.apply(Self.finished(2))
         #expect(tracker.finishedRuns == 2)
 
         // A launch run (no screen involved) reaches a handler as a finished update, so it is counted.
@@ -60,10 +64,13 @@ final class UpdateLog: @unchecked Sendable {
         tracker.apply(Self.step(1, 9))
         #expect(tracker.shown?.done == 5)
         // The older run finishing does not clear the newer run's bar.
-        tracker.apply(HealthImportUpdate(run: 1, finished: true))
+        tracker.apply(Self.finished(1))
         #expect(tracker.shown?.done == 5)
+        // A run that has done everything still shows its full bar until it finishes.
         tracker.apply(Self.step(2, 10))
-        #expect(tracker.shown == nil)
+        #expect(tracker.shown?.done == 10 && tracker.run == 2)
+        tracker.apply(Self.finished(2))
+        #expect(tracker.shown == nil && !tracker.isActive)
     }
 
     @Test func deferredAndFailedRunsSendAFinishedUpdate() async throws {
@@ -75,8 +82,8 @@ final class UpdateLog: @unchecked Sendable {
         let coordinator = HealthImportCoordinator(
             source: health, importer: makeImporter(health, store), center: NotificationCenter())
         await coordinator.setProgressHandler { log.add($0) }
-        #expect(await coordinator.run(.manual) == .deferred)
-        #expect(log.all == [HealthImportUpdate(run: 1, finished: true)])
+        #expect(await coordinator.run(.manual) == .deferred(HealthImportReport()))
+        #expect(log.all == [HealthImportUpdate(run: 1, .started), HealthImportUpdate(run: 1, .finished(.deferred(HealthImportReport())))])
 
         health.setLocked(false)
         let failing = HealthImportCoordinator(
@@ -90,7 +97,7 @@ final class UpdateLog: @unchecked Sendable {
         }
         var tracker = HealthProgressTracker()
         for update in failLog.all { tracker.apply(update) }
-        #expect(failLog.all.last == HealthImportUpdate(run: 1, finished: true))
+        #expect(failLog.all.last?.run == 1 && failLog.all.last?.finished == true)
         #expect(tracker.shown == nil)
     }
 
@@ -106,6 +113,36 @@ final class UpdateLog: @unchecked Sendable {
         await coordinator.launch()
         let steps = log.all.compactMap(\.progress)
         #expect(steps.map(\.done) == [0, 1, 2] && steps.allSatisfy { $0.total == 2 })
-        #expect(log.all.last == HealthImportUpdate(run: 1, finished: true))
+        #expect(log.all.first == HealthImportUpdate(run: 1, .started))
+        #expect(log.all.last?.run == 1 && log.all.last?.finished == true)
+    }
+
+    @Test func aRunIsShownFromItsStartSoItCanBeCancelledBeforeAnyStep() {
+        var tracker = HealthProgressTracker()
+        tracker.apply(HealthImportUpdate(run: 1, .started))
+        #expect(tracker.isActive && tracker.shown == nil)
+        tracker.apply(Self.step(1, 0))
+        #expect(tracker.shown?.done == 0)
+        // A late start of a run that has already finished brings nothing back.
+        tracker.apply(Self.finished(1))
+        tracker.apply(HealthImportUpdate(run: 1, .started))
+        #expect(!tracker.isActive)
+    }
+
+    @Test func fileProgressIsTrackedPerFileAndIgnoresLateStepsOfAnEarlierFile() {
+        var files = ImportRunTracker<GPXImportProgress>()
+        files.start(1)
+        files.progress(1, GPXImportProgress(done: 50, total: 100))
+        files.progress(1, GPXImportProgress(done: 20, total: 100))
+        #expect(files.shown?.done == 50)
+        files.progress(1, GPXImportProgress(done: 100, total: 100))
+        #expect(files.shown?.done == 100)
+        files.finish(1)
+        files.start(2)
+        // A step of file 1 that hops to the main actor after file 2 started neither shows nor resets it.
+        files.progress(1, GPXImportProgress(done: 100, total: 100))
+        #expect(files.run == 2 && files.shown == nil)
+        files.progress(2, GPXImportProgress(done: 0, total: 40))
+        #expect(files.shown == GPXImportProgress(done: 0, total: 40))
     }
 }

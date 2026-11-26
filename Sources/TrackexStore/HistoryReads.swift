@@ -10,8 +10,11 @@ public struct HistoryTombstone: Sendable, Hashable {
     /// Phone time of the hub's `{"deleted": n}` reply; nil while the delete is queued, in flight or
     /// quarantined. A history request sent after this instant already reflects the deletion.
     public var confirmedAt: Date?
+    /// The tombstone's row id: store order, which a change of the phone's clock cannot reorder.
+    public var sequence: Int64
 
-    public init(target: DeletionTarget, deletedAt: Date, confirmedAt: Date?) {
+    public init(target: DeletionTarget, deletedAt: Date, confirmedAt: Date?, sequence: Int64 = 0) {
+        self.sequence = sequence
         self.target = target
         self.deletedAt = deletedAt
         self.confirmedAt = confirmedAt
@@ -30,12 +33,58 @@ public struct HistoryTombstone: Sendable, Hashable {
     }
 }
 
+/// A key an import undo removed (DEC-058, DEC-060), as history reads need it: the point's timestamp and
+/// source, and when the hub confirmed the undo's delete.
+public struct HistoryUndoneKey: Sendable, Hashable {
+    public var milliseconds: Int64
+    public var source: PointSource
+    /// Phone time of the hub's reply to the undo's delete; nil while it is queued, in flight or quarantined.
+    public var confirmedAt: Date?
+
+    public init(milliseconds: Int64, source: PointSource, confirmedAt: Date?) {
+        self.milliseconds = milliseconds
+        self.source = source
+        self.confirmedAt = confirmedAt
+    }
+
+    /// True unless the hub confirmed the undo before a request sent at `requestedAt`: a later reply that
+    /// still holds the key holds a point another import wrote, which the hub kept.
+    public func applies(toReplyRequestedAt requestedAt: Date) -> Bool {
+        guard let confirmedAt else { return true }
+        return confirmedAt >= requestedAt
+    }
+}
+
 extension PhoneStore {
+    /// The undone keys whose instant can fall on local day `day` at any offset (UTC-14 to UTC+14).
+    public func historyUndoneKeys(on day: LocalDay) async throws -> [HistoryUndoneKey] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let midnight = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day)) else {
+            return []
+        }
+        let start = midnight.addingTimeInterval(-14 * 3600).storeMilliseconds
+        let end = midnight.addingTimeInterval((24 + 14) * 3600).storeMilliseconds
+        return try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT k.t_ms, k.source, o.state, o.acked_ms
+                FROM undone_key k LEFT JOIN outbox_operation o ON o.id = k.operation_id
+                WHERE k.t_ms >= ? AND k.t_ms < ?
+                """, arguments: [start, end]).compactMap { row -> HistoryUndoneKey? in
+                guard let source = PointSource(rawValue: row["source"]) else { return nil }
+                let state: String? = row["state"]
+                let ackedMs: Int64? = row["acked_ms"]
+                let confirmed = state == OutboxOperationState.acknowledged.rawValue ? ackedMs.map(Date.init(storeMilliseconds:)) : nil
+                return HistoryUndoneKey(milliseconds: row["t_ms"], source: source, confirmedAt: confirmed)
+            }
+        }
+    }
+
     /// Every tombstone, oldest first, with the confirmation time of its hub delete.
     public func historyTombstones() async throws -> [HistoryTombstone] {
         try await writer.read { db in
             try Row.fetchAll(db, sql: """
-                SELECT tombstone.kind, tombstone.day, tombstone.lat, tombstone.lon, tombstone.radius_m,
+                SELECT tombstone.id, tombstone.kind, tombstone.day, tombstone.lat, tombstone.lon, tombstone.radius_m,
                        tombstone.deleted_ms, outbox_operation.state, outbox_operation.acked_ms
                 FROM tombstone LEFT JOIN outbox_operation ON outbox_operation.id = tombstone.operation_id
                 ORDER BY tombstone.id
@@ -54,7 +103,8 @@ extension PhoneStore {
                 let ackedMs: Int64? = row["acked_ms"]
                 let confirmed = state == OutboxOperationState.acknowledged.rawValue ? ackedMs.map(Date.init(storeMilliseconds:)) : nil
                 return HistoryTombstone(
-                    target: target, deletedAt: Date(storeMilliseconds: row["deleted_ms"]), confirmedAt: confirmed)
+                    target: target, deletedAt: Date(storeMilliseconds: row["deleted_ms"]), confirmedAt: confirmed,
+                    sequence: row["id"])
             }
         }
     }

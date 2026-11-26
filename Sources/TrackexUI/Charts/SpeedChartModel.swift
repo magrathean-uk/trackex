@@ -118,7 +118,8 @@ public enum SpeedChartModel {
 }
 
 /// Display strings for the day's figures, in the locale's units: miles and mph where the locale
-/// uses them (the same rule as the map's speed legend, `MapSpeedLegend`), kilometres otherwise.
+/// uses them (the same rule as the map's speed legend, `MapSpeedLegend`), kilometres otherwise. The app has
+/// no units setting of its own: Days, Day details and the map all follow the region through this type.
 public enum DayFormat {
     private static let metresPerMile = 1609.344
     private static let yardsPerMetre = 1.0936133
@@ -165,9 +166,25 @@ public enum DayFormat {
         return hours > 0 ? "\(hours) h \(minutes) min" : "\(minutes) min"
     }
 
+    /// `duration` in words, for VoiceOver: "1 hour 15 minutes", "1 minute".
+    public static func durationSpoken(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600, minutes = total % 3600 / 60
+        let minuteWords = minutes == 1 ? "1 minute" : "\(minutes) minutes"
+        guard hours > 0 else { return minuteWords }
+        return "\(hours == 1 ? "1 hour" : "\(hours) hours") \(minuteWords)"
+    }
+
+    /// A dash when no speed is known: nil, or Core Location's negative "invalid" value.
     public static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
-        guard let metresPerSecond else { return "-" }
+        guard let metresPerSecond, metresPerSecond >= 0 else { return "-" }
         return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnit(locale: locale))"
+    }
+
+    /// A speed as VoiceOver reads it: the unit in words, and "not available" instead of the dash.
+    public static func speedSpoken(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
+        guard let metresPerSecond, metresPerSecond >= 0 else { return "not available" }
+        return "\(whole(speedValue(metresPerSecond, locale: locale), locale)) \(speedUnitSpoken(locale: locale))"
     }
 
     /// A speed in the locale's road unit, as a number.

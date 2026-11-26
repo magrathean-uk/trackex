@@ -101,6 +101,17 @@ import TrackexWatchSync
         #expect(WatchCaption.handover(waiting: 4, last: nil, now: now) == "4 waiting · none handed over")
     }
 
+    /// Issue 83: after a handover the durable queue is empty, then a write fails and recent fixes are only in memory.
+    /// The caption must not say everything was handed over until the retry stored them and the phone acknowledged.
+    @Test func unsavedFixesWithholdTheAllHandedOverCaption() {
+        let last = now.addingTimeInterval(-600)
+        let failed = WatchCaption.handover(waiting: 0, unsaved: true, last: last, now: now)
+        #expect(!failed.hasPrefix("All handed over") && failed == "Recent points not saved yet")
+        #expect(WatchCaption.handover(waiting: 3, unsaved: true, last: last, now: now) == failed)
+        #expect(WatchCaption.handover(waiting: 3, unsaved: false, last: last, now: now).hasPrefix("3 waiting · last "))
+        #expect(WatchCaption.handover(waiting: 0, unsaved: false, last: now, now: now).hasPrefix("All handed over · "))
+    }
+
     // MARK: Complication restart
 
     @Test func theSameBootWithinTheToleranceIsNotARestart() {
@@ -170,18 +181,52 @@ import TrackexWatchSync
         #expect(unread.batchesWaiting == nil && unread.batchesText == "Unknown")
     }
 
-    @Test func anOldContactIsMarkedLastKnownAndWarnsWhenTrackingWasPromised() {
-        let armed = WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: 1)
+    @Test func aSilentTrackingWatchIsMarkedLastKnownAndWarns() {
         let later = now.addingTimeInterval(14 * 3_600 + 60)
-        #expect(!armed.isStale(now: now.addingTimeInterval(3_600)))
-        #expect(armed.stateText(now: now.addingTimeInterval(3_600)) == "Armed")
-        #expect(armed.staleLine(now: now.addingTimeInterval(3_600)) == nil)
-        #expect(armed.stateText(now: later) == "Armed, last known")
-        #expect(armed.staleLine(now: later) == "No word from the watch for 14 hours. It may not be tracking.")
+        for state in [WatchState.full, .zoneSleep] {
+            let tracking = WatchPhoneStatus(received(state, lastSeq: 1), ackedSeq: 1)
+            #expect(!tracking.isStale(now: now.addingTimeInterval(3_600)))
+            #expect(tracking.staleLine(now: now.addingTimeInterval(3_600)) == nil)
+            #expect(tracking.stateText(now: later) == "\(tracking.stateWord), last known")
+            #expect(tracking.staleLine(now: later) == "No word from the watch for 14 hours. It may not be tracking.")
+        }
         // A watch last known to be stopped or idle promised nothing; a restart has its own line.
         #expect(WatchPhoneStatus(received(.stopped, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)
         #expect(WatchPhoneStatus(received(.needsReArm, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)
-        #expect(WatchPhoneStatus(received(.full, lastSeq: 1), ackedSeq: 1).staleLine(now: later) != nil)
+    }
+
+    /// An armed watch sends a context only when its state or counts change, so a healthy one is quiet for
+    /// hours: no "last known" and no amber line for it, however old its last report (item 1B).
+    @Test func anArmedWatchIsNeverFlaggedForBeingQuiet() {
+        let armed = WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: 1)
+        let later = now.addingTimeInterval(14 * 3_600 + 60)
+        #expect(!armed.isStale(now: later))
+        #expect(armed.stateText(now: later) == "Armed")
+        #expect(armed.staleLine(now: later) == nil)
+    }
+
+    /// A batch or ping after the last report is word from the watch: it moves "Last heard" and keeps a
+    /// tracking watch from being flagged, while "Last report" stays at the last change.
+    @Test func laterWordFromTheWatchCountsAsHeardButNotAsAReport() {
+        var context = received(.full, lastSeq: 3)
+        context.lastWatchInboundAt = now.addingTimeInterval(10 * 3_600)
+        let status = WatchPhoneStatus(context, ackedSeq: 3)
+        let later = now.addingTimeInterval(14 * 3_600 + 60)
+        #expect(status.lastReport == now && status.lastHeard == now.addingTimeInterval(10 * 3_600))
+        #expect(!status.isStale(now: later) && status.staleLine(now: later) == nil)
+        // A value saved by an older build has no inbound time: heard falls back to the report.
+        #expect(WatchPhoneStatus(received(.full, lastSeq: 3), ackedSeq: 3).lastHeard == now)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        #expect(status.reportText(now: later, calendar: calendar) != status.heardText(now: later, calendar: calendar))
+    }
+
+    /// The Settings row value is the state alone, so it fits on one line (item 1B); the times are on the page.
+    @Test func theSettingsRowSaysTheStateAlone() {
+        let later = now.addingTimeInterval(14 * 3_600 + 60)
+        #expect(WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: nil).rowText == "Armed")
+        let silent = WatchPhoneStatus(received(.full, lastSeq: 1), ackedSeq: nil)
+        #expect(silent.rowText == "Tracking" && silent.stateText(now: later) == "Tracking, last known")
     }
 
     @Test func thePhoneScreenFlagsARestartedWatch() {

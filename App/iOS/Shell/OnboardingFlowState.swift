@@ -1,0 +1,154 @@
+import Foundation
+
+/// The eight setup pages of first run, in order (docs/design/DESIGN.md, "First run"). The Map tab is page
+/// nine: `ShellRoute.main`, reached through `AppModel.finishOnboarding()`. Raw values are the page numbers
+/// and are stored as the saved page, so they never change.
+enum OnboardingPageID: Int, CaseIterable, Sendable, Hashable {
+    case welcome = 1, tracking, privacy, hubSetup, connect, connectionTest, health, loading
+}
+
+/// The live facts the flow reconciles against on launch, on return to the foreground and after each step.
+struct OnboardingFacts: Sendable, Equatable {
+    /// Location was answered definitely (`LocationSetting.isAnsweredDefinitely`: Always or refused). While Using
+    /// is only the first of Apple's two steps, so it does not count.
+    var locationAnswered: Bool
+    var paired: Bool
+    /// False only on a fresh install waiting for its zones (DEC-062); page 7 settles it first.
+    var zonesSettled: Bool
+    /// `HKHealthStore.isHealthDataAvailable()`.
+    var healthAvailable: Bool
+
+    init(locationAnswered: Bool = false, paired: Bool = false, zonesSettled: Bool = false, healthAvailable: Bool = true) {
+        self.locationAnswered = locationAnswered
+        self.paired = paired
+        self.zonesSettled = zonesSettled
+        self.healthAvailable = healthAvailable
+    }
+}
+
+/// The segmented progress: `index` of `count` segments are filled.
+struct OnboardingProgress: Sendable, Equatable {
+    let index: Int
+    let count: Int
+
+    /// One spoken label for the whole indicator.
+    var accessibilityLabel: String { "Step \(index) of \(count)" }
+}
+
+/// Where first run stands: the page, which way the last move went, and whether the hub was put off with "Set up
+/// later". A pure value: the coordinator (`OnboardingView`) feeds it live facts and saves `saved` after every
+/// change. Resume takes the saved page, raises it to the floor the live facts prove and caps it at the ceiling
+/// they allow; while running only the ceiling applies, so Back still works after pairing.
+struct OnboardingFlowState: Sendable, Equatable {
+    enum Direction: Sendable, Equatable { case forward, back }
+
+    /// What is persisted between launches (`ShellRouter.savedOnboarding`).
+    struct Saved: Sendable, Equatable {
+        var page: OnboardingPageID
+        var hubDeferred: Bool
+    }
+
+    static let pageCount = OnboardingPageID.allCases.count
+
+    private(set) var page: OnboardingPageID
+    /// "Set up later" on Hub setup or Connect: pages 6 and 7 are skipped and page 8 is only the notification
+    /// hand-off before the map, which then shows its Pair card.
+    private(set) var hubDeferred: Bool
+    private(set) var facts: OnboardingFacts
+    private(set) var direction: Direction = .forward
+    /// "Back to pairing" from the connection test: Connect asks for a new invitation although the phone is still
+    /// paired. The old pairing stays saved until the new one replaces it, so a passing certificate mismatch never
+    /// costs a working pairing. Not saved: a relaunch retests the pairing that is there.
+    private(set) var replacingPairing = false
+
+    /// Resume: the saved page (Welcome when none, as on a first launch or an install from before the saved page),
+    /// at least the floor the facts prove and at most the ceiling they allow.
+    init(saved: Saved?, facts: OnboardingFacts) {
+        self.facts = facts
+        hubDeferred = (saved?.hubDeferred ?? false) && !facts.paired
+        if hubDeferred {
+            page = .loading
+            return
+        }
+        let start = max(saved?.page.rawValue ?? 1, Self.floor(facts).rawValue)
+        page = Self.capped(OnboardingPageID(rawValue: start) ?? .welcome, facts: facts)
+        if page == .health, !showsHealthPage { page = .loading }
+    }
+
+    var saved: Saved { Saved(page: page, hubDeferred: hubDeferred) }
+
+    var progress: OnboardingProgress { OnboardingProgress(index: page.rawValue, count: Self.pageCount) }
+
+    /// Back is offered on pages 2 to 7: Welcome has nothing before it and Loading owns work a Back must not strand.
+    var canGoBack: Bool { (OnboardingPageID.tracking.rawValue...OnboardingPageID.health.rawValue).contains(page.rawValue) }
+
+    /// "Set up later" is offered on Hub setup and Connect.
+    var offersSetUpLater: Bool { page == .hubSetup || page == .connect }
+
+    /// Connect after a successful pairing (Back from the connection test): "Already paired" and Continue, never a
+    /// second redemption of the single-use invitation.
+    var showsAlreadyPaired: Bool { page == .connect && facts.paired && !replacingPairing }
+
+    /// Page 7 shows while Health can be offered or the zones are still to be settled (the gate applies either way).
+    var showsHealthPage: Bool { facts.healthAvailable || !facts.zonesSettled }
+
+    /// The next page, within what the facts allow: Connect stays until paired, page 7 until the zones are settled.
+    /// Nothing follows Loading: its end is `AppModel.finishOnboarding()`.
+    mutating func advance() {
+        guard !hubDeferred, page != .loading, var next = OnboardingPageID(rawValue: page.rawValue + 1) else { return }
+        if next == .health, !showsHealthPage { next = .loading }
+        direction = .forward
+        page = Self.capped(next, facts: facts)
+        // Connect moves on only after a pairing (in this mode only a new one offers Continue).
+        if page != .connect { replacingPairing = false }
+    }
+
+    mutating func goBack() {
+        guard canGoBack, let previous = OnboardingPageID(rawValue: page.rawValue - 1) else { return }
+        direction = .back
+        page = previous
+    }
+
+    /// "Set up later" on pages 4 and 5: straight to the notification hand-off on page 8.
+    mutating func setUpLater() {
+        guard offersSetUpLater else { return }
+        hubDeferred = true
+        direction = .forward
+        page = .loading
+    }
+
+    /// "Back to pairing" from the connection test (certificate mismatch): Connect, asking for a new invitation,
+    /// while the current pairing stays saved until a new one replaces it.
+    mutating func returnToPairing() {
+        guard page == .connectionTest || page == .health else { return }
+        direction = .back
+        page = .connect
+        replacingPairing = facts.paired
+    }
+
+    /// New live facts while running: only the ceiling applies (a lost pairing returns to Connect).
+    mutating func update(_ facts: OnboardingFacts) {
+        self.facts = facts
+        guard !hubDeferred else { return }
+        let capped = Self.capped(page, facts: facts)
+        if capped != page {
+            direction = .back
+            page = capped
+        }
+    }
+
+    /// The furthest page the facts prove was reached: pairing means pages 1 to 5 were done, a definite Location
+    /// answer means page 2 was (a relaunch after While Using alone shows page 2 again).
+    static func floor(_ facts: OnboardingFacts) -> OnboardingPageID {
+        if facts.paired { return .connectionTest }
+        if facts.locationAnswered { return .privacy }
+        return .welcome
+    }
+
+    /// The furthest page the facts allow: the connection test needs a pairing, Loading needs settled zones.
+    static func capped(_ page: OnboardingPageID, facts: OnboardingFacts) -> OnboardingPageID {
+        if page.rawValue >= OnboardingPageID.connectionTest.rawValue, !facts.paired { return .connect }
+        if page == .loading, !facts.zonesSettled { return .health }
+        return page
+    }
+}

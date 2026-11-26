@@ -5,6 +5,7 @@ Points are dicts in the interface 1 JSON form (docs/api/schemas/point.schema.jso
 `device_id`. Every constant here is quoted in hub-v1.md and swift-seams.md.
 """
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 EARTH_RADIUS_M = 6371008.8
@@ -18,6 +19,23 @@ RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
 # gpx and timeline share the "files" rank.
 SOURCE_RANK = {"phone": 0, "watch": 1, "health": 2, "gpx": 3, "timeline": 3, "overland": 4}
+# Interface 2 (DEC-054): imported points are keyed under this device_id, whatever install sent them.
+IMPORT_DEVICE_ID = "import"
+IMPORT_SOURCES = ("health", "gpx", "timeline")
+
+
+# Interface 7: largest watch seq, last_seq or acked_seq (2^53 - 1).
+MAX_WATCH_SEQ = 2**53 - 1
+
+
+def upload_device_id(source, install_id, watch_install=None):
+    """The device_id the phone sends, and the hub stores, for a point of `source`: `import` for imports, the watch
+    install of its batch for a watch point (DEC-059; the phone install when none was recorded), else the phone install."""
+    if source in IMPORT_SOURCES:
+        return IMPORT_DEVICE_ID
+    if source == "watch" and watch_install is not None:
+        return watch_install
+    return install_id
 
 
 # ---------------------------------------------------------------- time and day keys
@@ -133,6 +151,39 @@ def delete_area(points, circle):
     return sorted(remaining, key=sort_key), deleted
 
 
+def delete_keys(points, source, run, timestamps):
+    """Apply interface 5 delete-keys (an import undo, DEC-058, DEC-060). For each named key
+    (IMPORT_DEVICE_ID, timestamp, source): a stored point whose `import_run` equals `run` is
+    removed and the key tombstoned; no stored point tombstones the key; a stored point with
+    another run, or none, stays and counts as kept (no tombstone). Every remaining point that
+    followed a removed one in its source sequence gets break_before. Return (remaining points,
+    deleted count, kept count, tombstoned keys)."""
+    if source not in IMPORT_SOURCES:
+        raise ValueError(f"{source!r} is not an import source")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", run):
+        raise ValueError(f"{run!r} is not a run token")
+    keys = {(IMPORT_DEVICE_ID, int(round(parse_utc(t).timestamp() * 1000)), source) for t in timestamps}
+    stored = {(p.get("device_id", ""), epoch_ms(p), p["source"]) for p in points}
+    tombstones = {k for k in keys if k not in stored}
+    remaining, deleted, kept = [], 0, 0
+    for seq in source_sequences(points).values():
+        removed_before = False
+        for p in seq:
+            key = (p.get("device_id", ""), epoch_ms(p), p["source"])
+            if key in keys:
+                if p.get("import_run") == run:
+                    deleted += 1
+                    removed_before = True
+                    tombstones.add(key)
+                    continue
+                kept += 1
+            if removed_before:
+                p["break_before"] = True
+            removed_before = False
+            remaining.append(p)
+    return sorted(remaining, key=sort_key), deleted, kept, tombstones
+
+
 # ---------------------------------------------------------------- interface 3 segments
 
 def displayed(points):
@@ -149,16 +200,29 @@ def displayed(points):
     return out
 
 
-def segments(day_points):
-    """Split one local day's displayed points into route segments."""
+def segments(day_points, deleted_keys=()):
+    """Split one local day's displayed points into route segments. `deleted_keys` holds
+    (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
+    a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
+    A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
+    is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
+    the place, which can lie hundreds of metres from the route)."""
+    deleted = {}
+    for _, t, source in deleted_keys:
+        deleted.setdefault(source, []).append(t)
     segs, current, prev = [], [], None
     for p in displayed(day_points):
+        if p["event"] is not None:
+            if current:
+                segs.append(current)
+            current, prev = [], None
+            continue
         new = (
             prev is None
             or p["break_before"]
-            or prev["event"] == "arrived"
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
+            or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))
         )
         if new and current:
             segs.append(current)

@@ -6,14 +6,15 @@ use std::collections::HashMap;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, RawQuery, State};
-use axum::http::header::{CONTENT_TYPE, ETAG, IF_NONE_MATCH};
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::{Line, cached_lines, push_coordinates, vertex_count};
+use crate::geo::day::{Line, push_coordinates, rebuild_day, warm_lines};
+use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::summary;
 use crate::geo::visits::VisitCache;
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
@@ -23,12 +24,14 @@ use crate::store::points::NewPoint;
 
 /// Days per `GET /v1/days` page.
 pub const DAYS_PER_PAGE: usize = 366;
-/// Longest `from..=to` range of `GET /v1/days`, days.
-pub const MAX_DAY_RANGE: i64 = 3660;
 /// Points per `GET /v1/days/{date}` page.
 pub const POINTS_PER_PAGE: usize = 5000;
 /// Vertices per `GET /v1/tracks` page (a page always holds at least one day).
 pub const VERTICES_PER_PAGE: u64 = 50_000;
+/// Points a `GET /v1/tracks` request may rebuild cold days from, summed over the days it builds
+/// (a day with more points is never built on a read). Past it a cold day is skipped and the reply
+/// is partial: the background warmer builds the rest.
+pub const SYNC_BUILD_POINTS: i64 = 100_000;
 
 /// `GET /v1/days?from=&to=`.
 pub async fn days(
@@ -41,12 +44,11 @@ pub async fn days(
         let from = q.date("from")?;
         let to = q.date("to")?;
         let (f, t) = (parse_date(&from), parse_date(&to));
+        // Any span is allowed (the phone reads its whole index at once); pages bound each reply.
         if let (Some(f), Some(t)) = (f, t)
-            && (f > t || t - f + 1 > MAX_DAY_RANGE)
+            && f > t
         {
-            return Err(invalid_query(
-                "from must not follow to and the range is at most 3660 days",
-            ));
+            return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
         state
@@ -72,12 +74,19 @@ pub async fn day_detail(
             return Err(invalid_query("the path date is not YYYY-MM-DD"));
         }
         let q = Query::parse(raw.as_deref())?;
-        let offset = q
-            .cursor(&format!("day|{date}"), |p| p.parse::<u64>().is_ok())?
-            .map_or(0, |p| p.parse::<i64>().unwrap_or(i64::MAX));
+        let position = q
+            .cursor(&format!("day|{date}"), |p| detail_position(p).is_some())?
+            .and_then(|p| detail_position(&p));
         state
-            .with_store(move |store| detail_page(store.conn(), &date, offset))
-            .await
+            .with_store(move |store| {
+                // One read snapshot for the generation check and the page.
+                let tx = store.conn_mut().transaction()?;
+                let page = detail_page(&tx, &date, position)?;
+                tx.commit()?;
+                Ok(page)
+            })
+            .await?
+            .ok_or_else(invalid_cursor)
     }
     .await;
     respond(reply, &headers)
@@ -129,7 +138,22 @@ pub async fn tracks(
             .await
     }
     .await;
-    respond(reply, &headers)
+    match reply {
+        Ok(page) if page.partial => {
+            state.nudge_warmer(page.unreadable);
+            (
+                StatusCode::OK,
+                [
+                    (CONTENT_TYPE, HeaderValue::from_static("application/json")),
+                    (CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                ],
+                page.body,
+            )
+                .into_response()
+        }
+        Ok(page) => respond(Ok(page.body), &headers),
+        Err(e) => respond(Err(e), &headers),
+    }
 }
 
 fn days_page(
@@ -149,7 +173,8 @@ fn days_page(
         let sum = match row.summary {
             Some(sum) => sum,
             None => {
-                let sum = summary(&geometry::day_points(conn, &row.day)?);
+                let points = geometry::day_points(conn, &row.day)?;
+                let sum = summary(&points, &DeletedGaps::for_points(conn, &points)?);
                 let stored = StoredSummary {
                     distance_m: sum.distance_m,
                     duration_s: sum.duration_s,
@@ -202,10 +227,35 @@ fn store_summaries(
     Ok(())
 }
 
-fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, StoreError> {
+/// A day detail cursor position, `<offset>:<generation>`: the points already returned and the
+/// day's `day_index` generation when they were.
+fn detail_position(p: &str) -> Option<(i64, i64)> {
+    let (offset, generation) = p.split_once(':')?;
+    let parse = |n: &str| n.parse::<u64>().ok().and_then(|n| i64::try_from(n).ok());
+    Some((parse(offset)?, parse(generation)?))
+}
+
+/// One day detail page after `position`; `None` when the day changed since that position was
+/// issued (an upload or deletion moved its points), so the offset no longer means the same rows.
+fn detail_page(
+    conn: &Connection,
+    date: &str,
+    position: Option<(i64, i64)>,
+) -> Result<Option<String>, StoreError> {
+    let generation: i64 = conn
+        .prepare_cached("SELECT generation FROM day_index WHERE day = ?1")?
+        .query_row([date], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    let offset = match position {
+        Some((_, issued)) if issued != generation => return Ok(None),
+        Some((offset, _)) => offset,
+        None => 0,
+    };
     let mut points = geometry::day_points_page(conn, date, offset, POINTS_PER_PAGE as i64 + 1)?;
     let more = points.len() > POINTS_PER_PAGE;
     points.truncate(POINTS_PER_PAGE);
+    mark_deleted_gaps(conn, date, &mut points)?;
     let mut s = format!(r#"{{"date":"{date}","points":["#);
     for (i, p) in points.iter().enumerate() {
         if i > 0 {
@@ -214,10 +264,57 @@ fn detail_page(conn: &Connection, date: &str, offset: i64) -> Result<String, Sto
         push_point(&mut s, p);
     }
     s.push_str("],\"cursor\":");
-    let next = (offset.saturating_add(points.len() as i64)).to_string();
+    let next = format!(
+        "{}:{generation}",
+        offset.saturating_add(points.len() as i64)
+    );
     push_cursor(&mut s, &format!("day|{date}"), more.then_some(next));
     s.push('}');
-    Ok(s)
+    Ok(Some(s))
+}
+
+/// Sets `break_before` on each point of a day detail page whose previous point of the same source
+/// on that day (on this page or an earlier one) has a tombstoned key of that source between them
+/// (DEC-060), so a client joining consecutive points never draws across an undone span. One
+/// lookup of the previous point and one of the tombstones per source on the page. The previous
+/// point is the one before in reply order (for one source: timestamp, then device), so a point
+/// sharing its timestamp with the last one of the page before is not split from it.
+fn mark_deleted_gaps(
+    conn: &Connection,
+    date: &str,
+    points: &mut [NewPoint],
+) -> Result<(), StoreError> {
+    let mut ranges: Vec<(crate::store::points::Source, i64, i64)> = Vec::new();
+    let mut before = conn.prepare_cached(
+        "SELECT max(ts_ms) FROM points WHERE day = ?1 AND source = ?2
+         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))",
+    )?;
+    for p in points.iter() {
+        match ranges.iter_mut().find(|r| r.0 == p.source) {
+            Some(r) => r.2 = r.2.max(p.ts_ms),
+            None => {
+                let prev: Option<i64> = before.query_row(
+                    rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
+                    |r| r.get(0),
+                )?;
+                ranges.push((p.source, prev.unwrap_or(p.ts_ms), p.ts_ms));
+            }
+        }
+    }
+    let gaps = DeletedGaps::in_ranges(conn, &ranges)?;
+    let mut previous: Vec<(crate::store::points::Source, i64)> = ranges
+        .iter()
+        .map(|&(source, from, _)| (source, from))
+        .collect();
+    for p in points.iter_mut() {
+        if let Some(prev) = previous.iter_mut().find(|r| r.0 == p.source) {
+            if prev.1 < p.ts_ms && gaps.between(p.source, prev.1, p.ts_ms) {
+                p.break_before = true;
+            }
+            prev.1 = p.ts_ms;
+        }
+    }
+    Ok(())
 }
 
 fn push_point(s: &mut String, p: &NewPoint) {
@@ -253,24 +350,72 @@ struct TracksQuery<'a> {
     key: &'a str,
 }
 
+/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out.
+struct TracksReply {
+    body: String,
+    partial: bool,
+    /// Skipped days whose rows exist but cannot be read (the warmer finds missing rows itself).
+    unreadable: Vec<String>,
+}
+
+/// Rebuilds the cold `day` when its points fit the rest of the request's `budget` (and takes
+/// them off it); false, with nothing built, when they do not.
+fn build_within(conn: &Connection, day: &str, budget: &mut i64) -> Result<bool, StoreError> {
+    let points: i64 = conn
+        .prepare_cached("SELECT point_count FROM day_index WHERE day = ?1")?
+        .query_row([day], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    if points > *budget {
+        return Ok(false);
+    }
+    *budget -= points;
+    rebuild_day(conn, day)?;
+    Ok(true)
+}
+
 fn tracks_page(
     conn: &Connection,
     cache: &VisitCache,
     q: &TracksQuery<'_>,
     cursor: Option<&str>,
-) -> Result<String, StoreError> {
+) -> Result<TracksReply, StoreError> {
     let mut after = cursor.map(str::to_owned);
     let mut features: Vec<(String, Vec<Line>)> = Vec::new();
     let mut total = 0u64;
     let mut next = None;
+    let mut budget = SYNC_BUILD_POINTS;
+    let mut unreadable = Vec::new();
+    let mut partial = false;
     while let Some(day) = geometry::next_day(conn, q.lo, q.hi, after.as_deref())? {
-        let count = u64::from(vertex_count(conn, &day, q.level)?);
+        let mut count = geometry::vertex_count(conn, &day, q.level)?;
+        if count.is_none() {
+            // Cold: built here only within the request's point budget.
+            if !build_within(conn, &day, &mut budget)? {
+                partial = true;
+                after = Some(day);
+                continue;
+            }
+            count = Some(geometry::vertex_count(conn, &day, q.level)?.unwrap_or(0));
+        }
+        let count = u64::from(count.unwrap_or(0));
         if count > 0 {
             if !features.is_empty() && total + count > VERTICES_PER_PAGE {
                 next = after;
                 break;
             }
-            let (lines, _) = cached_lines(conn, &day, q.level)?;
+            let lines = match warm_lines(conn, &day, q.level)? {
+                Some(lines) => lines,
+                None if build_within(conn, &day, &mut budget)? => {
+                    warm_lines(conn, &day, q.level)?.unwrap_or_default()
+                }
+                None => {
+                    partial = true;
+                    unreadable.push(day.clone());
+                    after = Some(day);
+                    continue;
+                }
+            };
             features.push((day.clone(), lines));
             total += count;
         }
@@ -317,26 +462,22 @@ fn tracks_page(
     s.push_str("],\"cursor\":");
     push_cursor(&mut s, q.key, next);
     s.push('}');
-    Ok(s)
+    Ok(TracksReply {
+        body: s,
+        partial,
+        unreadable,
+    })
 }
 
 /// A 200 JSON reply with a strong `ETag`, or 304 when `If-None-Match` holds that tag.
-fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
+pub(super) fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
     let body = match reply {
         Ok(body) => body,
         Err(e) => return e.into_response(),
     };
     let tag = format!("\"{}\"", &token::hex(&token::sha256(body.as_bytes()))[..32]);
     let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
-    let matched = headers.get_all(IF_NONE_MATCH).iter().any(|v| {
-        v.to_str().is_ok_and(|v| {
-            v.split(',').any(|t| {
-                let t = t.trim();
-                t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
-            })
-        })
-    });
-    if matched {
+    if etag_matches(headers, &tag) {
         return (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response();
     }
     (
@@ -348,6 +489,18 @@ fn respond(reply: Result<String, ApiError>, headers: &HeaderMap) -> Response {
         body,
     )
         .into_response()
+}
+
+/// Whether `If-None-Match` holds `tag` (or `*`), weak or strong.
+pub(super) fn etag_matches(headers: &HeaderMap, tag: &str) -> bool {
+    headers.get_all(IF_NONE_MATCH).iter().any(|v| {
+        v.to_str().is_ok_and(|v| {
+            v.split(',').any(|t| {
+                let t = t.trim();
+                t == "*" || t.strip_prefix("W/").unwrap_or(t) == tag
+            })
+        })
+    })
 }
 
 fn invalid_query(message: &str) -> ApiError {

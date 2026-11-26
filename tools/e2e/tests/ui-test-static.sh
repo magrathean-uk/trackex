@@ -6,7 +6,8 @@
 # limit, 30 s checks, settle timeout with exit 75, nothing touches the device before it settles), the boot
 # peak and settle lines, the cap from settle only, and the process sampler. DEC-023: the simulator gate
 # right before the boot (no start refusal, 60 s checks, gate timeout with exit 75 and no boot, the recheck
-# after the boot, waiting outside the overall timeout, phase wait in load.txt). DEC-025: the fixed
+# after the boot, waiting outside the overall timeout, phase wait in load.txt); since DEC-063 the
+# other-simulator wait applies only with TRACKEX_UI_EXCLUSIVE=1, and by default other simulators are ignored. DEC-025: the fixed
 # TRACKEX_UI_WARMUP_MIN wait after bootstatus (default 300 s in 30 s steps, no load decision during it, the
 # settle timeout counted from its end, the boot peak including it, the recheck for another simulator).
 # A `sleep` stand-in shortens the 30 s warm-up steps to $STUB_STEP_SLEEP (default 0.02 s), logs them, steps
@@ -191,7 +192,7 @@ setup() {
 # The script runs with default signal dispositions (a background job would otherwise ignore INT).
 warmup_env=(TRACKEX_UI_WARMUP_MIN=0)
 launch() {
-  exec env -u TRACKEX_UI_WARMUP_MIN -u TRACKEX_UI_SHOTS PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" \
+  exec env -u TRACKEX_UI_WARMUP_MIN -u TRACKEX_UI_SHOTS -u TRACKEX_UI_EXCLUSIVE PATH="$base/bin:$PATH" STUB="$STUB" STUB_UDID="$UDID" \
     CLEAN_DEV_BUILDS="$STUB/builds" TRACKEX_HUB_BIN="$base/bin/hub" ${warmup_env[@]+"${warmup_env[@]}"} "$@" \
     perl -e '$SIG{$_} = "DEFAULT" for qw(INT TERM HUP); exec @ARGV' bash "$SCRIPT"
 }
@@ -207,10 +208,22 @@ kept() { printf '%s\n' "$out" | sed -n 's/^ui-test: failed; scratch kept at //p'
 xcb_dead() { ! kill -0 "$(cat "$STUB/xcodebuild.pid")" 2>/dev/null; }
 shut_down() { has "simctl shutdown $UDID" && ! grep -qxF "$UDID" "$STUB/booted"; }
 
-# Simulator gate (DEC-023): no refusal at start; the wait happens after the build, right before the boot.
+# DEC-063: by default other projects' simulators are ignored: no wait, one boot.
+setup 1.00 1 "$OTHER"
+run
+expect "without TRACKEX_UI_EXCLUSIVE another booted simulator neither waits nor stops the boot" \
+  '[ "$status" -ne 75 ] && [ "$(waits)" -eq 0 ] && [ "$(boots)" -eq 1 ] && ! said "ui-test: waiting for the simulator (another simulator"'
+setup 1.00 1
+echo "$OTHER" >"$STUB/boot-also"
+run
+expect "without TRACKEX_UI_EXCLUSIVE a simulator coming up after the boot is ignored" \
+  '! said "ui-test: another simulator came up" && [ "$(boots)" -eq 1 ] && ! has "simctl shutdown $OTHER"'
+
+# Simulator gate (DEC-023, with TRACKEX_UI_EXCLUSIVE=1 since DEC-063): no refusal at start; the wait happens
+# after the build, right before the boot.
 setup 1.00 1 "$OTHER"
 printf -- '-\nclear\n' >"$STUB/wseq"
-run
+run TRACKEX_UI_EXCLUSIVE=1
 w1="$(line_of "sleep 60")"
 expect "another booted simulator does not refuse the start; the build runs first" \
   '[ "$status" -ne 75 ] && [ -n "$w1" ] && [ "$(line_of build-for-testing)" -lt "$w1" ]'
@@ -239,11 +252,11 @@ expect "the script's own booted device does not block the gate, and is reused wi
 
 # Gate timeout: the other simulator never goes away.
 setup 1.00 1 "$OTHER"
-run TRACKEX_UI_GATE_TIMEOUT=120
+run TRACKEX_UI_EXCLUSIVE=1 TRACKEX_UI_GATE_TIMEOUT=120
 expect "the gate times out with exit 75 after TRACKEX_UI_GATE_TIMEOUT without booting" \
   '[ "$status" -eq 75 ] && [ "$(waits)" -eq 2 ] && said "another simulator is booted ($OTHER) after 120 s (TRACKEX_UI_GATE_TIMEOUT 120)" && has build-for-testing && ! has "simctl boot " && ! has "simctl bootstatus" && has "simctl shutdown $UDID"'
 setup 1.00 1 "$OTHER"
-run
+run TRACKEX_UI_EXCLUSIVE=1
 expect "the default gate timeout is 3600 s of 60 s checks" \
   '[ "$status" -eq 75 ] && [ "$(waits)" -eq 60 ] && said "after 3600 s (TRACKEX_UI_GATE_TIMEOUT 3600)" && ! has "simctl boot "'
 setup 1.00 1
@@ -254,7 +267,7 @@ expect "a malformed TRACKEX_UI_GATE_TIMEOUT exits 2" '[ "$status" -eq 2 ] && sai
 setup 1.00 1
 echo "$OTHER" >"$STUB/boot-also"
 printf 'clear\n' >"$STUB/wseq"
-run
+run TRACKEX_UI_EXCLUSIVE=1
 first_boot="$(line_of "simctl boot $UDID")"; shut="$(line_of "simctl shutdown $UDID")"
 expect "another simulator after the boot: shut down, wait, boot again" \
   'said "ui-test: another simulator came up; shutting down and waiting" && [ -n "$shut" ] && [ "$shut" -gt "$first_boot" ] && [ "$(line_of "sleep 60")" -gt "$shut" ] && [ "$(boots)" -eq 2 ] && [ "$(last_line_of "simctl boot $UDID")" -gt "$(line_of "sleep 60")" ]'
@@ -262,20 +275,20 @@ expect "bootstatus waits only for the boot that stayed alone" \
   '[ "$(line_of "simctl bootstatus $UDID -b")" -gt "$(last_line_of "simctl boot $UDID")" ] && [ "$status" -eq 1 ] && said "hub exited at start" && shut_down'
 setup 1.00 1
 echo "$OTHER" >"$STUB/boot-also"
-run TRACKEX_UI_GATE_TIMEOUT=60
+run TRACKEX_UI_EXCLUSIVE=1 TRACKEX_UI_GATE_TIMEOUT=60
 expect "the wait after a recheck counts against the same gate timeout" \
   '[ "$status" -eq 75 ] && [ "$(waits)" -eq 1 ] && [ "$(boots)" -eq 1 ] && said "after 60 s (TRACKEX_UI_GATE_TIMEOUT 60)" && ! has "simctl bootstatus" && shut_down'
 
 # Waiting does not count against TRACKEX_UI_TIMEOUT: 4 s of waiting with a 3 s overall timeout.
 setup 1.00 1 "$OTHER"
 printf -- '-\nclear\n' >"$STUB/wseq"
-run TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2
+run TRACKEX_UI_EXCLUSIVE=1 TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2
 expect "time spent waiting for the simulator is outside the overall timeout" \
   '[ "$(waits)" -eq 2 ] && [ "$status" -eq 1 ] && said "hub exited at start" && ! said "overall timeout"'
 setup 1.00 1 "$OTHER"
 printf -- '-\nclear\n' >"$STUB/wseq"
 started=$SECONDS
-run TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2 STUB_BOOTSTATUS=hang
+run TRACKEX_UI_EXCLUSIVE=1 TRACKEX_UI_TIMEOUT=3 STUB_WAIT_SLEEP=2 STUB_BOOTSTATUS=hang
 expect "the watchdog runs again after the gate and still bounds the run" \
   '[ "$status" -eq 124 ] && said "overall timeout of 3 s" && [ $((SECONDS - started)) -ge 4 ] && [ $((SECONDS - started)) -lt 30 ] && shut_down'
 
@@ -414,7 +427,7 @@ expect "the settle time counts from bootstatus" \
 setup 1.00 1
 echo "$OTHER" >"$STUB/warm-also"
 printf 'clear\n' >"$STUB/wseq"
-run TRACKEX_UI_WARMUP_MIN=60
+run TRACKEX_UI_EXCLUSIVE=1 TRACKEX_UI_WARMUP_MIN=60
 shut="$(line_of "simctl shutdown $UDID")"
 expect "another simulator during the fixed wait: shut down and wait" \
   'said "ui-test: another simulator came up; shutting down and waiting" && [ -n "$shut" ] && [ "$shut" -gt "$(line_of "sleep 30")" ] && [ "$(line_of "sleep 60")" -gt "$shut" ]'

@@ -17,13 +17,15 @@ public enum HubConnectionState: Sendable, Hashable {
 public actor HubClient: HubAPI {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
-    private let contact = HubContact()
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
     private let diagnostics: (any DiagnosticsLog)?
+    /// Bumped by every `pair(_:deviceName:)` call. A reply is stored only while its call is still the latest,
+    /// so a slow reply to an older pairing never replaces a newer one. UInt64, never Int (arm64_32 watch).
+    private var pairingGeneration: UInt64 = 0
 
     public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30,
                 diagnostics: (any DiagnosticsLog)? = nil) {
@@ -32,9 +34,7 @@ public actor HubClient: HubAPI {
         self.diagnostics = diagnostics
     }
 
-    public func contactCount() async -> Int { contact.count }
-
-    private func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
+    func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
         var fields = fields
         fields["event"] = .string(event)
         diagnostics?.record(DiagnosticsEvent(kind: .session, fields: fields))
@@ -112,7 +112,11 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 6
 
+    /// Redeems `invitation` and stores the pairing. When another `pair` call started while this one waited for
+    /// the hub, this reply is dropped before the Keychain write and `HubPairingSuperseded` is thrown.
     public func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential {
+        pairingGeneration &+= 1
+        let generation = pairingGeneration
         let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
                                               options: [.sortedKeys])
         let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
@@ -123,8 +127,15 @@ public actor HubClient: HubAPI {
             let credential = HubDeviceCredential(
                 hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
                 expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+            // Checked and written with no suspension in between, so no newer call can slip in. The pairing
+            // it replaces is read in the same stretch, so it is exactly the one this write overwrites.
+            guard generation == pairingGeneration else { throw HubPairingSuperseded() }
+            let replaced = try? store.load()
             try persist(credential)
             record("paired")
+            if let replaced, Self.revokesOnReplace(replaced, with: credential) {
+                Task { await self.revokeReplaced(replaced) }
+            }
             return credential.publicCredential
         } catch {
             record("pair_failed", Self.pairFailureFields(error))
@@ -132,12 +143,13 @@ public actor HubClient: HubAPI {
         }
     }
 
-    private static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
+    static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
         switch error {
         case let HubError.rejected(status, _, _): ["http_status": .int(status)]
         case let HubError.server(status, _): ["http_status": .int(status)]
         case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
         case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
+        case is HubPairingSuperseded: ["error_kind": .string("superseded")]
         case HubError.unauthorized: ["http_status": .int(401)]
         default: ["error_kind": .string("transport")]
         }
@@ -175,10 +187,11 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 2
 
-    public func ingest(_ points: [Point], deviceID: String) async throws {
+    /// Uploads `points`, each under `identity.deviceID(for:)` (`Contract.uploadDeviceID`).
+    public func ingest(_ points: [Point], identity: UploadIdentity) async throws {
         let body: Data
         do {
-            body = try OverlandCodec.encode(points, deviceID: deviceID)
+            body = try OverlandCodec.encodeUpload(points, identity: identity)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {
@@ -224,6 +237,18 @@ public actor HubClient: HubAPI {
         return try decode { try HubWire.deleted(response.body) }
     }
 
+    public func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        guard source.isImport, OverlandCodec.isImportRunToken(run),
+              (1...Contract.maxOverlandFeatures).contains(timestamps.count) else {
+            throw HubError.rejected(status: 400, code: "invalid_body", message: "not an import undo")
+        }
+        let body = try JSONSerialization.data(
+            withJSONObject: ["source": source.rawValue, "run": run, "timestamps": timestamps.map(\.utcTimestampText)],
+            options: [.sortedKeys])
+        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-keys", body: body))
+        return try decode { try HubWire.deleteKeysReply(response.body) }
+    }
+
     // MARK: Plumbing
 
     private static func cursorItem(_ cursor: String?) -> [(String, String)] {
@@ -242,7 +267,8 @@ public actor HubClient: HubAPI {
 
     /// Sends a bearer request and returns only a 2xx reply (or a status in `accepting`). A 401 marks the
     /// pairing as needing a re-pair; after that no bearer request is sent.
-    private func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
+    /// Internal, not private: the route tile endpoints (`HubClient+Tiles.swift`) send through it too.
+    func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
         -> (HubDeviceCredential, HubTransportResponse) {
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
@@ -264,6 +290,8 @@ public actor HubClient: HubAPI {
         case "/v1/device/rotate": "rotate"
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"
+        case "/v1/points/delete-keys": "delete_keys"
+        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
         case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
         default: "other"
         }
@@ -279,18 +307,19 @@ public actor HubClient: HubAPI {
         }
     }
 
-    private func send(_ request: HubRequest, to hubURL: URL, pin: String, bearer: HubDeviceCredential?) async throws
+    func send(_ request: HubRequest, to hubURL: URL, pin: String, bearer: HubDeviceCredential?) async throws
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout, contact: contact).send(urlRequest)
+        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout)
+            .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
     }
 
     private func decode<Value>(_ body: () throws -> Value) throws -> Value {
         do { return try body() } catch { throw HubError.malformedReply }
     }
 
-    private func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
+    func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
         let envelope = try? HubWire.errorEnvelope(response.body)
         switch response.status {
         case 401 where bearerRoute:
@@ -303,6 +332,11 @@ public actor HubClient: HubAPI {
     }
 }
 
+/// A pairing reply that arrived after a newer pairing was started on this device; it was not stored.
+public struct HubPairingSuperseded: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// One hub request relative to the hub URL.
 struct HubRequest: Sendable {
     var method: String
@@ -310,6 +344,8 @@ struct HubRequest: Sendable {
     var query: [(String, String)] = []
     var body: Data?
     var ifNoneMatch: String?
+    /// The longest body accepted, or nil for any (`HubTransport.send`).
+    var maxBodyBytes: Int?
 
     /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
@@ -333,5 +369,18 @@ struct HubRequest: Sendable {
         }
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
         return request
+    }
+}
+
+extension OverlandCodec {
+    /// The interface 2 body of an upload: each point under `identity.deviceID(for:)`, so imports go out as `import`
+    /// (DEC-054) and watch points under their watch install (DEC-059).
+    static func encodeUpload(_ points: [Point], identity: UploadIdentity) throws -> Data {
+        try encode(points.map { OverlandRecord(deviceID: identity.deviceID(for: $0), point: $0) })
+    }
+
+    /// `encodeUpload` from the phone install `install`, with no recorded watch installs.
+    static func encodeUpload(_ points: [Point], install: String) throws -> Data {
+        try encodeUpload(points, identity: UploadIdentity(install: install))
     }
 }

@@ -2,8 +2,10 @@
 //! day summaries, the per-day geometry cache and the `visits` index of interface 4.
 
 pub mod day;
+pub mod gaps;
 pub mod segments;
 pub mod simplify;
+pub mod tiles;
 pub mod visits;
 
 use crate::store::points::Source;

@@ -6,15 +6,17 @@
 //! certificate's DER bytes, which `trackex-hub invite` prints as `tls_pin`.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rustls::ServerConfig;
+use rustls::client::verify_server_name;
+use rustls::pki_types::ServerName;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::ParsedCertificate;
 
 use crate::auth::token;
 
@@ -22,6 +24,8 @@ use crate::auth::token;
 pub const CERT_FILE: &str = "trackex-hub-cert.pem";
 /// Private key file name, next to the database.
 pub const KEY_FILE: &str = "trackex-hub-key.pem";
+/// Advisory lock held while the identity is first created and loaded.
+pub const IDENTITY_LOCK_FILE: &str = "trackex-hub-identity.lock";
 
 /// Why the TLS identity could not be created or loaded.
 #[derive(Debug)]
@@ -30,6 +34,8 @@ pub enum TlsError {
     Generate(rcgen::Error),
     Pem(PathBuf, String),
     Config(rustls::Error),
+    /// An existing private key is readable by another user on Unix.
+    InsecureKeyPermissions(PathBuf, u32),
     /// `invite` ran before `serve` created the certificate.
     Missing(PathBuf),
 }
@@ -41,6 +47,11 @@ impl fmt::Display for TlsError {
             Self::Generate(e) => write!(f, "cannot generate the TLS certificate: {e}"),
             Self::Pem(path, e) => write!(f, "{}: invalid PEM: {e}", path.display()),
             Self::Config(e) => write!(f, "invalid TLS identity: {e}"),
+            Self::InsecureKeyPermissions(path, mode) => write!(
+                f,
+                "{}: private TLS key permissions {mode:04o} allow group or other access",
+                path.display()
+            ),
             Self::Missing(path) => write!(
                 f,
                 "no TLS certificate at {}: start the hub once (`trackex-hub serve`) to create it",
@@ -74,6 +85,17 @@ impl Identity {
         token::hex(&token::sha256(&self.cert))
     }
 
+    /// Whether the certificate names `host` (a host name or an IP address) as a subject
+    /// alternative name. Devices pin the certificate itself, so a certificate that does not
+    /// name the advertised host still pairs; `serve` and `status` report it.
+    pub fn names_host(&self, host: &str) -> bool {
+        let Ok(name) = ServerName::try_from(host) else {
+            return false;
+        };
+        ParsedCertificate::try_from(&self.cert)
+            .is_ok_and(|parsed| verify_server_name(&parsed, &name).is_ok())
+    }
+
     /// A rustls server configuration (ring provider, TLS 1.2 and 1.3, no client auth).
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
         let mut config =
@@ -93,33 +115,77 @@ pub fn load(cert: &Path, key: &Path) -> Result<Identity, TlsError> {
     if !cert.exists() {
         return Err(TlsError::Missing(cert.to_path_buf()));
     }
+    private_key_permissions(key)?;
     let cert_der = CertificateDer::from_pem_file(cert)
         .map_err(|e| TlsError::Pem(cert.to_path_buf(), e.to_string()))?;
     let key_der = PrivateKeyDer::from_pem_file(key)
         .map_err(|e| TlsError::Pem(key.to_path_buf(), e.to_string()))?;
-    Ok(Identity {
+    let identity = Identity {
         cert: cert_der,
         key: key_der,
-    })
+    };
+    identity.server_config()?;
+    Ok(identity)
 }
 
 /// Loads the identity, creating it first when the certificate does not exist. The certificate
-/// names `ip` (the bind address) as its subject alternative name.
+/// names `names` (the bind address and the advertised host, see
+/// `Config::certificate_names`) as its subject alternative names; an existing certificate is
+/// kept as it is, because a new one would change the pin every paired device holds.
 ///
 /// The key is written before the certificate and each file is renamed into place, so the
 /// certificate's presence marks a complete identity; a start interrupted before that simply
 /// creates a new one.
-pub fn load_or_create(cert: &Path, key: &Path, ip: IpAddr) -> Result<Identity, TlsError> {
+pub fn load_or_create(cert: &Path, key: &Path, names: &[String]) -> Result<Identity, TlsError> {
+    let _lock = identity_lock(cert)?;
     if !cert.exists() {
-        create(cert, key, ip)?;
+        create(cert, key, names)?;
     }
     load(cert, key)
 }
 
-fn create(cert: &Path, key: &Path, ip: IpAddr) -> Result<(), TlsError> {
+fn identity_lock(cert: &Path) -> Result<File, TlsError> {
+    let directory = cert.parent().unwrap_or_else(|| Path::new("."));
+    let path = directory.join(IDENTITY_LOCK_FILE);
+    let io = |error| TlsError::Io(path.clone(), error);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&path).map_err(io)?;
+    file.lock().map_err(io)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn private_key_permissions(key: &Path) -> Result<(), TlsError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = fs::metadata(key).map_err(|error| TlsError::Io(key.to_path_buf(), error))?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(TlsError::InsecureKeyPermissions(key.to_path_buf(), mode));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn private_key_permissions(_key: &Path) -> Result<(), TlsError> {
+    Ok(())
+}
+
+fn create(cert: &Path, key: &Path, names: &[String]) -> Result<(), TlsError> {
     let key_pair = rcgen::KeyPair::generate().map_err(TlsError::Generate)?;
-    let mut params =
-        rcgen::CertificateParams::new(vec![ip.to_string()]).map_err(TlsError::Generate)?;
+    let names = if names.is_empty() {
+        vec!["trackex-hub".to_owned()]
+    } else {
+        names.to_vec()
+    };
+    // rcgen makes an IP address SAN for a name that parses as an address, a DNS name otherwise.
+    let mut params = rcgen::CertificateParams::new(names).map_err(TlsError::Generate)?;
     params
         .distinguished_name
         .push(rcgen::DnType::CommonName, "trackex-hub");

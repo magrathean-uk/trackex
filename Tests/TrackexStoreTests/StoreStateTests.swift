@@ -27,6 +27,24 @@ import TrackexCore
         #expect(try await zones.zones().isEmpty)
     }
 
+    @Test func aZoneCentredBeyond84DegreesIsRefused() async throws {
+        let zones = try PhoneStore.inMemory().zoneStore
+        // The review's zone: 5 km around (84.95, 0), whose route at 84.995 N lies outside the renderer's clip.
+        for (latitude, radius) in [(84.95, 5000.0), (85.0, 5000.0), (-84.01, 10.0), (89.0, 10.0), (-90.0, 10.0)] {
+            let circle = ZoneCircle(centre: Coordinate(latitude: latitude, longitude: 0), radiusMetres: radius)
+            #expect(!circle.staysWithinMapLatitudes)
+            await #expect(throws: StoreError.zoneBeyondMapLatitudes) {
+                try await zones.save(Zone(id: UUID(), name: "Pole", circle: circle))
+            }
+        }
+        #expect(try await zones.zones().isEmpty)
+        for latitude in [84.0, -84.0] {
+            let edge = ZoneCircle(centre: Coordinate(latitude: latitude, longitude: 10), radiusMetres: 5000)
+            try await zones.save(Zone(id: UUID(), name: "Edge", circle: edge))
+        }
+        #expect(try await zones.zones().count == 2)
+    }
+
     @Test func updatesEmitTheCurrentZonesThenChanges() async throws {
         let zones = try PhoneStore.inMemory().zoneStore
         var iterator = zones.updates().makeAsyncIterator()

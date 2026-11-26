@@ -285,6 +285,12 @@ async fn delete_area_removes_inside_points_keeps_outside_ones_and_stores_no_circ
     // The deleted keys are recorded, and nothing else.
     assert_eq!(deleted_key_count(&conn), inside.len() as i64);
     for (p, device) in &inside {
+        // Imports are keyed under `import` whatever install sent them (DEC-054).
+        let device = if p.source == "health" {
+            "import"
+        } else {
+            device
+        };
         assert!(has_deleted_key(&conn, device, p, &p.source));
     }
     // No stored point lies inside; every outside point is still there with the same data, and
@@ -459,7 +465,7 @@ async fn delete_day_removes_only_that_local_day() {
         assert!(has_deleted_key(&conn, "phone-1", p, "phone"));
     }
     for p in &health {
-        assert!(has_deleted_key(&conn, "phone-1", p, "health"));
+        assert!(has_deleted_key(&conn, "import", p, "health"));
     }
     // A retry and an empty day delete nothing; malformed dates are refused.
     assert_eq!(delete_day(&hub, "2026-06-14").await, 0);
