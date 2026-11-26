@@ -2,8 +2,8 @@
 //!
 //! A snapshot is written with `VACUUM INTO` into a hidden `.partial` file of its own (named by
 //! process and sequence, so two snapshots into one directory never share it) that is created
-//! empty and private (0600) first, inside a directory created private (0700), and then renamed
-//! to `trackex-<UTC stamp>.sqlite` and the directory synced, so a reader that globs
+//! empty and private (0600) first, inside a directory created private (0700). It is published
+//! as `trackex-<UTC stamp>.sqlite` and the directory synced, so a reader that globs
 //! `trackex-*.sqlite` never sees a half-written file, no other user can read the snapshot while
 //! it is being written, and a power cut after the snapshot is reported cannot lose its name.
 
@@ -80,16 +80,36 @@ pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBu
         return Err(BackupError::Exists(target));
     }
     let partial = out_dir.join(staging_name(&name));
-    let written = write_partial(conn, &partial).and_then(|()| {
-        std::fs::rename(&partial, &target)?;
-        Ok(())
-    });
+    let written =
+        write_partial(conn, &partial).and_then(|()| publish_partial(&partial, &target, out_dir));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
         return Err(e);
     }
     sync_dir(out_dir)?;
     Ok(target)
+}
+
+#[cfg(unix)]
+fn publish_partial(partial: &Path, target: &Path, out_dir: &Path) -> Result<(), BackupError> {
+    let directory = std::fs::File::open(out_dir)?;
+    directory.lock()?;
+    if target.try_exists()? {
+        return Err(BackupError::Exists(target.to_path_buf()));
+    }
+    std::fs::rename(partial, target)?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn publish_partial(partial: &Path, target: &Path, _out_dir: &Path) -> Result<(), BackupError> {
+    match std::fs::hard_link(partial, target) {
+        Ok(()) => std::fs::remove_file(partial).map_err(BackupError::Io),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(BackupError::Exists(target.to_path_buf()))
+        }
+        Err(e) => Err(BackupError::Io(e)),
+    }
 }
 
 /// A staging file name no other snapshot uses at the same time: the snapshot's name, this
@@ -101,7 +121,7 @@ fn staging_name(name: &str) -> String {
     format!(".{name}.{}-{sequence}.partial", std::process::id())
 }
 
-/// Makes a rename in `dir` durable.
+/// Makes directory entry changes in `dir` durable.
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
@@ -177,4 +197,25 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
         builder.mode(0o700);
     }
     builder.create(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_snapshot_cannot_replace_a_published_snapshot() {
+        let dir = std::env::temp_dir().join(staging_name("snapshot-publish-test"));
+        std::fs::create_dir(&dir).unwrap();
+        let (partial, target) = (dir.join("partial"), dir.join("snapshot"));
+        std::fs::write(&partial, b"staged").unwrap();
+        std::fs::write(&target, b"published").unwrap();
+
+        let result = publish_partial(&partial, &target, &dir);
+        let published = std::fs::read(&target).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(published, b"published", "published snapshot was replaced");
+        assert!(matches!(result, Err(BackupError::Exists(path)) if path == target));
+    }
 }
