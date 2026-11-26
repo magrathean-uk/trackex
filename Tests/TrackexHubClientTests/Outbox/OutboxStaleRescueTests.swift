@@ -114,10 +114,21 @@ struct OutboxStaleRescueTests {
             return .json(200, okReply)
         }
         let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 3) + outboxTrack(from: 86_400, count: 2))
+        let retained = outboxTrack(from: 86_400, count: 2)
+        try await rig.commit(outboxTrack(from: 0, count: 3) + Array(retained.prefix(1)))
+        let watchFixture = fixture("watch/valid/point--watch-fix.json")
+        var watch = try JSONDecoder().decode(Point.self, from: Data(contentsOf: watchFixture))
+        watch.timestamp = try #require(retained.last).timestamp
+        let watchInstall = UUID()
+        let origin = PointOrigin.watch(WatchBatchKey(installID: watchInstall, seq: 1))
+        try #require(try await rig.store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
 
         await rig.outbox.flush()
         try await eventually("the upload reached the hub") { stub.requests.count == 1 }
+        let request = try #require(stub.requests.first)
+        let submitted = try #require(try OverlandCodec.decode(request.body).first { $0.point.source == .watch })
+        let submittedWatchIdentity = submitted.deviceID == watchInstall.uuidString
+        #expect(submittedWatchIdentity)
         let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
         _ = try await deletions.delete(.day(outboxDay1))
         #expect(try await rig.store.batchPoints(1).count == 2, "the deletion removed three of the batch's points")
@@ -126,6 +137,9 @@ struct OutboxStaleRescueTests {
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(5), .deleteDay(outboxDay1)], "the whole submitted body, then the delete")
         #expect(await rig.hub.stored.count == 2, "the hub delete covers every point the stale task could deliver")
+        let replayed = await rig.hub.stored.keys.filter { $0.source == .watch }
+        let reusedIdentity = replayed.map(\.device) == [submitted.deviceID]
+        #expect(reusedIdentity)
         #expect(try await rig.store.operation(1)?.state == .acknowledged)
         #expect(try await deletions.pending().isEmpty)
     }

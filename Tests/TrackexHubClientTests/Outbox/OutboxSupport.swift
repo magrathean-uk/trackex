@@ -136,7 +136,6 @@ actor ScriptedHub: HubAPI {
     }
 
     func ingest(_ points: [Point], identity: UploadIdentity) async throws {
-        let deviceID = identity.install
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
         if case .waitForCancellation = reply { try await Task.sleep(for: .seconds(600)) }
@@ -144,11 +143,11 @@ actor ScriptedHub: HubAPI {
             HubFailureCause.current?.record(cause)
             throw HubError.unreachable
         }
-        if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: deviceID)) }) {
+        if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: identity.deviceID(for: $0))) }) {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
         }
         for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
-            let key = HubKey(point, device: deviceID)
+            let key = HubKey(point, device: identity.deviceID(for: point))
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
         }
         if case .applyThenLose = reply { throw SimulatedCrash() }
