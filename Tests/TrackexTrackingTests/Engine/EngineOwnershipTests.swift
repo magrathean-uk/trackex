@@ -220,13 +220,18 @@ enum Zones {
     }
 
     /// Re-check fault: a delayed initial zone read of the stopped recording reinstated a deleted zone.
-    @Test func aDelayedFirstSnapshotOfAnOldRecordingCannotReinstateADeletedZone() async {
+    @Test func aDelayedFirstSnapshotOfAnOldRecordingCannotReinstateADeletedZone() async throws {
         let source = ScriptedLocationSource(segments: [[], [Fix.event(at: 0, north: 0)]], holdsOpen: true)
         let rig = OwnershipRig(source, zones: [Zones.a])
         rig.zones.holdInitial(true)
         rig.engine.start(launch: .user)
-        let first = rig.engine.generation
-        await drainTasks(50) // A's observation is now waiting inside its subscription
+        defer {
+            rig.engine.stop()
+            rig.zones.endAll()
+        }
+        let retiredObserver = try #require(rig.engine.zoneObserver)
+        await settle("first observer waiting for its old list") { rig.zones.isWaitingForHeldList }
+        try #require(rig.zones.isWaitingForHeldList)
         rig.engine.stop()
         rig.zones.publish([])
         rig.zones.holdInitial(false)
@@ -234,16 +239,15 @@ enum Zones {
         let second = rig.engine.generation
         await settle("B's snapshot") { rig.probeList.contains(.snapshotApplied(generation: second)) }
 
-        rig.zones.releaseHeld()
-        await drainTasks()
-        #expect(!rig.probeList.contains(.snapshotApplied(generation: first)), "A's obsolete list is ignored")
+        rig.zones.releaseAndFinishHeld()
+        await retiredObserver.value
+        #expect(rig.engine.snapshot?.isEmpty == true, "the retired list did not replace the current snapshot")
         source.push(Fix.event(at: 10, north: 250))
         await settle("fix handled") { rig.sink.points.contains { $0.timestamp == Fix.time(10) } }
         await drainTasks()
         #expect(!rig.engine.isZoneSleeping, "a fix in the deleted zone leaves B awake")
         #expect(rig.waits == 0)
         #expect(rig.zones.zonesCalls == 0, "the engine never calls zones()")
-        rig.engine.stop()
     }
 
 }
