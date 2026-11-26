@@ -67,7 +67,7 @@ struct ChartsDayStatsTests {
         #expect(stats.meanSpeed != nil)
     }
 
-    @Test("Segments split at break, arrived, gap and source switch")
+    @Test("Segments split at break, visit point, gap and source switch; visit points are never in one")
     func segmentRules() {
         let points = [
             ChartsFixture.point(0), ChartsFixture.point(10, event: .arrived),
@@ -75,7 +75,7 @@ struct ChartsDayStatsTests {
             ChartsFixture.point(40), ChartsFixture.point(50, source: .watch),
             ChartsFixture.point(700)
         ]
-        #expect(DayRoute.segments(of: points).map(\.count) == [2, 1, 2, 1, 1])
+        #expect(DayRoute.segments(of: points).map(\.count) == [1, 1, 2, 1, 1])
     }
 
     @Test("Lines skip single-point segments and carry the mean speed")

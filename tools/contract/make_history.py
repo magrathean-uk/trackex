@@ -11,10 +11,10 @@ Scenario (local metres east x and north y of an arbitrary origin; no real place)
   A  07:00:00Z  phone east along y=0 from x=0 to x=800, every 100 m and 20 s, then a synthetic
                 edge point at x=850 (the raw points at 900 to 1100 lay inside Z and were dropped).
   B  07:03:50Z  synthetic edge point x=1150 with break_before, then x=1200..2000; the last point
-                carries the `arrived` event.
+                carries the `arrived` event (a stop marker: stored and counted, never drawn).
   H  07:00:20Z  three health points 5 m north of A at x=100..300: hidden by the phone points
                 (overlap within 120 s) but counted in point_count.
-  C  09:00:00Z  `left` event at x=2000, east to x=2800, a detour at y=+40 over x=2900..3100
+  C  09:00:00Z  `left` event at x=2000 (a stop marker), east to x=2800, a detour at y=+40 over x=2900..3100
                 around circle D, back to y=0 at x=3200 and on to x=4000.
   E  13:00:00Z  north along x=3000 from y=-400 to y=400; y=-100 and y=0 lie inside D.
   D  circle centre (3000, -80), radius 100 m: deleted with POST /v1/points/delete-area after

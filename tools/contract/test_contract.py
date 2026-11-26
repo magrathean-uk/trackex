@@ -187,7 +187,8 @@ class HistoryFixtureTests(unittest.TestCase):
     def test_detour_needs_the_keep_flags(self):
         """Without keep points, the level 3 chord of the detour segment would cross the deleted circle."""
         days = ref.by_day([dict(p, device_id="fixture-phone") for p in self.detail["points"]])
-        detour = [s for s in ref.segments(days["2026-06-14"]) if s[0]["event"] == "left"][0]
+        left = [p for p in days["2026-06-14"] if p["event"] == "left"][0]
+        detour = [s for s in ref.segments(days["2026-06-14"]) if ref.epoch_ms(s[0]) > ref.epoch_ms(left)][0]
         bare = [dict(p, keep=False) for p in detour]
         line = [[p["lon"], p["lat"]] for p in ref.simplify(bare, 3)]
         self.assertTrue(any(chord_gap(a, b, self.deleted) < 0 for a, b in zip(line, line[1:])))
@@ -208,6 +209,26 @@ class HistoryFixtureTests(unittest.TestCase):
         self.assertEqual(sum(p["break_before"] for p in self.detail["points"]), 2)
         days = load("history", "valid", "days--zone-day.json")["days"]
         self.assertEqual(days[0]["point_count"], len(self.detail["points"]))
+
+    def test_visit_points_are_counted_but_never_drawn_or_measured(self):
+        visits = [p for p in self.detail["points"] if p["event"] is not None]
+        self.assertEqual([p["event"] for p in visits], ["arrived", "left"])
+        segs = ref.segments(self.detail["points"])
+        self.assertFalse(any(p["event"] for s in segs for p in s))
+        # Each visit point ends the segment before it: the walk to the stop and the walk on from it.
+        arrived, left = (ref.epoch_ms(p) for p in visits)
+        self.assertTrue(any(ref.epoch_ms(s[-1]) < arrived and ref.epoch_ms(s[-1]) > arrived - 60_000 for s in segs))
+        self.assertTrue(any(ref.epoch_ms(s[0]) > left and ref.epoch_ms(s[0]) < left + 60_000 for s in segs))
+        for level in (0, 3):
+            track = load("history", "valid", f"tracks--zone-day-level{level}.json")["features"][0]
+            drawn = [tuple(v) for line in track["geometry"]["coordinates"] for v in line]
+            # The visit points share a spot with no other point, so a drawn vertex there is one of them.
+            self.assertFalse(any((p["lon"], p["lat"]) in drawn for p in visits))
+        day = load("history", "valid", "days--zone-day.json")["days"][0]
+        self.assertEqual(day["point_count"], len(self.detail["points"]))
+        # Leaving the stop markers in would add their 100 m and 20 s on each side.
+        with_markers = [dict(p, event=None) for p in self.detail["points"]]
+        self.assertAlmostEqual(ref.day_summary("x", with_markers)["distance_m"] - day["distance_m"], 200.0, delta=0.2)
 
     def test_health_points_are_counted_but_not_drawn(self):
         health = [p for p in self.detail["points"] if p["source"] == "health"]
