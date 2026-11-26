@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHubClient
@@ -27,9 +28,17 @@ struct HubReachTests {
     @Test func aRequestOfTheReadMarksItsProbeOnceTheTLSPinMatched() async throws {
         let (client, stub) = try await pairedClient()
         let reach = HubReach()
-        _ = try await HubReach.$current.withValue(reach) { try await client.deleteDay(LocalDay(year: 2026, month: 6, day: 14)!) }
-        #expect(stub.requests.last?.path.hasPrefix("/v1") == true)
-        #expect(reach.hasReached)
+        let reachedBeforeReply = Mutex(false)
+        stub.respond { _ in
+            reachedBeforeReply.withLock { $0 = reach.hasReached }
+            return .file(200, fixture("history/valid/tracks--zone-day-level3.json"))
+        }
+
+        _ = try await HubReach.$current.withValue(reach) {
+            try await client.tracks(period: .all, level: 3, cursor: nil, ifNoneMatch: nil)
+        }
+        #expect(stub.requests.last?.path == "/v1/tracks")
+        #expect(reachedBeforeReply.withLock { $0 })
     }
 
     @Test func anUploadThatVerifiedTheHubWhileTheReadStallsLeavesTheProbeUnmarked() async throws {
