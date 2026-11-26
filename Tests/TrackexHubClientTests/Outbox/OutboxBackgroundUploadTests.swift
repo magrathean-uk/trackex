@@ -28,7 +28,8 @@ struct UploadRig {
     init(_ stub: TLSStub, pin: String,
          deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          sendsInProcess: @escaping @Sendable () async -> Bool = { false },
-         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() }
+         runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
+         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil
     ) throws {
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
@@ -41,7 +42,7 @@ struct UploadRig {
             now: clock.function)
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, diagnostics: log,
+            now: clock.function, sleep: retries.sleep, fault: fault, uploader: uploader, diagnostics: log,
             runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, sendsInProcess: sendsInProcess)
     }
 
@@ -287,10 +288,20 @@ struct OutboxBackgroundUploadTests {
         #expect(stub.requests.count == 1, "the emptied batch was not sent again")
     }
 
+}
+
+extension OutboxBackgroundUploadTests {
     @Test func theSystemCompletionHandlerRunsAfterTheEventsAndTheirBatchesSettled() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
-        let rig = try UploadRig(stub, pin: certificate.pin)
+        let reachedSettlement = Mutex(false)
+        let (hold, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
+        let rig = try UploadRig(stub, pin: certificate.pin, fault: { step in
+            guard case .replied = step else { return }
+            reachedSettlement.withLock { $0 = true }
+            for await _ in hold {}
+        })
         try await rig.commit(outboxTrack(from: 0, count: 2))
         let called = Mutex(0)
 
@@ -302,10 +313,17 @@ struct OutboxBackgroundUploadTests {
         #expect(await rig.outbox.handleBackgroundSessionEvents(identifier: uploadIdentifier) {
             called.withLock { $0 += 1 }
         })
-        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
-        #expect(called.withLock { $0 } == 0, "the session has not reported its events finished yet")
+        try await eventually("the reply is being settled") { reachedSettlement.withLock { $0 } }
+        #expect(called.withLock { $0 } == 0)
 
         rig.uploader.urlSessionDidFinishEvents(forBackgroundURLSession: URLSession.shared)
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(called.withLock { $0 } == 0, "the batch is still settling")
+
+        release.finish()
+        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
         try await eventually("the system completion handler ran") { called.withLock { $0 } == 1 }
     }
 
