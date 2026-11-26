@@ -527,6 +527,9 @@ pub fn install(
     write_config_if_missing(layout, options, sys)?;
     make_config_private(layout)?;
     check_config_and_state(layout)?;
+    // Keep concurrent setup runs from clearing each other's pending update.
+    let _setup_lock = cli::lock_database(&layout.config)?;
+    refuse_other_install(layout, exe)?;
     match host.os {
         Os::MacOs => install_launch_agent(host, layout, exe, sys),
         Os::Linux => install_systemd(host, layout, exe, sys),
@@ -704,6 +707,16 @@ fn write_if_changed(path: &Path, text: &str) -> Result<bool, CliError> {
     Ok(true)
 }
 
+fn write_service_update(layout: &Layout, definition: &str) -> Result<(PathBuf, bool), CliError> {
+    let pending = layout.data_dir.join("service-update-pending");
+    if !std::fs::read_to_string(&layout.service_file).is_ok_and(|old| old == definition) {
+        write_if_changed(&pending, "")?;
+    }
+    let changed = write_if_changed(&layout.service_file, definition)?;
+    let still_pending = changed || pending.try_exists()?;
+    Ok((pending, still_pending))
+}
+
 fn install_launch_agent(
     host: &Host,
     layout: &Layout,
@@ -713,7 +726,7 @@ fn install_launch_agent(
     if let Some(logs) = &layout.log_dir {
         cli::create_private_dir(logs)?;
     }
-    let changed = write_if_changed(&layout.service_file, &launch_agent_plist(exe, layout))?;
+    let (pending, changed) = write_service_update(layout, &launch_agent_plist(exe, layout))?;
     let domain = format!("gui/{}", host.uid);
     let target = format!("{domain}/{LAUNCHD_LABEL}");
     let loaded = sys
@@ -730,6 +743,7 @@ fn install_launch_agent(
     } else {
         bootstrap(sys, &domain, &plist)?;
     }
+    remove_file(&pending)?;
     Ok(Installed::Service { changed })
 }
 
@@ -776,7 +790,7 @@ fn install_systemd(
         let command = system_unit_command(&unit, &system_name, &layout.system_unit_dir);
         return Ok(Installed::NeedsSudo { unit, command });
     }
-    let changed = write_if_changed(&layout.service_file, &systemd_unit(exe, layout, None))?;
+    let (pending, changed) = write_service_update(layout, &systemd_unit(exe, layout, None))?;
     run_ok(sys, "systemctl", &["--user", "daemon-reload"])?;
     run_ok(sys, "systemctl", &["--user", "enable", SYSTEMD_UNIT])?;
     // A hub that crash-looped earlier (a port in use, a state mode the hub refused) has hit the
@@ -784,6 +798,7 @@ fn install_systemd(
     let _ = sys.run("systemctl", &["--user", "reset-failed", SYSTEMD_UNIT]);
     let action = if changed { "restart" } else { "start" };
     run_ok(sys, "systemctl", &["--user", action, SYSTEMD_UNIT])?;
+    remove_file(&pending)?;
     ensure_linger(host, layout, sys);
     Ok(Installed::Service { changed })
 }
