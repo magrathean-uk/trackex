@@ -17,6 +17,7 @@ extension StoreOutbox {
             diagnostics.record("delete_failed", operation: operation, fields: diagnostics.failure(error))
             throw error
         }
+        noteReach(nil)
         try await step(.replied(operation))
         try await store.acknowledgeDelete(operation, hubDeleted: deleted)
         diagnostics.record("acknowledged", operation: operation, fields: ["hub_deleted": .int(deleted)])

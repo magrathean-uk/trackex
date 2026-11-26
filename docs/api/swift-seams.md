@@ -107,7 +107,7 @@ public protocol Outbox: Sendable {
 }
 ```
 
-One FIFO of `batch` and `delete` operations in the store. A batch (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in one transaction before its first attempt and sent through `HubAPI.ingest`; its points leave pending state only when the hub replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or quarantined. `HubError.rejected` quarantines the operation with its points (kept, counted in `OutboxStatus`); `unreachable` and `server` stop the flush with backoff. Concurrent `flush` calls coalesce. Flushes run on new points, on relaunch and from a background URLSession.
+One FIFO of `batch` and `delete` operations in the store. A batch (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in one transaction before its first attempt and sent through `HubAPI.ingest`; its points leave pending state only when the hub replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or quarantined. `HubError.rejected` quarantines the operation with its points (kept, counted in `OutboxStatus`); `unreachable` and `server` stop the flush with backoff. Concurrent `flush` calls coalesce. Flushes run on new points, on relaunch and from a background URLSession. While the process runs (in front, or kept running by a location session) batches are sent in process; a batch goes to the background URLSession only when the app is about to be suspended mid-send or was launched for that session, and stays in flight until its task completes.
 
 ## `DeletionCoordinator`
 

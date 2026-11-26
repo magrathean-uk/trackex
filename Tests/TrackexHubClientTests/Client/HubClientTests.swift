@@ -271,6 +271,26 @@ struct HubClientPairingTests {
         if case .paired = await client.pairingState() {} else { Issue.record("bearer dropped before the hub confirmed") }
     }
 
+    @Test func anUnreachableHubKeepsTheURLErrorBehindHubErrorUnreachable() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await pairingStub(certificate) { _ in .json(200, #"{"result":"ok"}"#) }
+        let client = try await pairedClient(stub, certificate)
+        stub.stop()
+        let cause = HubFailureCause()
+        await #expect(throws: HubError.unreachable) {
+            try await HubFailureCause.$current.withValue(cause) {
+                try await client.ingest(outboxTrack(from: 0, count: 1), deviceID: outboxDeviceID)
+            }
+        }
+        let recorded = try #require(cause.recorded)
+        #expect(recorded.domain == NSURLErrorDomain)
+        #expect(recorded.code < 0)
+        #expect(Set(cause.fields.keys).isSubset(of: [
+            "error_domain", "error_code", "underlying_error_domain", "underlying_error_code"
+        ]))
+        #expect(!String(describing: cause.fields).contains("127.0.0.1"))
+    }
+
     @Test func callsBeforePairingFailWithNotPaired() async throws {
         let client = HubClient(secureStore: InMemorySecureItemStore())
         await #expect(throws: HubError.notPaired) { try await client.deleteDay(day) }

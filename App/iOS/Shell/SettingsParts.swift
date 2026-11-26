@@ -296,3 +296,21 @@ struct SettingsDivider: View {
             .padding(.leading, TTSpace.m + TTLayout.settingsIconColumn + TTSpace.m)
     }
 }
+
+/// A short status line under the row it explains, inset to the row titles, in the pending tint.
+struct SettingsRowNote: View {
+    let text: String
+    let identifier: String
+
+    var body: some View {
+        Text(text)
+            .font(TTType.footnote)
+            .foregroundStyle(Color.statusPending)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
+            .padding(.trailing, TTSpace.m)
+            .padding(.bottom, TTSpace.m)
+            .accessibilityIdentifier(identifier)
+    }
+}

@@ -25,6 +25,10 @@ struct TransferDiagnostics: Sendable {
             let error = error as NSError
             fields["error_domain"] = .string(error.domain)
             fields["error_code"] = .int(error.code)
+            if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError {
+                fields["underlying_error_domain"] = .string(underlying.domain)
+                fields["underlying_error_code"] = .int(underlying.code)
+            }
         }
         return fields
     }

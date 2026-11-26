@@ -21,7 +21,8 @@ struct HubTransport: Sendable {
     let requestTimeout: TimeInterval
 
     /// Sends `request` only over a connection whose leaf certificate matches `tlsPin`.
-    /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`. With
+    /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`; the
+    /// URL error behind `.unreachable` goes to `HubFailureCause.current`, if bound. With
     /// `maxBodyBytes` the body is read as it arrives and a longer one (by `Content-Length` or as read) is
     /// abandoned with `HubError.malformedReply`, so no more than that is ever buffered.
     func send(_ request: URLRequest, maxBodyBytes: Int? = nil) async throws -> HubTransportResponse {
@@ -58,6 +59,7 @@ struct HubTransport: Sendable {
         } catch {
             if delegate.pinRejected { throw HubError.pinMismatch }
             if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            HubFailureCause.current?.record(error)
             throw HubError.unreachable
         }
     }
@@ -132,6 +134,47 @@ final class PinnedSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked 
         lock.withLock { verified = true }
         onVerified()
         completionHandler(.useCredential, URLCredential(trust: trust))
+    }
+}
+
+/// The transport error behind the last `HubError.unreachable` of the requests made while it was bound: its
+/// domain and code, and those of the error under it (the POSIX or Network error a `URLError` wraps). Only
+/// these numbers are kept, never the error itself, whose user info holds the URL and host. A caller that
+/// logs a failure binds one with `HubFailureCause.$current` around its request.
+final class HubFailureCause: Sendable {
+    @TaskLocal static var current: HubFailureCause?
+
+    struct Detail: Sendable, Hashable {
+        var domain: String
+        var code: Int
+        var underlyingDomain: String?
+        var underlyingCode: Int?
+    }
+
+    private let detail = OSAllocatedUnfairLock<Detail?>(initialState: nil)
+
+    var recorded: Detail? { detail.withLock { $0 } }
+
+    func record(_ error: any Error) {
+        let error = error as NSError
+        let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        detail.withLock {
+            $0 = Detail(domain: error.domain, code: error.code, underlyingDomain: underlying?.domain,
+                        underlyingCode: underlying?.code)
+        }
+    }
+
+    /// The diagnostics fields: `error_domain` and `error_code` of the cause, and the one under it.
+    var fields: [String: DiagnosticsValue] {
+        guard let recorded else { return [:] }
+        var fields: [String: DiagnosticsValue] = [
+            "error_domain": .string(recorded.domain), "error_code": .int(recorded.code)
+        ]
+        if let domain = recorded.underlyingDomain, let code = recorded.underlyingCode {
+            fields["underlying_error_domain"] = .string(domain)
+            fields["underlying_error_code"] = .int(code)
+        }
+        return fields
     }
 }
 

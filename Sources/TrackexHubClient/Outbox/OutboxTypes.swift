@@ -47,6 +47,41 @@ public struct OutboxBackoff: Sendable, Hashable {
 /// task). The default simply runs it.
 public typealias OutboxBackgroundTime = @Sendable (_ body: @Sendable () async throws -> Void) async throws -> Void
 
+/// Set when the time `OutboxBackgroundTime` granted is about to run out: the app is about to be suspended.
+/// The app's grant binds one as `current` around the body it runs and calls `expire()` from the system's
+/// expiration handler; the outbox then cancels an in-process upload and hands its batch to the background
+/// session before the body returns.
+public final class BackgroundTimeExpiry: Sendable {
+    @TaskLocal public static var current: BackgroundTimeExpiry?
+
+    private let state = Mutex<(expired: Bool, handlers: [@Sendable () -> Void])>((false, []))
+
+    public init() {}
+
+    public var hasExpired: Bool { state.withLock { $0.expired } }
+
+    /// Runs every registered handler once; later calls do nothing.
+    public func expire() {
+        let handlers = state.withLock { state -> [@Sendable () -> Void] in
+            guard !state.expired else { return [] }
+            state.expired = true
+            defer { state.handlers = [] }
+            return state.handlers
+        }
+        for handler in handlers { handler() }
+    }
+
+    /// Runs `handler` on expiry, or at once when it has already expired.
+    func onExpiry(_ handler: @escaping @Sendable () -> Void) {
+        let now = state.withLock { state -> Bool in
+            if state.expired { return true }
+            state.handlers.append(handler)
+            return false
+        }
+        if now { handler() }
+    }
+}
+
 /// Thrown by the test fault hook: the outbox stops as if the process died, writing nothing more.
 struct OutboxAbort: Error {}
 

@@ -130,7 +130,8 @@ struct AppServices {
         try url.setResourceValues(values)
     }
 
-    /// The outbox over a background upload session, sending nothing while sample data is on.
+    /// The outbox, sending in process while `InProcessSending` allows it and through a background upload
+    /// session otherwise, and nothing while sample data is on.
     static func makeOutbox(
         store: PhoneStore, hub: HubClient, keychain: KeychainStore, installID: String, log: JSONLinesDiagnosticsLog
     ) -> (SampleDataSwitch) -> StoreOutbox {
@@ -142,7 +143,7 @@ struct AppServices {
             StoreOutbox(
                 store: store, hub: hub, deviceID: installID, uploader: uploader, diagnostics: log,
                 runWithBackgroundTime: { body in try await BackgroundTimeGrant.run(named: "trackex.upload", body) },
-                paused: { sampleData.isOn })
+                paused: { sampleData.isOn }, sendsInProcess: { await InProcessSending.allowed })
         }
     }
 
@@ -266,16 +267,40 @@ struct AppServices {
     }
 }
 
+/// Whether the outbox may send a batch in process: the app is not in the background, or the engine holds
+/// an open location stream, which keeps the process running there. In a zone sleep, or after a background
+/// launch for the upload session, the process can be suspended at any moment, so the batch goes to the
+/// background session.
+@MainActor
+enum InProcessSending {
+    static var allowed: Bool {
+        if UIApplication.shared.applicationState != .background { return true }
+        guard let engine = ShellLauncher.shared.model?.services.engine else { return false }
+        return engine.isRunning && !engine.isZoneSleeping
+    }
+}
+
 /// Extra running time from the system (`UIApplication` background task) for work that must not be cut
-/// off by a suspension, such as the outbox's in-process send of a stale upload. The task always ends,
-/// when the work finishes or fails, or when the system's time runs out.
+/// off by a suspension, such as the outbox's in-process sends. The task always ends, when the work
+/// finishes or fails, or shortly after the system's time runs out: the expiration handler sets the
+/// `BackgroundTimeExpiry` bound around the work, so an upload in flight is handed to the background
+/// session, and the task ends once the work returns or `handOverAllowance` has passed.
 @MainActor
 final class BackgroundTimeGrant {
+    /// What the expiration handler leaves the work to hand its batch over (a file write and a task start).
+    static let handOverAllowance: Duration = .seconds(1)
+
     private var identifier: UIBackgroundTaskIdentifier = .invalid
 
-    private func begin(named name: String) {
+    private func begin(named name: String, expiry: BackgroundTimeExpiry) {
         identifier = UIApplication.shared.beginBackgroundTask(withName: name) {
-            MainActor.assumeIsolated { self.end() }
+            MainActor.assumeIsolated {
+                expiry.expire()
+                Task { @MainActor in
+                    try? await Task.sleep(for: Self.handOverAllowance)
+                    self.end()
+                }
+            }
         }
     }
 
@@ -286,13 +311,14 @@ final class BackgroundTimeGrant {
     }
 
     nonisolated static func run(named name: String, _ body: @Sendable () async throws -> Void) async throws {
+        let expiry = BackgroundTimeExpiry()
         let grant = await MainActor.run {
             let grant = BackgroundTimeGrant()
-            grant.begin(named: name)
+            grant.begin(named: name, expiry: expiry)
             return grant
         }
         do {
-            try await body()
+            try await BackgroundTimeExpiry.$current.withValue(expiry) { try await body() }
         } catch {
             await grant.end()
             throw error

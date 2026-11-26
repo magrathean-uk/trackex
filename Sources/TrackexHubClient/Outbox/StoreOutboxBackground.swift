@@ -47,6 +47,8 @@ extension StoreOutbox {
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
+        // A task with no reply at all is what an unreachable hub looks like on the background path.
+        noteReach(outcome == .lost ? HubError.unreachable : nil)
         switch outcome {
         case .acknowledged:
             try await step(.replied(operation))
@@ -158,9 +160,11 @@ extension StoreOutbox {
     /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
     /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
+        // While the process can send itself, a task left from a suspension is not waited for at all.
+        let limit = await sendsInProcess() ? 0 : Self.staleUploadAge
         guard let age = await uploader.runningUploadAge(operation) else { throw OutboxWaiting() }
-        guard age >= Self.staleUploadAge else {
-            scheduleStaleCheck(in: Self.staleUploadAge - age)
+        guard age >= limit else {
+            scheduleStaleCheck(in: limit - age)
             throw OutboxWaiting()
         }
         if let last = rescueAttempts[operation], now().timeIntervalSince(last) < Self.staleUploadAge {
@@ -200,13 +204,20 @@ extension StoreOutbox {
     func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
+        // The transport's own error code survives `HubError.unreachable` only through this binding.
+        let cause = HubFailureCause()
         do {
-            try await hub.ingest(points, identity: identity)
+            try await HubFailureCause.$current.withValue(cause) {
+                try await hub.ingest(points, identity: identity)
+            }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
             ])
+            noteReach(nil)
         } catch {
+            noteReach(error)
             var fields = diagnostics.failure(error)
+            if case HubError.unreachable = error { fields.merge(cause.fields) { _, real in real } }
             fields["duration"] = .double(start.duration(to: .now).timeInterval)
             switch error {
             case HubError.rejected(let status, _, _), HubError.server(let status, _):

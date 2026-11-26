@@ -191,6 +191,7 @@ struct SettingsRoot: View {
                 valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
             ) { path.append(.upload) }
             .accessibilityIdentifier("settings.upload")
+            if model.hubUnreachable { SettingsRowNote(text: SyncText.hubUnreachable, identifier: "settings.hubUnreachable") }
         }
     }
 

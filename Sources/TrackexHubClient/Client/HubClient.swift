@@ -34,7 +34,7 @@ public actor HubClient: HubAPI {
         self.diagnostics = diagnostics
     }
 
-    private func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
+    func record(_ event: String, _ fields: [String: DiagnosticsValue] = [:]) {
         var fields = fields
         fields["event"] = .string(event)
         diagnostics?.record(DiagnosticsEvent(kind: .session, fields: fields))
@@ -127,10 +127,15 @@ public actor HubClient: HubAPI {
             let credential = HubDeviceCredential(
                 hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
                 expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
-            // Checked and written with no suspension in between, so no newer call can slip in.
+            // Checked and written with no suspension in between, so no newer call can slip in. The pairing
+            // it replaces is read in the same stretch, so it is exactly the one this write overwrites.
             guard generation == pairingGeneration else { throw HubPairingSuperseded() }
+            let replaced = try? store.load()
             try persist(credential)
             record("paired")
+            if let replaced, Self.revokesOnReplace(replaced, with: credential) {
+                Task { await self.revokeReplaced(replaced) }
+            }
             return credential.publicCredential
         } catch {
             record("pair_failed", Self.pairFailureFields(error))
@@ -138,7 +143,7 @@ public actor HubClient: HubAPI {
         }
     }
 
-    private static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
+    static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
         switch error {
         case let HubError.rejected(status, _, _): ["http_status": .int(status)]
         case let HubError.server(status, _): ["http_status": .int(status)]
@@ -302,7 +307,7 @@ public actor HubClient: HubAPI {
         }
     }
 
-    private func send(_ request: HubRequest, to hubURL: URL, pin: String, bearer: HubDeviceCredential?) async throws
+    func send(_ request: HubRequest, to hubURL: URL, pin: String, bearer: HubDeviceCredential?) async throws
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
@@ -314,7 +319,7 @@ public actor HubClient: HubAPI {
         do { return try body() } catch { throw HubError.malformedReply }
     }
 
-    private func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
+    func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
         let envelope = try? HubWire.errorEnvelope(response.body)
         switch response.status {
         case 401 where bearerRoute:

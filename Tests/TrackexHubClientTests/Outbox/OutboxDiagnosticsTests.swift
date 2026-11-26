@@ -51,6 +51,24 @@ struct OutboxDiagnosticsTests {
         #expect(await rig.hub.ingestCalls == 2)
     }
 
+    @Test func anUnreachableUploadLogsTheTransportErrorNotTheHubErrorAndNoAddress() async throws {
+        let log = TransferLog()
+        let rig = try OutboxRig(diagnostics: log)
+        let failingURL = URL(string: "https://10.9.8.7:8443/v1/ingest/overland")!
+        let posix = NSError(domain: NSPOSIXErrorDomain, code: 50)
+        await rig.hub.script(.unreachableBecause(URLError(.notConnectedToInternet, userInfo: [
+            NSURLErrorFailingURLErrorKey: failingURL, NSUnderlyingErrorKey: posix
+        ])))
+        try await rig.commit(outboxTrack(from: 0, count: 1))
+        await rig.outbox.flush()
+        let completed = try #require(log.events.first { $0.fields["event"] == .string("task_completed") })
+        #expect(completed.fields["error_domain"] == .string(NSURLErrorDomain))
+        #expect(completed.fields["error_code"] == .int(URLError.notConnectedToInternet.rawValue))
+        #expect(completed.fields["underlying_error_domain"] == .string(NSPOSIXErrorDomain))
+        #expect(completed.fields["underlying_error_code"] == .int(50))
+        #expect(!String(describing: log.events).contains("10.9.8.7"))
+    }
+
     @Test func rejectionQuarantinesWithoutRetryOrLeakingServerText() async throws {
         let log = TransferLog()
         let rig = try OutboxRig(diagnostics: log)

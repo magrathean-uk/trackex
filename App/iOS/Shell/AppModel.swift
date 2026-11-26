@@ -23,6 +23,8 @@ final class AppModel {
 
     private(set) var settings: PilotSettings
     private(set) var outboxStatus: OutboxStatus?
+    /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
+    private(set) var hubUnreachable = false
     private(set) var notificationAnswer: PermissionAnswer?
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
@@ -37,6 +39,8 @@ final class AppModel {
     /// The engine's healthy zone sleep, followed through its activity; the tracking card reads it.
     var zoneSleeping = false
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    /// Looks at the hub's reach again when the notice would first show, if nothing changes before.
+    @ObservationIgnored private var reachCheck: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
     @ObservationIgnored var rotation: Task<Void, Never>?
@@ -121,6 +125,7 @@ final class AppModel {
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
                 self.outboxStatus = status
+                await self.refreshHubReach()
                 // A flush that changed something in a live process also retries a due bearer refresh.
                 Task { await self.rotateBearerIfDue() }
             }
@@ -157,6 +162,21 @@ final class AppModel {
     }
 
     func sceneEnteredBackground() { exitInBackground.appDidEnterBackground() }
+
+    /// Sets `hubUnreachable` from the outbox, and when it is not shown yet but a failure is running, looks
+    /// again when it would be. A success ticks the status stream, which clears it.
+    func refreshHubReach() async {
+        let since = await services.outbox.hubUnreachableSince()
+        let pending = outboxStatus?.pendingPoints ?? 0
+        hubUnreachable = HubReachNotice.shows(unreachableSince: since, pendingPoints: pending, now: Date())
+        reachCheck?.cancel()
+        reachCheck = nil
+        guard !hubUnreachable, pending > 0, let due = HubReachNotice.showsAt(unreachableSince: since) else { return }
+        reachCheck = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 1)) } catch { return }
+            await self?.refreshHubReach()
+        }
+    }
 
     /// Location access changed (`authorization`), or the app woke for anything else (nil: read it now);
     /// `trigger` names the wake in the log. One alert per episode; skipped until onboarding is finished.
