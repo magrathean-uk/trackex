@@ -1327,7 +1327,7 @@ fn setup_uninstall_refuses_when_the_stop_is_unconfirmed() {
     }
 }
 
-/// `--delete-data` takes the hub's own database lock first: a hub holding it (a foreground
+/// `--delete-data` takes the hub's own database lock (before deleting anything): a hub holding it (a foreground
 /// `serve`, another service manager) stops the delete, with no service of this user installed.
 #[test]
 fn setup_delete_data_refuses_while_a_hub_holds_the_database() {

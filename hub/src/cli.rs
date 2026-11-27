@@ -477,6 +477,7 @@ impl DatabaseLock {
 /// shares one lock. The sidecar is opened read-only, which is enough for `flock`, so a sidecar
 /// another user created (`migrate` run as root before the service starts) never stops the
 /// service; when it is missing it is created and, where permitted, given the database's owner.
+/// The outer lock described on [`DatabaseLock`] is taken too, where it can be.
 pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
     match try_lock_database(database)? {
         LockAttempt::Locked(lock) => Ok(lock),
@@ -722,9 +723,11 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         _ => PathBuf::from("pre-upgrade"),
     };
     let made = backup::snapshot_file(&config.database, &dir, now_ms());
-    // Also after a failed snapshot: the directory may have been created by this process.
-    give_snapshots_to_database_owner(&dir, &config.database)?;
+    // Also after a failed snapshot: the directory may have been created by this process. The
+    // snapshot's own error is the one reported.
+    let handed = give_snapshots_to_database_owner(&dir, &config.database);
     let path = made?;
+    handed?;
     eprintln!(
         "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
         migrations::LATEST,
@@ -749,6 +752,10 @@ fn give_snapshots_to_database_owner(dir: &Path, database: &Path) -> Result<(), C
         let Ok(owner) = std::fs::metadata(database) else {
             return Ok(());
         };
+        // A linked directory could lead a privileged run to files that are not snapshots.
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Ok(());
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Ok(());
         };

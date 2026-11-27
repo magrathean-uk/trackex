@@ -4,8 +4,10 @@
 //! changes nothing that is already right, and restarts the hub only when its service definition
 //! changed: the definition names the program's path, version and a fingerprint of the binary and
 //! the config, so a `pipx upgrade` or an edited port restarts the hub. `setup --uninstall` removes
-//! the service and keeps the data unless `--delete-data`, which first takes the hub's own database
-//! lock and keeps it while the data is deleted.
+//! the service and keeps the data unless `--delete-data`, which first checks, through symlinks,
+//! that every directory it would remove is inside the home folder, then takes the hub's own
+//! database lock (and an outer lock kept beside the data directory) and keeps both while the data
+//! is deleted.
 //!
 //! The macOS service is the one the Trackex Hub menu-bar app installs (same label, data directory
 //! and logs), so a computer runs one hub whichever way it was installed. One owner rule on both
@@ -1215,7 +1217,9 @@ fn removal_target(dir: &Path, home: &Path) -> Result<Option<PathBuf>, CliError> 
     let refuse = |why: &str| CliError(format!("refusing to delete {}: {why}", dir.display()));
     let inside_home = dir.starts_with(home) && dir.components().count() > home.components().count();
     if !dir.is_absolute() || !inside_home || dir.components().count() < 4 {
-        return Err(CliError(format!("refusing to delete {}", dir.display())));
+        return Err(refuse(
+            "it is not a directory of the hub's own inside the home folder",
+        ));
     }
     let meta = match std::fs::symlink_metadata(dir) {
         Ok(meta) => meta,
