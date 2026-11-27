@@ -653,16 +653,25 @@ def measure(events, all_events):
     for _, start, end in found:
         if start.f("mechanism") == "A":
             pts = outing_points(start, end, all_events)
-            firsts.append(first_point_distance(start, pts[0]) if pts else None)
+            # "missing": no kept point to measure, a failure; None: a point the log gives no position for.
+            firsts.append(first_point_distance(start, pts[0]) if pts else "missing")
     pings = Counter(e.f("outcome", "unknown") for e in session(watch, "presence_end"))
     if starts or found or pings:
         text = f"{len(auto)} automatic tracking starts"
         if pings:
             text += "; presence waits: " + ", ".join(f"{k} {v}" for k, v in sorted(pings.items()))
         if firsts:
-            measured = [d for d in firsts if d is not None]
-            worst = fmt_m(max(measured)) if measured else "none"
-            bar = "pass" if measured and len(measured) == len(firsts) and max(measured) <= FIRST_POINT_BAR_M else "fail"
+            measured = [d for d in firsts if d is not None and d != "missing"]
+            unmeasured = sum(d is None for d in firsts)
+            worst = fmt_m(max(measured)) if measured else "unmeasured"
+            # As for zone recovery: fail on a measured breach or a missing first point, never on a distance a
+            # stripped log cannot give (round 4 low 2).
+            if "missing" in firsts or (measured and max(measured) > FIRST_POINT_BAR_M):
+                bar = "fail"
+            elif unmeasured:
+                bar = f"unmeasured for {unmeasured} of {len(firsts)} outings"
+            else:
+                bar = "pass"
             text += f"; A outings {len(firsts)}, worst first point {worst}, bar 300 m: {bar}"
         out[2] = text
     refresh = [e for e in watch if e.kind == "wake" and e.f("task") == "refresh"]

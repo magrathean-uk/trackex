@@ -819,6 +819,20 @@ class SummaryLineZoneSleepTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("worst first point after leaving unmeasured, bar 150 m: unmeasured for 1 of 1 stays", out)
 
+    def test_summary_prints_an_unmeasured_first_point_as_unmeasured(self):
+        log = Log()
+        log.add(T0, "watch", "session", event="outing_start", outing="bare", mechanism="A")
+        log.add(T0 + 0.5, "watch", "session", event="tracking_start", trigger="auto", touches=0)
+        times = [T0 + 10 + i * 20 for i in range(4)]
+        for t in times:
+            log.add(t, "watch", "fix", ts=round(t * 1000), speed=5.0, accuracy=5.0, kept=True, full_accuracy=True,
+                    source="gps")
+        log.add(times[-1] + 1, "watch", "session", event="outing_end", outing="bare")
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("worst first point unmeasured, bar 300 m: unmeasured for 1 of 1 outings", out)
+
     def test_summary_prints_an_unmeasured_recovery_as_unmeasured_and_a_breach_as_fail(self):
         # A stripped export (round 3 on): the stay passes, its recovery distance cannot be measured (round 4 low 2).
         log = Log()
