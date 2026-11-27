@@ -69,7 +69,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
             #expect(headline.short == short, "\(headline.title)")
             #expect(headline.short.count <= 11, "\(headline.short) fits beside its title")
         }
-        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Nothing waiting to upload from this iPhone")
     }
 
     @Test func theUploadReadings() {

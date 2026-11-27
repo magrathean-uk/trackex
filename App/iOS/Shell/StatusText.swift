@@ -20,7 +20,7 @@ struct StatusInputs: Equatable {
 
 /// The one Status priority (docs/design/DESIGN.md, "Status"): the first known condition wins. Tracking
 /// stopped, held-back uploads, a lost pairing, saved history, waiting points, deletions or operations,
-/// refused notifications, then the unknown states, and only then "Everything is on the hub".
+/// refused notifications, then the unknown states, and only then the empty phone queue.
 struct StatusHeadline: Equatable {
     enum Tone: Equatable { case ok, pending, error, neutral }
 
@@ -116,7 +116,7 @@ struct StatusHeadline: Equatable {
         if !trackingKnown { return StatusHeadline(checking, "Checking tracking", "Checking", .neutral, .unknown) }
         // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
         if history == nil { return StatusHeadline(checking, "Nothing waiting to upload", "Checking", .neutral, .unknown) }
-        return StatusHeadline("checkmark.circle.fill", "Everything is on the hub", "Up to date", .ok, .ok)
+        return StatusHeadline("checkmark.circle.fill", "Nothing waiting to upload from this iPhone", "Up to date", .ok, .ok)
     }
 
     /// The short word while a saved copy shows: offline, catching up, or a pairing to redo.
