@@ -722,3 +722,50 @@ fn store_migration_6_boxes_the_points_already_stored() {
         None
     );
 }
+
+/// Round 2 review: migration 10 left a version-9 tile cache as it was, over its budget until the
+/// next put, and those tiles were built by the old rules. The upgrade now clears them (any tile
+/// builds again from the day geometry), so the cache is within its limits straight away.
+#[test]
+fn store_migration_10_clears_the_version_9_tile_cache() {
+    let db = TempDb::new("migrate-10");
+    {
+        let conn = Connection::open(&db.0).unwrap();
+        for (i, sql) in migrations::MIGRATIONS[..9].iter().enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1)
+                .unwrap();
+        }
+        let tx = conn.unchecked_transaction().unwrap();
+        // More rows than the row budget, and more bytes than the byte budget.
+        for i in 0..store::tiles::MAX_STORED_TILES + 1 {
+            tx.execute(
+                "INSERT INTO tiles (z, x, y, etag, payload) VALUES (16, ?1, 0, '\"v9\"', ?2)",
+                rusqlite::params![i, vec![1u8; 64]],
+            )
+            .unwrap();
+        }
+        let big = vec![2u8; 1 << 20];
+        for i in 0..65 {
+            tx.execute(
+                "INSERT INTO tiles (z, x, y, etag, payload) VALUES (15, ?1, 0, '\"v9\"', ?2)",
+                rusqlite::params![i, big],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    let (rows, bytes) = store::tiles::cache_size(conn).unwrap();
+    assert!(rows <= store::tiles::MAX_STORED_TILES, "{rows} rows");
+    assert!(
+        bytes <= store::tiles::MAX_STORED_TILE_BYTES,
+        "{bytes} bytes"
+    );
+    let left: i64 = conn
+        .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0, "no tile built by the version 9 rules survives");
+    assert_eq!((rows, bytes), (0, 0));
+}

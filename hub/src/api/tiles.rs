@@ -366,9 +366,11 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
 }
 
 /// Revision of the tile builder inside a payload version, part of every validator: a build rule
-/// change (here the v2 speed bin and weight bytes, spread day order, thinning by weight and the
-/// 16 384-segment cap) makes every stored tile and every phone's cached tag stale at once.
-pub(crate) const BUILD_REVISION: u32 = 3;
+/// change makes every stored tile and every phone's cached tag stale at once. Revision 3: the v2
+/// speed bin and weight bytes, spread day order, thinning by weight and the 16 384-segment cap;
+/// 4: the work budget on projected vertices and visited tiles, and tiles that draw nothing are
+/// not stored (migration 10 clears the tiles revision 3 built).
+pub(crate) const BUILD_REVISION: u32 = 4;
 
 /// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
 /// pairs that touch it.
@@ -492,6 +494,27 @@ mod tests {
         for q in ["v=3", "v=02", "V=2", "v=2&v=1", "x=1", "v="] {
             assert_eq!(parse_version(Some(q)), None, "{q}");
         }
+    }
+
+    /// Round 2 review: the builder's output rules changed (work budget, empty tiles not kept)
+    /// without a new revision, so a tile cached or held by a phone under a version-9 tag kept
+    /// answering 304 while a rebuild could differ under the same tag. Revision 3 was version 9's.
+    #[test]
+    fn tiles_validators_differ_from_the_version_9_builder() {
+        let days = [("2026-01-01".to_owned(), 3)];
+        let old = |s: &str| format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32]);
+        for version in [1, 2] {
+            assert_ne!(
+                validator(version, 5, 1, 2, &days),
+                old(&format!("tile|{version}|r3|5|1|2|2026-01-01:3"))
+            );
+        }
+        let c = SummaryState {
+            data: 7,
+            geometry: 8,
+            deletions: 9,
+        };
+        assert_ne!(summary_tag(&c), old("summary|v2|r3|7|8|9"));
     }
 
     #[test]

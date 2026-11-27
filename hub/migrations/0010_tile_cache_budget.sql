@@ -13,9 +13,11 @@ ALTER TABLE tiles ADD COLUMN stored INTEGER NOT NULL DEFAULT 0;
 
 CREATE INDEX tiles_by_stored ON tiles (stored);
 
--- An empty tile is no longer stored (a tile with a box in reach but nothing drawn): it holds no
--- work worth keeping, and a build of it stops at the line boxes or the tile work budget.
-DELETE FROM tiles WHERE length(payload) <= 8;
+-- Every stored tile goes: it was built by builder revision 3, whose validators no longer match
+-- (revision 4 adds the work budget and keeps no tile that draws nothing), and the cache it formed
+-- may be over the new budget. Each builds again from the day geometry on its next read, so the
+-- cache is within its limits from the upgrade on.
+DELETE FROM tiles;
 
 CREATE TABLE tile_cache_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
