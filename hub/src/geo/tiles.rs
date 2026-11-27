@@ -1169,6 +1169,71 @@ mod tests {
         assert_eq!((w.drawn(), w.work()), (1, 4));
     }
 
+    /// Round 2 review: the work budget must never cut a realistic all-history tile. 385 days of
+    /// ordinary walks (2,000 to 5,000 level-3 vertices a day, within 15 km of home) build at z2
+    /// to z7 exactly as without any budget, and at z7 every day draws.
+    #[test]
+    fn tiles_a_realistic_all_history_tile_is_never_cut_by_the_work_budget() {
+        let mut seed = 0x5eed_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (home_lat, home_lon): (f64, f64) = (47.4979, 19.0402);
+        let m_lat = 1.0 / 111_320.0;
+        let m_lon = m_lat / home_lat.to_radians().cos();
+        let days: Vec<(String, Vec<Line>)> = (0..385i64)
+            .map(|d| {
+                let n = 2_000 + (next() * 3_000.0) as usize;
+                let (mut x, mut y) = ((next() - 0.5) * 30_000.0, (next() - 0.5) * 30_000.0);
+                let mut heading = next() * std::f64::consts::TAU;
+                let points: Vec<[f64; 2]> = (0..n)
+                    .map(|_| {
+                        heading += (next() - 0.5) * 0.6;
+                        x += 12.0 * heading.cos();
+                        y += 12.0 * heading.sin();
+                        [home_lon + x * m_lon, home_lat + y * m_lat]
+                    })
+                    .collect();
+                // From 2025-01-01, one day each.
+                let day = super::super::format_utc_ms(1_735_689_600_000 + d * 86_400_000)[..10]
+                    .to_owned();
+                (
+                    day,
+                    points.chunks(n / 4 + 1).map(|c| line(c.to_vec())).collect(),
+                )
+            })
+            .collect();
+        let mut most_work = 0;
+        for z in 2..=7u8 {
+            let (x, y) = tile_of(home_lat, home_lon, z);
+            let build = |mut segments: TileSegments| {
+                for offset in spread_order(days.len()) {
+                    let (day, lines) = &days[days.len() - 1 - offset];
+                    segments.begin_day(day);
+                    add_lines(&mut segments, lines, z, x, y);
+                }
+                segments
+            };
+            let bounded = build(TileSegments::new());
+            let unbounded = build(TileSegments::with_limits(usize::MAX, usize::MAX));
+            assert!(!bounded.is_full(), "z{z}: the budget was reached");
+            assert_eq!(bounded.work(), unbounded.work());
+            assert_eq!(
+                encode_v2(z, x, y, &bounded),
+                encode_v2(z, x, y, &unbounded),
+                "z{z}"
+            );
+            if z == 7 {
+                assert_eq!(bounded.days().len(), 385);
+            }
+            most_work = most_work.max(bounded.work());
+        }
+        println!("realistic all-history tile: most work {most_work} of {MAX_WORK_PER_TILE}");
+    }
+
     #[test]
     fn tiles_hold_a_bounded_number_of_distinct_segments_while_building() {
         let mut w = TileSegments::new();
