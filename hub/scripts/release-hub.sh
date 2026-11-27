@@ -66,9 +66,15 @@ in_repo "$out" "$repo_dir" && die "--out must be outside the repository"
 mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
 in_repo "$out" "$(cd "$repo_dir" && pwd -P)" && die "--out must be outside the repository"
-# Only an empty directory or an earlier release (it has RELEASE.txt) is emptied.
-if [ -n "$(ls -A "$out")" ] && [ ! -f "$out/RELEASE.txt" ]; then
-  die "$out is not empty and holds no earlier release (RELEASE.txt); choose another --out"
+# A failed or complete release has the same first line in its marker.
+if [ -n "$(ls -A "$out")" ]; then
+  marker="$out/RELEASE.txt"
+  header=""
+  if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+    IFS= read -r header < "$marker" || header=""
+  fi
+  [[ "$header" =~ ^Trackex\ hub\ [0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$ ]] \
+    || die "$out is not empty and holds no earlier Trackex release; choose another --out"
 fi
 find "$out" -mindepth 1 -delete
 # Marks the directory as a release from the start, so a failed run can be repeated over it.

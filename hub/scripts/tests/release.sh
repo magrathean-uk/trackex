@@ -135,6 +135,22 @@ run() { # <out dir> [args...]: runs release-hub.sh with the stubs; stdout+stderr
   code=$?
   set -e
 }
+foreign="$tmp/foreign-with-marker"
+mkdir "$foreign"
+printf "Other release\n" > "$foreign/RELEASE.txt"
+printf "keep\n" > "$foreign/keep.txt"
+run "$foreign"
+if [ "$code" = 1 ] && grep -qxF "Other release" "$foreign/RELEASE.txt" \
+  && [ -f "$foreign/keep.txt" ] && [ ! -s "$tmp/calls" ]; then
+  pass "unrelated release marker and files preserved"
+else
+  fail "unrelated release marker or files were replaced"
+fi
+if [ "${1:-}" = "--output-guard-only" ]; then
+  [ "$bad" -eq 0 ]
+  exit
+fi
+
 sums_cover_all() { # <dir>: SHA256SUMS verifies and lists every file but itself
   local dir="$1" listed actual
   (cd "$dir" && shasum -a 256 -c --quiet SHA256SUMS) || return 1
