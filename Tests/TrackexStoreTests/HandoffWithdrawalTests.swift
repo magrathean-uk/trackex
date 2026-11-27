@@ -36,7 +36,10 @@ import TrackexCore
 
         try await store.releaseHandoff(batch.id)
         let resent = try await store.claimBatchUpload(batch.id).points
-        #expect(resent.count == 1)
         #expect(resent.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+        // The fix outside stays queued with its break (the zone write moved it out of the batch then in flight).
+        let pending = try await store.pendingPoints()
+        #expect(pending.map(\.timestamp) == [makePoint(10).timestamp])
+        #expect(pending.first?.breakBefore == true)
     }
 }
