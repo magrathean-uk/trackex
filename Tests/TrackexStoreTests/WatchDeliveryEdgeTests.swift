@@ -7,6 +7,16 @@ import TrackexCore
 @Suite struct WatchDeliveryEdgeTests {
     private let zone = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 100)
 
+    private struct Stored: Decodable, Equatable {
+        var previousRaw: Point?
+        var previousRawInside: Bool
+        var held: Point?
+    }
+
+    private func decoded(_ data: Data?) throws -> Stored? {
+        try data.map { try JSONDecoder().decode(Stored.self, from: $0) }
+    }
+
     private func batch(_ start: TimeInterval, _ metres: [Double]) -> [Point] {
         metres.enumerated().map { makePoint(start + Double($0.offset) * 10, metresNorth: $0.element, source: .watch) }
     }
@@ -45,7 +55,8 @@ import TrackexCore
         let receipt = try await store.pointSink.commit(late, origin: watchOrigin(3), endOfStream: true)
         #expect(receipt.stored == late.count)
         #expect(try await store.pendingPoints().allSatisfy { !$0.synthetic })
-        #expect(try store.filterStateBytes(watchOrigin(1)) == edge)
+        // JSONEncoder does not fix key order, so the states are compared decoded.
+        #expect(try decoded(store.filterStateBytes(watchOrigin(1))) == decoded(edge))
     }
 
     @Test func eachTransferStillStoresItsLastPoint() async throws {
