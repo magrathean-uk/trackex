@@ -18,7 +18,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -971,7 +971,7 @@ fn lock_holders(sys: &mut dyn System, sidecar: &Path) -> Option<String> {
 fn lock_data(
     layout: &Layout,
     sys: &mut dyn System,
-    targets: &[PathBuf],
+    targets: &[Target],
 ) -> Result<Vec<cli::DatabaseLock>, CliError> {
     let mut locks = Vec::new();
     for database in databases(layout) {
@@ -980,11 +980,11 @@ fn lock_data(
         };
         let doomed = parent
             .canonicalize()
-            .is_ok_and(|parent| targets.iter().any(|t| parent.starts_with(t)));
+            .is_ok_and(|parent| targets.iter().any(|t| parent.starts_with(&t.path)));
         let attempt = if doomed {
             if let Some(outer) = cli::outer_lock_for(&database)
                 .map_err(|e| refuse_delete(&format!("cannot resolve the lock ({})", e.0)))?
-                && targets.iter().any(|t| outer.starts_with(t))
+                && targets.iter().any(|t| outer.starts_with(&t.path))
             {
                 return Err(refuse_delete(&format!(
                     "the lock for {} would lie inside the data being deleted",
@@ -1078,7 +1078,7 @@ pub fn uninstall(
             ));
         }
         for target in &targets {
-            delete_dir(target)?;
+            delete_dir(&target.path)?;
         }
         drop(locks);
     }
@@ -1194,57 +1194,141 @@ fn remove_file(path: &Path) -> Result<(), CliError> {
     }
 }
 
-/// The directories `--delete-data` removes, resolved through symlinks, that exist. Each must be
-/// a real directory (not a symlink) strictly inside the resolved home and at least two levels
-/// below it, so a link out of the home tree, or one up to the home itself, is refused instead of
-/// followed. Anything uncertain is refused.
-fn removal_targets(layout: &Layout, home: &Path) -> Result<Vec<PathBuf>, CliError> {
-    let mut targets = Vec::new();
-    for dir in std::iter::once(&layout.data_dir).chain(layout.log_dir.as_ref()) {
-        if let Some(resolved) = removal_target(dir, home)?
-            && !targets.contains(&resolved)
-        {
-            targets.push(resolved);
-        }
+/// A directory `--delete-data` has checked: its resolved path and the identity of the directory
+/// itself, compared again under the locks so what is deleted is what was checked.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+/// The directories `--delete-data` removes that exist. Each must be this hub's own: the data
+/// directory holds the hub's config or its database, the log directory only `.log` files. No
+/// component of its path below the resolved home may be a redirect (symbolic link), and it must
+/// be at least two levels below home. Otherwise it is refused, naming the reason: redirect,
+/// depth, or not a hub directory.
+fn removal_targets(layout: &Layout, home: &Path) -> Result<Vec<Target>, CliError> {
+    let mut targets: Vec<Target> = Vec::new();
+    if let Some(target) = removal_target(&layout.data_dir, home, Kind::Data(layout))? {
+        targets.push(target);
+    }
+    if let Some(logs) = &layout.log_dir
+        && let Some(target) = removal_target(logs, home, Kind::Logs)?
+        && !targets.contains(&target)
+    {
+        targets.push(target);
     }
     // One target inside another would be removed twice; the outer one is enough.
-    let all = targets.clone();
-    targets.retain(|t| !all.iter().any(|o| o != t && t.starts_with(o)));
+    let paths: Vec<PathBuf> = targets.iter().map(|t| t.path.clone()).collect();
+    targets.retain(|t| !paths.iter().any(|o| *o != t.path && t.path.starts_with(o)));
     Ok(targets)
 }
 
-fn removal_target(dir: &Path, home: &Path) -> Result<Option<PathBuf>, CliError> {
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Data(&'a Layout),
+    Logs,
+}
+
+fn removal_target(dir: &Path, home: &Path, kind: Kind<'_>) -> Result<Option<Target>, CliError> {
     let refuse = |why: &str| CliError(format!("refusing to delete {}: {why}", dir.display()));
-    let inside_home = dir.starts_with(home) && dir.components().count() > home.components().count();
-    if !dir.is_absolute() || !inside_home || dir.components().count() < 4 {
+    let Ok(rest) = dir.strip_prefix(home) else {
+        return Err(refuse("it is outside the home folder"));
+    };
+    if !dir.is_absolute()
+        || rest
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(refuse("its path is not absolute and plain"));
+    }
+    if rest.components().count() < 2 {
         return Err(refuse(
-            "it is not a directory of the hub's own inside the home folder",
+            "it is the home folder or directly inside it; a hub directory is at least two \
+             levels below home",
         ));
     }
-    let meta = match std::fs::symlink_metadata(dir) {
-        Ok(meta) => meta,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(refuse(&format!("cannot inspect it ({e})"))),
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(refuse("it is a symbolic link or not a directory"));
-    }
-    let resolved = dir
+    // Home is resolved once; every component below it is then looked at without following it.
+    let mut path = home
         .canonicalize()
-        .map_err(|e| refuse(&format!("cannot resolve it ({e})")))?;
-    let home = home
-        .canonicalize()
-        .map_err(|e| refuse(&format!("cannot resolve the home directory ({e})")))?;
-    let depth = resolved
-        .strip_prefix(&home)
-        .map_or(0, |below| below.components().count());
-    if depth < 2 {
-        return Err(refuse(&format!(
-            "it resolves to {}, which is not inside the home directory",
-            resolved.display()
-        )));
+        .map_err(|e| refuse(&format!("cannot resolve the home folder ({e})")))?;
+    let mut meta = None;
+    for component in rest.components() {
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(refuse(&format!(
+                    "{} is a redirect (symbolic link), so what it leads to is not known to be \
+                     the hub's",
+                    path.display()
+                )));
+            }
+            Ok(m) if !m.is_dir() => {
+                return Err(refuse(&format!("{} is not a directory", path.display())));
+            }
+            Ok(m) => meta = Some(m),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(refuse(&format!("cannot inspect {} ({e})", path.display())));
+            }
+        }
     }
-    Ok(Some(resolved))
+    let Some(meta) = meta else { return Ok(None) };
+    if !is_hub_directory(&path, kind) {
+        return Err(refuse(match kind {
+            Kind::Data(_) => {
+                "it is not a hub directory: it holds neither the hub's config nor its database"
+            }
+            Kind::Logs => "it is not a hub directory: it holds something other than .log files",
+        }));
+    }
+    Ok(Some(Target {
+        path,
+        identity: identity(&meta),
+    }))
+}
+
+#[cfg(unix)]
+fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn identity(_: &std::fs::Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+/// A TOML table that sets one of the hub's own keys (a stricter `Config::load` would refuse an old
+/// but genuine config, and uninstall must still recognise it).
+fn looks_like_hub_config(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|t| {
+            ["bind", "advertise_host", "database"]
+                .iter()
+                .any(|k| t.contains_key(*k))
+        })
+}
+
+/// Whether `dir` is what the hub itself made: a data directory holds the hub's config (a TOML
+/// table with the hub's keys) or its database as a plain file; a log directory holds only plain `.log` files.
+fn is_hub_directory(dir: &Path, kind: Kind<'_>) -> bool {
+    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    match kind {
+        Kind::Data(layout) => {
+            let file = |p: &Path| p.strip_prefix(&layout.data_dir).ok().map(|r| dir.join(r));
+            let config = file(&layout.config).filter(|p| plain(p));
+            let database = file(&layout.database).filter(|p| plain(p));
+            config.is_some_and(|p| looks_like_hub_config(&p)) || database.is_some()
+        }
+        Kind::Logs => std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().all(|e| {
+                plain(&e.path()) && e.file_name().to_str().is_some_and(|n| n.ends_with(".log"))
+            })
+        }),
+    }
 }
 
 /// Removes one checked directory. Not following symlinks is `remove_dir_all`'s own rule.

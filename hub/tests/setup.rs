@@ -657,7 +657,107 @@ fn setup_delete_data_refuses_a_directory_outside_home() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("refusing to delete"), "{error}");
+    assert!(error.contains("directly inside it"), "{error}");
+    assert!(
+        !error.contains("outside"),
+        "a home folder is not outside home: {error}"
+    );
     assert!(home.exists());
+
+    // A direct child of home gets the same reason, not "outside home".
+    layout.data_dir = home.join("trackex-hub");
+    std::fs::create_dir(&layout.data_dir).unwrap();
+    std::fs::write(layout.data_dir.join("keep"), "x").unwrap();
+    let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("directly inside it"), "{error}");
+    assert!(!error.contains("outside"), "{error}");
+    assert!(layout.data_dir.join("keep").exists());
+
+    // A directory outside home says so.
+    let elsewhere = scratch("refuse-elsewhere");
+    layout.data_dir = elsewhere.join("a/b");
+    let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("outside the home folder"), "{error}");
+}
+
+/// A real directory of the right depth that is not the hub's (a checkout that happens to have the
+/// hub's name) is refused as "not a hub directory", with the service untouched.
+#[test]
+fn setup_delete_data_refuses_a_directory_that_is_not_the_hubs() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("notmine-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        // Whatever sat at the path before is now a different tree: a checkout, no config, no db.
+        std::fs::remove_dir_all(&layout.data_dir).unwrap();
+        std::fs::create_dir_all(layout.data_dir.join("src")).unwrap();
+        std::fs::write(layout.data_dir.join("src/main.rs"), "fn main() {}").unwrap();
+        fake.take();
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a hub directory"), "{os:?}: {error}");
+        assert!(fake.calls.is_empty(), "{os:?}: {:?}", fake.calls);
+        assert!(layout.data_dir.join("src/main.rs").exists());
+        assert!(layout.service_file.exists());
+    }
+}
+
+/// The Mac log directory is only deleted when it holds nothing but plain `.log` files.
+#[test]
+fn setup_delete_data_refuses_a_log_directory_with_other_content() {
+    let home = scratch("notlogs");
+    let host = host(Os::MacOs, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    let logs = layout.log_dir.clone().unwrap();
+    std::fs::create_dir_all(logs.join("notes")).unwrap();
+    std::fs::write(logs.join("notes/todo.txt"), "x").unwrap();
+    fake.take();
+    let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a hub directory"), "{error}");
+    assert!(fake.calls.is_empty() && layout.database.parent().unwrap().exists());
+    assert!(logs.join("notes/todo.txt").exists());
+}
+
+/// Review blocker: the home folders are relocated (`~/.local/share` points at `~/src`, which
+/// holds a checkout named like the hub's directory). Its leaf is a real directory two levels
+/// below home, but a component on the way is a redirect, so nothing is deleted.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_redirect_to_another_tree_inside_home() {
+    let home = scratch("redirect-inside");
+    let host = host(Os::Linux, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    let checkout = home.join("src/trackex-hub");
+    std::fs::create_dir_all(checkout.join(".git")).unwrap();
+    // The checkout holds a hub-looking config and database, so only the redirect can refuse it.
+    std::fs::write(checkout.join("config.toml"), "database = \"x\"\n").unwrap();
+    std::fs::write(checkout.join("trackex.sqlite"), "x").unwrap();
+    std::fs::remove_dir_all(home.join(".local/share")).unwrap();
+    std::os::unix::fs::symlink(home.join("src"), home.join(".local/share")).unwrap();
+    fake.take();
+
+    let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("redirect"), "{error}");
+    assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+    assert!(checkout.join(".git").exists() && checkout.join("trackex.sqlite").exists());
 }
 
 /// An installed layout whose first directory below home (`Library` or `.local`) is moved outside
@@ -699,6 +799,7 @@ fn setup_delete_data_refuses_a_target_that_resolves_outside_home() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("refusing to delete"), "{os:?}: {error}");
+        assert!(error.contains("redirect"), "{os:?}: {error}");
         assert!(
             fake.calls.is_empty(),
             "{os:?}: service touched: {:?}",
