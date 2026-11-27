@@ -154,8 +154,8 @@ pub async fn tracks(
 }
 
 /// One `GET /v1/tracks` page. The store lock is held only for bounded steps: the walk over the
-/// page's days (reading, never building, the cold days that fit the point budget), each cold
-/// day's write-back and each changed day of the visit index. Cold days are built outside the
+/// page's days (reading, never building, the cold days that fit the point budget) and each cold
+/// day's write-back; the visit index is read on the read connection. Cold days are built outside the
 /// lock and written only when their generation has not moved (the warmer's rule), so a dense
 /// cold day never stalls ingest or a second request.
 async fn tracks_reply(

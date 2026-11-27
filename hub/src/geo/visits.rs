@@ -226,7 +226,7 @@ impl VisitCache {
     }
 
     /// Indexes `day` as read at `generation` (`None`: its row is gone) with its `points`, in
-    /// interface 3 rule 2 order, all read in one hold of the store lock.
+    /// interface 3 rule 2 order, all read in one read transaction.
     fn apply(&self, day: &str, generation: Option<i64>, points: &[NewPoint]) {
         // The schema checks the date's shape. The parser also checks calendar validity.
         let Some(n) = parse_date(day) else { return };
