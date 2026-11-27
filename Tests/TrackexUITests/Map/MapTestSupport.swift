@@ -44,6 +44,8 @@ actor MapStubHistory: HistoryReading {
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var deletions: [LocalDay: Int64] = [:]
+    private var holdNextDeletions = false
+    private var heldDeletions: CheckedContinuation<Void, Never>?
     /// The newest local deletion, as the tombstone row id; a tracks read is scrubbed up to it.
     private var deletionSequence: Int64 = 0
 
@@ -110,7 +112,22 @@ actor MapStubHistory: HistoryReading {
 
     func invalidate(after target: DeletionTarget) async {}
 
-    func dayDeletions() async throws -> [LocalDay: Int64] { deletions }
+    /// The next day-deletions read answers with what is stored now, but only after `releaseDeletions()`.
+    func holdDeletionsRead() { holdNextDeletions = true }
+    var isHoldingDeletions: Bool { heldDeletions != nil }
+    func releaseDeletions() {
+        heldDeletions?.resume()
+        heldDeletions = nil
+    }
+
+    func dayDeletions() async throws -> [LocalDay: Int64] {
+        let snapshot = deletions
+        if holdNextDeletions {
+            holdNextDeletions = false
+            await withCheckedContinuation { heldDeletions = $0 }
+        }
+        return snapshot
+    }
 }
 
 /// `ZoneStoring` whose updates stream emits the given zone lists, then finishes.
