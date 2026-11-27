@@ -6,10 +6,10 @@
 //! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
 //! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
 //! token or none is left alone, with no tombstone, and counted as kept (DEC-060). Every new
-//! tombstone clears the geometry and summary of each local day holding a point of the source on
-//! both sides of it (`geometry::days_spanning`; with mixed UTC offsets near midnight that day can
-//! lie apart from the key's neighbours), since the line is broken across it when drawn
-//! (`geo::gaps`). It then sets `break_before` on every
+//! tombstone clears the geometry and summary of each local day holding a point of the source
+//! within 600 s on both sides of it (`geometry::days_spanning`; with mixed UTC offsets near
+//! midnight that day can lie apart from the key's neighbours), since the line is broken across it
+//! when drawn (`geo::gaps`). It then sets `break_before` on every
 //! remaining point that followed a removed point in its source sequence (the neighbour relation of
 //! `delete.rs`) and clears the cached geometry of every day that changed, taken from the stored
 //! rows. `day_index` follows through its triggers.
