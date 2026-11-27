@@ -10,6 +10,7 @@ actor ChartsHistory: HistoryReading {
     var failing = false
     var failClip = false
     var failDays = false
+    private var wholeIndexOnly = false
     var dayList: [DaySummary] = []
     private(set) var dayRequests: [(from: LocalDay, to: LocalDay)] = []
     var origin: HistoryOrigin = .hub
@@ -20,6 +21,7 @@ actor ChartsHistory: HistoryReading {
     func setFailing(_ value: Bool) { failing = value }
     func setFailClip(_ value: Bool) { failClip = value }
     func setFailDays(_ value: Bool) { failDays = value }
+    func serveOnlyTheWholeIndex() { wholeIndexOnly = true }
     func setDayList(_ value: [DaySummary]) { dayList = value }
     func setOrigin(_ value: HistoryOrigin) { origin = value }
     func setCause(_ value: HistoryCacheCause?) { cause = value }
@@ -27,7 +29,9 @@ actor ChartsHistory: HistoryReading {
     /// Like the hub: a range over 3660 days is refused (400 invalid_query).
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
         dayRequests.append((start, end))
-        if failDays || ChartsFixture.dayNumber(end) - ChartsFixture.dayNumber(start) + 1 > 3660 {
+        let wholeIndex = start == LocalDay("0001-01-01") && end == LocalDay("9999-12-31")
+        let daysInRange = ChartsFixture.dayNumber(end) - ChartsFixture.dayNumber(start) + 1
+        if failDays || (wholeIndexOnly ? !wholeIndex : daysInRange > 3660) {
             throw ChartsStubError()
         }
         let inRange = dayList.filter { $0.date >= start && $0.date <= end }
@@ -190,7 +194,23 @@ struct ChartsDayModelTests {
         #expect(model.phase == .ready)
     }
 
-    @Test("Neighbours are found with requests the hub accepts, each at most 3660 days")
+    @Test func neighboursUseTheSavedWholeIndex() async throws {
+        let rig = make()
+        let previous = try #require(LocalDay("2026-11-12"))
+        let next = try #require(LocalDay("2028-01-01"))
+        await rig.history.setOrigin(.cache)
+        await rig.history.serveOnlyTheWholeIndex()
+        await rig.history.setDayList([previous, next].map {
+            DaySummary(date: $0, distanceMetres: 0, durationSeconds: 0, maxSpeed: nil, pointCount: 1)
+        })
+
+        await rig.model.loadNeighbours()
+
+        #expect(rig.model.previousDay == previous)
+        #expect(rig.model.nextDay == next)
+    }
+
+    @Test("An older hub finds neighbours in windows of at most 3660 days")
     func neighboursWindowed() async {
         let rig = make()
         let model = rig.model
@@ -206,8 +226,10 @@ struct ChartsDayModelTests {
         #expect(model.previousDay == LocalDay("2003-05-01"))
         #expect(model.nextDay == LocalDay("2026-11-20"))
         let requests = await rig.history.dayRequests
-        #expect(requests.count >= 2)
-        #expect(requests.allSatisfy { ChartsFixture.dayNumber($0.to) - ChartsFixture.dayNumber($0.from) + 1 <= 3660 })
+        #expect(requests.count >= 3)
+        #expect(requests.first?.from == LocalDay("0001-01-01"))
+        #expect(requests.first?.to == LocalDay("9999-12-31"))
+        #expect(requests.dropFirst().allSatisfy { ChartsFixture.dayNumber($0.to) - ChartsFixture.dayNumber($0.from) + 1 <= 3660 })
     }
 
     @Test("A day before 2000 is found, and is a neighbour of the first later day")
