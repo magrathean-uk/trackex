@@ -74,8 +74,8 @@ public struct GPXImporter: Sendable {
     private let sink: any PointSink
     let utcOffsetMinutes: @Sendable (Date) -> Int
 
-    /// GPX times carry no zone, so `utcOffsetMinutes` gives each point the owner's local offset (the
-    /// local day it is filed under), as the Health importer does.
+    /// When a point has no Trackex capture offset, `utcOffsetMinutes` supplies the local offset used
+    /// to choose its day.
     public init(
         sink: any PointSink,
         utcOffsetMinutes: @escaping @Sendable (Date) -> Int = { TimeZone.current.secondsFromGMT(for: $0) / 60 }
