@@ -95,6 +95,8 @@ fn macos_data_dir() -> Option<PathBuf> {
 pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
        trackex-hub --version
 
+Setup and uninstall use the per-user configuration and reject --config.
+
 commands:
   setup [--port <n>] [--advertise-host <host>]
                         set the hub up for this user in one step: write a LAN config
@@ -193,6 +195,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
         ("serve", []) => Command::Serve,
         ("invite", rest) => parse_invite(rest)?,
         ("init", rest) => parse_init(rest)?,
+        ("setup", _) if config.is_some() => {
+            return Err("--config cannot be used with setup".to_owned());
+        }
         ("setup", rest) => parse_setup(rest)?,
         ("status", []) => Command::Status,
         ("devices", []) => Command::Devices,

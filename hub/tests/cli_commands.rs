@@ -147,6 +147,23 @@ fn cli_parses_every_subcommand() {
 }
 
 #[test]
+fn setup_commands_reject_an_explicit_config() {
+    for args in [
+        &["--config", "selected", "setup"][..],
+        &["--config", "selected", "setup", "--uninstall"][..],
+        &[
+            "--config",
+            "selected",
+            "setup",
+            "--uninstall",
+            "--delete-data",
+        ][..],
+    ] {
+        assert!(parse(args).is_err(), "accepted {args:?}");
+    }
+}
+
+#[test]
 fn cli_refuses_bad_arguments() {
     for args in [
         &[][..],
