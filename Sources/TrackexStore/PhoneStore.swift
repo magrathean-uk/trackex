@@ -103,6 +103,7 @@ public final class PhoneStore: Sendable {
             // Upgraded now (DEC-062): an earlier build's store is never a fresh install, even an empty one.
             try writer.write { db in try db.execute(sql: "UPDATE zone_restore SET created_empty = 0") }
         }
+        try writer.write { db in try FilterStateRows.dropInterior(db) }
     }
 
     /// True for a store this build created empty (DEC-062) that has not adopted a zone snapshot since: the only

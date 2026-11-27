@@ -60,7 +60,14 @@ public struct ZoneFilter: ZoneFiltering {
                     if breakPending { candidate.breakBefore = true }
                 }
             }
-            state.previousRaw = p
+            // An interior fix never enters the state, which sinks persist (#89): the next raw edge starts from
+            // the centre of the zone that hid it, which is already stored with the zone, and still carries the break.
+            var raw = p
+            if inside, let anchor = Self.anchor(for: p.coordinate, in: circles) {
+                raw.latitude = anchor.latitude
+                raw.longitude = anchor.longitude
+            }
+            state.previousRaw = raw
             state.previousRawInside = inside
             state.held = inside ? nil : candidate
         }
@@ -76,6 +83,13 @@ public struct ZoneFilter: ZoneFiltering {
     }
 
     // MARK: Geometry
+
+    /// The centre of the circle `c` lies deepest in, or nil when it lies in none.
+    static func anchor(for c: Coordinate, in circles: [ZoneCircle]) -> Coordinate? {
+        circles.map { (circle: $0, gap: gap(of: c, to: $0)) }
+            .filter { $0.gap < 0 }
+            .min { $0.gap < $1.gap }?.circle.centre
+    }
 
     private static func isInside(_ point: Point, _ circles: [ZoneCircle]) -> Bool {
         circles.contains { gap(of: point.coordinate, to: $0) < 0 }

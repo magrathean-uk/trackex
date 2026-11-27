@@ -1,7 +1,8 @@
 /// State carried from one `ZoneFiltering.filter` call to the next, so that a crossing split
 /// between two inputs gives the same output as one input. Persist it with the points it produced.
 public struct ZoneFilterState: Sendable, Hashable {
-    /// The last raw input point seen, inside or outside.
+    /// The last raw input point seen. When it lay inside a zone its position is that zone's centre, never the
+    /// fix (#89): the state is persisted, and no interior fix may be.
     public var previousRaw: Point?
     /// Whether `previousRaw` lay inside the union of the zones.
     public var previousRawInside: Bool
