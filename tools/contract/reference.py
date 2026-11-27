@@ -362,7 +362,13 @@ def simplify(seg, level):
     """Interface 3 simplification of one segment; returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
-    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0})
+    forced = {0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0}
+    # Both ends of a raw edge across the antimeridian: tiles never draw that edge, so these are
+    # where each approach ends on the map.
+    for i in range(len(seg) - 1):
+        if abs(seg[i + 1]["lon"] - seg[i]["lon"]) > 180:
+            forced |= {i, i + 1}
+    forced = sorted(forced)
     kept = set(forced)
     for lo, hi in zip(forced, forced[1:]):
         _dp(seg, lo, hi, TOLERANCES_M[level], kept)

@@ -320,6 +320,13 @@ class SimplifyTests(unittest.TestCase):
             for a, b in zip(line, line[1:]):
                 self.assertGreater(ref.edge_circle_gap(a, b, circle), 0, f"level {level}")
 
+    def test_both_ends_of_an_antimeridian_crossing_stay(self):
+        """Round 2 review: taken the short way, fixes either side of the antimeridian are
+        collinear; the two beside the crossing must stay, as tiles never draw the crossing edge."""
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.998, 179.9995, -179.9995, -179.998)]
+        for level in range(4):
+            self.assertEqual([p["lon"] for p in ref.simplify(seg, level)], [179.998, 179.9995, -179.9995, -179.998])
+
     def test_a_continuous_straight_route_keeps_chords_the_tiles_draw(self):
         """Issue #124: 20 km north sampled every 50 m, then a 10 km jump: no chord over
         MAX_CHORD_M except the jump itself."""
@@ -349,8 +356,10 @@ class AntimeridianTests(unittest.TestCase):
         self.assertGreater(far, 19_000_000)
 
     def test_simplification_runs_the_short_way(self):
-        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.999, 180.0, -179.999)]
-        self.assertEqual(len(ref.simplify(seg, 0)), 2)
+        """Straight stretches either side of the crossing simplify; the crossing's ends stay."""
+        lons = (179.997, 179.998, 179.999, -179.999, -179.998, -179.997)
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in lons]
+        self.assertEqual([p["lon"] for p in ref.simplify(seg, 0)], [179.997, 179.999, -179.999, -179.997])
 
 
 class WatchFixtureTests(unittest.TestCase):
