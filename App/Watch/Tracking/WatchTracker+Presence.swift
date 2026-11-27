@@ -86,8 +86,9 @@ extension WatchTracker {
     }
 
     /// The phone answered a ping. The verdict compares the phone's fix with the watch's current one at the
-    /// answer's arrival; the policy gets only the verdict, and only for the latest ping. The phone's fix is
-    /// dropped with the answer. The line carries the distance, the two fix ages and accuracies, never a position.
+    /// answer's arrival; the policy gets only the verdict and its proof, and only for the latest ping. The phone's fix
+    /// is dropped with the answer. The line carries that proof, the two fix ages and accuracies, never a distance or a
+    /// position.
     func receivedAnswer(_ answer: PresenceAnswer) {
         start()
         let now = Date()
@@ -98,9 +99,9 @@ extension WatchTracker {
             "event": .string("presence_answer"), "id": .string(answer.pingID.uuidString.lowercased()),
             "verdict": .string(verdict.rawValue), "matched": .bool(matched)
         ]
-        // Whether the two fixes lie within the near radius, not the distance itself: a few distances and the watch's
-        // route would place the phone (round 3 blocker 6).
-        if let distance = answer.distance(watch: watch) { fields["proximity_proven"] = .bool(distance <= PresenceAnswer.farMetres) }
+        // The proof the policy gets, not the distance: a few distances and the watch's route would place the phone
+        // (round 3 blocker 6), and a stale fix nearby proves nothing (round 4 low 1).
+        fields.merge(answer.proximityFields(watch: watch, at: now)) { _, proof in proof }
         if let fix = answer.fix, let validAt = answer.validAt {
             fields["phone_fix_age_s"] = .double(now.timeIntervalSince(validAt).rounded())
             fields["phone_accuracy_m"] = .double(fix.horizontalAccuracy.rounded())

@@ -99,6 +99,12 @@ public struct PresenceAnswer: Sendable, Hashable {
         return gap <= Self.farMetres
     }
 
+    /// What `presence_answer` logs about the phone's nearness: the very proof the policy is given (`provesNear`),
+    /// never a distance or a position, so a stale fix within the radius never reads as proven (round 4 low 1).
+    public func proximityFields(watch: Fix?, at arrival: Date) -> [String: DiagnosticsValue] {
+        ["proximity_proven": .bool(provesNear(watch: watch, at: arrival))]
+    }
+
     /// Metres between the phone's fix and the watch's, when both are usable.
     public func distance(watch: Fix?) -> Double? {
         guard let fix, fix.isUsable, let watch, watch.isUsable else { return nil }
