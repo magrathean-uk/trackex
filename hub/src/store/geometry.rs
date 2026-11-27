@@ -115,42 +115,56 @@ const DAY_SPAN_MS: i64 = 3 * 86_400_000;
 /// (ascending, UTC ms). A tombstone there splits a pair of that day's points when its lines and
 /// summary are drawn (DEC-060), although none of its rows changes. With mixed UTC offsets near
 /// midnight such a day can lie apart from the points next to the key in UTC order. One
-/// index-backed scan of the source between the keys, widened by [`DAY_SPAN_MS`] on each side.
+/// index-backed scan of the source per cluster of keys ([`key_windows`]), so widely spaced keys
+/// never read the history between them.
 pub fn days_spanning(
     conn: &Connection,
     source: &str,
     keys: &[i64],
 ) -> Result<BTreeSet<String>, StoreError> {
-    let (Some(&first), Some(&last)) = (keys.first(), keys.last()) else {
-        return Ok(BTreeSet::new());
-    };
     let mut stmt = conn.prepare_cached(
         "SELECT day, min(ts_ms), max(ts_ms) FROM points
          WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3 GROUP BY day",
     )?;
-    let rows = stmt.query_map(
-        params![
-            source,
-            first.saturating_sub(DAY_SPAN_MS),
-            last.saturating_add(DAY_SPAN_MS)
-        ],
-        |r| {
+    let mut days = BTreeSet::new();
+    for (from, to, cluster) in key_windows(keys) {
+        let rows = stmt.query_map(params![source, from, to], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
             ))
-        },
-    )?;
-    let mut days = BTreeSet::new();
-    for row in rows {
-        let (day, min, max) = row?;
-        let i = keys.partition_point(|&k| k <= min);
-        if keys.get(i).is_some_and(|&k| k < max) {
-            days.insert(day);
+        })?;
+        for row in rows {
+            let (day, min, max) = row?;
+            // Every point of a day lies within DAY_SPAN_MS of a key it spans, so the part of the
+            // day inside this window decides it.
+            let i = cluster.partition_point(|&k| k <= min);
+            if cluster.get(i).is_some_and(|&k| k < max) {
+                days.insert(day);
+            }
         }
     }
     Ok(days)
+}
+
+/// Ascending `keys` grouped so that each group's keys lie within two [`DAY_SPAN_MS`] of the
+/// next: each group with the UTC range a scan for it reads, widened by [`DAY_SPAN_MS`] each side.
+pub fn key_windows(keys: &[i64]) -> Vec<(i64, i64, &[i64])> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=keys.len() {
+        if i == keys.len() || keys[i] - keys[i - 1] > 2 * DAY_SPAN_MS {
+            let cluster = &keys[start..i];
+            out.push((
+                cluster[0].saturating_sub(DAY_SPAN_MS),
+                cluster[cluster.len() - 1].saturating_add(DAY_SPAN_MS),
+                cluster,
+            ));
+            start = i;
+        }
+    }
+    out
 }
 
 /// The interface 3 rule 2 order: timestamp, source priority, device, then source name.
@@ -370,4 +384,29 @@ pub fn vertex_count(conn: &Connection, day: &str, level: u8) -> Result<Option<u3
         .prepare_cached("SELECT vertex_count FROM day_geometry WHERE day = ?1 AND level = ?2")?
         .query_row(params![day, level], |r| r.get(0))
         .optional()?)
+}
+
+#[cfg(test)]
+mod key_window_tests {
+    use super::*;
+
+    /// Issue #116: keys a year apart are scanned as two short windows, not the year between.
+    #[test]
+    fn delete_keys_distant_keys_scan_separate_windows() {
+        let year = 365 * 86_400_000;
+        let keys = [0, 1_000, year, year + 5 * 86_400_000];
+        let w = key_windows(&keys);
+        assert_eq!(
+            w,
+            [
+                (-DAY_SPAN_MS, 1_000 + DAY_SPAN_MS, &keys[..2]),
+                (
+                    year - DAY_SPAN_MS,
+                    year + 5 * 86_400_000 + DAY_SPAN_MS,
+                    &keys[2..]
+                ),
+            ]
+        );
+        assert!(key_windows(&[]).is_empty());
+    }
 }
