@@ -505,9 +505,9 @@ struct RemovalPlan {
 /// The files to delete from the hub directory `dir`, or the first entry that is not the hub's:
 /// a regular file other than its config, the database with its SQLite sidecars and lock, the TLS
 /// key, certificate and their lock, setup's update marker and Finder's `.DS_Store`, or anything
-/// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file). Symbolic
-/// links and other directories are never the hub's, so a hub running from a copy under
-/// `pre-upgrade/` keeps it.
+/// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file and its
+/// journal). Symbolic links and other directories are never the hub's, so a hub running from a
+/// copy under `pre-upgrade/` keeps it; a `pre-upgrade` that is itself a link is only unlinked.
 fn removal_plan(
     dir: &Path,
     config_path: &Path,
@@ -540,7 +540,11 @@ fn removal_plan(
     };
     for (entry, file_type) in entries(dir)? {
         let path = dir.join(&entry);
-        if entry == "pre-upgrade" && file_type.is_dir() {
+        if entry == "pre-upgrade" && file_type.is_symlink() {
+            // Snapshots kept elsewhere through a link: the link goes (`remove_file` unlinks it,
+            // never what it leads to) and its target is never read.
+            plan.files.push(path);
+        } else if entry == "pre-upgrade" && file_type.is_dir() {
             for (snapshot, file_type) in entries(&path)? {
                 if !(file_type.is_file()
                     && (is_snapshot_file(&snapshot) || snapshot == ".DS_Store"))

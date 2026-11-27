@@ -621,6 +621,24 @@ fn cli_remove_data_never_recurses_into_pre_upgrade() {
     assert!(!hub.dir.exists());
 }
 
+/// Round 2 verify (low): `pre-upgrade` kept elsewhere through a symbolic link refused the
+/// removal. The link is unlinked as an entry; what it leads to is never read or removed.
+#[test]
+fn cli_remove_data_unlinks_a_linked_pre_upgrade_and_keeps_its_target() {
+    let hub = Hub::nested("remove-data-linked");
+    drop(Store::open(&hub.db()).unwrap());
+    let external = hub.root.join("external-backups");
+    std::fs::create_dir(&external).unwrap();
+    let kept = external.join("trackex-20260101T000000Z.sqlite");
+    std::fs::write(&kept, "older").unwrap();
+    std::fs::write(external.join("notes.txt"), "mine").unwrap();
+    std::os::unix::fs::symlink(&external, hub.dir.join("pre-upgrade")).unwrap();
+    let removed = hub.run(&["remove-data", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!hub.dir.exists());
+    assert!(kept.exists() && external.join("notes.txt").exists());
+}
+
 /// Issue #2: `migrate` refuses while something already listens on the configured address (a
 /// running hub from before the lock holds no lock, but it holds its address).
 #[test]
