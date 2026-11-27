@@ -49,7 +49,7 @@ struct UsageError: Error, CustomStringConvertible {
 /// A zones file: a JSON array of `{"lat","lon","radius_m"}` (the watch context's zone shape), or an
 /// object with such an array under `zones`.
 func loadZones(_ file: URL) throws -> [ZoneCircle] {
-    guard let data = try? Data(contentsOf: file) else { throw UsageError("cannot read zones file \(file.path)") }
+    guard let data = try? Data(contentsOf: file) else { throw UsageError("cannot read the zones file") }
     let json = try? JSONSerialization.jsonObject(with: data)
     guard let list = (json as? [[String: Any]]) ?? ((json as? [String: Any])?["zones"] as? [[String: Any]]) else {
         throw UsageError("zones file must be a JSON array of {lat, lon, radius_m}")

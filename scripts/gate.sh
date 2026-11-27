@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# The whole local gate. Run it through hostload.sh (app builds are heavy). Stops reporting
-# nothing: every step runs and the exit code is non-zero if any failed.
+# Run through hostload.sh. The gate runs every check and exits non-zero if any check fails.
 set -uo pipefail
 . "$(dirname "$0")/_common.sh"
 

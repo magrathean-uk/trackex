@@ -16,7 +16,7 @@ Apple defines collecting as transmitting data off the device in a way that lets 
 | Pairing token | Keychain on this iPhone only, never synchronised | No |
 | Random installation identifier | Sent with each batch to the user's own hub | No |
 | Camera frames | Used live to read the pairing QR code; no image is kept | No |
-| Diagnostic log (test builds) | Kept on the device; leaves it only if the user shares it themselves through the share sheet | No: user-initiated, optional and infrequent |
+| Diagnostic logs | Kept on your devices. The Watch log can include location details. Test installs let the owner share logs. | No. Sharing is optional and initiated by the owner. |
 
 There are no accounts, analytics, advertising, crash reporting service or third-party SDKs. The two packages linked into the app (GRDB, CoreGPX) make no network requests.
 

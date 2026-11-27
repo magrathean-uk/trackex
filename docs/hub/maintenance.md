@@ -9,7 +9,7 @@ Before a new version changes the database, the hub saves a copy of it in `pre-up
 | pipx | `pipx upgrade trackex-hub`, then `trackex-hub setup` (it restarts the hub on the new version) |
 | Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it, then choose **Stop Hub** and **Start Hub** so the new hub runs. |
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
-| Docker | Unpack the new kit, copy your `.env` into it, optionally `docker load` the new image, then `docker compose up -d --build` from the new kit. The `trackex-hub_trackex-hub` volume carries over. |
+| Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
 Read `RELEASE.txt` for the version. There are no automatic updates; check the downloads page now and then.
 

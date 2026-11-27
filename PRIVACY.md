@@ -21,7 +21,7 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 - **Zones stay on your devices.** Places you mark as zones never leave your iPhone and Apple Watch as zones; points inside them are removed on the device before anything is uploaded. So that your zones survive deleting and reinstalling the app, the app keeps a copy of the zone circles (centre and radius) in your Keychain, which Apple synchronises through iCloud Keychain when you have it turned on. Apple encrypts iCloud Keychain end to end.
 - **Pairing token.** The token that lets the app talk to your hub is stored in the Keychain on this iPhone only and is never synchronised.
 - **Notifications** are local reminders made on the device. No notification service is used.
-- **Diagnostics.** Test builds keep a local diagnostic log. It stays on the device unless you choose to share it yourself.
+- **Diagnostics.** The app keeps diagnostic logs on your devices, including location details for fixes kept by the Watch. Test installs let you view and share these logs. The app does not upload them automatically.
 
 ## Your hub
 
