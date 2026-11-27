@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -13,6 +14,25 @@ import TrackexCore
         #expect(summary.thisMonth.days == 2)
         #expect(abs(summary.thisMonth.metres - 3500.7) < 0.0001)
         #expect(summary.thisYear.days == 3)
+    }
+
+    @Test func currentPeriodsUseTheLocalCivilDayUnderABuddhistCalendar() throws {
+        var calendar = Calendar(identifier: .buddhist)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: -3600))
+        let today = DaysSummary.today(Date(timeIntervalSince1970: 0), calendar: calendar)
+        let summary = DaysSummary(days: [day("1969-12-31"), day("1970-01-01")], today: today)
+        #expect(summary.thisMonth.days == 1)
+        #expect(summary.thisYear.days == 1)
+    }
+
+    @Test func periodCountsFollowThePreferredCalendarBoundaries() throws {
+        var calendar = Calendar(identifier: .hebrew)
+        calendar.timeZone = .gmt
+        let days = [day("2025-09-22"), day("2025-09-23"), day("2025-10-01")]
+        let today = try #require(LocalDay("2025-10-01"))
+        let summary = DaysSummary(days: days, today: today, calendar: calendar)
+        #expect(summary.thisMonth.days == 2)
+        #expect(summary.thisYear.days == 2)
     }
 
     @Test func emptyIndexHasZeroPeriodsAndNoRecords() {
