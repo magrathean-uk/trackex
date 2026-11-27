@@ -235,12 +235,19 @@ fn breaks_after_counted(
     )?;
     let mut out = std::collections::BTreeMap::new();
     let mut read = 0;
+    // Where the last walk stopped: a key before it was read through already, so a run of
+    // adjacent undone keys is walked once, not once per key.
+    let mut walked_to = i64::MIN;
     for &key in wanted {
+        if key < walked_to {
+            continue;
+        }
         let mut rows = stmt.query(params![source, key])?;
         let mut after_removed = false;
         while let Some(r) = rows.next()? {
             read += 1;
             let id: i64 = r.get(0)?;
+            walked_to = r.get(1)?;
             if removed.contains(&id) {
                 after_removed = true;
                 continue;
@@ -361,6 +368,13 @@ mod tests {
         let after: Vec<i64> = breaks.iter().map(|b| b.0).collect();
         assert_eq!(after, [ids[1], ids[3]]);
         assert!(read <= 4, "{read} rows read");
+        // A whole run undone (the usual case): the hourly points 1 to 1,999 are walked once.
+        let wanted: BTreeSet<i64> = (1..2_000).map(|i| t0 + i * 3_600_000).collect();
+        let removed: HashSet<i64> = ids[4..4 + 1_999].iter().copied().collect();
+        let (breaks, read) = breaks_after_counted(store.conn(), "gpx", &wanted, &removed).unwrap();
+        let after: Vec<i64> = breaks.iter().map(|b| b.0).collect();
+        assert_eq!(after, [ids[4 + 1_999]]);
+        assert!(read <= 2_001, "{read} rows read");
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
