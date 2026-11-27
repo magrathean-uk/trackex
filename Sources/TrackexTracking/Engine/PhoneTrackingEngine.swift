@@ -30,7 +30,9 @@ import TrackexCore
 /// - Markers: a still period gives one `arrived` and one `left` marker (see `TrackingPipeline`); the open
 ///   stay is persisted through `EngineStateStoring`.
 /// - Zones: `ZoneStoring.updates()` is the only zone source, observed per recording; events wait for the
-///   recording's first snapshot. A usable fix inside a zone makes a sleep candidate and seals the stream;
+///   recording's first snapshot. A second observation lives as long as the engine and only scrubs the saved
+///   journal and stay (`noteJournalZones`), so a zone saved while idle reaches them too. A usable fix inside
+///   a zone makes a sleep candidate and seals the stream;
 ///   a newer usable outside fix in the buffered tail clears it, and an edit of a member record during the
 ///   drain invalidates it. After the drain the engine sleeps only if the candidate still matches the
 ///   latest snapshot (`zone` `enter`), else it opens a new stream. While asleep, the source's zone exit,
@@ -41,8 +43,8 @@ import TrackexCore
 ///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. Every
 ///   commit is saved with the stay in `EngineStateStoring` before it is sent and removed once the sink has
 ///   stored it, so after a process exit the next launch replays what the store never confirmed, in order,
-///   before anything new (#143). No write happens until a stored state that was unreadable at launch has been
-///   read.
+///   before anything new (#143). Every write first removes the fixes and the stay inside the latest zones, and
+///   none happens until a stored state that was unreadable at launch has been read.
 ///   A stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
 ///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
 ///   for the recording that made it.
@@ -208,6 +210,10 @@ public final class PhoneTrackingEngine {
     var journalWriteFailing = false
     /// No event has gone through the pipeline yet, so a stay recovered late can still be adopted.
     var pipelineUntouched = true
+    /// The latest zone list the store published, kept for the life of the engine (not only while recording):
+    /// the journal and the stay are scrubbed against it before every write (#143 review).
+    var journalZones: ZoneSet?
+    var journalZoneObserver: Task<Void, Never>?
 
     /// Points handed to the sink since this engine was made.
     public internal(set) var emittedCount = 0
@@ -252,6 +258,7 @@ public final class PhoneTrackingEngine {
         // The previous process's commits belong to no recording of this one (generation -1).
         unsent = journal.map { Commit(points: $0.points, endOfStream: $0.endOfStream, generation: -1, id: $0.id) }
         replayDue = !journal.isEmpty
+        observeJournalZones()
     }
 
     /// The pilot shell's initialiser until M03-T09 passes the store: `output` stands in for the

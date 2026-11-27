@@ -34,12 +34,9 @@ extension PhoneTrackingEngine {
         emittedCount += points.count
         journalIDs += 1
         let commit = Commit(points: points, endOfStream: endOfStream, generation: generation, id: journalIDs)
-        // The sink drops interior fixes anyway; one left out of the replay costs at most its rim point, as
-        // the replayed edge across the zone is still clipped.
-        let kept = points.filter { !zones.contains($0) }
-        if !kept.isEmpty || endOfStream {
-            journal.append(PendingCommit(id: commit.id, points: kept, endOfStream: endOfStream))
-        }
+        // `persist` drops the interior fixes before writing; one left out of the replay costs at most its rim
+        // point, as the replayed edge across the zone is still clipped.
+        journal.append(PendingCommit(id: commit.id, points: points, endOfStream: endOfStream))
         persist()
         return chain { await self.deliver(commit) }
     }
@@ -95,12 +92,13 @@ extension PhoneTrackingEngine {
         if journal.count != count { persist() }
     }
 
-    /// Saves the stay and the journal together, in one write. Writes nothing while the stored state has not been
-    /// read. Returns whether the write succeeded.
+    /// Saves the stay and the journal together, in one write, with every fix inside the latest zones removed from
+    /// both. Writes nothing while the stored state has not been read. Returns whether the write succeeded.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
-        let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: pipeline.stay, pending: journal.isEmpty ? nil : journal)
+        scrubJournal()
+        let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal)
         do {
             try state.save(snapshot)
             if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
@@ -117,7 +115,7 @@ extension PhoneTrackingEngine {
         }
     }
 
-    // MARK: Recovery
+    // MARK: Recovery and zones
 
     /// Reads a stored state that was unreadable so far. The previous process's commits go ahead of this one's,
     /// and its stay is taken while no event has gone through the pipeline. False while it is still unreadable.
@@ -152,5 +150,49 @@ extension PhoneTrackingEngine {
         // Recovered mid-recording (inside `persist` before a new commit is chained): the replay goes first.
         if zonesSettled() { replayJournal() }
         return true
+    }
+
+    /// The zones every write is scrubbed against: the latest list the store published, or the recording's own
+    /// before the engine's observer has heard one.
+    var writeZones: ZoneSet { journalZones ?? zones }
+
+    /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
+    var savedStay: Stay? {
+        guard let stay = pipeline.stay else { return nil }
+        return writeZones.contains(Coordinate(latitude: stay.latitude, longitude: stay.longitude)) ? nil : stay
+    }
+
+    /// Removes every fix inside the latest zones from the journal; an entry left with nothing and no end of stream
+    /// goes. The in-memory commits keep their fixes: the sink applies the zones itself.
+    func scrubJournal() {
+        let zones = writeZones
+        guard !zones.isEmpty else { return }
+        journal = journal.compactMap { entry in
+            var entry = entry
+            entry.points.removeAll { zones.contains($0) }
+            return entry.points.isEmpty && !entry.endOfStream ? nil : entry
+        }
+    }
+
+    /// Follows the zone store for the life of the engine, so a zone saved while idle still scrubs the journal.
+    func observeJournalZones() {
+        let updates = zoneStore.updates()
+        journalZoneObserver = Task { [weak self] in
+            for await list in updates {
+                guard let self else { return }
+                self.noteJournalZones(list)
+            }
+        }
+    }
+
+    /// A new zone list: rewrites the saved state when it covers a saved fix or the saved stay. A state not read yet
+    /// is read first, so a zone saved after a launch before first unlock still reaches what the file holds.
+    func noteJournalZones(_ list: [Zone]) {
+        let unread = !stateRecovered
+        let before = (journal, savedStay)
+        journalZones = ZoneSet(circles: list.map(\.circle))
+        guard recoverState() else { return }
+        scrubJournal()
+        if unread || journal != before.0 || savedStay != before.1 { persist() }
     }
 }

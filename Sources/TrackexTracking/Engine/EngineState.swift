@@ -20,7 +20,8 @@ public struct EngineSnapshot: Sendable, Hashable, Codable {
 
 /// One commit the engine accepted and the store has not confirmed. A later launch replays it through the
 /// sink, whose current zones and deletions apply and whose idempotency key drops a point it already holds.
-/// Fixes inside the zones the engine knew are left out, so no interior position is kept outside the store.
+/// The saved copy leaves out fixes inside the latest zones (the commit in memory keeps them), so no interior
+/// position is kept outside the store.
 public struct PendingCommit: Sendable, Hashable, Codable {
     public var id: Int
     public var points: [Point]
