@@ -18,7 +18,7 @@ use crate::geo::day::{
 };
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::summary;
-use crate::geo::visits::{self, VisitIndex};
+use crate::geo::visits::VisitIndex;
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
 use crate::store::StoreError;
 use crate::store::geometry::{self, StoredSummary};
@@ -200,23 +200,14 @@ async fn tracks_reply(
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))
 }
 
-/// The visit index brought up to date one changed day per hold of the store lock: after a
-/// restart the first request reads every day, but ingest gets the lock between them. Each day's
-/// points and generation are read together, so the index holds every day at a generation it had.
+/// The visit index brought up to date on the read connection, in one WAL snapshot and without the
+/// store lock: after a restart the first request reads every changed day's points, however large,
+/// while ingest goes on. One refresh at a time; a second request waits for it.
 async fn visit_index(state: &ApiState) -> Result<std::sync::Arc<VisitIndex>, ApiError> {
     let cache = state.visit_cache();
     let _refresh = cache.exclusive().await;
-    let days = state
-        .with_store(|store| geometry::day_generations(store.conn()))
-        .await?;
-    for day in cache.stale(&days) {
-        let read_from = day.clone();
-        let (generation, points) = state
-            .with_store(move |store| visits::read_day(store.conn(), &read_from))
-            .await?;
-        cache.apply(&day, generation, &points);
-    }
-    Ok(cache.current())
+    let reading = std::sync::Arc::clone(&cache);
+    state.with_reader(move |conn| reading.index(conn)).await
 }
 
 fn days_page(

@@ -119,3 +119,52 @@ async fn the_first_visit_index_lets_ingest_through() {
         "an ingest waited {worst:?} of a {elapsed:?} first read"
     );
 }
+
+/// Round 2 review: a warm one-day page after a restart still read every changed day's raw points
+/// for `visits` under the store lock, so one large import elsewhere (here 300,000 points on
+/// another day) held up phone uploads for that whole read. The index is now read on a WAL read
+/// connection outside the writer's lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_warm_day_page_reads_the_visit_index_outside_the_store_lock() {
+    let hub = Arc::new(Hub::start("lock-reader").await);
+    {
+        let mut db = hub.db();
+        let tx = db.transaction().unwrap();
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
+                 horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep)
+                 VALUES ('import', ?1, 0, ?2, ?3, ?4, NULL, 5.0, 1.0, -1.0, 'gpx',
+                 NULL, 0, 0, 0)",
+            )
+            .unwrap();
+        // 2026-04-01 from 00:00 UTC: 300,000 imported fixes 0.25 s apart.
+        let import = 1_775_001_600_000_i64;
+        for i in 0..300_000_i64 {
+            let (lat, lon) = unproject(47.5, 19.0, (i % 1000) as f64, (i / 1000) as f64);
+            stmt.execute(rusqlite::params![import + i * 250, "2026-04-01", lat, lon])
+                .unwrap();
+        }
+        // 2026-04-02 at noon: a short walk.
+        let walk = 1_775_131_200_000_i64;
+        for i in 0..20_i64 {
+            let (lat, lon) = unproject(47.5, 19.0, i as f64 * 15.0, 0.0);
+            stmt.execute(rusqlite::params![walk + i * 10_000, "2026-04-02", lat, lon])
+                .unwrap();
+        }
+        drop(stmt);
+        tx.commit().unwrap();
+    }
+    hub::geo::day::rebuild_day(&hub.db(), "2026-04-02").unwrap();
+    let (elapsed, reply, worst) = read_with_ingests(
+        Arc::clone(&hub),
+        "/v1/tracks?period=day&at=2026-04-02&level=3",
+    )
+    .await;
+    let page: Tracks = reply.json();
+    assert_eq!(page.features.len(), 1);
+    assert!(
+        worst < elapsed / 2,
+        "an ingest waited {worst:?} of a {elapsed:?} warm one-day read"
+    );
+}

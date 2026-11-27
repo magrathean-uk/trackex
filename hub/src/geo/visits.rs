@@ -173,9 +173,9 @@ struct Slot {
 }
 
 impl VisitCache {
-    /// The index for the points now stored, re-indexing only the days that changed, all in one
-    /// call on `conn`. The API refreshes it a day at a time instead ([`VisitCache::stale`] and
-    /// [`VisitCache::apply`]), so the store lock is never held for the whole history.
+    /// The index for the points `conn` sees, re-indexing only the days that changed. The API calls
+    /// it inside one read transaction on its read connection, so every day is read at one
+    /// snapshot and the store lock is never held for it.
     pub fn index(&self, conn: &Connection) -> Result<Arc<VisitIndex>, StoreError> {
         for day in self.stale(&geometry::day_generations(conn)?) {
             let (generation, points) = read_day(conn, &day)?;
@@ -203,7 +203,7 @@ impl VisitCache {
     /// Given every day row with its generation and point count ([`geometry::day_generations`]),
     /// takes out the days no longer listed and returns the days whose generation moved since
     /// they were indexed.
-    pub fn stale(&self, days: &[(String, i64, i64)]) -> Vec<String> {
+    fn stale(&self, days: &[(String, i64, i64)]) -> Vec<String> {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = &mut *slot;
         let listed: HashSet<&str> = days.iter().map(|(d, _, _)| d.as_str()).collect();
@@ -227,7 +227,7 @@ impl VisitCache {
 
     /// Indexes `day` as read at `generation` (`None`: its row is gone) with its `points`, in
     /// interface 3 rule 2 order, all read in one hold of the store lock.
-    pub fn apply(&self, day: &str, generation: Option<i64>, points: &[NewPoint]) {
+    fn apply(&self, day: &str, generation: Option<i64>, points: &[NewPoint]) {
         // The schema checks the date's shape. The parser also checks calendar validity.
         let Some(n) = parse_date(day) else { return };
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
@@ -248,7 +248,7 @@ impl VisitCache {
 }
 
 /// The generation of `day` and its points, read together: what [`VisitCache::apply`] takes.
-pub fn read_day(conn: &Connection, day: &str) -> Result<(Option<i64>, Vec<NewPoint>), StoreError> {
+fn read_day(conn: &Connection, day: &str) -> Result<(Option<i64>, Vec<NewPoint>), StoreError> {
     let row: Option<(i64, i64)> = conn
         .prepare_cached("SELECT generation, point_count FROM day_index WHERE day = ?1")?
         .query_row([day], |r| Ok((r.get(0)?, r.get(1)?)))
