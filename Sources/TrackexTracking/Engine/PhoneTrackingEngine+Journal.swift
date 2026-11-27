@@ -7,8 +7,8 @@ extension PhoneTrackingEngine {
 
     func recordLaunch(_ reason: LaunchReason, authorization: LocationAuthorization) {
         let boot = bootTime()
-        let stored = state.load()?.bootTime ?? storedBootTime
-        let launch = LaunchCause.classify(reason: reason, storedBootTime: stored, bootTime: boot)
+        _ = recoverState()
+        let launch = LaunchCause.classify(reason: reason, storedBootTime: storedBootTime, bootTime: boot)
         storedBootTime = boot
         persist()
         var fields: [String: DiagnosticsValue] = [
@@ -26,7 +26,9 @@ extension PhoneTrackingEngine {
     // MARK: Output
 
     /// Appends one commit to the ordered chain, after saving it with the stay. The chain's tasks are
-    /// unstructured, so cancelling a consumer never interrupts a commit.
+    /// unstructured, so cancelling a consumer never interrupts a commit. When the save fails (logged by `persist`)
+    /// the commit is still sent: the store's transaction is the other durable home, and holding the points back
+    /// would lose them to the same process exit.
     @discardableResult
     func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
         emittedCount += points.count
@@ -75,7 +77,8 @@ extension PhoneTrackingEngine {
                 confirmStored(next.id)
                 if let fix = receipt.insertedPhoneFix { onRecorded?(fix, next.generation == generation) }
             } catch {
-                unsent = queue
+                // Commits recovered while this one was out come after it, never instead of it.
+                unsent = queue + unsent
                 diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
                     "state": .string("commit_failed"), "points": .int(queue.reduce(0) { $0 + $1.points.count }),
                     "error": .string("\(error)")
@@ -92,8 +95,62 @@ extension PhoneTrackingEngine {
         if journal.count != count { persist() }
     }
 
-    /// Saves the stay and the journal together, in one write.
-    func persist() {
-        state.save(EngineSnapshot(bootTime: storedBootTime, stay: pipeline.stay, pending: journal.isEmpty ? nil : journal))
+    /// Saves the stay and the journal together, in one write. Writes nothing while the stored state has not been
+    /// read. Returns whether the write succeeded.
+    @discardableResult
+    func persist() -> Bool {
+        guard recoverState() else { return false }
+        let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: pipeline.stay, pending: journal.isEmpty ? nil : journal)
+        do {
+            try state.save(snapshot)
+            if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
+            journalWriteFailing = false
+            return true
+        } catch {
+            if !journalWriteFailing {
+                var line = TrackingPipeline.session("journal_save_failed", at: now())
+                line.fields["error"] = .string("\(type(of: error))")
+                diagnostics.record(line)
+            }
+            journalWriteFailing = true
+            return false
+        }
+    }
+
+    // MARK: Recovery
+
+    /// Reads a stored state that was unreadable so far. The previous process's commits go ahead of this one's,
+    /// and its stay is taken while no event has gone through the pipeline. False while it is still unreadable.
+    func recoverState() -> Bool {
+        guard !stateRecovered else { return true }
+        let stored: EngineSnapshot?
+        do {
+            stored = try state.load()
+        } catch {
+            if !stateUnreadableLogged {
+                var line = TrackingPipeline.session("journal_unreadable", at: now())
+                line.fields["error"] = .string("\(type(of: error))")
+                diagnostics.record(line)
+            }
+            stateUnreadableLogged = true
+            return false
+        }
+        stateRecovered = true
+        if storedBootTime == nil { storedBootTime = stored?.bootTime }
+        if pipelineUntouched, pipeline.stay == nil, let stay = stored?.stay { pipeline = TrackingPipeline(stay: stay) }
+        let earlier = (stored?.pending ?? []).map { entry -> PendingCommit in
+            journalIDs += 1
+            return PendingCommit(id: journalIDs, points: entry.points, endOfStream: entry.endOfStream)
+        }
+        var line = TrackingPipeline.session("journal_recovered", at: now())
+        line.fields["points"] = .int(earlier.reduce(0) { $0 + $1.points.count })
+        diagnostics.record(line)
+        guard !earlier.isEmpty else { return true }
+        journal = earlier + journal
+        unsent = earlier.map { Commit(points: $0.points, endOfStream: $0.endOfStream, generation: -1, id: $0.id) } + unsent
+        replayDue = true
+        // Recovered mid-recording (inside `persist` before a new commit is chained): the replay goes first.
+        if zonesSettled() { replayJournal() }
+        return true
     }
 }

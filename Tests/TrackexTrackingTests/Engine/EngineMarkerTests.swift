@@ -133,7 +133,7 @@ import TrackexCore
             Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
         ]), state: state)
         let before = await first.run(launch: .user)
-        #expect(state.load()?.stay != nil, "the open stay is persisted")
+        #expect(state.stored?.stay != nil, "the open stay is persisted")
 
         // iOS ends the app during the stay and relaunches it; liveUpdates first reports a moving
         // device at the same place, then stationary, then G leaves.
@@ -143,7 +143,7 @@ import TrackexCore
         ]), state: state)
         let after = await second.run(launch: .location)
         #expect((before + after).map(\.event) == [nil, nil, .arrived, .left, nil])
-        #expect(state.load()?.stay == nil)
+        #expect(state.stored?.stay == nil)
     }
 
     @Test(arguments: 1...25)

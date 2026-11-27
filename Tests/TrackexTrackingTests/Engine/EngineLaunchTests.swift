@@ -45,7 +45,7 @@ import TrackexCore
     @Test func aUserLaunchThenAnOSTerminationThenARebootLogThreeCauses() {
         let state = MemoryEngineState()
         let (_, user) = launch(.user, state: state, boot: Fix.bootTime)
-        #expect(state.load()?.bootTime == Fix.bootTime, "the launch records its boot")
+        #expect(state.stored?.bootTime == Fix.bootTime, "the launch records its boot")
         let (_, termination) = launch(.location, state: state, boot: Fix.bootTime + 2)
         let (_, reboot) = launch(.location, state: state, boot: Fix.bootTime + 86_400)
         #expect(user?["cause"] == .string("user"))
@@ -54,7 +54,7 @@ import TrackexCore
         #expect(reboot?["cause"] == .string("reboot"))
         #expect(reboot?["reason"] == .string("location"))
         #expect(reboot?["after_reboot"] == .bool(true))
-        #expect(state.load()?.bootTime == Fix.bootTime + 86_400)
+        #expect(state.stored?.bootTime == Fix.bootTime + 86_400)
     }
 
     @Test(arguments: [LaunchReason.location, .background])
@@ -73,7 +73,7 @@ import TrackexCore
         let state = MemoryEngineState(EngineSnapshot(bootTime: Fix.bootTime, stay: stay))
         let (rig, _) = launch(.location, state: state, boot: Fix.bootTime)
         #expect(rig.engine.stay == stay)
-        #expect(state.load()?.stay == stay)
+        #expect(state.stored?.stay == stay)
     }
 
     @Test func theUserDefaultsStoreRoundTrips() throws {
@@ -81,11 +81,11 @@ import TrackexCore
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let store = UserDefaultsEngineStateStore(defaults: defaults)
-        #expect(store.load() == nil)
+        #expect(try store.load() == nil)
         let snapshot = EngineSnapshot(bootTime: 123.5, stay: Stay(
             latitude: 1, longitude: 2, altitude: 3, horizontalAccuracy: 4, utcOffsetMinutes: 60,
             arrivedAt: Fix.start, movingSince: Fix.time(9)))
-        store.save(snapshot)
-        #expect(UserDefaultsEngineStateStore(defaults: defaults).load() == snapshot)
+        try store.save(snapshot)
+        #expect(try UserDefaultsEngineStateStore(defaults: defaults).load() == snapshot)
     }
 }

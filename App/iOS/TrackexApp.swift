@@ -117,6 +117,12 @@ struct AppServices {
         return location
     }
 
+    /// The engine's journal and stay: a protected file, read from the old defaults key until it exists (#143).
+    nonisolated static func engineState(in root: URL, defaults: UserDefaults) -> FileEngineStateStore {
+        FileEngineStateStore(
+            url: root.appendingPathComponent("engine-state.json"), legacy: UserDefaultsEngineStateStore(defaults: defaults))
+    }
+
     nonisolated static func backupExcludedDirectory(_ directory: URL) -> URL {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? excludeFromBackup(directory)
@@ -241,7 +247,7 @@ struct AppServices {
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
             source: location, sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
-            diagnostics: log, state: UserDefaultsEngineStateStore(defaults: defaults), pauseRegion: regionMonitor,
+            diagnostics: log, state: engineState(in: root, defaults: defaults), pauseRegion: regionMonitor,
             zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
         // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back

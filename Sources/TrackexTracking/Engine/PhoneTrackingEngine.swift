@@ -1,33 +1,6 @@
 import Foundation
 import TrackexCore
 
-/// Why something outside the engine asked it to restart recording.
-public enum EngineRestartCause: String, Sendable, Hashable {
-    /// A watchdog region exit with evidence of movement (or an outage the watchdog confirmed).
-    case watchdog
-    /// A watchdog region exit without a usable fix while asleep in a zone: a tentative probe.
-    case watchdogProbe = "watchdog_probe"
-    /// G tapped "Tap to resume" (permission-gated in the shell); also lifts an explicit stop's block.
-    case tap
-}
-
-/// What a restart request did.
-public enum EngineRestartOutcome: Sendable, Hashable {
-    /// The engine was idle and started a recording.
-    case started
-    /// The current stream was sealed; a replacement opens once it has drained.
-    case reopening
-    /// A zone sleep was retired and a stream opened.
-    case woke
-    /// A reopen of the draining stream was already pending.
-    case coalesced
-    /// An explicit stop blocks automatic recovery.
-    case blocked
-
-    /// The request opened, or will open, a new stream.
-    public var initiatedReopen: Bool { self == .started || self == .reopening || self == .woke }
-}
-
 /// The phone tracking engine v2 (M03-T04): runs a `LocationSampleSource` through `TrackingPipeline`
 /// and commits everything it keeps, markers included, through `PointSink` as the `.phone` stream.
 ///
@@ -68,7 +41,8 @@ public enum EngineRestartOutcome: Sendable, Hashable {
 ///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. Every
 ///   commit is saved with the stay in `EngineStateStoring` before it is sent and removed once the sink has
 ///   stored it, so after a process exit the next launch replays what the store never confirmed, in order,
-///   before anything new (#143).
+///   before anything new (#143). No write happens until a stored state that was unreadable at launch has been
+///   read.
 ///   A stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
 ///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
 ///   for the recording that made it.
@@ -228,6 +202,12 @@ public final class PhoneTrackingEngine {
     var replayDue: Bool
     /// The stored boot time, written back with every save so a save never needs a read first.
     var storedBootTime: TimeInterval?
+    /// The stored state has been read (or is known missing). Until then nothing is written (#143 review).
+    var stateRecovered: Bool
+    var stateUnreadableLogged = false
+    var journalWriteFailing = false
+    /// No event has gone through the pipeline yet, so a stay recovered late can still be adopted.
+    var pipelineUntouched = true
 
     /// Points handed to the sink since this engine was made.
     public internal(set) var emittedCount = 0
@@ -257,7 +237,14 @@ public final class PhoneTrackingEngine {
         self.state = state
         self.bootTime = bootTime
         self.now = now
-        let stored = state.load()
+        let stored: EngineSnapshot?
+        do {
+            stored = try state.load()
+            stateRecovered = true
+        } catch {
+            stored = nil
+            stateRecovered = false
+        }
         pipeline = TrackingPipeline(stay: stored?.stay)
         storedBootTime = stored?.bootTime
         journal = stored?.pending ?? []
@@ -269,7 +256,7 @@ public final class PhoneTrackingEngine {
 
     /// The pilot shell's initialiser until M03-T09 passes the store: `output` stands in for the
     /// `PointSink` (it receives every non-empty commit), there are no zones, and the launch state lives
-    /// in `UserDefaults.standard`.
+    /// in `UserDefaults.standard` (the app itself passes `FileEngineStateStore`).
     public convenience init(
         source: any LocationSampleSource, diagnostics: any DiagnosticsLog,
         now: @escaping @Sendable () -> Date = { Date() }, output: @escaping Output
