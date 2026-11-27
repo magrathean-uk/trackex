@@ -663,8 +663,9 @@ def measure(events, all_events):
     if summaries:
         fixes.update({"gps": sum(count(e, "gps") for e in summaries), "phone": sum(count(e, "phone") for e in summaries)})
         fixes = Counter({k: v for k, v in fixes.items() if v})
-    else:
-        fixes.update(e.f("source", "unknown") for e in watch if e.kind == "fix")
+    summarised_builds = {(e.build, e.commit) for e in summaries}
+    fixes.update(e.f("source", "unknown") for e in watch
+                 if e.kind == "fix" and (e.build, e.commit) not in summarised_builds)
     if fixes:
         out[5] = "watch fixes by source: " + ", ".join(f"{k} {v}" for k, v in sorted(fixes.items()))
     received = [e for e in events if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"]
