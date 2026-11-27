@@ -24,6 +24,7 @@ public actor HistoryStore: HistoryReading {
     let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
+    private var readOrder = HistoryCacheReadOrder()
 
     /// Why the most recent read was served from the cache; nil when it came from the hub. `HistoryValue`
     /// carries only the origin, so a caller that holds the store reads the cause here after a read.
@@ -175,11 +176,12 @@ public actor HistoryStore: HistoryReading {
     ) async throws -> (CacheEntry<Item>, Served) {
         try await read(key, scrubAll: { scrubber, pages in pages.map { scrub(scrubber, $0) } }, fetch: fetch)
     }
-
     private func read<Item>(
         _ key: CacheKey, undoneOn day: LocalDay? = nil, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
+        let readSequence = readOrder.begin(key)
+        defer { readOrder.finish(key) }
         let cached: CacheEntry<Item>? = cache.load(key)
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
@@ -215,19 +217,17 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
-        // A fallback is whatever is cached now, not the copy loaded before the request: an overlapping read of
-        // the same query may have saved a newer reply meanwhile. No suspension between this load and the save.
-        if origin == .cache, let current: CacheEntry<Item> = cache.load(key) { entry = current }
-        entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones), entry.pages)
-        cache.save(entry)
+        entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache) {
+            scrubAll(TombstoneScrub(tombstones: tombstones), $0)
+        }
         // Undone import keys (DEC-060) are applied to what is served, not to the cache: once the hub has
         // confirmed the undo, a point it kept for another import must show again, also after a 304.
         if let day {
             let undone = try await store.historyUndoneKeys(on: day)
             if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
         }
-        let sequence = tombstones.map(\.sequence).max() ?? 0
-        return (entry, Served(origin: origin, cause: cause, deletionSequence: sequence))
+        let deletionSequence = tombstones.map(\.sequence).max() ?? 0
+        return (entry, Served(origin: origin, cause: cause, deletionSequence: deletionSequence))
     }
 
     /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with

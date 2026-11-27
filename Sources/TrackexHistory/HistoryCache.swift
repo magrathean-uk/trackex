@@ -70,9 +70,10 @@ struct HistoryDiskCache: Sendable {
         return entry
     }
 
-    func save<Item>(_ entry: CacheEntry<Item>) {
-        guard let data = try? JSONEncoder().encode(entry) else { return }
-        try? data.write(to: url(entry.key), options: .atomic)
+    @discardableResult
+    func save<Item>(_ entry: CacheEntry<Item>) -> Bool {
+        guard let data = try? JSONEncoder().encode(entry) else { return false }
+        return (try? data.write(to: url(entry.key), options: .atomic)) != nil
     }
 
     /// Every cached query key.
@@ -98,6 +99,38 @@ struct HistoryDiskCache: Sendable {
     private func url(_ key: CacheKey) -> URL { directory.appendingPathComponent(key.fileName) }
 
     private struct KeyProbe: Decodable { var key: CacheKey }
+}
+
+/// Orders overlapping saves for each query. The history actor owns this state.
+struct HistoryCacheReadOrder {
+    private var nextRead = 0
+    private var reads: [CacheKey: (active: Int, saved: Int)] = [:]
+
+    mutating func begin(_ key: CacheKey) -> Int {
+        nextRead += 1
+        reads[key, default: (0, 0)].active += 1
+        return nextRead
+    }
+
+    mutating func finish(_ key: CacheKey) {
+        reads[key]?.active -= 1
+        if reads[key]?.active == 0 { reads.removeValue(forKey: key) }
+    }
+
+    mutating func save<Item>(
+        _ entry: CacheEntry<Item>, origin: HistoryOrigin, sequence: Int, cache: HistoryDiskCache,
+        scrub: ([PageRecord<Item>]) -> [PageRecord<Item>]
+    ) -> CacheEntry<Item> {
+        let key = entry.key
+        // A fallback uses the saved reply at completion, which may have changed during the request.
+        var entry = origin == .cache ? cache.load(key) ?? entry : entry
+        entry.pages = scrub(entry.pages)
+        if origin == .cache || sequence > (reads[key]?.saved ?? 0) {
+            let saved = cache.save(entry)
+            if origin == .hub && saved { reads[key]?.saved = sequence }
+        }
+        return entry
+    }
 }
 
 // MARK: Codable forms of the frozen reply types
