@@ -180,14 +180,7 @@ public struct GRDBPointSink: PointSink {
                 }
             } else {
                 receipt.duplicates += 1
-                // The stored row keeps its key; a break this copy carries (a zone or rim key collision passed it
-                // here) goes onto that row and its upload, or the route would join across the gap (round 2 review).
-                // Applied once this delivery's rows are staged (round 4 medium 1).
-                if p.breakBefore, let stored = try Int64.fetchOne(
-                    db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
-                    arguments: [p.timestamp.storeMilliseconds, p.source.rawValue]) {
-                    duplicateBreaks.append(stored)
-                }
+                if let stored = try Self.breakCarrier(of: p, db) { duplicateBreaks.append(stored) }
             }
         }
         receipt.stored += ids.count
@@ -206,18 +199,33 @@ public struct GRDBPointSink: PointSink {
             try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
         }
         try store.step(.pendingRowsWritten)
-        // After this batch's pending rows exist: `markBreak` on a fix it just inserted then updates that row instead
-        // of adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded
-        // here too, so a withdrawn copy passes it to a fix later in this delivery whatever the wire order (round 4
-        // medium 1).
-        for id in duplicateBreaks { try PhoneStore.markBreak(id, db) }
-        if late { try Self.breakLateEdges(kept, db) }
+        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], db)
 
         for gap in areaGaps {
             try Self.breakAfter(gap, state: &state, db)
         }
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
+    }
+
+    /// Run once a delivery's pending rows exist: `markBreak` on a fix it just inserted then updates that row instead of
+    /// adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded here
+    /// too, so a withdrawn copy passes it to a fix later in the same delivery whatever the wire order (round 4
+    /// medium 1).
+    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], _ db: Database) throws {
+        for id in duplicates { try PhoneStore.markBreak(id, db) }
+        if !late.isEmpty { try breakLateEdges(late, db) }
+    }
+
+    /// The stored row a duplicate's break goes onto, when the copy carries one: the stored row keeps its key, and a
+    /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
+    /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
+    /// medium 1).
+    private static func breakCarrier(of p: Point, _ db: Database) throws -> Int64? {
+        guard p.breakBefore else { return nil }
+        return try Int64.fetchOne(
+            db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
+            arguments: [p.timestamp.storeMilliseconds, p.source.rawValue])
     }
 
     // MARK: Import preview
