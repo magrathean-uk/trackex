@@ -60,8 +60,12 @@ import TrackexCore
             try await store.writer.write { db in
                 try db.execute(sql: """
                     ALTER TABLE outbox_operation DROP COLUMN handed_off;
+                    ALTER TABLE outbox_operation DROP COLUMN landing_until_ms;
                     ALTER TABLE point DROP COLUMN upload_withdrawn;
-                    DELETE FROM grdb_migrations WHERE identifier IN ('0019-point-upload-withdrawn', '0020-outbox-handed-off');
+                    DROP TABLE outbox_hub;
+                    DELETE FROM grdb_migrations WHERE identifier IN (
+                        '0019-point-upload-withdrawn', '0020-outbox-handed-off', '0021-outbox-landing-window',
+                        '0022-outbox-hub');
                     """)
             }
         }

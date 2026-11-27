@@ -66,6 +66,9 @@ actor ScriptedHub: HubAPI {
         case waitForCancellation
         /// The hub applies the request, then the reply never reaches the phone.
         case applyThenLose
+        /// The hub has read the whole request but commits it only at `landLate()`; the phone's wait ends as unreachable
+        /// first (#91).
+        case landLater
     }
 
     enum Call: Sendable, Hashable {
@@ -87,6 +90,8 @@ actor ScriptedHub: HubAPI {
     /// (all or nothing), and stores nothing.
     private var refused: Set<HubKey> = []
     private var refuseEverything = false
+    /// Ingests read but not yet committed (`Reply.landLater`).
+    private var late: [([Point], UploadIdentity)] = []
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdWaiters: [CheckedContinuation<Void, Never>] = []
@@ -139,6 +144,10 @@ actor ScriptedHub: HubAPI {
         let reply = await receive(.ingest(points.count))
         if case .fail(let error) = reply { throw error }
         if case .waitForCancellation = reply { try await Task.sleep(for: .seconds(600)) }
+        if case .landLater = reply {
+            late.append((points, identity))
+            throw HubError.unreachable
+        }
         if case .unreachableBecause(let cause) = reply {
             HubFailureCause.current?.record(cause)
             throw HubError.unreachable
@@ -151,6 +160,16 @@ actor ScriptedHub: HubAPI {
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
         }
         if case .applyThenLose = reply { throw SimulatedCrash() }
+    }
+
+    /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.
+    func landLate() {
+        for (points, identity) in late {
+            for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
+                stored[HubKey(point, device: identity.deviceID(for: point))] = point
+            }
+        }
+        late = []
     }
 
     func deleteDay(_ date: LocalDay) async throws -> Int {
@@ -196,8 +215,17 @@ actor ScriptedHub: HubAPI {
 
     var ingestCalls: Int { calls.count { if case .ingest = $0 { true } else { false } } }
 
+    /// The pinned certificate of the hub paired now; nil is unpaired, which binds the queue to no hub.
+    private var pairedPin: String?
+    func pair(pin: String?) { pairedPin = pin }
+
+    func pairingState() async -> PairingState {
+        guard let pairedPin else { return .unpaired }
+        return .paired(HubCredential(
+            hubURL: URL(string: "https://hub.invalid:8443")!, tlsPin: pairedPin, deviceID: UUID(), expiresAt: .distantFuture))
+    }
+
     // Not used by the outbox.
-    func pairingState() async -> PairingState { .unpaired }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
@@ -262,7 +290,8 @@ struct OutboxRig {
     init(
         store: PhoneStore? = nil, hub: ScriptedHub = ScriptedHub(), clock: OutboxClock = OutboxClock(),
         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil,
-        paused: @escaping @Sendable () -> Bool = { false }
+        paused: @escaping @Sendable () -> Bool = { false },
+        deadlines: RetryRecorder = RetryRecorder()
     ) throws {
         let store = try store ?? PhoneStore.inMemory(clock: clock.function)
         let retries = RetryRecorder()
@@ -272,7 +301,8 @@ struct OutboxRig {
         self.retries = retries
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics, paused: paused)
+            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics,
+            deadlineSleep: deadlines.sleep, paused: paused)
     }
 
     func commit(_ points: [Point]) async throws {

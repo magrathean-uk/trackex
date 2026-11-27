@@ -44,6 +44,8 @@ public struct SampleSwitchedHistory: HistoryReading {
     }
 
     public func clipCircles() async throws -> [ZoneCircle] { try await read { try await $0.clipCircles() } }
+    /// Without it the map never learns of a local day deletion before the hub confirms it (#170).
+    public func dayDeletions() async throws -> [LocalDay: Int64] { try await read { try await $0.dayDeletions() } }
     public func purgedAreas() async throws -> [PurgedArea] { try await read { try await $0.purgedAreas() } }
     public func clipRules() async throws -> ClipRules { try await read { try await $0.clipRules() } }
     public func clipRuleChanges() -> AsyncStream<Int64> { real.clipRuleChanges() }

@@ -35,17 +35,41 @@ extension PhoneStore {
         }
     }
 
-    /// The hub replied `{"deleted": hubDeleted}` to a delete in flight.
-    public func acknowledgeDelete(_ id: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
+    /// The hub replied `{"deleted": hubDeleted}` to a delete in flight. The delete is confirmed only when every
+    /// request sent for a batch ahead of it has settled (#91): a request whose transport ended unconfirmed may still
+    /// land until its batch's `landing_until_ms`, and would put back points the delete removed. A reply before then
+    /// leaves the delete in flight, its count kept, and returns when to send it again; nil when it is acknowledged.
+    /// Only batches ahead of it count: a batch formed after the delete carries no point in its scope. The `kept` of
+    /// an import undo is the last reply's, since a resend names the same keys again.
+    @discardableResult
+    public func acknowledgeDelete(_ id: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws -> Date? {
         let nowMs = clock().storeMilliseconds
-        try await writer.write { db in
+        return try await writer.write { db in
+            let landing = try Int64.fetchOne(db, sql: """
+                SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
+                WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
+                  AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
+                       OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
+                """, arguments: [id])
+            if let landing, nowMs < landing {
+                try db.execute(
+                    sql: """
+                        UPDATE outbox_operation SET hub_deleted = COALESCE(hub_deleted, 0) + ?, hub_kept = ?
+                        WHERE id = ? AND kind = 'delete' AND state = 'in_flight'
+                        """,
+                    arguments: [hubDeleted, hubKept, id])
+                guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+                return Date(storeMilliseconds: landing)
+            }
             try db.execute(
                 sql: """
-                    UPDATE outbox_operation SET state = 'acknowledged', hub_deleted = ?, hub_kept = ?, acked_ms = ?
+                    UPDATE outbox_operation
+                    SET state = 'acknowledged', hub_deleted = COALESCE(hub_deleted, 0) + ?, hub_kept = ?, acked_ms = ?
                     WHERE id = ? AND kind = 'delete' AND state = 'in_flight'
                     """,
                 arguments: [hubDeleted, hubKept, nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            return nil
         }
     }
 

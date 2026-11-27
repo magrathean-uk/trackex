@@ -147,13 +147,7 @@ public final class MapModel {
     /// A call while a reload is running does not start a second read: it queues one more reload
     /// after the running one, because that read may have started before the change that asked.
     public func reload() async {
-        guard !isReloading else {
-            refreshQueued = true
-            // A deletion asks for this reload: it leaves the drawing now, not after the running read's wait.
-            await loadDayDeletions()
-            await checkTileDeletions()
-            return
-        }
+        guard !isReloading else { return await queueReload() }
         isReloading = true
         defer { isReloading = false }
         repeat {
@@ -174,6 +168,14 @@ public final class MapModel {
         } while refreshQueued
     }
 
+    /// One more reload after the running read. A deletion may be what asks: it leaves the drawing now, not when that
+    /// read ends (#170).
+    private func queueReload() async {
+        refreshQueued = true
+        await loadDayDeletions()
+        await checkTileDeletions()
+    }
+
     /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
     /// In tile mode with the summary the one on screen holds today alone.
     public func trimForBackground() {
@@ -190,7 +192,7 @@ public final class MapModel {
     public func reloadIfStale(maxAge: TimeInterval = 60) async {
         guard openedDay == nil else { return }
         if phase == .loading || isReloading || isFetching {
-            if maxAge == 0 { refreshQueued = true }
+            if maxAge == 0 { await queueReload() }
             return
         }
         if !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }

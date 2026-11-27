@@ -47,6 +47,11 @@ extension StoreOutbox {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        // A task for the hub paired before settles nothing once the queue is held for another (#219).
+        guard try await queueGoesToPairedHub() else {
+            try? await store.releaseHandoff(operation)
+            return false
+        }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
         // A task with no reply at all is what an unreachable hub looks like on the background path.
@@ -59,14 +64,18 @@ extension StoreOutbox {
         case .rejected(let code):
             try await refused(operation, code: code)
         case .unverified:
-            try await sendUnverified(operation)
+            do {
+                try await sendUnverified(operation)
+            } catch is OutboxWaiting {
+                return false  // held for another hub: a choice, not a failure to back off from
+            }
         case .unverifiedRefusal:
             if let refusedInProcess {
                 try await refused(operation, code: refusedInProcess)
             } else if try await store.countUnverifiedRefusal(operation) >= Self.maxUnverifiedRefusals {
                 try await refused(operation, code: Self.unverifiedRefusalCode)
             } else {
-                try? await store.releaseHandoff(operation)
+                try? await store.releaseHandoff(operation, mayLand: false)
                 failed()
                 return false
             }
@@ -117,13 +126,14 @@ extension StoreOutbox {
                 }
                 try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
                 try await step(.replied(operation))
+                try await confirmSameHub(releasing: operation)
                 try await store.acknowledgeBatch(operation)
             }
             diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             try await refused(operation, code: code)
         } catch {
-            try? await store.releaseHandoff(operation)
+            try? await store.releaseHandoff(operation, mayLand: Self.mayLand(after: error))
             throw error
         }
     }
@@ -205,9 +215,12 @@ extension StoreOutbox {
         }
         rescueAttempts[operation] = nil
         try await step(.replied(operation))
+        try await confirmSameHub()
         try await store.acknowledgeBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
         await uploader.cancelUploads(operation)
+        // The cancelled task's request may already be at the hub (#91).
+        try await store.cancelledHandoff(operation)
     }
 
     func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {

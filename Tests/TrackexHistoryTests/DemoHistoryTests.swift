@@ -81,6 +81,15 @@ import TrackexCore
         #expect(real.reads == 3)
     }
 
+    /// The map hides a locally deleted day only if the switch passes the owner's deletions on (#170).
+    @Test func theOwnersDayDeletionsPassThroughAndTheSampleHasNone() async throws {
+        let sampleData = SampleDataSwitch()
+        let history = SampleSwitchedHistory(real: StubHistory(), sample: sample, sampleData: sampleData)
+        #expect(try await history.dayDeletions() == [LocalDay("2026-11-20")!: 4])
+        sampleData.set(true)
+        #expect(try await history.dayDeletions().isEmpty)
+    }
+
     @Test func aReadBegunBeforeTheSwitchChangedIsReadAgainFromTheNewSource() async throws {
         let sampleData = SampleDataSwitch()
         // The owner's read completes only after sample data was entered, and the sample's after it was left.
@@ -247,6 +256,7 @@ private struct StubHistory: HistoryReading {
 
     func clipCircles() async throws -> [ZoneCircle] { [] }
     func invalidate(after target: DeletionTarget) async {}
+    func dayDeletions() async throws -> [LocalDay: Int64] { [LocalDay("2026-11-20")!: 4] }
 }
 
 private struct RecordingSink: PointSink {
