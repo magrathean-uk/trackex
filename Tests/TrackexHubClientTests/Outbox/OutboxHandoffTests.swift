@@ -84,3 +84,22 @@ struct OutboxHandoffTests {
         #expect(await rig.hub.stored.isEmpty)
     }
 }
+
+/// An emptied batch is retired without the uploader, which cannot prepare a task without a pairing (round 4
+/// pre-review).
+@Suite("Outbox: an emptied batch while unpaired", .serialized)
+struct OutboxEmptiedBatchTests {
+    @Test func anEmptiedBatchIsRetiredWithoutPreparingABackgroundTask() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let batch = try await rig.batchInFlight(count: 1)
+        let day = try #require(try await rig.store.batchPoints(batch).first?.day)
+        _ = try await rig.store.deleteLocally(.day(day))
+        try HubCredentialStore(secureStore: rig.secureStore).delete()
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(try await rig.store.operation(batch)?.state != .inFlight)
+        #expect(stub.requests.isEmpty)
+    }
+}

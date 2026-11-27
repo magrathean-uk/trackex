@@ -27,6 +27,8 @@ extension StoreOutbox {
     }
 
     func settle(_ operation: Int64, _ outcome: BackgroundUploadOutcome) async {
+        // A completion can come before the first pass; the marks are settled before it hands anything off again.
+        await settledHandoffs()
         if let running { await running.value }
         do {
             guard try await apply(outcome, to: operation) else { return }

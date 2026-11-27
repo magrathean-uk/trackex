@@ -43,7 +43,13 @@ extension StoreOutbox {
         }
     }
 
-    /// At the first pass of a process: an in-flight batch is handed off only while a background task holds it.
+    /// Waits for this process's settling of the handoff marks, starting it the first time.
+    func settledHandoffs() async {
+        if handoffSettlement == nil { handoffSettlement = Task { await self.settleHandoffs() } }
+        await handoffSettlement?.value
+    }
+
+    /// Once per process: an in-flight batch is handed off only while a background task holds it.
     func settleHandoffs() async {
         var live: Set<Int64> = []
         if let uploader, let operations = try? await store.operations() {

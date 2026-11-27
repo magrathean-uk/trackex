@@ -79,8 +79,9 @@ public actor StoreOutbox: Outbox {
     /// acknowledged once, then the task cancelled.
     static let staleUploadAge: TimeInterval = 30
     var attached = false
-    /// Set once this process has settled which in-flight batches a transport still holds (`settleHandoffs`).
-    var handoffsSettled = false
+    /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
+    /// and background completion waits for it before handing anything off.
+    var handoffSettlement: Task<Void, Never>?
 
     var running: Task<Void, Never>?
     var rerun = false
@@ -179,10 +180,7 @@ public actor StoreOutbox: Outbox {
 
     // MARK: Flush
     private func drain() async {
-        if !handoffsSettled {
-            handoffsSettled = true
-            await settleHandoffs()
-        }
+        await settledHandoffs()
         repeat {
             rerun = false
             if await !pass(), !takeRerunAfterFailure() { break }
@@ -274,6 +272,12 @@ public actor StoreOutbox: Outbox {
         }
         // Either path reads the points only where it creates its transport's task (`PhoneStore.withCurrentBatch`).
         if let uploader, !(await sendsInProcess()) {
+            // An emptied batch is retired without asking the uploader, which needs a pairing to prepare.
+            if try await store.batchPoints(operation.id).isEmpty {
+                try await store.acknowledgeEmptyBatch(operation.id)
+                diagnostics.record("acknowledged", operation: operation.id)
+                return
+            }
             try await handOver(operation.id, to: uploader, reason: "not_running")
             return
         }
