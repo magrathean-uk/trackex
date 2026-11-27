@@ -6,8 +6,13 @@ use super::{
     EARTH_RADIUS_M, MAX_CHORD_M, MAX_CIRCLE_RADIUS_M, haversine_m, point_segment_distance,
 };
 
+/// Forced vertex spacing in points (index within the segment a multiple of it): a dense day of
+/// poor splits then costs at most this many distances per point instead of the day's length.
+pub const MAX_STRETCH_POINTS: usize = 256;
+
 /// Simplifies one segment (indices into `points`) at `tolerance_m` and returns the kept indices
-/// in order. Both endpoints and every `keep` point are forced vertices; between consecutive
+/// in order. Both endpoints, every `keep` point and every [`MAX_STRETCH_POINTS`]-th point are
+/// forced vertices; between consecutive
 /// forced vertices Douglas-Peucker splits at the point of greatest distance from the chord when
 /// that distance is strictly greater than the tolerance, the lowest index winning a tie, and
 /// otherwise at the stretch's middle point when the chord is longer than [`MAX_CHORD_M`]. The
@@ -17,15 +22,23 @@ use super::{
 /// projection around any circle the chord could enter, so a point dropped here is within the
 /// tolerance of the chord in the projection the purge and zone gaps use too (rule 7).
 pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usize> {
+    simplify_counted(points, seg, tolerance_m).0
+}
+
+/// As [`simplify`], with the number of point-to-chord distances it measured.
+fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Vec<usize>, u64) {
     let n = seg.len();
     if n <= 2 {
-        return seg.to_vec();
+        return (seg.to_vec(), 0);
     }
+    let mut checks = 0_u64;
     let mut kept = vec![false; n];
     kept[0] = true;
     kept[n - 1] = true;
     for (k, &i) in seg.iter().enumerate() {
-        if points[i].keep {
+        // Every MAX_STRETCH_POINTS-th point is forced too, which bounds the work of one stretch:
+        // Douglas-Peucker is quadratic in a stretch when each pass splits off one point.
+        if points[i].keep || k % MAX_STRETCH_POINTS == 0 {
             kept[k] = true;
         }
     }
@@ -41,6 +54,7 @@ pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usi
         let mut best = -1.0;
         let mut best_k = None;
         for (k, &i) in window.iter().enumerate().take(window.len() - 1).skip(1) {
+            checks += 1;
             let d = point_segment_distance(xy(i), a, b);
             if d > best {
                 best = d;
@@ -63,7 +77,8 @@ pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usi
             stack.push((k, hi));
         }
     }
-    (0..n).filter(|&k| kept[k]).map(|k| seg[k]).collect()
+    let out = (0..n).filter(|&k| kept[k]).map(|k| seg[k]).collect();
+    (out, checks)
 }
 
 /// The planar metres one Douglas-Peucker step measures a stretch of a segment in: equirectangular
@@ -221,6 +236,33 @@ mod tests {
                 let mine = (xy(i).0 - xy(j).0).hypot(xy(i).1 - xy(j).1);
                 let theirs = (around(i).0 - around(j).0).hypot(around(i).1 - around(j).1);
                 assert!(mine >= theirs, "{mine} < {theirs}");
+            }
+        }
+    }
+
+    /// Issue #125: lateral deviations that alternate and shrink along a dense track make every
+    /// pass split off one point, so the work grew with the square of the day's length.
+    #[test]
+    fn history_simplify_work_is_bounded_on_an_alternating_track() {
+        let n = 20_000;
+        let pts: Vec<NewPoint> = (0..n)
+            .map(|i| {
+                let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                at(i as f64, side * (10.0 + (n - i) as f64 * 1e-3), false)
+            })
+            .collect();
+        let seg: Vec<usize> = (0..n).collect();
+        let (kept, checks) = simplify_counted(&pts, &seg, 2.0);
+        assert!(
+            checks <= (n * MAX_STRETCH_POINTS) as u64,
+            "{checks} distance checks"
+        );
+        // Rule 7 still holds: every dropped point lies within the tolerance of its chord.
+        for w in kept.windows(2) {
+            let window: Vec<usize> = (w[0]..=w[1]).collect();
+            let xy = window_projection(&pts, &window);
+            for &i in &window[1..window.len() - 1] {
+                assert!(point_segment_distance(xy(i), xy(w[0]), xy(w[1])) <= 2.0);
             }
         }
     }

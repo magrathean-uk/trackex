@@ -18,6 +18,8 @@ VISIT_RADIUS_M = 50.0
 MAX_CIRCLE_RADIUS_M = 5000.0
 # Longest simplified chord: tiles draw no segment of 5 km or more, so a continuous route keeps drawing.
 MAX_CHORD_M = 4000.0
+# Every this many points of a segment (index a multiple of it) is a forced vertex, bounding simplification work.
+MAX_STRETCH_POINTS = 256
 # A line touching a rim within this distance (coordinate rounding) does not enter the circle.
 RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
@@ -320,7 +322,7 @@ def simplify(seg, level):
     """Interface 3 simplification of one segment; returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
-    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"]})
+    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0})
     kept = set(forced)
     for lo, hi in zip(forced, forced[1:]):
         _dp(seg, lo, hi, TOLERANCES_M[level], kept)
