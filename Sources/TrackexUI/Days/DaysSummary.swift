@@ -31,14 +31,16 @@ public struct DaysSummary: Equatable, Sendable {
     public var updating: Bool
 
     /// `days` may hold a date more than once (overlapping windows); each date counts once, its last entry wins.
-    public init(days: [DaySummary], today: LocalDay) {
+    public init(days: [DaySummary], today: LocalDay, calendar: Calendar = Calendar(identifier: .gregorian)) {
         var unique: [LocalDay: DaySummary] = [:]
         for day in days { unique[day.date] = day }
         let sorted = unique.values.sorted { $0.date < $1.date }
         updating = sorted.contains(where: \.figuresPending)
 
-        let month = sorted.filter { $0.date.year == today.year && $0.date.month == today.month }
-        let year = sorted.filter { $0.date.year == today.year }
+        let monthRange = Self.period(.month, containing: today, calendar: calendar)
+        let yearRange = Self.period(.year, containing: today, calendar: calendar)
+        let month = sorted.filter { monthRange?.contains($0.date) ?? ($0.date.year == today.year && $0.date.month == today.month) }
+        let year = sorted.filter { yearRange?.contains($0.date) ?? ($0.date.year == today.year) }
         thisMonth = Period(days: month.count, metres: month.reduce(0) { $0 + $1.distanceMetres })
         thisYear = Period(days: year.count, metres: year.reduce(0) { $0 + $1.distanceMetres })
 
@@ -75,9 +77,21 @@ public struct DaysSummary: Equatable, Sendable {
         return LocalDay(year: year, month: month, day: dayOfMonth)
     }
 
-    /// Today's civil date in `calendar`'s time zone.
+    private static func period(_ component: Calendar.Component, containing day: LocalDay, calendar: Calendar) -> Range<LocalDay>? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        guard let date = gregorian.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12)),
+              let interval = calendar.dateInterval(of: component, for: date) else { return nil }
+        let start = today(interval.start, calendar: calendar)
+        let end = today(interval.end, calendar: calendar)
+        return start < end ? start..<end : nil
+    }
+
+    /// Today's Gregorian civil date in `calendar`'s time zone.
     public static func today(_ now: Date = .now, calendar: Calendar = .current) -> LocalDay {
-        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let parts = gregorian.dateComponents([.year, .month, .day], from: now)
         return LocalDay(year: parts.year ?? 1970, month: parts.month ?? 1, day: parts.day ?? 1)
             ?? LocalDay(year: 1970, month: 1, day: 1)!  // swiftlint:disable:this force_unwrapping
     }

@@ -5,29 +5,40 @@ import TrackexUI
 /// Days' words and numbers: shown text and the full spoken form. Distances and speeds follow the region's
 /// measurement system through `DayFormat`, as Day details and the map do (item 4: no in-app units choice).
 enum DaysText {
+    private static let civilCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
+
+    private static var civilFormat: Date.FormatStyle {
+        let calendar = civilCalendar
+        return Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
+    }
+
     static func date(_ day: LocalDay) -> Date? {
-        Calendar.current.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
+        civilCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
     }
 
     /// "Tuesday 24 November".
     static func rowDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(.dateTime.weekday(.wide).day().month(.wide)) ?? day.description
+        date(day)?.formatted(civilFormat.weekday(.wide).day().month(.wide)) ?? day.description
     }
 
     /// "Tuesday 24 November 2026".
     static func fullDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(.dateTime.weekday(.wide).day().month(.wide).year()) ?? day.description
+        date(day)?.formatted(civilFormat.weekday(.wide).day().month(.wide).year()) ?? day.description
     }
 
     /// "24 Nov 2026".
     static func shortDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(.dateTime.day().month(.abbreviated).year()) ?? day.description
+        date(day)?.formatted(civilFormat.day().month(.abbreviated).year()) ?? day.description
     }
 
     /// "November 2026".
     static func month(_ group: DaysMonth) -> String {
         let components = DateComponents(year: group.year, month: group.month, day: 1, hour: 12)
-        return Calendar.current.date(from: components)?.formatted(.dateTime.month(.wide).year()) ?? group.id
+        return civilCalendar.date(from: components)?.formatted(civilFormat.month(.wide).year()) ?? group.id
     }
 
     static func distance(_ metres: Double, locale: Locale = .autoupdatingCurrent) -> String {

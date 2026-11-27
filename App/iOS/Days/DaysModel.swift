@@ -77,7 +77,9 @@ final class DaysModel {
 
     var months: [DaysMonth] { DaysMonth.groups(days) }
 
-    func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary { DaysSummary(days: days, today: today) }
+    func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary {
+        DaysSummary(days: days, today: today, calendar: .current)
+    }
 
     var isSaved: Bool { origin == .cache }
 
