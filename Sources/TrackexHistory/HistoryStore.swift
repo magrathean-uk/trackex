@@ -134,10 +134,7 @@ public actor HistoryStore: HistoryReading {
     /// Every area tombstone with its `deleted_at` and the hub's confirmation time, for views that keep a value
     /// read before it (the map's loaded levels, a day's points, an export).
     public func purgedAreas() async throws -> [PurgedArea] {
-        try await store.historyTombstones().compactMap { tombstone in
-            guard case let .area(circle) = tombstone.target else { return nil }
-            return PurgedArea(circle: circle, deletedAt: tombstone.deletedAt, confirmedAt: tombstone.confirmedAt)
-        }
+        Self.areas(try await store.historyTombstones())
     }
 
     /// Clears the `ETag` of every cached query the deletion can have changed, so the next read

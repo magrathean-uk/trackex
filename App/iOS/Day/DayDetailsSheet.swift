@@ -45,7 +45,7 @@ struct DayDetailsSheet: View {
         } message: {
             Text("Every point of this day is removed from this phone and from the hub.")
         }
-        .dayGPXExport(gpx, day: model.day, allowed: exportAllowed)
+        .dayGPXExport(gpx, day: model.day, allowed: exportAllowed, rulesRevision: model.rulesRevision)
     }
 
     private var header: some View {
@@ -114,7 +114,8 @@ struct DayDetailsSheet: View {
                         day: model.day, points: model.points,
                         rules: { [model] in
                             let rules = try await model.currentClipRules()
-                            return GPXExportRules(clipCircles: rules.clipCircles, purgedAreas: rules.purgedAreas)
+                            return GPXExportRules(
+                                clipCircles: rules.circles, purgedAreas: rules.purgedAreas, revision: rules.revision)
                         },
                         allowed: { [model] in model.canExport && !DemoMode.isOnNow })
                 }

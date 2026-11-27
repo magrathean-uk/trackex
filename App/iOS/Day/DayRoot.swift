@@ -134,6 +134,8 @@ struct DayMapScreen: View {
             await model.load()
             await model.loadNeighbours()
         }
+        // A zone or deletion written while the day is open redraws it under the new rules.
+        .task { await model.followRules() }
         // The chart follows the Distance units picker (the shell's locale) at once.
         .onChange(of: locale, initial: true) { _, current in model.unitsLocale = current }
         .onChange(of: model.phase) { _, phase in

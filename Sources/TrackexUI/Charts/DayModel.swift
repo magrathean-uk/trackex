@@ -34,6 +34,9 @@ public final class DayModel {
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
     public private(set) var purgedAreas: [PurgedArea] = []
+    /// The store's rules revision `clipCircles` and `purgedAreas` were read at; nil without a store. A share of an
+    /// export made under another revision is withdrawn (round 2 review).
+    public private(set) var rulesRevision: Int64?
     /// True when the figures come from the cache because the hub was unreachable.
     public private(set) var fromCache = false
     /// Why the saved copy shows; nil while the hub's answer does.
@@ -84,22 +87,12 @@ public final class DayModel {
                 showPending(pendingTicket)
                 return
             }
-            let circles = try await history.clipCircles()
             // Read after the day, so a purge made while it was read still applies to its points.
-            let areas = try await history.purgedAreas()
-            clipCircles = circles
-            purgedAreas = areas
-            points = PurgedArea.scrub(value.value.points, areas: areas)
+            let rules = try await history.clipRules()
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             partial = value.partial
-            // Hidden points stay in `points` and the count, never in the route or the figures.
-            let shown = DisplayedPoints.displayed(points)
-            var figures = DayStats(points: shown)
-            figures.pointCount = points.count
-            stats = figures
-            lines = DayRoute.lines(of: shown)
-            chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
+            show(value.value.points, under: rules)
             phase = .ready
         } catch {
             if let pendingTicket {
@@ -107,6 +100,34 @@ public final class DayModel {
                 return
             }
             phase = .failed("The day could not be read: \(error.localizedDescription)")
+        }
+    }
+
+    /// The day's points under `rules`. Hidden points stay in `points` and the count, never in the route or the figures.
+    private func show(_ dayPoints: [Point], under rules: ClipRules) {
+        clipCircles = rules.circles
+        purgedAreas = rules.purgedAreas
+        rulesRevision = rules.revision
+        points = PurgedArea.scrub(dayPoints, areas: rules.purgedAreas)
+        let shown = DisplayedPoints.displayed(points)
+        var figures = DayStats(points: shown)
+        figures.pointCount = points.count
+        stats = figures
+        lines = DayRoute.lines(of: shown)
+        chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
+    }
+
+    /// Follows zone and deletion changes while the screen is open (round 2 review): the route is hidden at once
+    /// and drawn again under the new rules, so it is never drawn through a zone saved meanwhile. Returns when the
+    /// task is cancelled or the reader's changes end.
+    public func followRules() async {
+        for await revision in history.clipRuleChanges() {
+            guard phase == .ready, revision != rulesRevision else { continue }
+            lines = []
+            guard let rules = try? await history.clipRules() else { continue }
+            // A load that finished meanwhile may already show newer rules.
+            if let shown = rulesRevision, let read = rules.revision, read < shown { continue }
+            show(points, under: rules)
         }
     }
 
@@ -165,12 +186,9 @@ public final class DayModel {
         nextDay = neighbours.next
     }
 
-    /// The zones and deleted areas as they stand now, for an export: `clipCircles` and `purgedAreas` were read
-    /// with the day, and a zone added or an area deleted elsewhere while the screen stays open is not in them (#211).
-    public nonisolated func currentClipRules() async throws -> (clipCircles: [ZoneCircle], purgedAreas: [PurgedArea]) {
-        let circles = try await history.clipCircles()
-        let areas = try await history.purgedAreas()
-        return (circles, areas)
+    /// The zones, deleted areas and rules revision as they stand now, read together, for an export (#211).
+    public nonisolated func currentClipRules() async throws -> ClipRules {
+        try await history.clipRules()
     }
 
     /// Whether the day may be exported: loaded, not being deleted and not deleted. The phone removes

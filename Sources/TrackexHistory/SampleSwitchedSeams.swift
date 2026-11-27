@@ -45,6 +45,8 @@ public struct SampleSwitchedHistory: HistoryReading {
 
     public func clipCircles() async throws -> [ZoneCircle] { try await read { try await $0.clipCircles() } }
     public func purgedAreas() async throws -> [PurgedArea] { try await read { try await $0.purgedAreas() } }
+    public func clipRules() async throws -> ClipRules { try await read { try await $0.clipRules() } }
+    public func clipRuleChanges() -> AsyncStream<Int64> { real.clipRuleChanges() }
     public func invalidate(after target: DeletionTarget) async {
         guard !sampleData.isOn else { return }
         await real.invalidate(after: target)

@@ -67,6 +67,25 @@ private actor Maker {
         job.close()
     }
 
+    @Test func aNewRulesRevisionDropsTheFileEvenWhenTheListsReadTheSame() async throws {
+        let maker = Maker()
+        let box = RulesBox()
+        box.value = GPXExportRules(clipCircles: [], revision: 7)
+        let job = GPXExportJob { _, _, circles, _ in await maker.make(circles) }
+        job.start(day: day, points: [], rules: { await MainActor.run { box.value } }, allowed: { true })
+
+        await maker.waitForCall(1)
+        box.value = GPXExportRules(clipCircles: [], revision: 8)
+        await maker.release()
+        await maker.waitForCall(2)
+        let first = try #require(await maker.urls.first)
+        #expect(!exists(first))
+        await maker.release()
+        await job.finished()
+        #expect(job.file?.url == (await maker.urls.last))
+        job.close()
+    }
+
     @Test func rulesThatKeepChangingNeverReachTheShareSheet() async throws {
         let maker = Maker()
         let box = RulesBox()

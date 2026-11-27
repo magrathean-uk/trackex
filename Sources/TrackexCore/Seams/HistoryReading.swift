@@ -79,10 +79,38 @@ public protocol HistoryReading: Sendable {
     /// `deletionSequence` is lower was scrubbed before that deletion and may still hold the day, so the
     /// map leaves it out of every drawing made from such a value.
     func dayDeletions() async throws -> [LocalDay: Int64]
+    /// Zones, deleted areas and the rules revision, read together (`ClipRules`).
+    func clipRules() async throws -> ClipRules
+    /// The rules revision now and after each change; finishes at once for a reader whose rules cannot change.
+    func clipRuleChanges() -> AsyncStream<Int64>
 }
 
 extension HistoryReading {
     public func dayDeletions() async throws -> [LocalDay: Int64] { [:] }
+
+    /// The zones and deleted areas in force with the store's rules revision, read together. Readers without a
+    /// phone store read the two lists one after the other and have no revision.
+    public func clipRules() async throws -> ClipRules {
+        ClipRules(circles: try await clipCircles(), purgedAreas: try await purgedAreas(), revision: nil)
+    }
+
+    /// One element now and after every zone, deletion or import undo written; finishes at once for readers
+    /// without a phone store, whose rules do not change.
+    public func clipRuleChanges() -> AsyncStream<Int64> { AsyncStream { $0.finish() } }
+}
+
+/// The rules a view or export clips by, read in one go (round 2 review): zones, deleted areas, and the store's
+/// rules revision (nil without a store). Equal revisions mean no zone or deletion was written in between.
+public struct ClipRules: Sendable, Hashable {
+    public var circles: [ZoneCircle]
+    public var purgedAreas: [PurgedArea]
+    public var revision: Int64?
+
+    public init(circles: [ZoneCircle], purgedAreas: [PurgedArea], revision: Int64?) {
+        self.circles = circles
+        self.purgedAreas = purgedAreas
+        self.revision = revision
+    }
 }
 
 extension HistoryReading {

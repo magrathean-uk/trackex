@@ -82,8 +82,36 @@ extension PhoneStore {
 
     /// Every tombstone, oldest first, with the confirmation time of its hub delete.
     public func historyTombstones() async throws -> [HistoryTombstone] {
+        try await writer.read { db in try Self.historyTombstones(db) }
+    }
+
+    /// The zones, every tombstone and the rules revision, read in one transaction, so no zone or deletion written
+    /// between the reads can leave them out of step (round 2 review).
+    public func clipRules() async throws -> StoredClipRules {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            StoredClipRules(
+                circles: try GRDBZoneStore.circles(db), tombstones: try Self.historyTombstones(db),
+                revision: try GRDBPointSink.rulesRevision(db).value)
+        }
+    }
+
+    /// The rules revision now and after each zone, deletion or import undo written.
+    public func rulesRevisionUpdates() -> AsyncStream<Int64> {
+        let observation = ValueObservation.tracking { db in try GRDBPointSink.rulesRevision(db).value }.removeDuplicates()
+        let writer = self.writer
+        return AsyncStream { continuation in
+            let task = Task {
+                do {
+                    for try await value in observation.values(in: writer) { continuation.yield(value) }
+                } catch {}
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    static func historyTombstones(_ db: Database) throws -> [HistoryTombstone] {
+        try Row.fetchAll(db, sql: """
                 SELECT tombstone.id, tombstone.kind, tombstone.day, tombstone.lat, tombstone.lon, tombstone.radius_m,
                        tombstone.deleted_ms, outbox_operation.state, outbox_operation.acked_ms
                 FROM tombstone LEFT JOIN outbox_operation ON outbox_operation.id = tombstone.operation_id
@@ -106,6 +134,12 @@ extension PhoneStore {
                     target: target, deletedAt: Date(storeMilliseconds: row["deleted_ms"]), confirmedAt: confirmed,
                     sequence: row["id"])
             }
-        }
     }
+}
+
+/// `PhoneStore.clipRules`: what one read transaction saw.
+public struct StoredClipRules: Sendable {
+    public let circles: [ZoneCircle]
+    public let tombstones: [HistoryTombstone]
+    public let revision: Int64
 }

@@ -34,10 +34,14 @@ public struct GPXTempFile: Identifiable, Sendable {
 public struct GPXExportRules: Sendable, Hashable {
     public var clipCircles: [ZoneCircle]
     public var purgedAreas: [PurgedArea]
+    /// The store's rules revision the two lists were read at, in the same transaction; nil without a store. Two
+    /// reads with equal revisions saw no zone or deletion written in between, whatever the lists returned.
+    public var revision: Int64?
 
-    public init(clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []) {
+    public init(clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = [], revision: Int64? = nil) {
         self.clipCircles = clipCircles
         self.purgedAreas = purgedAreas
+        self.revision = revision
     }
 }
 

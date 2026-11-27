@@ -22,12 +22,15 @@ private struct DayGPXExportHost: ViewModifier {
     @Bindable var export: GPXExportJob
     let day: LocalDay
     let allowed: Bool
+    let rulesRevision: Int64?
 
     func body(content: Content) -> some View {
         content
             // Leaving the screen or switching day abandons a pending export and deletes a finished one.
             .onDisappear { export.cancel() }
             .onChange(of: day) { export.cancel() }
+            // A zone or deletion written since: a pending export or an open share was made under the old rules.
+            .onChange(of: rulesRevision) { export.cancel() }
             .onChange(of: allowed) { _, now in
                 // A deletion has started: dismiss any open share sheet and delete its file.
                 if !now { export.close() }
@@ -42,7 +45,7 @@ private struct DayGPXExportHost: ViewModifier {
 }
 
 extension View {
-    func dayGPXExport(_ export: GPXExportJob, day: LocalDay, allowed: Bool) -> some View {
-        modifier(DayGPXExportHost(export: export, day: day, allowed: allowed))
+    func dayGPXExport(_ export: GPXExportJob, day: LocalDay, allowed: Bool, rulesRevision: Int64?) -> some View {
+        modifier(DayGPXExportHost(export: export, day: day, allowed: allowed, rulesRevision: rulesRevision))
     }
 }
