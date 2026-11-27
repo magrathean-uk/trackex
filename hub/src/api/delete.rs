@@ -12,9 +12,10 @@
 //! The neighbour relation is the one of `tools/contract/reference.py`: points grouped by source
 //! across all days and devices, each group in (timestamp, device) order. Geometry is drawn per
 //! local day, so with mixed UTC offsets a drawn edge can join two points that are not neighbours
-//! in that order; delete-area therefore also checks every
-//! drawn edge of each day that comes near the circle and applies the same break and `keep` rule
-//! to it (interface 5), so no line at any level enters the cleared circle.
+//! in that order, and a point of another source between two points stops them being joined only
+//! until an import undo removes it. Delete-area therefore also checks every pair of consecutive
+//! points of one source on each day near the circle and applies the same break and `keep` rule to
+//! it (interface 5), so no line at any level enters the cleared circle.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,8 +31,10 @@ use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
 use crate::geo::gaps::DeletedGaps;
-use crate::geo::segments::{displayed, segments};
-use crate::geo::{KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, edge_circle_gap, parse_date, project};
+use crate::geo::{
+    KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, SEGMENT_GAP_MS, edge_circle_gap, parse_date, project,
+};
+use crate::store::points::Source;
 use crate::store::{StoreError, geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
@@ -339,31 +342,48 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
     Ok(plan)
 }
 
-/// Applies the delete-area break and `keep` rule to the edges `day` draws (its displayed points,
-/// segmented as for its geometry, after this deletion's rows and tombstones are written): an edge
-/// that enters the circle breaks before its later point, and an edge within `KEEP_MARGIN_M` keeps
-/// both ends. These can differ from the source-order neighbours the scan checked when another
-/// local day's point (mixed UTC offsets) lies between them in that order.
+/// Applies the delete-area break and `keep` rule to every edge `day` can draw, after this
+/// deletion's rows and tombstones are written: each pair of consecutive points of one source on
+/// the day (visit points skipped, hidden points included) that no stored break, tombstone or
+/// 600 s gap keeps apart. An edge that enters the circle breaks before its later point and one
+/// within `KEEP_MARGIN_M` keeps both ends. Such a pair need not be neighbours in source order
+/// (another local day's point can lie between them with mixed UTC offsets), nor drawn joined yet
+/// (a point of another source between them is displayed until an import undo removes it).
 /// Returns whether any flag changed.
 fn guard_drawn_edges(conn: &Connection, c: &Circle, day: &str) -> Result<bool, StoreError> {
     let (ids, points): (Vec<i64>, Vec<_>) = geometry::day_points_with_ids(conn, day)?
         .into_iter()
         .unzip();
     let gaps = DeletedGaps::for_points(conn, &points)?;
-    let shown = displayed(&points);
     let mut set_break = BTreeSet::new();
     let mut set_keep = BTreeSet::new();
-    for seg in segments(&points, &shown, &gaps) {
-        for w in seg.windows(2) {
-            let (a, b) = (&points[w[0]], &points[w[1]]);
-            let gap = c.edge_gap((a.lat, a.lon), (b.lat, b.lon));
-            if gap < 0.0 {
-                set_break.insert(ids[w[1]]);
-            } else if gap <= KEEP_MARGIN_M {
-                for (p, id) in [(a, ids[w[0]]), (b, ids[w[1]])] {
-                    if !p.keep {
-                        set_keep.insert(id);
-                    }
+    let mut last: Vec<(Source, usize)> = Vec::new();
+    for (j, b) in points.iter().enumerate() {
+        if b.event.is_some() {
+            continue;
+        }
+        let prev = last.iter_mut().find(|(s, _)| *s == b.source);
+        let i = match prev {
+            Some((_, i)) => std::mem::replace(i, j),
+            None => {
+                last.push((b.source, j));
+                continue;
+            }
+        };
+        let a = &points[i];
+        if b.break_before
+            || b.ts_ms - a.ts_ms > SEGMENT_GAP_MS
+            || gaps.between(b.source, a.ts_ms, b.ts_ms)
+        {
+            continue;
+        }
+        let gap = c.edge_gap((a.lat, a.lon), (b.lat, b.lon));
+        if gap < 0.0 {
+            set_break.insert(ids[j]);
+        } else if gap <= KEEP_MARGIN_M {
+            for (p, id) in [(a, ids[i]), (b, ids[j])] {
+                if !p.keep {
+                    set_keep.insert(id);
                 }
             }
         }

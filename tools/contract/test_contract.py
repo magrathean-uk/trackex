@@ -260,6 +260,28 @@ class DeleteAreaTests(unittest.TestCase):
                 self.assertGreaterEqual(ref.edge_circle_gap(a, b, circle), 0)
         self.assertEqual([p["break_before"] for p in day], [False, True])
 
+    def test_a_pair_split_only_by_another_source_breaks(self):
+        """Review round 2: a Health fix between the two phone fixes keeps them apart only until
+        its import is undone, so the purge must judge their edge too."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        health = dict(self.fix("2026-06-14T23:33:20Z", 0, 0, 500), source="health", device_id="import")
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:33:20Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:36:40Z", 0, 300, 0), health]
+        remaining, _ = ref.delete_area(points, circle)
+        phone = [p for p in ref.by_day(remaining)["2026-06-14"] if p["source"] == "phone"]
+        self.assertEqual([p["break_before"] for p in phone], [False, True])
+
+    def test_an_earlier_tombstone_keeps_the_pair_apart(self):
+        """A tombstone already recorded between the two same-day fixes splits them, so the purge
+        leaves the later fix without a break."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:30:10Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:30:20Z", 0, 300, 0)]
+        earlier = [("d", ref.epoch_ms({"timestamp": "2026-06-14T23:30:15Z"}), "phone")]
+        remaining, _ = ref.delete_area(points, circle, earlier)
+        day = ref.by_day(remaining)["2026-06-14"]
+        self.assertEqual([p["break_before"] for p in day], [False, False])
+
 
 class SimplifyTests(unittest.TestCase):
     def test_a_bend_round_a_circle_far_south_of_the_segment_start_is_kept(self):

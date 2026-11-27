@@ -137,9 +137,10 @@ def mark_keep(points, circles):
                 p["keep"] = True
 
 
-def delete_area(points, circle):
-    """Apply interface 5 delete-area: return (remaining points, deleted count)."""
-    remaining, deleted, tombstones = [], 0, []
+def delete_area(points, circle, deleted_keys=()):
+    """Apply interface 5 delete-area: return (remaining points, deleted count). `deleted_keys`
+    holds the (device_id, epoch ms, source) tombstones already recorded."""
+    remaining, deleted, tombstones = [], 0, list(deleted_keys)
     for seq in source_sequences(points).values():
         removed_before = False
         prev = None
@@ -160,19 +161,32 @@ def delete_area(points, circle):
 
 
 def guard_drawn_edges(points, circle, deleted_keys):
-    """The delete-area rule on the edges each local day draws: with mixed UTC offsets two points
-    of one day can be drawn joined although a point of another day lies between them in source
-    order. A drawn edge that enters the circle breaks before its later point; one within
-    KEEP_MARGIN_M keeps both ends."""
+    """The delete-area rule on every edge a local day can draw: each pair of consecutive points of
+    one source on the day (visit points skipped, hidden points included) that no break_before,
+    tombstone or SEGMENT_GAP_S gap keeps apart. With mixed UTC offsets such a pair need not be
+    neighbours in source order, and a point of another source between them keeps them apart only
+    until an import undo removes it. An edge that enters the circle breaks before its later point;
+    one within KEEP_MARGIN_M keeps both ends."""
+    deleted = {}
+    for _, t, source in deleted_keys:
+        deleted.setdefault(source, []).append(t)
     for day_points in by_day(points).values():
-        for seg in segments(day_points, deleted_keys):
-            for a, b in zip(seg, seg[1:]):
-                gap = edge_circle_gap(a, b, circle)
-                if gap < 0:
-                    b["break_before"] = True
-                elif gap <= KEEP_MARGIN_M:
-                    a["keep"] = True
-                    b["keep"] = True
+        last = {}
+        for b in sorted(day_points, key=sort_key):
+            if b["event"] is not None:
+                continue
+            a = last.get(b["source"])
+            last[b["source"]] = b
+            if a is None or b["break_before"] or epoch_ms(b) - epoch_ms(a) > SEGMENT_GAP_S * 1000:
+                continue
+            if any(epoch_ms(a) < t < epoch_ms(b) for t in deleted.get(b["source"], ())):
+                continue
+            gap = edge_circle_gap(a, b, circle)
+            if gap < 0:
+                b["break_before"] = True
+            elif gap <= KEEP_MARGIN_M:
+                a["keep"] = True
+                b["keep"] = True
 
 
 def delete_keys(points, source, run, timestamps):
