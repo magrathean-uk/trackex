@@ -106,7 +106,7 @@ pub fn round_half_up(x: f64, places: i32) -> f64 {
     (x * q + 0.5).floor() / q
 }
 
-/// A JSON number for a finite `f64` (shortest round-trip form, never an exponent).
+/// Formats a finite number in shortest round-trip decimal form. Non-finite values become `null`.
 pub fn json_number(x: f64) -> String {
     if x.is_finite() {
         format!("{x}")
