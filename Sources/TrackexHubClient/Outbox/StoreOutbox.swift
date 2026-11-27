@@ -268,7 +268,9 @@ public actor StoreOutbox: Outbox {
         }
         // Asked before the points are read, so nothing read here is used across this wait.
         let inProcess = uploader == nil ? true : await sendsInProcess()
-        let (points, watchInstalls) = try await store.batchUpload(operation.id)
+        // In process the read is the handoff; a background handover marks it when its task is created.
+        let (points, watchInstalls) = inProcess
+            ? try await store.claimBatchUpload(operation.id) : try await store.batchUpload(operation.id)
         let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         if points.isEmpty {
             try await store.acknowledgeEmptyBatch(operation.id)

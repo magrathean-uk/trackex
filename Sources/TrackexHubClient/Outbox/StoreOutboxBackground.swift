@@ -101,7 +101,7 @@ extension StoreOutbox {
     /// `HubAPI.ingest`, a freshly pinned connection, and acknowledged on its success. A failure backs
     /// off; a refusal quarantines, since the background task has already finished.
     func sendUnverified(_ operation: Int64) async throws {
-        let (points, watchInstalls) = try await store.batchUpload(operation)
+        let (points, watchInstalls) = try await store.claimBatchUpload(operation)
         let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         diagnostics.record("unverified_reply", operation: operation)
         do {

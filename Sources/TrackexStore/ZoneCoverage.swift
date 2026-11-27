@@ -14,7 +14,8 @@ enum ZoneCoverage {
     /// A zone saved or moved over stored fixes: those not yet handed to the hub are never uploaded. Their pending
     /// uploads (unbatched, or in a queued or refused batch) are removed and the next uploaded fix of the same
     /// source carries a break, so the hub never joins a line across them. The fixes stay in local history, as the
-    /// owner chose; a fix already in flight or acknowledged is not chased.
+    /// owner chose; a fix already handed to a transport (`handed_off`) or acknowledged is not chased. A batch only
+    /// claimed in flight still loses it (round 3 blocker 2).
     ///
     /// The fixes withdrawn are those inside `circles` (the zones just written); the walk that places breaks judges
     /// every fix under all active zones, and treats a fix withdrawn earlier as covered, so a second zone never makes
@@ -27,7 +28,7 @@ enum ZoneCoverage {
             SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
             JOIN pending_upload u ON u.point_id = p.id
             LEFT JOIN outbox_operation o ON o.id = u.batch_id
-            WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined')
+            WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0)
             """)
         let covered = rows.filter { zones.contains(Coordinate(latitude: $0["lat"], longitude: $0["lon"])) }
         guard !covered.isEmpty else { return }

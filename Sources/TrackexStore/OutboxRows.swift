@@ -79,7 +79,25 @@ extension PhoneStore {
     public func withCurrentBatch<T>(
         _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
     ) throws -> T {
-        try writer.write { db in try body(Self.batchUpload(id, db)) }
+        try writer.write { db in
+            let result = try body(Self.batchUpload(id, db))
+            try Self.markHandedOff(id, db)
+            return result
+        }
+    }
+
+    /// `batchUpload` for a send in this process: the read and the handoff mark are one transaction, so a zone write
+    /// either withdraws a fix before it is read or finds the batch handed off and leaves it (round 3 blocker 2).
+    public func claimBatchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
+        try await writer.write { db in
+            let read = try Self.batchUpload(id, db)
+            try Self.markHandedOff(id, db)
+            return read
+        }
+    }
+
+    private static func markHandedOff(_ id: Int64, _ db: Database) throws {
+        try db.execute(sql: "UPDATE outbox_operation SET handed_off = 1 WHERE id = ?", arguments: [id])
     }
 
     /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
