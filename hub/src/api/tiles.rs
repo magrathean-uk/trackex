@@ -449,6 +449,11 @@ fn payload_within(
             unreadable,
         });
     }
+    // A tile nothing drew on is not kept (issue #128): it would add a row per browsed key to the
+    // cache and every snapshot, and building it again stops at the line boxes.
+    if segments.is_empty() {
+        return Ok(Built::Final(payload));
+    }
     if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
         log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
     }
@@ -601,6 +606,82 @@ mod tests {
         let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
         assert!(matches!(built, Built::Partial { .. }), "{built:?}");
         assert!(tiles::get(conn, z, x, y).unwrap().is_none(), "not stored");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue #128: browsing unchanged history kept every new tile key, empty ones too, so the
+    /// cache and every snapshot grew with each pan. An empty tile is no longer stored and the
+    /// cache stays within its budget, oldest out first; its totals follow every write.
+    #[test]
+    fn tiles_browsing_keeps_the_cache_within_its_budget() {
+        let (store, dir) = temp_store("budget");
+        let conn = store.conn();
+        // One day of 40 fixes going east from (50, 10), about 2.8 km.
+        put_day(conn, "2026-06-10", 50.0, 10.0, 40);
+        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let (nx, ny) = normalised(50.0, 10.0).unwrap();
+        let (cx, cy) = ((nx * 65_536.0) as u32, (ny * 65_536.0) as u32);
+        // Browse a 9 x 9 block of z16 tiles round the start of the track: the day's box reaches
+        // all of them, the track only a row of them.
+        let mut drawn = 0;
+        for dy in 0..9u32 {
+            for dx in 0..9u32 {
+                let (x, y) = (cx - 4 + dx, cy - 4 + dy);
+                let days = tiles::touching(conn, 16, x, y).unwrap();
+                assert_eq!(days.len(), 1);
+                let tag = validator(FORMAT_VERSION_V2, 16, x, y, &days);
+                let Built::Final(body) = payload(conn, 16, x, y, &days, &tag).unwrap() else {
+                    panic!("warm");
+                };
+                drawn += usize::from(body.len() > 8);
+            }
+        }
+        let stored = tiles::cache_size(conn).unwrap();
+        println!("81 tiles browsed, {drawn} drawn, stored {stored:?}");
+        assert!(drawn > 0 && drawn < 81);
+        assert_eq!(stored.0, drawn as i64, "only tiles with segments are kept");
+
+        // A budget of three tiles: the cache never holds more, the newest stay.
+        let budget = tiles::Budget {
+            rows: 3,
+            bytes: i64::MAX,
+        };
+        let total = |c: &Connection| -> (i64, i64) {
+            c.query_row(
+                "SELECT count(*), coalesce(sum(length(payload)), 0) FROM tiles",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        for i in 0..10u32 {
+            tiles::put_within(conn, (16, i, 0), "\"t\"", &[1u8; 20], budget).unwrap();
+            assert!(tiles::cache_size(conn).unwrap().0 <= 3);
+        }
+        assert_eq!(tiles::cache_size(conn).unwrap(), total(conn));
+        let kept: Vec<u32> = conn
+            .prepare("SELECT x FROM tiles ORDER BY x")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, [7, 8, 9]);
+        // Putting a held key again makes it the newest; a byte budget holds too.
+        tiles::put_within(conn, (16, 7, 0), "\"t\"", &[1u8; 30], budget).unwrap();
+        let bytes = tiles::Budget {
+            rows: i64::MAX,
+            bytes: 50,
+        };
+        tiles::put_within(conn, (16, 11, 0), "\"t\"", &[1u8; 20], bytes).unwrap();
+        assert_eq!(total(conn), (2, 50));
+        assert!(tiles::get(conn, 16, 7, 0).unwrap().is_some());
+        assert!(tiles::get(conn, 16, 9, 0).unwrap().is_none());
+        // Deleting the day forgets its tiles and the totals follow.
+        crate::store::geometry::clear_day(conn, "2026-06-10").unwrap();
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        assert_eq!(tiles::cache_size(conn).unwrap(), (0, 0));
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

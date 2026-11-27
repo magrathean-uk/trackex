@@ -1,6 +1,7 @@
 //! Route tiles (migration 6): boxes around each day's stored points, one per 1/8-degree cell and
 //! widened by the longest drawn segment (an R*Tree kept by insert triggers and taken again by the
-//! deletion paths), and the built tiles with the validator they were built at.
+//! deletion paths), and the built tiles with the validator they were built at, kept within a row
+//! and byte budget (migration 10).
 
 use std::collections::BTreeSet;
 
@@ -274,7 +275,26 @@ pub fn get(
         .optional()?)
 }
 
-/// Replaces the stored tile `z/x/y`.
+/// Most tiles the cache keeps (migration 10).
+pub const MAX_STORED_TILES: i64 = 20_000;
+/// Most payload bytes the cache keeps: about 300 of the densest city tiles measured (1.83 MiB
+/// over nine), far more of ordinary ones.
+pub const MAX_STORED_TILE_BYTES: i64 = 64 << 20;
+
+/// A tile cache budget: rows and payload bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub rows: i64,
+    pub bytes: i64,
+}
+
+/// The budget the hub runs with.
+pub const BUDGET: Budget = Budget {
+    rows: MAX_STORED_TILES,
+    bytes: MAX_STORED_TILE_BYTES,
+};
+
+/// Replaces the stored tile `z/x/y` within [`BUDGET`].
 pub fn put(
     conn: &Connection,
     z: u8,
@@ -283,12 +303,67 @@ pub fn put(
     etag: &str,
     payload: &[u8],
 ) -> Result<(), StoreError> {
+    put_within(conn, (z, x, y), etag, payload, BUDGET)
+}
+
+/// Replaces the stored tile `z/x/y`, then takes out the tiles put longest ago until the cache is
+/// within `budget` again, all or nothing (a savepoint, so it also works inside a transaction).
+pub fn put_within(
+    conn: &Connection,
+    (z, x, y): (u8, u32, u32),
+    etag: &str,
+    payload: &[u8],
+    budget: Budget,
+) -> Result<(), StoreError> {
+    conn.execute_batch("SAVEPOINT tile_put")?;
+    match put_and_evict(conn, (z, x, y), etag, payload, budget) {
+        Ok(()) => {
+            conn.execute_batch("RELEASE tile_put")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO tile_put; RELEASE tile_put");
+            Err(e)
+        }
+    }
+}
+
+fn put_and_evict(
+    conn: &Connection,
+    (z, x, y): (u8, u32, u32),
+    etag: &str,
+    payload: &[u8],
+    budget: Budget,
+) -> Result<(), StoreError> {
+    conn.prepare_cached("UPDATE tile_cache_state SET last_stored = last_stored + 1")?
+        .execute([])?;
     conn.prepare_cached(
-        "INSERT INTO tiles (z, x, y, etag, payload) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT (z, x, y) DO UPDATE SET etag = excluded.etag, payload = excluded.payload",
+        "INSERT INTO tiles (z, x, y, etag, payload, stored)
+         VALUES (?1, ?2, ?3, ?4, ?5, (SELECT last_stored FROM tile_cache_state))
+         ON CONFLICT (z, x, y) DO UPDATE
+         SET etag = excluded.etag, payload = excluded.payload, stored = excluded.stored",
     )?
     .execute(params![z, x, y, etag, payload])?;
-    Ok(())
+    loop {
+        let (rows, bytes) = cache_size(conn)?;
+        // The tile just put is the newest, so it goes last: only when it alone is over budget.
+        if rows <= budget.rows && bytes <= budget.bytes {
+            return Ok(());
+        }
+        let over = (rows - budget.rows).max(1);
+        conn.prepare_cached(
+            "DELETE FROM tiles WHERE (z, x, y) IN
+                 (SELECT z, x, y FROM tiles ORDER BY stored LIMIT ?1)",
+        )?
+        .execute(params![over.min(256)])?;
+    }
+}
+
+/// The stored tiles and their payload bytes, from the totals migration 10 keeps.
+pub fn cache_size(conn: &Connection) -> Result<(i64, i64), StoreError> {
+    Ok(conn
+        .prepare_cached("SELECT tile_rows, tile_bytes FROM tile_cache_state")?
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))?)
 }
 
 #[cfg(test)]
