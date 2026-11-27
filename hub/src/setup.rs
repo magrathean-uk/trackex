@@ -528,7 +528,7 @@ pub fn install(
     make_config_private(layout)?;
     check_config_and_state(layout)?;
     // Keep concurrent setup runs from clearing each other's pending update.
-    let _setup_lock = cli::lock_database(&layout.config)?;
+    let _setup_lock = cli::lock_file(&layout.config)?;
     refuse_other_install(layout, exe)?;
     match host.os {
         Os::MacOs => install_launch_agent(host, layout, exe, sys),
@@ -940,13 +940,38 @@ fn lock_holders(sys: &mut dyn System, sidecar: &Path) -> Option<String> {
 /// Takes the hub's own lock on every database the data directory holds, the proof that no hub
 /// uses it; the locks are kept until the caller drops them, after the delete. A held lock refuses
 /// and names the holder.
-fn lock_data(layout: &Layout, sys: &mut dyn System) -> Result<Vec<cli::DatabaseLock>, CliError> {
+///
+/// A database inside a directory being removed takes the outer lock too (kept beside that
+/// directory, so it survives the removal and no start or migration can take a replacement lock
+/// meanwhile); one whose outer lock would lie inside the tree is refused.
+fn lock_data(
+    layout: &Layout,
+    sys: &mut dyn System,
+    targets: &[PathBuf],
+) -> Result<Vec<cli::DatabaseLock>, CliError> {
     let mut locks = Vec::new();
     for database in databases(layout) {
-        if !database.parent().is_some_and(Path::is_dir) {
+        let Some(parent) = database.parent().filter(|p| p.is_dir()) else {
             continue;
-        }
-        match cli::try_lock_database(&database)
+        };
+        let doomed = parent
+            .canonicalize()
+            .is_ok_and(|parent| targets.iter().any(|t| parent.starts_with(t)));
+        let attempt = if doomed {
+            if let Some(outer) = cli::outer_lock_for(&database)
+                .map_err(|e| refuse_delete(&format!("cannot resolve the lock ({})", e.0)))?
+                && targets.iter().any(|t| outer.starts_with(t))
+            {
+                return Err(refuse_delete(&format!(
+                    "the lock for {} would lie inside the data being deleted",
+                    database.display()
+                )));
+            }
+            cli::try_lock_database_for_removal(&database)
+        } else {
+            cli::try_lock_database(&database)
+        };
+        match attempt
             .map_err(|e| refuse_delete(&format!("cannot take the hub's lock ({})", e.0)))?
         {
             LockAttempt::Locked(lock) => locks.push(lock),
@@ -993,6 +1018,12 @@ pub fn uninstall(
             program.display()
         )));
     }
+    // Every removal target is checked, after symlinks, before the service or any data changes.
+    let targets = if delete_data {
+        removal_targets(layout, &host.home)?
+    } else {
+        Vec::new()
+    };
     let had_service = layout.service_file.exists();
     match host.os {
         Os::MacOs => uninstall_launch_agent(host, layout, had_service || delete_data, sys)?,
@@ -1015,10 +1046,15 @@ pub fn uninstall(
                     .to_owned(),
             ));
         }
-        let locks = lock_data(layout, sys)?;
-        delete_dir(&layout.data_dir, &host.home)?;
-        if let Some(logs) = &layout.log_dir {
-            delete_dir(logs, &host.home)?;
+        let locks = lock_data(layout, sys, &targets)?;
+        // Checked again under the locks: what is removed is what was checked and locked.
+        if removal_targets(layout, &host.home)? != targets {
+            return Err(refuse_delete(
+                "the data directories changed during the check",
+            ));
+        }
+        for target in &targets {
+            delete_dir(target)?;
         }
         drop(locks);
     }
@@ -1134,12 +1170,59 @@ fn remove_file(path: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Deletes one of the hub's own directories below `home`; anything shallower is refused.
-fn delete_dir(dir: &Path, home: &Path) -> Result<(), CliError> {
+/// The directories `--delete-data` removes, resolved through symlinks, that exist. Each must be
+/// a real directory (not a symlink) strictly inside the resolved home and at least two levels
+/// below it, so a link out of the home tree, or one up to the home itself, is refused instead of
+/// followed. Anything uncertain is refused.
+fn removal_targets(layout: &Layout, home: &Path) -> Result<Vec<PathBuf>, CliError> {
+    let mut targets = Vec::new();
+    for dir in std::iter::once(&layout.data_dir).chain(layout.log_dir.as_ref()) {
+        if let Some(resolved) = removal_target(dir, home)?
+            && !targets.contains(&resolved)
+        {
+            targets.push(resolved);
+        }
+    }
+    // One target inside another would be removed twice; the outer one is enough.
+    let all = targets.clone();
+    targets.retain(|t| !all.iter().any(|o| o != t && t.starts_with(o)));
+    Ok(targets)
+}
+
+fn removal_target(dir: &Path, home: &Path) -> Result<Option<PathBuf>, CliError> {
+    let refuse = |why: &str| CliError(format!("refusing to delete {}: {why}", dir.display()));
     let inside_home = dir.starts_with(home) && dir.components().count() > home.components().count();
     if !dir.is_absolute() || !inside_home || dir.components().count() < 4 {
         return Err(CliError(format!("refusing to delete {}", dir.display())));
     }
+    let meta = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(refuse(&format!("cannot inspect it ({e})"))),
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(refuse("it is a symbolic link or not a directory"));
+    }
+    let resolved = dir
+        .canonicalize()
+        .map_err(|e| refuse(&format!("cannot resolve it ({e})")))?;
+    let home = home
+        .canonicalize()
+        .map_err(|e| refuse(&format!("cannot resolve the home directory ({e})")))?;
+    let depth = resolved
+        .strip_prefix(&home)
+        .map_or(0, |below| below.components().count());
+    if depth < 2 {
+        return Err(refuse(&format!(
+            "it resolves to {}, which is not inside the home directory",
+            resolved.display()
+        )));
+    }
+    Ok(Some(resolved))
+}
+
+/// Removes one checked directory. Not following symlinks is `remove_dir_all`'s own rule.
+fn delete_dir(dir: &Path) -> Result<(), CliError> {
     match std::fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),

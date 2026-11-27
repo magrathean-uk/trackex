@@ -448,12 +448,27 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
 }
 
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
-/// migrates, so a hub never changes the schema under another hub (an advisory `flock` on
-/// `<database>.lock` beside the resolved database path, released when the process exits however
-/// it ends).
+/// migrates, so a hub never changes the schema under another hub (an advisory `flock`, released
+/// when the process exits however it ends). Two files are locked, the outer one first:
+///
+/// - `<database>.lock` beside the resolved database path (the original lock, which an older hub
+///   also takes);
+/// - an outer lock beside the database's directory, never inside it (see [`outer_lock_path`]),
+///   so `setup --uninstall --delete-data` keeps one lock identity while it removes the tree.
+///
+/// The outer lock is skipped where it cannot be created (a root-owned parent such as `/var/lib`)
+/// and by root, which never creates it; removal requires it.
 #[derive(Debug)]
 pub struct DatabaseLock {
-    _file: File,
+    _files: Vec<File>,
+    outer: Option<PathBuf>,
+}
+
+impl DatabaseLock {
+    /// The outer lock file when it is held (resolved path).
+    pub fn outer(&self) -> Option<&Path> {
+        self.outer.as_deref()
+    }
 }
 
 /// Takes [`DatabaseLock`] for `database`, failing at once when another process holds it.
@@ -465,11 +480,15 @@ pub struct DatabaseLock {
 pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
     match try_lock_database(database)? {
         LockAttempt::Locked(lock) => Ok(lock),
-        LockAttempt::Busy(_) => Err(CliError(format!(
-            "{} is in use by another trackex-hub process",
-            database.display()
-        ))),
+        LockAttempt::Busy(_) => Err(in_use(database)),
     }
+}
+
+fn in_use(database: &Path) -> CliError {
+    CliError(format!(
+        "{} is in use by another trackex-hub process",
+        database.display()
+    ))
 }
 
 /// The outcome of [`try_lock_database`].
@@ -482,18 +501,138 @@ pub enum LockAttempt {
 
 /// [`lock_database`] that tells a held lock (with its sidecar path) apart from an error.
 pub fn try_lock_database(database: &Path) -> Result<LockAttempt, CliError> {
-    let mut path = resolved_database(database)?.into_os_string();
-    path.push(".lock");
-    let path = PathBuf::from(path);
-    let file = open_lock_file(&path, database)
-        .map_err(|e| CliError(format!("cannot open {}: {e}", path.display())))?;
+    try_lock(database, false)
+}
+
+/// [`try_lock_database`] for removing the database's directory: the outer lock must be held too,
+/// so a start or migration cannot take a replacement lock while the tree is being deleted.
+pub fn try_lock_database_for_removal(database: &Path) -> Result<LockAttempt, CliError> {
+    try_lock(database, true)
+}
+
+/// The outer lock of a database: a hidden file beside its directory, named for the directory and
+/// the database (two databases in one directory do not share it). It is deliberately left behind
+/// by a removal: deleting it would let a process that already opened it lock a file nobody else
+/// can see.
+fn outer_lock_path(resolved: &Path) -> Option<PathBuf> {
+    let dir = resolved.parent()?;
+    let name = format!(
+        ".{}-{}.lock",
+        dir.file_name()?.to_string_lossy(),
+        resolved.file_name()?.to_string_lossy()
+    );
+    Some(dir.parent()?.join(name))
+}
+
+/// The outer lock file [`try_lock_database_for_removal`] takes for `database`, without creating
+/// anything, so a caller can refuse a location before locking.
+pub fn outer_lock_for(database: &Path) -> Result<Option<PathBuf>, CliError> {
+    Ok(outer_lock_path(&resolved_database(database)?))
+}
+
+fn try_lock(database: &Path, removal: bool) -> Result<LockAttempt, CliError> {
+    let resolved = resolved_database(database)?;
+    let mut files = Vec::new();
+    let mut outer_held = None;
+    let mut take =
+        |path: PathBuf, mode: Mode, is_outer: bool| -> Result<Option<PathBuf>, CliError> {
+            match lock_sidecar(&path, database, mode)? {
+                Grab::Held(file) => {
+                    files.push(file);
+                    if is_outer {
+                        outer_held = Some(path);
+                    }
+                    Ok(None)
+                }
+                Grab::Busy => Ok(Some(path)),
+                Grab::Absent => Ok(None),
+            }
+        };
+    match outer_lock_path(&resolved) {
+        Some(outer) => {
+            let mode = if removal {
+                Mode::Required
+            } else {
+                Mode::Optional { create: !is_root() }
+            };
+            if let Some(busy) = take(outer, mode, true)? {
+                return Ok(LockAttempt::Busy(busy));
+            }
+        }
+        None if removal => {
+            return Err(CliError(format!(
+                "{} has no directory to keep an outer lock beside",
+                resolved.display()
+            )));
+        }
+        None => {}
+    }
+    let mut sidecar = resolved.into_os_string();
+    sidecar.push(".lock");
+    if let Some(busy) = take(PathBuf::from(sidecar), Mode::Required, false)? {
+        return Ok(LockAttempt::Busy(busy));
+    }
+    Ok(LockAttempt::Locked(DatabaseLock {
+        _files: files,
+        outer: outer_held,
+    }))
+}
+
+/// A plain exclusive lock beside `path` (created when missing), for callers that guard something
+/// other than a database and so need no outer lock.
+pub fn lock_file(path: &Path) -> Result<DatabaseLock, CliError> {
+    let mut sidecar = resolved_database(path)?.into_os_string();
+    sidecar.push(".lock");
+    let sidecar = PathBuf::from(sidecar);
+    match lock_sidecar(&sidecar, path, Mode::Required)? {
+        Grab::Held(file) => Ok(DatabaseLock {
+            _files: vec![file],
+            outer: None,
+        }),
+        Grab::Busy | Grab::Absent => Err(in_use(path)),
+    }
+}
+
+/// What a lock file must do when it cannot be opened.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Open or create it, or fail.
+    Required,
+    /// Skip it when it cannot be opened (and, without `create`, when it does not exist).
+    Optional { create: bool },
+}
+
+enum Grab {
+    Held(File),
+    Busy,
+    Absent,
+}
+
+/// Locks `path` without waiting. A failure of the lock itself is an error in both modes.
+fn lock_sidecar(path: &Path, database: &Path, mode: Mode) -> Result<Grab, CliError> {
+    let create = !matches!(mode, Mode::Optional { create: false });
+    let file = match open_lock_file(path, database, create) {
+        Ok(file) => file,
+        Err(_) if matches!(mode, Mode::Optional { .. }) => return Ok(Grab::Absent),
+        Err(e) => return Err(CliError(format!("cannot open {}: {e}", path.display()))),
+    };
     match file.try_lock() {
-        Ok(()) => Ok(LockAttempt::Locked(DatabaseLock { _file: file })),
-        Err(TryLockError::WouldBlock) => Ok(LockAttempt::Busy(path)),
+        Ok(()) => Ok(Grab::Held(file)),
+        Err(TryLockError::WouldBlock) => Ok(Grab::Busy),
         Err(TryLockError::Error(e)) => {
             Err(CliError(format!("cannot lock {}: {e}", path.display())))
         }
     }
+}
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// `database` with symlinks resolved; a database not created yet resolves its directory.
@@ -514,12 +653,12 @@ fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Opens the lock sidecar read-only, creating it first when it is missing.
-fn open_lock_file(path: &Path, database: &Path) -> std::io::Result<File> {
+/// Opens the lock sidecar read-only, creating it first when it is missing (and `create`).
+fn open_lock_file(path: &Path, database: &Path, create: bool) -> std::io::Result<File> {
     loop {
         match File::open(path) {
             Ok(file) => return Ok(file),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound && create => {}
             Err(e) => return Err(e),
         }
         let mut create = OpenOptions::new();
