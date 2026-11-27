@@ -184,9 +184,9 @@ pub async fn require_bearer(
         return ApiError::unauthorized().into_response();
     };
     let hash = token::sha256(token.as_bytes());
-    let now = state.now_ms();
+    let clock = state.clock();
     let found = state
-        .with_store(move |store| store_auth::authenticate(store.conn(), &hash, now))
+        .with_store(move |store| store_auth::authenticate(store.conn(), &hash, &*clock))
         .await;
     match found {
         Ok(Some(device)) => {
@@ -284,7 +284,7 @@ pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Res
             "device_name must be 1 to 128 characters without control characters",
         ));
     }
-    let now = state.now_ms();
+    let clock = state.clock();
     let code_hash = token::sha256(request.code.as_bytes());
     let device_id = token::new_uuid();
     let bearer = token::new_secret();
@@ -297,7 +297,7 @@ pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Res
                 name: &request.device_name,
                 bearer_hash: &bearer_hash,
             };
-            store_auth::pair_device(store.conn_mut(), &code_hash, &device, now)
+            store_auth::pair_device(store.conn_mut(), &code_hash, &device, &*clock)
         })
         .await?;
     let Some(expires_ms) = paired else {
@@ -343,7 +343,7 @@ pub async fn rotate(
         BearerKind::Current { expires_ms } => Some(expires_ms),
         BearerKind::Grace => None,
     };
-    let now = state.now_ms();
+    let clock = state.clock();
     let fresh = token::random_bytes::<32>();
     let rotation = state
         .with_store(move |store| {
@@ -351,7 +351,7 @@ pub async fn rotate(
                 store.conn_mut(),
                 &hash,
                 before,
-                now,
+                &*clock,
                 &fresh,
                 &derive_successor,
             )

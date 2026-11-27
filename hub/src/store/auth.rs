@@ -36,6 +36,11 @@ pub fn initial_lifetime(now_ms: i64) -> (i64, i64) {
     (now_ms.saturating_add(IDLE_LIFETIME_MS).min(max), max)
 }
 
+/// Reads the clock for an expiry decision. Callers pass the clock, not a reading, so the time is
+/// taken once the store work has started (inside its transaction): a request that queued behind
+/// other store work is judged when it runs, not when it arrived.
+pub type Now<'a> = &'a dyn Fn() -> i64;
+
 /// Redeems the invitation hashing to `code_hash` and creates the device with its first bearer,
 /// in one transaction. Returns the bearer's expiry, or `None` (changing nothing) for a used,
 /// expired or unknown code.
@@ -43,9 +48,10 @@ pub fn pair_device(
     conn: &mut Connection,
     code_hash: &[u8],
     device: &NewDevice<'_>,
-    now_ms: i64,
+    now: Now<'_>,
 ) -> Result<Option<i64>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now_ms = now();
     if !redeem_invitation(&tx, code_hash, now_ms)? {
         return Ok(None);
     }
@@ -137,13 +143,15 @@ fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
         .min(row.max_expires_ms)
 }
 
-/// Checks the bearer hashing to `hash` at `now_ms`. A valid current bearer's expiry slides
-/// forward (never past the pairing's maximum). `None` means unknown, expired or revoked.
+/// Checks the bearer hashing to `hash` at the time `now` gives once this runs. A valid current
+/// bearer's expiry slides forward (never past the pairing's maximum). `None` means unknown,
+/// expired or revoked.
 pub fn authenticate(
     conn: &Connection,
     hash: &[u8],
-    now_ms: i64,
+    now: Now<'_>,
 ) -> Result<Option<Authenticated>, StoreError> {
+    let now_ms = now();
     let Some(row) = device_by_bearer(conn, hash)? else {
         return Ok(None);
     };
@@ -207,11 +215,12 @@ pub fn rotate_bearer(
     conn: &mut Connection,
     hash: &[u8],
     expires_before_ms: Option<i64>,
-    now_ms: i64,
+    now: Now<'_>,
     fresh_secret: &[u8; 32],
     derive: Derive<'_>,
 ) -> Result<Option<Rotation>, StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let now_ms = now();
     let Some(row) = device_by_bearer(&tx, hash)? else {
         return Ok(None);
     };

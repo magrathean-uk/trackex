@@ -124,6 +124,11 @@ impl ApiState {
         (self.inner.clock)()
     }
 
+    /// The clock itself, for store work that must read the time once it runs.
+    pub fn clock(&self) -> Clock {
+        Arc::clone(&self.inner.clock)
+    }
+
     /// Runs `f` on the `/v1/pair` failure back-off (in memory, never held across an await).
     pub fn pair_throttle<T>(&self, f: impl FnOnce(&mut auth::PairThrottle) -> T) -> T {
         let mut throttle = self
