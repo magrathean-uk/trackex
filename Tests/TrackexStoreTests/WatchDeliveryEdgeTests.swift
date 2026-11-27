@@ -72,6 +72,22 @@ import TrackexCore
         #expect(successor.breakBefore)
     }
 
+    /// Round 3 medium 1: a late batch between two stored neighbours, each across the zone, commits and breaks both
+    /// its own first fix and the successor.
+    @Test func aLateBatchBetweenTwoNeighboursAcrossAZoneCommitsAndBreaksBoth() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        _ = try await store.pointSink.commit(batch(0, [300]), origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2)
+        _ = try await store.pointSink.commit(batch(20, [300]), origin: watchOrigin(3), endOfStream: true)
+
+        let receipt = try await store.pointSink.commit(batch(10, [700]), origin: watchOrigin(2), endOfStream: true)
+        #expect(receipt.stored == 1)
+        let pending = try await store.pendingPoints()
+        #expect(pending.first { $0.timestamp == makePoint(10).timestamp }?.breakBefore == true)
+        #expect(pending.first { $0.timestamp == makePoint(20).timestamp }?.breakBefore == true)
+    }
+
     @Test func eachTransferStillStoresItsLastPoint() async throws {
         let store = try PhoneStore.inMemory()
         let points = batch(0, [0, 15, 30])

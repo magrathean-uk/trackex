@@ -189,7 +189,6 @@ public struct GRDBPointSink: PointSink {
             }
         }
         receipt.stored += ids.count
-        if late { try Self.breakLateEdges(kept, db) }
         if let importRun {
             let nowMs = store.clock().storeMilliseconds
             try PhoneStore.record(importRun, points: zip(ids, days).map { (id: $0, day: $1) }, nowMs: nowMs, db)
@@ -205,6 +204,9 @@ public struct GRDBPointSink: PointSink {
             try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
         }
         try store.step(.pendingRowsWritten)
+        // After this batch's pending rows exist: `markBreak` on a fix it just inserted then updates that row instead
+        // of adding a second one, which aborted the whole delivery (round 3 medium 1).
+        if late { try Self.breakLateEdges(kept, db) }
 
         for gap in areaGaps {
             try Self.breakAfter(gap, state: &state, db)
