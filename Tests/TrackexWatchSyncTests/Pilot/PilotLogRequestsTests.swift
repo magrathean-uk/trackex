@@ -75,7 +75,11 @@ import Testing
         let result = try await PilotLogExport.collect(
             request: { throw PilotLogRequests.Failure.unavailable }, phone: { phone }, watchDirectory: directory)
         #expect(result.watchIncomplete)
-        #expect(result.urls.map { $0.resolvingSymlinksInPath() } == [phone, watch].map { $0.resolvingSymlinksInPath() })
+        // The received watch log goes out as a stripped copy under its own name, never the file as it arrived.
+        #expect(result.urls.count == 2)
+        #expect(result.urls.first?.resolvingSymlinksInPath() == phone.resolvingSymlinksInPath())
+        #expect(result.urls.last?.lastPathComponent == watch.lastPathComponent)
+        #expect(result.urls.last?.resolvingSymlinksInPath() != watch.resolvingSymlinksInPath())
     }
 
     @Test func onlyTheNewestReceivedWatchLogIsKept() throws {
