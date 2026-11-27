@@ -32,3 +32,27 @@ private func fields(_ data: Data) throws -> [String: Any] {
         #expect(start.keys.sorted() == ["event"])
     }
 }
+
+/// Position-derived distances and received watch logs are stripped too (round 3 pre-review).
+@Suite struct LogStrippingReceivedTests {
+    @Test func aDistanceBetweenPositionsGoes() throws {
+        let answer = try JSONSerialization.jsonObject(with: LogStripping.strip(JSONSerialization.data(withJSONObject: [
+            "kind": "session", "fields": ["event": "presence_answer", "distance_m": 4.0, "verdict": "near"]
+        ]))) as? [String: Any]
+        let fields = try #require(answer?["fields"] as? [String: Any])
+        #expect(fields["distance_m"] == nil && fields["verdict"] as? String == "near")
+    }
+
+    @Test func aReceivedLogIsCopiedStripped() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("strip-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let received = directory.appendingPathComponent("watch.jsonl")
+        let line = try JSONSerialization.data(withJSONObject: ["kind": "fix", "fields": ["lat": 10.0, "lon": -30.0, "speed": 1.0]])
+        try (line + Data([0x0A])).write(to: received)
+
+        let copy = try LogStripping.strippedCopy(of: received, into: directory.appendingPathComponent("out"))
+        let text = try #require(String(bytes: try Data(contentsOf: copy), encoding: .utf8))
+        #expect(!text.contains("lat") && !text.contains("lon") && text.contains("speed"))
+    }
+}

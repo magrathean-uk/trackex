@@ -177,7 +177,7 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 0, out)
 
     def home_start(self, log, name, start, *, verdict="near", answer_after_end=0.1, to_full=False, distance=4.0,
-                   ages=(5.0, 5.0)):
+                   ages=(5.0, 5.0), proven=None):
         """Build 11 at home: a ping times out, the watch goes to zone sleep, a heartbeat ends the outing and the
         late answer to the ping arrives just after."""
         log.add(start - 32, "watch", "session", event="presence_ping", id=f"ping-{name}", queued=True, route="transfer")
@@ -194,6 +194,8 @@ class OutingTests(LogDirTest):
                 reason="heartbeat", mechanism="A")
         log.add(end, "watch", "session", event="outing_end", outing=name)
         proof = {} if distance is None else {"distance_m": distance}
+        if proven is not None:
+            proof["proximity_proven"] = proven
         for key, age in zip(("phone_fix_age_s", "watch_fix_age_s"), ages):
             if age is not None:
                 proof[key] = age
@@ -208,6 +210,16 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("FALSE START outing home: the phone answered near 4.0 m away", out)
         self.assertIn("1 of 1 outings pass; 1 false start(s) not judged", out)
+
+    def test_a_false_start_proven_without_a_distance_is_not_judged(self):
+        # What builds from round 3 on write: whether the fixes were within the near radius, not the distance.
+        log = Log()
+        self.home_start(log, "home", T0, distance=None, proven=True)
+        self.home_start(log, "unproven", T0 + 10000, distance=None, proven=False)
+        log.outing("walk", T0 + 20000, [T0 + 20010 + i * 20 for i in range(6)])
+        code, out = self.check(log)
+        self.assertIn("FALSE START outing home: the phone answered near within 150 m", out)
+        self.assertNotIn("FALSE START outing unproven", out)
 
     def test_only_false_starts_leave_nothing_to_judge(self):
         log = Log()

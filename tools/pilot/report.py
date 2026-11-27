@@ -273,10 +273,11 @@ def false_start(start, end, events):
     ping = pings[-1]
     for answer in session(events, "presence_answer"):
         distance = number(answer.f("distance_m"))
+        # Logs from round 3 on carry `proximity_proven` instead of the distance; older ones the distance.
+        proven = answer.f("proximity_proven") is True or (distance is not None and distance <= NEAR_PROOF_M)
         if (answer.device == "watch" and answer.f("id") == ping.f("id") and answer.f("verdict") == "near"
-                and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S
-                and distance is not None and distance <= NEAR_PROOF_M and fresh_fixes(answer)):
-            return distance
+                and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S and proven and fresh_fixes(answer)):
+            return distance if distance is not None else "proven"
     return False
 
 
@@ -580,7 +581,8 @@ def cmd_outing(args):
         if near is False:
             judged.append((name, start, end))
             continue
-        print(f"FALSE START outing {name}: the phone answered near {fmt_m(near)} away and the watch stayed in zone "
+        where = f"within {NEAR_PROOF_M:.0f} m" if near == "proven" else f"{fmt_m(near)} away"
+        print(f"FALSE START outing {name}: the phone answered near {where} and the watch stayed in zone "
               "sleep; not a phone-less outing, not judged")
     if not judged:
         print(f"FAIL no phone-less outing in the logs ({len(found)} false start(s))")

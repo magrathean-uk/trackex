@@ -1,4 +1,5 @@
 import Foundation
+import TrackexDiagnostics
 
 /// Pilot log requests use queued user-info messages, separate from the frozen application context.
 enum PilotLogMessage {
@@ -78,7 +79,11 @@ enum PilotLogExport {
         let incomplete: Bool
         do { try await request(); incomplete = false } catch { incomplete = true }
         let received = (try? FileManager.default.contentsOfDirectory(at: watchDirectory, includingPropertiesForKeys: nil)) ?? []
-        return ([try phone()] + received.sorted { $0.lastPathComponent < $1.lastPathComponent }, incomplete)
+        // A watch log is shared only stripped, also one an older watch build wrote (round 3 blocker 6).
+        let stripped = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-watch-logs-\(UUID().uuidString)")
+        let copies = try received.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { try LogStripping.strippedCopy(of: $0, into: stripped) }
+        return ([try phone()] + copies, incomplete)
     }
 }
 

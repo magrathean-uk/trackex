@@ -98,7 +98,9 @@ extension WatchTracker {
             "event": .string("presence_answer"), "id": .string(answer.pingID.uuidString.lowercased()),
             "verdict": .string(verdict.rawValue), "matched": .bool(matched)
         ]
-        if let distance = answer.distance(watch: watch) { fields["distance_m"] = .double(distance.rounded()) }
+        // Whether the two fixes lie within the near radius, not the distance itself: a few distances and the watch's
+        // route would place the phone (round 3 blocker 6).
+        if let distance = answer.distance(watch: watch) { fields["proximity_proven"] = .bool(distance <= PresenceAnswer.farMetres) }
         if let fix = answer.fix, let validAt = answer.validAt {
             fields["phone_fix_age_s"] = .double(now.timeIntervalSince(validAt).rounded())
             fields["phone_accuracy_m"] = .double(fix.horizontalAccuracy.rounded())
