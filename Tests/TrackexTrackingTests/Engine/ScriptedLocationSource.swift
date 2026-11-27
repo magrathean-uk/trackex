@@ -323,14 +323,14 @@ struct EngineRig {
     init(
         _ source: ScriptedLocationSource, zones: [ZoneCircle] = [], state: MemoryEngineState = MemoryEngineState(),
         bootTime: TimeInterval = Fix.bootTime, pauseRegion: (any PauseRegionMonitoring)? = nil,
-        zonesSettled: @escaping @Sendable () -> Bool = { true }
+        zonesSettled: @escaping @Sendable () -> Bool = { true }, sink custom: (any PointSink)? = nil
     ) {
         self.source = source
         self.state = state
         self.zones = ScriptedZones(zones)
         sink = RecordingPointSink(zones: zones)
         engine = PhoneTrackingEngine(
-            source: source, sink: sink, zones: self.zones, diagnostics: diagnostics, state: state,
+            source: source, sink: custom ?? sink, zones: self.zones, diagnostics: diagnostics, state: state,
             pauseRegion: pauseRegion, zonesSettled: zonesSettled, bootTime: { bootTime }, now: { Fix.start })
     }
 

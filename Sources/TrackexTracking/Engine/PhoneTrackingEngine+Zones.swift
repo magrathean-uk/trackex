@@ -1,7 +1,7 @@
 import Foundation
 import TrackexCore
 
-/// Zone sleep, zone observation and the ordered commit chain (N22).
+/// Zone sleep and zone observation (N22).
 extension PhoneTrackingEngine {
     // MARK: Zone sleep
 
@@ -157,50 +157,6 @@ extension PhoneTrackingEngine {
     func isDraining(_ phase: Phase) -> Bool {
         if case .draining = phase { return true }
         return false
-    }
-
-    // MARK: Output
-
-    /// Appends one commit to the ordered chain. The chain's tasks are unstructured, so cancelling a
-    /// consumer never interrupts a commit.
-    @discardableResult
-    func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
-        emittedCount += points.count
-        let previous = commits
-        let commit = Commit(points: points, endOfStream: endOfStream, generation: generation)
-        let task = Task {
-            await previous?.value
-            await self.deliver(commit)
-        }
-        commits = task
-        return task
-    }
-
-    /// Retries failed commits before delivering `commit`. A failure leaves the remaining queue in
-    /// memory until the next delivery or until the process ends.
-    func deliver(_ commit: Commit) async {
-        var queue = unsent + [commit]
-        unsent = []
-        while let next = queue.first {
-            do {
-                let receipt = try await sink.commit(next.points, origin: .phone, endOfStream: next.endOfStream)
-                queue.removeFirst()
-                if let fix = receipt.insertedPhoneFix { onRecorded?(fix, next.generation == generation) }
-            } catch {
-                unsent = queue
-                diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
-                    "state": .string("commit_failed"), "points": .int(queue.reduce(0) { $0 + $1.points.count }),
-                    "error": .string("\(error)")
-                ]))
-                return
-            }
-        }
-    }
-
-    func saveStay() {
-        var snapshot = state.load() ?? EngineSnapshot()
-        snapshot.stay = pipeline.stay
-        state.save(snapshot)
     }
 }
 
