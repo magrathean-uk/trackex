@@ -50,6 +50,7 @@ public struct ZoneFilter: ZoneFiltering {
                     if start > 0 {
                         emit(Self.rimPoint(t: start, from: prev, to: p, circles: circles, entry: false))
                     }
+                    breakPending = true
                     if end < 1 {
                         emit(Self.rimPoint(t: end, from: prev, to: p, circles: circles, entry: true))
                     }

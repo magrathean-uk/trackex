@@ -22,7 +22,11 @@ public enum CircleClip {
             if let (enter, leave) = projection.insideInterval(from: a, to: b) {
                 if enter > 0 { current.append(projection.point(at: enter, from: a, to: b)) }
                 flush()
-                if leave < 1 { current = [projection.point(at: leave, from: a, to: b), b] }
+                if leave < 1 {
+                    current = [projection.point(at: leave, from: a, to: b), b]
+                } else if !projection.isInside(b) {
+                    current = [b]
+                }
             } else {
                 current.append(b)
             }
