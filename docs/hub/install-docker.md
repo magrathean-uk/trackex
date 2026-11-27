@@ -34,12 +34,7 @@ IPv6 works too: use the host's unique local address in brackets, such as `[fd00:
    echo 'TRACKEX_PUBLISH_ADDRESS=192.168.1.20' > .env
    ```
 
-5. Start it:
-
-   ```sh
-   docker compose up -d --build
-   docker compose ps
-   ```
+5. If you loaded the prebuilt image, start the hub with `docker compose up -d --no-build`. If you need Compose to build the image, use `docker compose up -d --build`. Check the service with `docker compose ps`.
 
 6. Pair your phone ([pairing.md](pairing.md)):
 
