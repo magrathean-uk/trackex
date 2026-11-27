@@ -34,8 +34,7 @@ public final class DayModel {
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
     public private(set) var purgedAreas: [PurgedArea] = []
-    /// The store's rules revision `clipCircles` and `purgedAreas` were read at; nil without a store. A share of an
-    /// export made under another revision is withdrawn (round 2 review).
+    /// The store's rules revision `clipCircles` and `purgedAreas` were read at; nil without a store.
     public private(set) var rulesRevision: Int64?
     /// The newest rules revision the store has announced or a read returned, set the moment a notification arrives
     /// (before any reread), also while the day loads (round 3 medium 4). The export closes an open share on it.

@@ -103,7 +103,7 @@ extension PhoneStore {
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
         try ZoneCoverage.scrub(areas: [circle], db)
-        // Through `markBreak` also for a point in flight: its body may have gone out without the flag, and only an
+        // Through `markBreak` also for a point in flight: once handed off its body may have gone out without the flag, and only an
         // acknowledged upload that carries it may count as the hub having it (#84), whatever this delete's fate.
         for id in plan.breaks + plan.gapBreaks {
             try markBreak(id, db)
@@ -116,7 +116,7 @@ extension PhoneStore {
 
     /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
     /// already holds, hub-v1 interface 2). A point not yet sent (no batch, or a queued or quarantined one) carries
-    /// it in its upload. A point in flight may have gone out without it and one already acknowledged is on the
+    /// it in its upload. A point in flight may have gone out without it (once handed off) and one already acknowledged is on the
     /// hub without it, so either is queued to be sent again. Nothing changes for a point that already has the
     /// flag. Every change goes through here, so a point with the flag and no pending-upload row has had it
     /// acknowledged by the hub in an upload that carried it (#84).

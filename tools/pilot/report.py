@@ -221,11 +221,6 @@ def edge_distance(point, fields, prefix):
     return max(0.0, distance_m(point[0], point[1], *centre) - radius)
 
 
-def zone_without_centre(start):
-    """An outing that began inside a zone, logged without any coordinate (#213)."""
-    return number(start.f("zone_radius_m")) is not None and coords(start.fields, "zone_lat", "zone_lon") is None
-
-
 def logged_edge(fields):
     """The distance to the nearest zone edge a fix line carries (builds from round 2 on), at least 0."""
     edge = number(fields.get("zone_edge_m"))
