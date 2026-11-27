@@ -615,6 +615,28 @@ fn migration_4_breaks_round_copies_that_disagree_on_position() {
     assert_eq!(flags, "01110");
 }
 
+/// Copies a few centimetres apart (rounding by another app version) are the same fix: no break.
+#[test]
+fn migration_4_ignores_rounding_between_copies() {
+    let db = TempDb::new("migrate-4-rounding");
+    let t = |k: i64| D14 + k * 20_000;
+    {
+        let conn = open_v3(&db);
+        add(&conn, &seed_at(UUID_B, t(0), (-400.0, 0.0), false));
+        add(&conn, &seed_at(UUID_B, t(1), (0.0, 300.0), false));
+        add(&conn, &seed_at(UUID_A, t(1), (0.03, 300.02), false));
+        add(&conn, &seed_at(UUID_B, t(2), (400.0, 0.0), false));
+    }
+    let store = Store::open(&db.0).unwrap();
+    assert_eq!(
+        scalar(
+            store.conn(),
+            "SELECT count(*) FROM points WHERE break_before = 1"
+        ),
+        0
+    );
+}
+
 /// Ingest follows the same rule: a duplicate carrying `trackex_break` sets `break_before` on the
 /// stored point and clears that day's geometry; a duplicate without it changes nothing.
 #[test]

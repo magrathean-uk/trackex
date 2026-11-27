@@ -37,7 +37,8 @@ WHERE source IN ('health', 'gpx', 'timeline')
               WHERE d.device_id = 'import' AND d.ts_ms = points.ts_ms
                 AND d.source = points.source);
 
--- Copies of one key that disagree on position or local day: an earlier delete-area judged the
+-- Copies of one key that disagree on position (by more than 1e-6 degrees, about 0.1 m, so parser
+-- rounding between app versions does not count) or local day: an earlier delete-area judged the
 -- edges of every copy, but the kept copy's edges to the fixes either side once the others are
 -- gone were never judged against its circle (which the hub does not store). The line breaks
 -- before the kept copy and before the next fix of its source on every local day within three
@@ -47,7 +48,8 @@ DELETE FROM day_geometry WHERE day IN (
     JOIN (SELECT source, ts_ms FROM points WHERE source IN ('health', 'gpx', 'timeline')
           GROUP BY source, ts_ms
           HAVING count(*) > 1
-             AND (min(lat) <> max(lat) OR min(lon) <> max(lon) OR min(day) <> max(day))) m
+             AND (max(lat) - min(lat) > 1e-6 OR max(lon) - min(lon) > 1e-6
+                  OR min(day) <> max(day))) m
       ON q.source = m.source AND q.ts_ms >= m.ts_ms AND q.ts_ms <= m.ts_ms + 259200000);
 
 UPDATE points SET break_before = 1
@@ -56,7 +58,8 @@ WHERE break_before = 0 AND id IN (
         SELECT source, ts_ms FROM points WHERE source IN ('health', 'gpx', 'timeline')
         GROUP BY source, ts_ms
         HAVING count(*) > 1
-           AND (min(lat) <> max(lat) OR min(lon) <> max(lon) OR min(day) <> max(day)))
+           AND (max(lat) - min(lat) > 1e-6 OR max(lon) - min(lon) > 1e-6
+                OR min(day) <> max(day)))
     SELECT q.id FROM moved m JOIN points q ON q.source = m.source AND q.ts_ms = m.ts_ms
     UNION ALL
     SELECT q.id FROM (SELECT p.source, p.day, min(p.ts_ms) AS ts_ms
