@@ -103,16 +103,23 @@ extension WatchTracker {
     /// the throttle allows.
     func resend(reason: String = "resend", after reply: PhoneContextAck? = nil) async {
         guard let queue = openedQueue() else { return }
-        // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build;
-        // when that cannot be saved, nothing is sent.
+        // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build, or
+        // under zones a context brought while this waited on the queue (round 3 blocker 4): the zones are checked
+        // again after the last await, and nothing here awaits between that check and `link.send`. When the
+        // reconcile cannot be saved, or the zones keep changing, nothing is sent now.
+        let selected: [WatchBatch]?
         do {
-            try await queue.reconcile(zones: snapshot.phoneZones)
+            selected = try await WatchBatchQueue.batchesUnderCurrentZones(
+                queue, zones: { self.snapshot.phoneZones }, outstanding: { self.link.outstandingSeqs() })
         } catch {
             record(.transfer, ["direction": .string("reconcile_failed"), "error": .string("\(error)")])
             return
         }
+        guard var batches = selected else {
+            record(.transfer, ["direction": .string("resend_deferred"), "reason": .string("zones_changing")])
+            return
+        }
         let now = Date()
-        var batches = await queue.batchesToSend(outstanding: link.outstandingSeqs())
         if let reply { batches = syncThrottle.resendable(batches, ackDeleted: reply.deleted, now: now) }
         let sent = Set(link.send(batches))
         syncThrottle.noteSent(Array(sent), unacknowledged: await queue.unacknowledgedSeqs, now: now)
