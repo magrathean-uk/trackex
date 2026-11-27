@@ -165,6 +165,14 @@ public final class DayModel {
         nextDay = neighbours.next
     }
 
+    /// The zones and deleted areas as they stand now, for an export: `clipCircles` and `purgedAreas` were read
+    /// with the day, and a zone added or an area deleted elsewhere while the screen stays open is not in them (#211).
+    public nonisolated func currentClipRules() async throws -> (clipCircles: [ZoneCircle], purgedAreas: [PurgedArea]) {
+        let circles = try await history.clipCircles()
+        let areas = try await history.purgedAreas()
+        return (circles, areas)
+    }
+
     /// Whether the day may be exported: loaded, not being deleted and not deleted. The phone removes
     /// a day before the hub answers, so a file shared after that would outlive the deletion.
     public var canExport: Bool { phase == .ready && !dayIsGone && deletion != .running }

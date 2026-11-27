@@ -111,8 +111,12 @@ struct DayDetailsSheet: View {
             if exportAllowed, !model.points.isEmpty {
                 actionRow("Export GPX", systemImage: "square.and.arrow.up") {
                     gpx.start(
-                        day: model.day, points: model.points, clipCircles: model.clipCircles,
-                        purgedAreas: model.purgedAreas, allowed: { [model] in model.canExport && !DemoMode.isOnNow })
+                        day: model.day, points: model.points,
+                        rules: { [model] in
+                            let rules = try await model.currentClipRules()
+                            return GPXExportRules(clipCircles: rules.clipCircles, purgedAreas: rules.purgedAreas)
+                        },
+                        allowed: { [model] in model.canExport && !DemoMode.isOnNow })
                 }
                 .accessibilityLabel("Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")

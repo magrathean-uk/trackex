@@ -30,13 +30,30 @@ public struct GPXTempFile: Identifiable, Sendable {
     }
 }
 
+/// The privacy rules a GPX file is cut by: the zone circles and the deleted areas, read when the export runs.
+public struct GPXExportRules: Sendable, Hashable {
+    public var clipCircles: [ZoneCircle]
+    public var purgedAreas: [PurgedArea]
+
+    public init(clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []) {
+        self.clipCircles = clipCircles
+        self.purgedAreas = purgedAreas
+    }
+}
+
 /// One day screen's GPX export: built when Export is tapped, handed to a share sheet through `file`.
 ///
 /// A file finished after `cancel()` (the screen went away or changed day) or after `allowed` turned
-/// false (a deletion started) is deleted on arrival and never shown.
+/// false (a deletion started) is deleted on arrival and never shown. The rules are read when the export
+/// starts and again once the file is made: a zone or deletion written meanwhile deletes that file and the
+/// export runs again under the new rules (#211).
 @MainActor @Observable
 public final class GPXExportJob {
     public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> GPXTempFile?
+    public typealias Rules = @Sendable () async throws -> GPXExportRules
+
+    /// Runs under rules that keep changing give up after this many files, rather than loop.
+    static let maxAttempts = 3
 
     public private(set) var busy = false
     public var file: GPXTempFile?
@@ -49,9 +66,18 @@ public final class GPXExportJob {
         self.maker = maker
     }
 
+    /// An export under fixed rules.
     public func start(
         day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = [],
         allowed: @escaping @MainActor () -> Bool
+    ) {
+        let rules = GPXExportRules(clipCircles: clipCircles, purgedAreas: purgedAreas)
+        start(day: day, points: points, rules: { rules }, allowed: allowed)
+    }
+
+    /// An export under the rules `rules` reads, checked again after the file is made.
+    public func start(
+        day: LocalDay, points: [Point], rules: @escaping Rules, allowed: @escaping @MainActor () -> Bool
     ) {
         guard allowed(), !busy else { return }
         busy = true
@@ -59,7 +85,16 @@ public final class GPXExportJob {
         let mine = generation
         let maker = maker
         task = Task {
-            let made = await maker(day, points, clipCircles, purgedAreas)
+            var made: GPXTempFile?
+            for _ in 0..<Self.maxAttempts {
+                guard let before = try? await rules(), generation == mine else { break }
+                made = await maker(day, points, before.clipCircles, before.purgedAreas)
+                // Rules that cannot be read again count as changed: the file is never shown unchecked.
+                guard made != nil else { break }
+                if let after = try? await rules(), after == before { break }
+                made?.remove()
+                made = nil
+            }
             guard generation == mine else {
                 made?.remove()
                 return
