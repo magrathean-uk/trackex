@@ -40,7 +40,7 @@ struct ComplicationState: Equatable {
     var text: String {
         switch blocked {
         case "location-off": return "Location off"
-        case "while-using": return "While Using"
+        case "while-using": return "Location limited"
         case "precise-off": return "Precise off"
         default: break
         }
@@ -66,7 +66,7 @@ struct ComplicationState: Equatable {
     var hint: String? {
         switch blocked {
         case "location-off": return "Allow location in Settings"
-        case "while-using": return "Choose Always in Settings"
+        case "while-using": return "Choose Always"
         case "precise-off": return "Turn on Precise Location"
         default: break
         }

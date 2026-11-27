@@ -88,7 +88,11 @@ struct SettingsRoot: View {
             watchSummary = StatusWatchSummary.load()
             Task { await readWatchBatches() }
         }
-        // A commit of watch batches moves the phone's acknowledged sequence without a new watch context.
+        // A commit of watch batches moves the phone's acknowledged sequence without a new watch context, and a batch
+        // the zones drop entirely does not change the outbox either.
+        .onReceive(NotificationCenter.default.publisher(for: PhoneWatchReceiver.didAcknowledge)) { _ in
+            Task { await readWatchBatches() }
+        }
         .onChange(of: model.outboxStatus) { Task { await readWatchBatches() } }
         .onAppear { Task { await readZoneCount() } }
     }

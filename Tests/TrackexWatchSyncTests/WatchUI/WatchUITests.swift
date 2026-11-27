@@ -28,9 +28,9 @@ import TrackexWatchSync
                 "While Using wins over precise off, as on the phone")
         for state in [WatchState.dormant, .full, .zoneSleep] {
             let shown = status(state, blocked: blocked)
-            #expect(shown.label == "While Using" && shown.glyph == "location.slash" && shown.tone == .error)
+            #expect(shown.label == "Location limited" && shown.glyph == "location.slash" && shown.tone == .error)
             #expect(WatchCaption.firstLine(status: shown, absent: false, checking: false, lastHeard: now, now: now)
-                    == "Choose Always in Settings")
+                    == "Choose Always for background tracking")
         }
         #expect(blocked?.mirrored == "while-using")
         let granted = WatchStatus.Blocked(status: "always", reducedAccuracy: false)
