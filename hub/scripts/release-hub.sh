@@ -66,9 +66,15 @@ in_repo "$out" "$repo_dir" && die "--out must be outside the repository"
 mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
 in_repo "$out" "$(cd "$repo_dir" && pwd -P)" && die "--out must be outside the repository"
-# Only an empty directory or an earlier release (it has RELEASE.txt) is emptied.
-if [ -n "$(ls -A "$out")" ] && [ ! -f "$out/RELEASE.txt" ]; then
-  die "$out is not empty and holds no earlier release (RELEASE.txt); choose another --out"
+# A failed or complete release has the same first line in its marker.
+if [ -n "$(ls -A "$out")" ]; then
+  marker="$out/RELEASE.txt"
+  header=""
+  if [ -f "$marker" ] && [ ! -L "$marker" ]; then
+    IFS= read -r header < "$marker" || header=""
+  fi
+  [[ "$header" =~ ^Trackex\ hub\ [0-9]+\.[0-9]+\.[0-9]+([-+][A-Za-z0-9.+-]+)?$ ]] \
+    || die "$out is not empty and holds no earlier Trackex release; choose another --out"
 fi
 find "$out" -mindepth 1 -delete
 # Marks the directory as a release from the start, so a failed run can be repeated over it.
@@ -133,8 +139,12 @@ say "Docker kit and image"
 kit_name="trackex-hub-docker-$version"
 kit="$work/$kit_name"
 mkdir -p "$kit"
-(cd "$hub_dir" && COPYFILE_DISABLE=1 tar --no-xattrs -cf - Dockerfile compose.yaml .dockerignore \
-  Cargo.toml Cargo.lock src migrations examples packaging/linux/docker-entrypoint.sh) | tar -C "$kit" -xf -
+# A tar reader can stop at the end marker before the writer finishes its padded block.
+kit_archive="$work/kit.tar"
+(cd "$hub_dir" && COPYFILE_DISABLE=1 tar --no-xattrs -cf "$kit_archive" Dockerfile compose.yaml .dockerignore \
+  Cargo.toml Cargo.lock src migrations examples packaging/linux/docker-entrypoint.sh)
+tar -C "$kit" -xf "$kit_archive"
+rm "$kit_archive"
 cp "$repo_dir/LICENSE" "$repo_dir/NOTICE" "$kit/"
 cp "$repo_dir/docs/legal/hub-third-party-notices.md" "$kit/THIRD-PARTY-NOTICES.md"
 mkdir -p "$kit/docs"

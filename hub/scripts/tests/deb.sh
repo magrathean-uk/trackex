@@ -78,7 +78,8 @@ grep -q 'deb-systemd-invoke stop' "$pkg/debian/prerm" || fail "prerm does not st
 # purge deletes config, data and user; remove deletes nothing.
 purge_block="$(awk '/^if \[ "\$1" = purge \]/,/^fi$/' "$postrm")"
 for want in "rm -rf /etc/trackex-hub /var/lib/trackex-hub" "deluser --system" "deb-systemd-helper purge"; do
-  printf '%s\n' "$purge_block" | grep -qF "$want" || fail "postrm purge lacks: $want"
+  # No pipe: grep -q closing it early makes printf fail under pipefail.
+  [[ "$purge_block" == *"$want"* ]] || fail "postrm purge lacks: $want"
 done
 [ "$(grep -c 'rm -rf' "$postrm")" -eq 1 ] || fail "postrm deletes outside purge"
 pass "control and maintainer scripts"

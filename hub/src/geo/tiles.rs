@@ -33,8 +33,9 @@
 //! Building a tile: vertices that round to the pixel of the last drawn vertex are skipped (a run
 //! of sub-pixel steps still draws once it has moved a pixel, so overview zooms keep slow routes);
 //! the caller feeds the touching days in [`spread_order`], so a build stopped by its work budget
-//! is a sample of every age rather than the newest days; a tile with more distinct segments than
-//! [`MAX_SEGMENTS_PER_TILE`] keeps the heaviest ones (thinned by weight, never by age).
+//! samples the whole history. When a tile exceeds [`MAX_SEGMENTS_PER_TILE`], thinning first keeps
+//! the best segment per represented day. If there are more days than slots, the newest days
+//! take priority. Remaining slots go by weight, with ties broken by a fixed hash.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -286,10 +287,9 @@ impl TileSegments {
         self.reindex(picked)
     }
 
-    /// The payload's day list and segments: at most [`MAX_SEGMENTS_PER_TILE`], each day's best
-    /// segment first (so no day vanishes), then the heaviest when there are more, equal weights by a fixed hash of the segment (an even sample over place and
-    /// age: a street tile of GPS noise is nearly all weight 1, and a newest-first tie-break would
-    /// thin it by age), sorted by key.
+    /// The payload's dates and up to [`MAX_SEGMENTS_PER_TILE`] segments, sorted by key. Thinning
+    /// first reserves each represented day's best segment, newest days first when slots run
+    /// out. The heaviest remaining segments fill any spare slots, with ties broken by a fixed hash.
     fn payload_parts(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
         let mut picked: Vec<(SegmentKey, Entry)> =
             self.entries.iter().map(|(k, e)| (*k, *e)).collect();
@@ -300,8 +300,6 @@ impl TileSegments {
                     .then_with(|| key_hash(a.0).cmp(&key_hash(b.0)))
                     .then_with(|| a.0.cmp(&b.0))
             };
-            // Every day keeps its best segment first (the newest days when there are more days
-            // than the cap), so thinning never drops a day from the tile or its day list.
             let mut best: HashMap<u16, (SegmentKey, Entry)> = HashMap::new();
             for p in picked.iter().filter(|p| p.1.day != NO_DAY) {
                 let slot = best.entry(p.1.day).or_insert(*p);

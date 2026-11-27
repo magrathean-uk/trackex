@@ -95,6 +95,8 @@ fn macos_data_dir() -> Option<PathBuf> {
 pub const USAGE: &str = "usage: trackex-hub [--config <path>] <command>
        trackex-hub --version
 
+Setup and uninstall use the per-user configuration and reject --config.
+
 commands:
   setup [--port <n>] [--advertise-host <host>]
                         set the hub up for this user in one step: write a LAN config
@@ -105,8 +107,9 @@ commands:
                         stop and remove the service; the data stays unless
                         --delete-data
   init [--port <n>] [--advertise-host <host>] [--database <path>]
-                        write a LAN config for a public install (listens on all
-                        interfaces, serves private source addresses only)
+                        write a LAN config for private peers. Bind to a local
+                        address when available. A host name or non-local address
+                        uses a wildcard listener.
   serve                 run the HTTPS server (migrates the database first)
   invite [--qr] [--minutes <n>]
                         print a single-use pairing invitation; --qr also draws it
@@ -193,6 +196,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
         ("serve", []) => Command::Serve,
         ("invite", rest) => parse_invite(rest)?,
         ("init", rest) => parse_init(rest)?,
+        ("setup", _) if config.is_some() => {
+            return Err("--config cannot be used with setup".to_owned());
+        }
         ("setup", rest) => parse_setup(rest)?,
         ("status", []) => Command::Status,
         ("devices", []) => Command::Devices,
@@ -442,12 +448,27 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
 }
 
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
-/// migrates, so a hub never changes the schema under another hub (an advisory `flock` on
-/// `<database>.lock` beside the resolved database path, released when the process exits however
-/// it ends).
+/// migrates, so a hub never changes the schema under another hub (an advisory `flock`, released
+/// when the process exits however it ends). Two files are locked, the outer one first:
+///
+/// - `<database>.lock` beside the resolved database path (the original lock, which an older hub
+///   also takes);
+/// - an outer lock beside the database's directory, never inside it (see [`outer_lock_path`]),
+///   so `setup --uninstall --delete-data` keeps one lock identity while it removes the tree.
+///
+/// The outer lock is skipped where it cannot be created (a root-owned parent such as `/var/lib`)
+/// and by root, which never creates it; removal requires it.
 #[derive(Debug)]
 pub struct DatabaseLock {
-    _file: File,
+    _files: Vec<File>,
+    outer: Option<PathBuf>,
+}
+
+impl DatabaseLock {
+    /// The outer lock file when it is held (resolved path).
+    pub fn outer(&self) -> Option<&Path> {
+        self.outer.as_deref()
+    }
 }
 
 /// Takes [`DatabaseLock`] for `database`, failing at once when another process holds it.
@@ -456,14 +477,19 @@ pub struct DatabaseLock {
 /// shares one lock. The sidecar is opened read-only, which is enough for `flock`, so a sidecar
 /// another user created (`migrate` run as root before the service starts) never stops the
 /// service; when it is missing it is created and, where permitted, given the database's owner.
+/// The outer lock described on [`DatabaseLock`] is taken too, where it can be.
 pub fn lock_database(database: &Path) -> Result<DatabaseLock, CliError> {
     match try_lock_database(database)? {
         LockAttempt::Locked(lock) => Ok(lock),
-        LockAttempt::Busy(_) => Err(CliError(format!(
-            "{} is in use by another trackex-hub process",
-            database.display()
-        ))),
+        LockAttempt::Busy(_) => Err(in_use(database)),
     }
+}
+
+fn in_use(database: &Path) -> CliError {
+    CliError(format!(
+        "{} is in use by another trackex-hub process",
+        database.display()
+    ))
 }
 
 /// The outcome of [`try_lock_database`].
@@ -476,18 +502,156 @@ pub enum LockAttempt {
 
 /// [`lock_database`] that tells a held lock (with its sidecar path) apart from an error.
 pub fn try_lock_database(database: &Path) -> Result<LockAttempt, CliError> {
-    let mut path = resolved_database(database)?.into_os_string();
-    path.push(".lock");
-    let path = PathBuf::from(path);
-    let file = open_lock_file(&path, database)
-        .map_err(|e| CliError(format!("cannot open {}: {e}", path.display())))?;
+    try_lock(database, false)
+}
+
+/// [`try_lock_database`] for removing the database's directory: the outer lock must be held too,
+/// so a start or migration cannot take a replacement lock while the tree is being deleted.
+pub fn try_lock_database_for_removal(database: &Path) -> Result<LockAttempt, CliError> {
+    try_lock(database, true)
+}
+
+/// The outer lock of a database: a hidden file beside its directory, keyed by the directory and
+/// database names so two databases never share it. The key is a hash over the raw name bytes
+/// with the directory name's length in front (so `live-west` + `trackex.sqlite` and `live` +
+/// `west-trackex.sqlite` differ); the names, shortened, are only there for a person reading the
+/// directory. It is deliberately left behind by a removal: deleting it would let a process that
+/// already opened it lock a file nobody else can see.
+fn outer_lock_path(resolved: &Path) -> Option<PathBuf> {
+    let dir = resolved.parent()?;
+    let (dir_name, db_name) = (dir.file_name()?, resolved.file_name()?);
+    let mut key = (dir_name.len() as u64).to_be_bytes().to_vec();
+    key.extend_from_slice(&os_bytes(dir_name));
+    key.extend_from_slice(&os_bytes(db_name));
+    let key = token::hex(&token::sha256(&key)[..12]);
+    let short =
+        |name: &std::ffi::OsStr| name.to_string_lossy().chars().take(40).collect::<String>();
+    Some(dir.parent()?.join(format!(
+        ".{}-{}-{key}.lock",
+        short(dir_name),
+        short(db_name)
+    )))
+}
+
+#[cfg(unix)]
+fn os_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    name.to_string_lossy().into_owned().into_bytes()
+}
+
+/// The outer lock file [`try_lock_database_for_removal`] takes for `database`, without creating
+/// anything, so a caller can refuse a location before locking.
+pub fn outer_lock_for(database: &Path) -> Result<Option<PathBuf>, CliError> {
+    Ok(outer_lock_path(&resolved_database(database)?))
+}
+
+fn try_lock(database: &Path, removal: bool) -> Result<LockAttempt, CliError> {
+    let resolved = resolved_database(database)?;
+    let mut files = Vec::new();
+    let mut outer_held = None;
+    let mut take =
+        |path: PathBuf, mode: Mode, is_outer: bool| -> Result<Option<PathBuf>, CliError> {
+            match lock_sidecar(&path, database, mode)? {
+                Grab::Held(file) => {
+                    files.push(file);
+                    if is_outer {
+                        outer_held = Some(path);
+                    }
+                    Ok(None)
+                }
+                Grab::Busy => Ok(Some(path)),
+                Grab::Absent => Ok(None),
+            }
+        };
+    match outer_lock_path(&resolved) {
+        Some(outer) => {
+            let mode = if removal {
+                Mode::Required
+            } else {
+                Mode::Optional { create: !is_root() }
+            };
+            if let Some(busy) = take(outer, mode, true)? {
+                return Ok(LockAttempt::Busy(busy));
+            }
+        }
+        None if removal => {
+            return Err(CliError(format!(
+                "{} has no directory to keep an outer lock beside",
+                resolved.display()
+            )));
+        }
+        None => {}
+    }
+    let mut sidecar = resolved.into_os_string();
+    sidecar.push(".lock");
+    if let Some(busy) = take(PathBuf::from(sidecar), Mode::Required, false)? {
+        return Ok(LockAttempt::Busy(busy));
+    }
+    Ok(LockAttempt::Locked(DatabaseLock {
+        _files: files,
+        outer: outer_held,
+    }))
+}
+
+/// A plain exclusive lock beside `path` (created when missing), for callers that guard something
+/// other than a database and so need no outer lock.
+pub fn lock_file(path: &Path) -> Result<DatabaseLock, CliError> {
+    let mut sidecar = resolved_database(path)?.into_os_string();
+    sidecar.push(".lock");
+    let sidecar = PathBuf::from(sidecar);
+    match lock_sidecar(&sidecar, path, Mode::Required)? {
+        Grab::Held(file) => Ok(DatabaseLock {
+            _files: vec![file],
+            outer: None,
+        }),
+        Grab::Busy | Grab::Absent => Err(in_use(path)),
+    }
+}
+
+/// What a lock file must do when it cannot be opened.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Open or create it, or fail.
+    Required,
+    /// Skip it when it cannot be opened (and, without `create`, when it does not exist).
+    Optional { create: bool },
+}
+
+enum Grab {
+    Held(File),
+    Busy,
+    Absent,
+}
+
+/// Locks `path` without waiting. A failure of the lock itself is an error in both modes.
+fn lock_sidecar(path: &Path, database: &Path, mode: Mode) -> Result<Grab, CliError> {
+    let create = !matches!(mode, Mode::Optional { create: false });
+    let file = match open_lock_file(path, database, create) {
+        Ok(file) => file,
+        Err(_) if matches!(mode, Mode::Optional { .. }) => return Ok(Grab::Absent),
+        Err(e) => return Err(CliError(format!("cannot open {}: {e}", path.display()))),
+    };
     match file.try_lock() {
-        Ok(()) => Ok(LockAttempt::Locked(DatabaseLock { _file: file })),
-        Err(TryLockError::WouldBlock) => Ok(LockAttempt::Busy(path)),
+        Ok(()) => Ok(Grab::Held(file)),
+        Err(TryLockError::WouldBlock) => Ok(Grab::Busy),
         Err(TryLockError::Error(e)) => {
             Err(CliError(format!("cannot lock {}: {e}", path.display())))
         }
     }
+}
+
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 /// `database` with symlinks resolved; a database not created yet resolves its directory.
@@ -508,12 +672,12 @@ fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
     }
 }
 
-/// Opens the lock sidecar read-only, creating it first when it is missing.
-fn open_lock_file(path: &Path, database: &Path) -> std::io::Result<File> {
+/// Opens the lock sidecar read-only, creating it first when it is missing (and `create`).
+fn open_lock_file(path: &Path, database: &Path, create: bool) -> std::io::Result<File> {
     loop {
         match File::open(path) {
             Ok(file) => return Ok(file),
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) if e.kind() == ErrorKind::NotFound && create => {}
             Err(e) => return Err(e),
         }
         let mut create = OpenOptions::new();
@@ -576,7 +740,13 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
         _ => PathBuf::from("pre-upgrade"),
     };
-    let path = backup::snapshot_file(&config.database, &dir, now_ms())?;
+    let dir_existed = std::fs::symlink_metadata(&dir).is_ok();
+    let made = backup::snapshot_file(&config.database, &dir, now_ms());
+    // Also after a failed snapshot: the directory may have been created by this process. The
+    // snapshot's own error is the one reported.
+    let handed = hand_run_files_to_owner(&dir, !dir_existed, made.as_ref().ok(), &config.database);
+    let path = made?;
+    handed?;
     eprintln!(
         "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
         migrations::LATEST,
@@ -586,6 +756,277 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         eprintln!("trackex-hub: removed older snapshot {}", old.display());
     }
     Ok(())
+}
+
+/// A privileged offline `migrate` creates `pre-upgrade/` and its snapshot as root, which would
+/// leave the service (running as the database's owner) unable to stage the next required
+/// snapshot, so the hub would exit before migrating. Hands the database's owner exactly what this
+/// run made: the snapshot it just published, and `dir` when this run created it. Nothing else in
+/// the directory is touched. Each is opened without following links, checked on the descriptor
+/// (the right kind, owned by this process, a single link) and changed through that descriptor.
+/// Without privilege the owner is already this process or cannot be changed, so a refused change
+/// is ignored; a privileged one that fails is an error, since the next start would fail.
+fn hand_run_files_to_owner(
+    dir: &Path,
+    dir_created: bool,
+    snapshot: Option<&PathBuf>,
+    database: &Path,
+) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(owner) = std::fs::metadata(database) else {
+            return Ok(());
+        };
+        let owner = (owner.uid(), owner.gid());
+        let result = give_with(dir, dir_created, snapshot, owner, &mut |file| {
+            std::os::unix::fs::fchown(file, Some(owner.0), Some(owner.1))
+        });
+        if let Err(e) = result
+            && is_root()
+        {
+            return Err(e);
+        }
+        if !dir_created
+            && is_root()
+            && std::fs::metadata(dir).is_ok_and(|m| (m.uid(), m.gid()) != owner)
+        {
+            eprintln!(
+                "trackex-hub: {} is not owned by the database's owner, so the service cannot make \
+                 its next snapshot there; run chown on it",
+                dir.display()
+            );
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, dir_created, snapshot, database);
+    Ok(())
+}
+
+/// [`hand_run_files_to_owner`] with the ownership change injected, so the choice of what is
+/// handed over can be tested without privilege. `owner` is the identity being given away to.
+#[cfg(unix)]
+fn give_with(
+    dir: &Path,
+    dir_created: bool,
+    snapshot: Option<&PathBuf>,
+    owner: (u32, u32),
+    chown: &mut dyn FnMut(&File) -> std::io::Result<()>,
+) -> Result<(), CliError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let fail = |what: &Path, e: std::io::Error| {
+        CliError(format!(
+            "cannot give {} to the database's owner ({e}); the service could not make its next \
+             snapshot",
+            what.display()
+        ))
+    };
+    let mut open = OpenOptions::new();
+    open.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC);
+    let Ok(dir_fd) = open.open(dir) else {
+        return Ok(());
+    };
+    let Ok(dir_meta) = dir_fd.metadata() else {
+        return Ok(());
+    };
+    if !dir_meta.is_dir() {
+        return Ok(());
+    }
+    let mut snapshot_found = false;
+    let mut give = |file: &File, meta: &std::fs::Metadata, path: &Path| {
+        if (meta.uid(), meta.gid()) == owner {
+            return Ok(());
+        }
+        chown(file).map_err(|e| fail(path, e))
+    };
+    if let Some(snapshot) = snapshot
+        && snapshot.parent() == Some(dir)
+        && let Some(name) = snapshot.file_name()
+        && let Ok(name) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(name))
+    {
+        // SAFETY: `dir_fd` is open for the whole call and `name` is a NUL-terminated name.
+        let raw = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if raw >= 0 {
+            // SAFETY: `raw` is a descriptor this call just opened and nothing else owns.
+            let file = unsafe { File::from_raw_fd(raw) };
+            if let Ok(meta) = file.metadata()
+                && meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == me
+            {
+                snapshot_found = true;
+                give(&file, &meta, snapshot)?;
+            }
+        }
+    }
+    // The directory goes only together with the snapshot found inside the very descriptor being
+    // changed, so a directory swapped in after creation (it would not hold this run's snapshot)
+    // is left alone.
+    if dir_created && snapshot_found && dir_meta.uid() == me {
+        give(&dir_fd, &dir_meta, dir)?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn scratch(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("trackex-owner-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// The files `give_with` handed over, by name, for an owner nobody here has.
+    fn handed(dir: &Path, created: bool, snapshot: Option<&PathBuf>) -> Vec<String> {
+        let mut names = Vec::new();
+        give_with(
+            dir,
+            created,
+            snapshot,
+            (u32::MAX - 1, u32::MAX - 1),
+            &mut |file| {
+                let meta = file.metadata().unwrap();
+                let found = std::fs::read_dir(dir)
+                    .unwrap()
+                    .flatten()
+                    .find(|e| e.metadata().is_ok_and(|m| m.ino() == meta.ino()))
+                    .map_or_else(
+                        || "<dir>".to_owned(),
+                        |e| e.file_name().to_string_lossy().into(),
+                    );
+                names.push(found);
+                Ok(())
+            },
+        )
+        .unwrap();
+        names
+    }
+
+    /// Only the snapshot this run published is handed over: not a file already in the directory,
+    /// not an older snapshot, and the directory only when this run created it.
+    #[test]
+    fn a_root_migration_hands_over_only_what_it_made() {
+        let root = scratch("only");
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir(&dir).unwrap();
+        write(&dir.join("restore-notes.txt"), "keep");
+        write(&dir.join("trackex-20250101T000000Z.sqlite"), "older");
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
+
+        assert_eq!(
+            handed(&dir, false, Some(&fresh)),
+            ["trackex-20260101T000000Z.sqlite"]
+        );
+        assert_eq!(
+            handed(&dir, true, Some(&fresh)),
+            ["trackex-20260101T000000Z.sqlite", "<dir>"]
+        );
+        assert!(handed(&dir, false, None).is_empty());
+        // Without this run's snapshot in it, a "created" directory is not trusted either.
+        assert!(handed(&dir, true, None).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A snapshot with another name (a hard link into a separate backup directory) would change
+    /// that name's inode too, so it is never handed over; nor is a link or a non-snapshot path.
+    #[test]
+    fn a_root_migration_never_hands_over_a_linked_file() {
+        let root = scratch("links");
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir(&dir).unwrap();
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
+        std::fs::hard_link(&fresh, root.join("other-backup.sqlite")).unwrap();
+        assert!(handed(&dir, false, Some(&fresh)).is_empty());
+
+        let target = root.join("elsewhere");
+        write(&target, "x");
+        let link = dir.join("trackex-20260102T000000Z.sqlite");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(handed(&dir, false, Some(&link)).is_empty());
+
+        // A path outside the directory is not this run's snapshot.
+        let stray = root.join("stray.sqlite");
+        write(&stray, "x");
+        assert!(handed(&dir, false, Some(&stray)).is_empty());
+
+        // A linked directory is not walked at all, created or not.
+        let linked = root.join("linked-dir");
+        std::os::unix::fs::symlink(&dir, &linked).unwrap();
+        assert!(handed(&linked, true, Some(&linked.join("x"))).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The identity the database is given to: another user and group as root, otherwise another
+    /// group of the current user (the one change an ordinary user can make). `None` skips.
+    fn other_owner() -> Option<(u32, u32)> {
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        if is_root() {
+            return Some((4242, 4243));
+        }
+        let mut groups = [0 as libc::gid_t; 64];
+        let n = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+        let n = usize::try_from(n).ok()?;
+        groups[..n]
+            .iter()
+            .copied()
+            .find(|g| *g != gid)
+            .map(|g| (uid, g))
+    }
+
+    /// End to end with a real ownership change (root, or a user with a second group): the new
+    /// snapshot and the new directory change, an old snapshot beside them does not, and the modes
+    /// stay private.
+    #[test]
+    fn privileged_migration_hands_snapshots_to_the_database_owner() {
+        let Some((uid, gid)) = other_owner() else {
+            eprintln!("skipped: no other group to give files to");
+            return;
+        };
+        let root = scratch("real");
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let database = root.join("trackex.sqlite");
+        write(&database, "db");
+        let older = dir.join("trackex-20250101T000000Z.sqlite");
+        write(&older, "older");
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
+        std::os::unix::fs::chown(&database, Some(uid), Some(gid)).unwrap();
+        let before = std::fs::metadata(&older).unwrap().gid();
+
+        hand_run_files_to_owner(&dir, true, Some(&fresh), &database).unwrap();
+
+        for path in [&dir, &fresh] {
+            let meta = std::fs::metadata(path).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), (uid, gid), "{}", path.display());
+        }
+        assert_eq!(std::fs::metadata(&older).unwrap().gid(), before);
+        assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&fresh).unwrap().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// Pre-upgrade snapshots kept: a start that keeps failing its migration never fills the disk.
@@ -940,16 +1381,34 @@ pub fn init(path: &Path, bind: SocketAddr, host: &str, database: &Path) -> Resul
     }
     create_private_dir(state_dir(&config.database))?;
     check_private_state(&config.database)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| match e.kind() {
-            ErrorKind::AlreadyExists => already_exists(path),
-            _ => CliError(format!("cannot write {}: {e}", path.display())),
-        })?;
-    std::io::Write::write_all(&mut file, text.as_bytes())?;
-    file.sync_all()?;
+    let stage_dir = path.with_file_name(format!(
+        ".trackex-config-{}.tmp",
+        token::hex(&token::random_bytes::<8>())
+    ));
+    let write_error = |e| CliError(format!("cannot write {}: {e}", path.display()));
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+    directory.create(&stage_dir).map_err(write_error)?;
+    let staged = stage_dir.join("config");
+    let published = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        // The private directory protects the file until publication while preserving the umask.
+        let mut file = File::create_new(&staged)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::hard_link(&staged, path)
+    })();
+    let _ = std::fs::remove_file(&staged);
+    let _ = std::fs::remove_dir(&stage_dir);
+    published.map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => already_exists(path),
+        _ => write_error(e),
+    })?;
     println!("wrote {}", path.display());
     println!("hub address for phones: {}", config.hub_url());
     if let Some(warning) = wildcard_warning(&config) {

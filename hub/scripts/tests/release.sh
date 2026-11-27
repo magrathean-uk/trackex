@@ -135,6 +135,22 @@ run() { # <out dir> [args...]: runs release-hub.sh with the stubs; stdout+stderr
   code=$?
   set -e
 }
+foreign="$tmp/foreign-with-marker"
+mkdir "$foreign"
+printf "Other release\n" > "$foreign/RELEASE.txt"
+printf "keep\n" > "$foreign/keep.txt"
+run "$foreign"
+if [ "$code" = 1 ] && grep -qxF "Other release" "$foreign/RELEASE.txt" \
+  && [ -f "$foreign/keep.txt" ] && [ ! -s "$tmp/calls" ]; then
+  pass "unrelated release marker and files preserved"
+else
+  fail "unrelated release marker or files were replaced"
+fi
+if [ "${1:-}" = "--output-guard-only" ]; then
+  [ "$bad" -eq 0 ]
+  exit
+fi
+
 sums_cover_all() { # <dir>: SHA256SUMS verifies and lists every file but itself
   local dir="$1" listed actual
   (cd "$dir" && shasum -a 256 -c --quiet SHA256SUMS) || return 1
@@ -174,6 +190,13 @@ grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not n
 pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
 # The Docker kit holds the build context, compose, the guides and the notices, and was built.
+mkdir "$tmp/unpacked-kit"
+if tar -xzf "$rel/trackex-hub-docker-$version.tar.gz" -C "$tmp/unpacked-kit" 2>/dev/null \
+  && cmp -s "$hub_dir/Cargo.lock" "$tmp/unpacked-kit/trackex-hub-docker-$version/Cargo.lock"; then
+  pass "Docker kit archive preserves the lockfile"
+else
+  fail "Docker kit archive is missing or incomplete"
+fi
 tar -tzf "$rel/trackex-hub-docker-$version.tar.gz" | sed "s|^trackex-hub-docker-$version/||" > "$tmp/kit"
 for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock src/main.rs migrations/ examples/ \
   packaging/linux/docker-entrypoint.sh LICENSE NOTICE THIRD-PARTY-NOTICES.md README.md \

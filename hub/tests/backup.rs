@@ -59,19 +59,22 @@ const NOW: i64 = 1_781_420_570_000; // 2026-06-14T07:02:50Z
 #[test]
 fn backup_snapshot_holds_exactly_the_points_written_before_it() {
     let dir = TempDir::new("points");
-    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
+    let database = dir.0.join("hub.sqlite");
+    let mut store = Store::open(&database).unwrap();
     let before: BTreeSet<i64> = (0..50).map(|i| NOW + i * 1000).collect();
     for ts in &before {
         assert!(insert_point(store.conn(), &point(*ts)).unwrap());
     }
 
+    let pending = store.conn_mut().transaction().unwrap();
+    for i in 50..80 {
+        assert!(insert_point(&pending, &point(NOW + i * 1000)).unwrap());
+    }
     let out = dir.0.join("out");
-    let snap = backup::snapshot(store.conn(), &out, NOW).unwrap();
+    let snap = backup::snapshot_file(&database, &out, NOW).unwrap();
     assert_eq!(snap, out.join("trackex-20260614T070250Z.sqlite"));
 
-    for i in 50..80 {
-        assert!(insert_point(store.conn(), &point(NOW + i * 1000)).unwrap());
-    }
+    pending.commit().unwrap();
     assert_eq!(timestamps(store.conn()).len(), 80);
 
     let copy = Connection::open_with_flags(&snap, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();

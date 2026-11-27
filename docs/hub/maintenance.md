@@ -9,7 +9,7 @@ Before a new version changes the database, the hub saves a copy of it in `pre-up
 | pipx | `pipx upgrade trackex-hub`, then `trackex-hub setup` (it restarts the hub on the new version) |
 | Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it, then choose **Stop Hub** and **Start Hub** so the new hub runs. |
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
-| Docker | Unpack the new kit, copy your `.env` into it, optionally `docker load` the new image, then `docker compose up -d --build` from the new kit. The `trackex-hub_trackex-hub` volume carries over. |
+| Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
 Read `RELEASE.txt` for the version. There are no automatic updates; check the downloads page now and then.
 
@@ -59,7 +59,7 @@ docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
 
 ### Restore
 
-Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
+Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; if it prints "the hub also runs as a system service", that service is `trackex-hub-<user>.service` (your login name) and uninstall has not stopped it: run the stop command it prints and carry on only when that command succeeds; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Before replacing anything, check that no hub still has the database: `systemctl is-active trackex-hub-<user>.service` (pipx fallback) or `systemctl is-active trackex-hub` (Debian) must print `inactive` or say the unit does not exist, and `ps aux | grep trackex-hub` must show no hub started in a terminal. Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
 
 ## Uninstall
 

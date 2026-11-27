@@ -14,6 +14,12 @@ OVERLAP_GAP_S = 120
 TOLERANCES_M = (2.0, 8.0, 25.0, 60.0)  # simplification levels 0, 1, 2, 3
 KEEP_MARGIN_M = TOLERANCES_M[3]
 VISIT_RADIUS_M = 50.0
+# Largest zone or deleted-area radius.
+MAX_CIRCLE_RADIUS_M = 5000.0
+# Longest simplified chord: tiles draw no segment of 5 km or more, so a continuous route keeps drawing.
+MAX_CHORD_M = 4000.0
+# Every this many points of a segment (index a multiple of it) is a forced vertex, bounding simplification work.
+MAX_STRETCH_POINTS = 256
 # A line touching a rim within this distance (coordinate rounding) does not enter the circle.
 RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
@@ -73,8 +79,24 @@ def haversine_m(a, b):
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 
+def unwrapped(lon, reference):
+    """lon, or the same meridian 360 degrees east or west, whichever lies within 180 degrees of
+    reference: longitude differences run the short way round (unchanged away from the antimeridian)."""
+    d = lon - reference
+    if d > 180:
+        return lon - 360 * math.floor((d + 180) / 360)
+    if d < -180:
+        return lon + 360 * math.floor((180 - d) / 360)
+    return lon
+
+
 def project(origin_lat, origin_lon, lat, lon):
-    """Local equirectangular metres around an origin."""
+    """Local equirectangular metres around an origin, longitude the short way."""
+    return _plane(origin_lat, origin_lon, lat, unwrapped(lon, origin_lon))
+
+
+def _plane(origin_lat, origin_lon, lat, lon):
+    """project for a longitude already placed the way it should run (no unwrapping)."""
     x = math.radians(lon - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
     y = math.radians(lat - origin_lat) * EARTH_RADIUS_M
     return x, y
@@ -100,8 +122,13 @@ def point_segment_distance(p, a, b):
 
 def edge_circle_gap(a, b, circle):
     """Metres between the raw edge a-b (points) and the circle's rim; negative when it enters."""
-    pa = project(circle["lat"], circle["lon"], a["lat"], a["lon"])
-    pb = project(circle["lat"], circle["lon"], b["lat"], b["lon"])
+    # b is placed the short way from a; the pair then moves together by the shift that brings its
+    # midpoint within half a world of the centre, so both orders measure alike.
+    b_short = unwrapped(b["lon"], a["lon"])
+    middle = (a["lon"] + b_short) / 2
+    shift = unwrapped(middle, circle["lon"]) - middle
+    pa = _plane(circle["lat"], circle["lon"], a["lat"], a["lon"] + shift)
+    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_short + shift)
     return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
 
 
@@ -131,9 +158,10 @@ def mark_keep(points, circles):
                 p["keep"] = True
 
 
-def delete_area(points, circle):
-    """Apply interface 5 delete-area: return (remaining points, deleted count)."""
-    remaining, deleted = [], 0
+def delete_area(points, circle, deleted_keys=()):
+    """Apply interface 5 delete-area: return (remaining points, deleted count). `deleted_keys`
+    holds the (device_id, epoch ms, source) tombstones already recorded."""
+    remaining, deleted, tombstones = [], 0, list(deleted_keys)
     for seq in source_sequences(points).values():
         removed_before = False
         prev = None
@@ -141,6 +169,7 @@ def delete_area(points, circle):
             if point_circle_gap(p, circle) < 0:
                 deleted += 1
                 removed_before = True
+                tombstones.append((p.get("device_id", ""), epoch_ms(p), p["source"]))
                 continue
             if removed_before or (prev is not None and edge_circle_gap(prev, p, circle) < 0):
                 p["break_before"] = True
@@ -148,7 +177,37 @@ def delete_area(points, circle):
             prev = p
             remaining.append(p)
     mark_keep(remaining, [circle])
+    guard_drawn_edges(remaining, circle, tombstones)
     return sorted(remaining, key=sort_key), deleted
+
+
+def guard_drawn_edges(points, circle, deleted_keys):
+    """The delete-area rule on every edge a local day can draw: each pair of consecutive points of
+    one source on the day (visit points skipped, hidden points included) that no break_before,
+    tombstone or SEGMENT_GAP_S gap keeps apart. With mixed UTC offsets such a pair need not be
+    neighbours in source order, and a point of another source between them keeps them apart only
+    until an import undo removes it. An edge that enters the circle breaks before its later point;
+    one within KEEP_MARGIN_M keeps both ends."""
+    deleted = {}
+    for _, t, source in deleted_keys:
+        deleted.setdefault(source, []).append(t)
+    for day_points in by_day(points).values():
+        last = {}
+        for b in sorted(day_points, key=sort_key):
+            if b["event"] is not None:
+                continue
+            a = last.get(b["source"])
+            last[b["source"]] = b
+            if a is None or b["break_before"] or epoch_ms(b) - epoch_ms(a) > SEGMENT_GAP_S * 1000:
+                continue
+            if any(epoch_ms(a) < t < epoch_ms(b) for t in deleted.get(b["source"], ())):
+                continue
+            gap = edge_circle_gap(a, b, circle)
+            if gap < 0:
+                b["break_before"] = True
+            elif gap <= KEEP_MARGIN_M:
+                a["keep"] = True
+                b["keep"] = True
 
 
 def delete_keys(points, source, run, timestamps):
@@ -261,29 +320,59 @@ def day_summary(day, day_points):
 
 # ---------------------------------------------------------------- simplification
 
-def _dp(xy, lo, hi, tol, keep_idx):
-    """Douglas-Peucker over xy[lo..hi]; first index wins a tie; adds kept indices."""
+def window_xy(seg, lo, hi):
+    """{index: (x, y)}, the planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
+    seg[lo], east-west metres scaled at the stretch's smallest absolute latitude moved
+    MAX_CIRCLE_RADIUS_M towards the equator; the centre of a circle the stretch can enter is no
+    closer to the equator than that, so no distance is shorter than around such a circle
+    (interface 3 rule 6)."""
+    lats = [p["lat"] for p in seg[lo:hi + 1]]
+    south, north = min(lats), max(lats)
+    nearest = 0.0 if south <= 0.0 <= north else math.radians(min(abs(south), abs(north)))
+    x_scale = EARTH_RADIUS_M * math.cos(max(0.0, nearest - MAX_CIRCLE_RADIUS_M / EARTH_RADIUS_M))
+    o = seg[lo]
+    xy, lon = {}, o["lon"]
+    # Each point is placed the short way from the one before.
+    for i in range(lo, hi + 1):
+        lon = unwrapped(seg[i]["lon"], lon)
+        xy[i] = (math.radians(lon - o["lon"]) * x_scale, math.radians(seg[i]["lat"] - o["lat"]) * EARTH_RADIUS_M)
+    return xy
+
+
+def _dp(seg, lo, hi, tol, keep_idx):
+    """Douglas-Peucker over seg[lo..hi]; first index wins a tie; adds kept indices."""
+    if hi - lo < 2:
+        return
+    xy = window_xy(seg, lo, hi)
+    a, b = xy[lo], xy[hi]
     best, best_i = -1.0, None
     for i in range(lo + 1, hi):
-        d = point_segment_distance(xy[i], xy[lo], xy[hi])
+        d = point_segment_distance(xy[i], a, b)
         if d > best:
             best, best_i = d, i
-    if best_i is not None and best > tol:
+    if best_i is None or best <= tol:
+        # A chord the tiles would not draw splits at the stretch's middle point.
+        best_i = (lo + hi) // 2 if haversine_m(seg[lo], seg[hi]) > MAX_CHORD_M else None
+    if best_i is not None:
         keep_idx.add(best_i)
-        _dp(xy, lo, best_i, tol, keep_idx)
-        _dp(xy, best_i, hi, tol, keep_idx)
+        _dp(seg, lo, best_i, tol, keep_idx)
+        _dp(seg, best_i, hi, tol, keep_idx)
 
 
 def simplify(seg, level):
     """Interface 3 simplification of one segment; returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
-    o = seg[0]
-    xy = [project(o["lat"], o["lon"], p["lat"], p["lon"]) for p in seg]
-    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"]})
+    forced = {0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0}
+    # Both ends of a raw edge across the antimeridian: tiles never draw that edge, so these are
+    # where each approach ends on the map.
+    for i in range(len(seg) - 1):
+        if abs(seg[i + 1]["lon"] - seg[i]["lon"]) > 180:
+            forced |= {i, i + 1}
+    forced = sorted(forced)
     kept = set(forced)
     for lo, hi in zip(forced, forced[1:]):
-        _dp(xy, lo, hi, TOLERANCES_M[level], kept)
+        _dp(seg, lo, hi, TOLERANCES_M[level], kept)
     return [seg[i] for i in sorted(kept)]
 
 

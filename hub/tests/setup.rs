@@ -648,6 +648,8 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
 }
 
 #[test]
+/// The home folder, a direct child of it and a directory outside it are each refused with their
+/// own reason.
 fn setup_delete_data_refuses_a_directory_outside_home() {
     let home = scratch("refuse");
     let host = host(Os::Linux, &home);
@@ -657,7 +659,357 @@ fn setup_delete_data_refuses_a_directory_outside_home() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("refusing to delete"), "{error}");
+    assert!(error.contains("directly inside it"), "{error}");
+    assert!(
+        !error.contains("outside"),
+        "a home folder is not outside home: {error}"
+    );
     assert!(home.exists());
+
+    // A direct child of home gets the same reason, not "outside home".
+    layout.data_dir = home.join("trackex-hub");
+    std::fs::create_dir(&layout.data_dir).unwrap();
+    std::fs::write(layout.data_dir.join("keep"), "x").unwrap();
+    let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("directly inside it"), "{error}");
+    assert!(!error.contains("outside"), "{error}");
+    assert!(layout.data_dir.join("keep").exists());
+
+    // A directory outside home says so.
+    let elsewhere = scratch("refuse-elsewhere");
+    layout.data_dir = elsewhere.join("a/b");
+    let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("outside the home folder"), "{error}");
+}
+
+/// A real directory of the right depth that is not the hub's (a checkout that happens to have the
+/// hub's name) is refused as "not a hub directory", with the service untouched.
+#[test]
+fn setup_delete_data_refuses_a_directory_that_is_not_the_hubs() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("notmine-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        // Whatever sat at the path before is now a different tree: a checkout, no config, no db.
+        std::fs::remove_dir_all(&layout.data_dir).unwrap();
+        std::fs::create_dir_all(layout.data_dir.join("src")).unwrap();
+        std::fs::write(layout.data_dir.join("src/main.rs"), "fn main() {}").unwrap();
+        fake.take();
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not a hub directory"), "{os:?}: {error}");
+        assert!(fake.calls.is_empty(), "{os:?}: {:?}", fake.calls);
+        assert!(layout.data_dir.join("src/main.rs").exists());
+        assert!(layout.service_file.exists());
+    }
+}
+
+/// The Mac log directory is only deleted when it holds nothing but plain `.log` files.
+#[test]
+fn setup_delete_data_refuses_a_log_directory_with_other_content() {
+    let home = scratch("notlogs");
+    let host = host(Os::MacOs, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    let logs = layout.log_dir.clone().unwrap();
+    std::fs::create_dir_all(logs.join("notes")).unwrap();
+    std::fs::write(logs.join("notes/todo.txt"), "x").unwrap();
+    fake.take();
+    let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("not a hub directory"), "{error}");
+    assert!(fake.calls.is_empty() && layout.database.parent().unwrap().exists());
+    assert!(logs.join("notes/todo.txt").exists());
+}
+
+/// Review blocker: the home folders are relocated (`~/.local/share` points at `~/src`, which
+/// holds a checkout named like the hub's directory). Its leaf is a real directory two levels
+/// below home, but a component on the way is a redirect, so nothing is deleted.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_redirect_to_another_tree_inside_home() {
+    let home = scratch("redirect-inside");
+    let host = host(Os::Linux, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    let checkout = home.join("src/trackex-hub");
+    std::fs::create_dir_all(checkout.join(".git")).unwrap();
+    // The checkout holds a hub-looking config and database, so only the redirect can refuse it.
+    std::fs::write(checkout.join("config.toml"), "database = \"x\"\n").unwrap();
+    std::fs::write(checkout.join("trackex.sqlite"), "x").unwrap();
+    std::fs::remove_dir_all(home.join(".local/share")).unwrap();
+    std::os::unix::fs::symlink(home.join("src"), home.join(".local/share")).unwrap();
+    fake.take();
+
+    let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("redirect"), "{error}");
+    assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+    assert!(checkout.join(".git").exists() && checkout.join("trackex.sqlite").exists());
+}
+
+/// An installed layout whose first directory below home (`Library` or `.local`) is moved outside
+/// home and replaced by a symlink to it: every removal target resolves outside the home tree.
+#[cfg(unix)]
+fn install_behind_a_link(os: Os, tag: &str) -> (Host, Layout, PathBuf, Fake, PathBuf, PathBuf) {
+    let home = scratch(&format!("{tag}-{os:?}"));
+    let outside = scratch(&format!("{tag}-outside-{os:?}"));
+    let host = host(os, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    std::fs::write(&layout.database, "history").unwrap();
+    let first = layout
+        .data_dir
+        .strip_prefix(&home)
+        .unwrap()
+        .components()
+        .next()
+        .unwrap();
+    let linked = home.join(first);
+    let moved = outside.join("moved");
+    std::fs::rename(&linked, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &linked).unwrap();
+    // The service file may live under the moved tree too; it still has to be there afterwards.
+    fake.take();
+    (host, layout, exe, fake, moved, outside)
+}
+
+/// #104: a data directory that resolves outside home (a link above it) is refused before the
+/// service or any data changes.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_target_that_resolves_outside_home() {
+    for os in [Os::MacOs, Os::Linux] {
+        let (host, layout, exe, mut fake, moved, outside) = install_behind_a_link(os, "linked");
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("refusing to delete"), "{os:?}: {error}");
+        assert!(error.contains("redirect"), "{os:?}: {error}");
+        assert!(
+            fake.calls.is_empty(),
+            "{os:?}: service touched: {:?}",
+            fake.calls
+        );
+        assert!(layout.database.exists(), "{os:?}: data deleted");
+        assert!(layout.service_file.exists(), "{os:?}: service removed");
+        assert!(moved.exists() && outside.exists());
+    }
+}
+
+/// #104: a data or log directory that is itself a link is refused, even when it points inside
+/// home, and nothing else is changed.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_linked_data_or_log_directory() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("leaf-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "history").unwrap();
+        let mut dirs = vec![layout.data_dir.clone()];
+        dirs.extend(layout.log_dir.clone());
+        for dir in dirs {
+            let real = home.join("kept-real");
+            std::fs::create_dir_all(&real).unwrap();
+            std::fs::write(real.join("precious"), "x").unwrap();
+            let stash = home.join("stash");
+            if dir.exists() {
+                std::fs::rename(&dir, &stash).unwrap();
+            }
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&real, &dir).unwrap();
+            fake.take();
+            let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("refusing to delete"), "{os:?}: {error}");
+            assert!(fake.calls.is_empty(), "{os:?}: {:?}", fake.calls);
+            assert!(real.join("precious").exists());
+            std::fs::remove_file(&dir).unwrap();
+            if stash.exists() {
+                std::fs::rename(&stash, &dir).unwrap();
+            }
+            std::fs::remove_dir_all(&real).unwrap();
+        }
+    }
+}
+
+/// #117: the lock outlives the tree it guards. A start or migration that arrives after the tree
+/// is gone (the old lock file unlinked) still finds the database held.
+#[test]
+#[cfg(unix)]
+fn setup_removal_lock_survives_the_removed_tree() {
+    let home = scratch("lockoutlives");
+    let host = host(Os::Linux, &home);
+    let layout = Layout::for_host(&host);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe(&home), &options(), &mut fake).unwrap();
+    std::fs::write(&layout.database, "history").unwrap();
+
+    let held = match cli::try_lock_database_for_removal(&layout.database).unwrap() {
+        cli::LockAttempt::Locked(lock) => lock,
+        cli::LockAttempt::Busy(path) => panic!("busy: {}", path.display()),
+    };
+    let outer = held.outer().unwrap().to_path_buf();
+    assert!(
+        !outer.starts_with(&layout.data_dir),
+        "the lock lies in the tree it removes"
+    );
+    std::fs::remove_dir_all(&layout.data_dir).unwrap();
+    std::fs::create_dir_all(&layout.data_dir).unwrap();
+    assert!(
+        cli::lock_database(&layout.database).is_err(),
+        "a start took a replacement lock during removal"
+    );
+    drop(held);
+    assert!(cli::lock_database(&layout.database).is_ok());
+}
+
+/// #117: a finished removal leaves its lock beside the removed directory, never inside it, and
+/// every database command takes that same lock.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_keeps_the_lock_outside_the_tree_and_shares_it() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("lockshare-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "history").unwrap();
+        let outer = cli::outer_lock_for(&layout.database).unwrap().unwrap();
+        assert!(
+            outer.starts_with(layout.data_dir.parent().unwrap())
+                && !outer.starts_with(&layout.data_dir)
+        );
+
+        // A hub started the usual way holds the outer lock, so removal is refused. (Created here
+        // first: root never creates it, but opens one that exists.)
+        drop(cli::try_lock_database_for_removal(&layout.database).unwrap());
+        let hub = cli::lock_database(&layout.database).unwrap();
+        assert_eq!(hub.outer(), Some(outer.as_path()));
+        assert!(setup::uninstall(&host, &layout, &exe, true, &mut fake).is_err());
+        assert!(layout.database.exists());
+        drop(hub);
+
+        let done = setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
+        assert!(done.deleted_data && !layout.data_dir.exists());
+        assert!(outer.exists(), "{os:?}: the lock must outlive the removal");
+    }
+}
+
+/// #117: a database whose lock would have to live inside the removed tree (a nested database
+/// directory) is refused rather than deleted under an unstable lock.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_nested_database() {
+    let home = scratch("nested");
+    let host = host(Os::Linux, &home);
+    let layout = Layout::for_host(&host);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+    let nested = layout.data_dir.join("deeper/trackex.sqlite");
+    std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+    std::fs::write(&nested, "history").unwrap();
+    let config = std::fs::read_to_string(&layout.config).unwrap();
+    let config: String = config
+        .lines()
+        .map(|l| {
+            if l.trim_start().starts_with("database") {
+                format!("database = \"{}\"", nested.display())
+            } else {
+                l.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    std::fs::write(&layout.config, config).unwrap();
+    setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
+
+    let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("inside the data being deleted"), "{error}");
+    assert!(nested.exists());
+}
+
+/// #119: an installed user service takes precedence when this session cannot reach its manager,
+/// whichever config home the first install used; no competing system unit is offered.
+#[test]
+fn setup_does_not_offer_a_second_service_when_the_user_manager_is_unreachable() {
+    for xdg_second_session in [false, true] {
+        let home = scratch(&format!("manager-gone-{xdg_second_session}"));
+        let first = host(Os::Linux, &home);
+        let mut layout = Layout::for_host(&first);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let exe = exe(&home);
+        setup::install(&first, &layout, &exe, &options(), &mut Fake::linux()).unwrap();
+        assert!(layout.service_file.exists());
+
+        // The next session sees another XDG_CONFIG_HOME and cannot reach the manager.
+        let mut second = host(Os::Linux, &home);
+        if xdg_second_session {
+            second.xdg_config_home = Some(home.join("elsewhere"));
+        }
+        let mut layout = Layout::for_host(&second);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let mut fake = Fake {
+            failing: vec!["systemctl --user"],
+            ..Fake::linux()
+        };
+        let error = setup::install(&second, &layout, &exe, &options(), &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already runs the hub"), "{error}");
+        assert!(error.contains("login session"), "{error}");
+        assert!(
+            !home.join("trackex-hub/trackex-hub-tester.service").exists()
+                && !layout.data_dir.join("trackex-hub-tester.service").exists(),
+            "a system unit was written beside an existing user service"
+        );
+    }
+}
+
+/// Review: `state/live-west/trackex.sqlite` and `state/live/west-trackex.sqlite` once shared one
+/// outer lock name, so the second hub reported its database in use. Both are held at once now,
+/// and each still excludes a second holder of the same database.
+#[test]
+fn two_databases_beside_each_other_hold_their_locks_at_once() {
+    let home = scratch("lock-names");
+    let one = home.join("state/live-west/trackex.sqlite");
+    let two = home.join("state/live/west-trackex.sqlite");
+    for db in [&one, &two] {
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    }
+    let first = cli::lock_database(&one).unwrap();
+    let second = cli::lock_database(&two).unwrap();
+    assert_ne!(first.outer(), second.outer());
+    assert!(cli::lock_database(&one).is_err());
+    assert!(cli::lock_database(&two).is_err());
+    drop((first, second));
+    assert!(cli::lock_database(&one).is_ok());
 }
 
 fn parse(args: &[&str]) -> Result<Command, String> {
@@ -859,18 +1211,65 @@ fn setup_writes_private_files_whatever_the_umask() {
         );
         if os == Os::Linux {
             assert_eq!(mode(&home.join(".config")), 0o700);
-            // The sudo fallback's unit too.
+            // The sudo fallback's unit too (a fresh install: an existing user unit refuses it).
+            let home = scratch("umask-fallback");
+            let fresh = self::host(os, &home);
+            let mut layout = Layout::for_host(&fresh);
+            layout.system_unit_dir = home.join("etc-systemd-system");
             let mut fake = Fake {
                 failing: vec!["systemctl --user"],
                 ..Fake::linux()
             };
             let Installed::NeedsSudo { unit, .. } =
-                setup::install(&host, &layout, &exe(&home), &options(), &mut fake).unwrap()
+                setup::install(&fresh, &layout, &exe(&home), &options(), &mut fake).unwrap()
             else {
                 panic!("expected NeedsSudo");
             };
             assert_eq!(mode(&unit), 0o600);
         }
+    }
+}
+
+#[test]
+fn setup_retries_a_service_update_after_manager_failure() {
+    for (os, failed_command, retry_action) in [
+        (
+            Os::MacOs,
+            "/bin/launchctl bootout",
+            "/bin/launchctl bootstrap",
+        ),
+        (
+            Os::Linux,
+            "systemctl --user daemon-reload",
+            "systemctl --user restart",
+        ),
+    ] {
+        let home = scratch(&format!("retry-update-{os:?}"));
+        let host = host(os, &home);
+        let mut layout = Layout::for_host(&host);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        let install = |fake: &mut Fake| setup::install(&host, &layout, &exe, &options(), fake);
+        install(&mut fake).unwrap();
+        {
+            let _other_setup = cli::lock_file(&layout.config).unwrap();
+            assert!(install(&mut fake).is_err(), "{os:?}");
+        }
+        std::fs::write(&exe, b"updated hub binary").unwrap();
+        fake.failing.push(failed_command);
+        assert!(install(&mut fake).is_err(), "{os:?}");
+        fake.failing.clear();
+        fake.take();
+        assert!(matches!(
+            install(&mut fake).unwrap(),
+            Installed::Service { changed: true }
+        ));
+        assert!(
+            fake.take()
+                .iter()
+                .any(|call| call.starts_with(retry_action))
+        );
     }
 }
 
@@ -1051,7 +1450,7 @@ fn setup_uninstall_refuses_when_the_stop_is_unconfirmed() {
     }
 }
 
-/// `--delete-data` takes the hub's own database lock first: a hub holding it (a foreground
+/// `--delete-data` takes the hub's own database lock (before deleting anything): a hub holding it (a foreground
 /// `serve`, another service manager) stops the delete, with no service of this user installed.
 #[test]
 fn setup_delete_data_refuses_while_a_hub_holds_the_database() {

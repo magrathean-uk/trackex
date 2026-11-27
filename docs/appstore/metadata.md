@@ -131,7 +131,7 @@ Result: 4+.
 |---|---|
 | Bundle id | com.magrathean.trackex (registered; the Watch app and widget ids are registered too) |
 | SKU | trackex |
-| Price | Free, no in-app purchases (pending G's answer to plan question 2) |
+| Price | Free, with no in-app purchases |
 | Availability | iPhone only; the Watch app ships inside the iPhone app; not on Mac or Vision Pro |
 | Licence agreement | Apple's standard EULA |
 | Content rights | No third-party content |

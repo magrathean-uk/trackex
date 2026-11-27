@@ -6,10 +6,10 @@
 //! the run is removed and the key tombstoned in `deleted_keys`; a key with no stored row is
 //! tombstoned (so a batch still on its way is dropped when it lands); a stored row with another
 //! token or none is left alone, with no tombstone, and counted as kept (DEC-060). Every new
-//! tombstone clears the geometry and summary of each local day holding a point of the source on
-//! both sides of it (`geometry::days_spanning`; with mixed UTC offsets near midnight that day can
-//! lie apart from the key's neighbours), since the line is broken across it when drawn
-//! (`geo::gaps`). It then sets `break_before` on every
+//! tombstone clears the geometry and summary of each local day holding a point of the source
+//! within 600 s on both sides of it (`geometry::days_spanning`; with mixed UTC offsets near
+//! midnight that day can lie apart from the key's neighbours), since the line is broken across it
+//! when drawn (`geo::gaps`). It then sets `break_before` on every
 //! remaining point that followed a removed point in its source sequence (the neighbour relation of
 //! `delete.rs`) and clears the cached geometry of every day that changed, taken from the stored
 //! rows. `day_index` follows through its triggers.
@@ -210,41 +210,62 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
 }
 
 /// The remaining points of `source` that directly follow a removed point in the source sequence
-/// (`ts_ms`, then device) and have no break yet, with their days. The scan starts at the earliest
-/// named key and stops at the first remaining point after the latest one.
+/// (`ts_ms`, then device) and have no break yet, with their days. Each named key is sought on its
+/// own and read on only to the first remaining point after it, so widely spaced keys never walk
+/// the history between them.
 fn breaks_after(
     conn: &Connection,
     source: &str,
     wanted: &BTreeSet<i64>,
     removed: &HashSet<i64>,
 ) -> Result<Vec<(i64, String)>, StoreError> {
-    let (Some(first), Some(last)) = (wanted.first(), wanted.last()) else {
-        return Ok(Vec::new());
-    };
-    let mut stmt = conn.prepare(
+    Ok(breaks_after_counted(conn, source, wanted, removed)?.0)
+}
+
+/// As [`breaks_after`], with the number of rows it read.
+fn breaks_after_counted(
+    conn: &Connection,
+    source: &str,
+    wanted: &BTreeSet<i64>,
+    removed: &HashSet<i64>,
+) -> Result<(Vec<(i64, String)>, usize), StoreError> {
+    let mut stmt = conn.prepare_cached(
         "SELECT id, ts_ms, day, break_before FROM points
          WHERE source = ?1 AND ts_ms >= ?2 ORDER BY ts_ms, device_id",
     )?;
-    let mut rows = stmt.query(params![source, first])?;
-    let mut out = Vec::new();
-    let mut removed_before = false;
-    while let Some(r) = rows.next()? {
-        let id: i64 = r.get(0)?;
-        let ts: i64 = r.get(1)?;
-        if removed.contains(&id) {
-            removed_before = true;
+    let mut out = std::collections::BTreeMap::new();
+    let mut read = 0;
+    // Where the last walk stopped: a key before it was read through already, so a run of
+    // adjacent undone keys is walked once, not once per key.
+    let mut walked_to = i64::MIN;
+    for &key in wanted {
+        if key < walked_to {
             continue;
         }
-        let break_before: bool = r.get(3)?;
-        if removed_before && !break_before {
-            out.push((id, r.get(2)?));
-        }
-        removed_before = false;
-        if ts > *last {
-            break;
+        let mut rows = stmt.query(params![source, key])?;
+        let mut after_removed = false;
+        while let Some(r) = rows.next()? {
+            read += 1;
+            let id: i64 = r.get(0)?;
+            walked_to = r.get(1)?;
+            if removed.contains(&id) {
+                after_removed = true;
+                continue;
+            }
+            if after_removed {
+                let break_before: bool = r.get(3)?;
+                if !break_before {
+                    out.insert(id, r.get(2)?);
+                }
+                break;
+            }
+            // Rows of the key's own instant that sort before its point precede it.
+            if r.get::<_, i64>(1)? > key {
+                break;
+            }
         }
     }
-    Ok(out)
+    Ok((out.into_iter().collect(), read))
 }
 
 #[cfg(test)]
@@ -302,5 +323,59 @@ mod tests {
             many.join(",")
         );
         assert_eq!(code(body.as_bytes()), "invalid_body");
+    }
+
+    /// Issue #116: two undone keys a year apart with a long history of the source between them.
+    /// Finding the points after them reads only the rows next to each key.
+    #[test]
+    fn delete_keys_successors_read_only_rows_next_to_each_key() {
+        let dir = std::env::temp_dir().join(format!("trackex-undo-span-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut store = crate::store::Store::open(&dir.join("hub.sqlite")).unwrap();
+        let t0 = 1_781_420_400_000_i64;
+        let year = 365 * 86_400_000_i64;
+        let tx = store.conn_mut().transaction().unwrap();
+        let mut ids = Vec::new();
+        for ts in [t0, t0 + 10_000, t0 + year, t0 + year + 10_000]
+            .into_iter()
+            .chain((1..=2_000).map(|i| t0 + i * 3_600_000))
+        {
+            let p = crate::store::points::NewPoint {
+                device_id: IMPORT_DEVICE_ID.into(),
+                ts_ms: ts,
+                utc_offset_min: 0,
+                lat: 50.0,
+                lon: 10.0,
+                altitude: None,
+                horizontal_accuracy: 5.0,
+                speed: 1.0,
+                course: -1.0,
+                source: Source::Gpx,
+                event: None,
+                synthetic: false,
+                break_before: false,
+                keep: false,
+                import_run: None,
+            };
+            crate::store::points::insert_point(&tx, &p).unwrap();
+            ids.push(tx.last_insert_rowid());
+        }
+        tx.commit().unwrap();
+        let wanted: BTreeSet<i64> = [t0, t0 + year].into();
+        let removed: HashSet<i64> = [ids[0], ids[2]].into();
+        let (breaks, read) = breaks_after_counted(store.conn(), "gpx", &wanted, &removed).unwrap();
+        let after: Vec<i64> = breaks.iter().map(|b| b.0).collect();
+        assert_eq!(after, [ids[1], ids[3]]);
+        assert!(read <= 4, "{read} rows read");
+        // A whole run undone (the usual case): the hourly points 1 to 1,999 are walked once.
+        let wanted: BTreeSet<i64> = (1..2_000).map(|i| t0 + i * 3_600_000).collect();
+        let removed: HashSet<i64> = ids[4..4 + 1_999].iter().copied().collect();
+        let (breaks, read) = breaks_after_counted(store.conn(), "gpx", &wanted, &removed).unwrap();
+        let after: Vec<i64> = breaks.iter().map(|b| b.0).collect();
+        assert_eq!(after, [ids[4 + 1_999]]);
+        assert!(read <= 2_001, "{read} rows read");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -941,6 +941,17 @@ class NewVocabularySummaryTests(LogDirTest):
         _, out = run(["summary", self.dir])
         self.assertIn("Q5: watch fixes by source: gps 1, phone 1", out)
 
+    def test_q5_counts_old_fixes_alongside_newer_summaries(self):
+        log = Log()
+        log.add(T0, "watch", "fix", source="phone")
+        log.lines[-1]["build"] = "6"
+        log.summary(T0 + 10, gps=3)
+        log.add(T0 + 11, "watch", "fix", source="gps")
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Q5: watch fixes by source: gps 3, phone 1", out)
+
     def test_q2_and_q6_use_presence_lines(self):
         log = Log()
         log.add(T0, "watch", "session", event="tracking_start", trigger="auto", touches=0, mechanism="A")

@@ -4,8 +4,11 @@
 //! changes nothing that is already right, and restarts the hub only when its service definition
 //! changed: the definition names the program's path, version and a fingerprint of the binary and
 //! the config, so a `pipx upgrade` or an edited port restarts the hub. `setup --uninstall` removes
-//! the service and keeps the data unless `--delete-data`, which first takes the hub's own database
-//! lock and keeps it while the data is deleted.
+//! the service and keeps the data unless `--delete-data`, which first checks that every directory
+//! it would remove is the hub's own, two or more levels inside the home folder and not behind a
+//! symlink, then takes the hub's own
+//! database lock (and an outer lock kept beside the data directory) and keeps both while the data
+//! is deleted.
 //!
 //! The macOS service is the one the Trackex Hub menu-bar app installs (same label, data directory
 //! and logs), so a computer runs one hub whichever way it was installed. One owner rule on both
@@ -16,7 +19,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -527,6 +530,9 @@ pub fn install(
     write_config_if_missing(layout, options, sys)?;
     make_config_private(layout)?;
     check_config_and_state(layout)?;
+    // Keep concurrent setup runs from clearing each other's pending update.
+    let _setup_lock = cli::lock_file(&layout.config)?;
+    refuse_other_install(layout, exe)?;
     match host.os {
         Os::MacOs => install_launch_agent(host, layout, exe, sys),
         Os::Linux => install_systemd(host, layout, exe, sys),
@@ -704,6 +710,16 @@ fn write_if_changed(path: &Path, text: &str) -> Result<bool, CliError> {
     Ok(true)
 }
 
+fn write_service_update(layout: &Layout, definition: &str) -> Result<(PathBuf, bool), CliError> {
+    let pending = layout.data_dir.join("service-update-pending");
+    if !std::fs::read_to_string(&layout.service_file).is_ok_and(|old| old == definition) {
+        write_if_changed(&pending, "")?;
+    }
+    let changed = write_if_changed(&layout.service_file, definition)?;
+    let still_pending = changed || pending.try_exists()?;
+    Ok((pending, still_pending))
+}
+
 fn install_launch_agent(
     host: &Host,
     layout: &Layout,
@@ -713,7 +729,7 @@ fn install_launch_agent(
     if let Some(logs) = &layout.log_dir {
         cli::create_private_dir(logs)?;
     }
-    let changed = write_if_changed(&layout.service_file, &launch_agent_plist(exe, layout))?;
+    let (pending, changed) = write_service_update(layout, &launch_agent_plist(exe, layout))?;
     let domain = format!("gui/{}", host.uid);
     let target = format!("{domain}/{LAUNCHD_LABEL}");
     let loaded = sys
@@ -730,6 +746,7 @@ fn install_launch_agent(
     } else {
         bootstrap(sys, &domain, &plist)?;
     }
+    remove_file(&pending)?;
     Ok(Installed::Service { changed })
 }
 
@@ -744,6 +761,17 @@ fn bootstrap(sys: &mut dyn System, domain: &str, plist: &str) -> Result<(), CliE
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
         }
     }
+}
+
+/// An installed per-user unit, looked for where this session says it lives and where a session
+/// without `XDG_CONFIG_HOME` puts it.
+fn existing_user_unit(host: &Host, layout: &Layout) -> Option<PathBuf> {
+    [
+        layout.service_file.clone(),
+        host.home.join(".config/systemd/user").join(SYSTEMD_UNIT),
+    ]
+    .into_iter()
+    .find(|unit| unit.symlink_metadata().is_ok())
 }
 
 fn install_systemd(
@@ -772,11 +800,22 @@ fn install_systemd(
         .run("systemctl", &["--user", "show-environment"])
         .is_ok_and(|r| r.success);
     if !user_manager {
+        // A user service installed earlier (here or from a session with another XDG_CONFIG_HOME)
+        // still wins: a second, system-wide one would fight it for the port at every boot.
+        if let Some(existing) = existing_user_unit(host, layout) {
+            return Err(CliError(format!(
+                "{} already runs the hub as a user service, but this session cannot reach your \
+                 systemd user manager, so no second service was set up; run trackex-hub setup \
+                 from your own login session (not through sudo or su, and with the same \
+                 XDG_CONFIG_HOME as the first install)",
+                existing.display()
+            )));
+        }
         write_if_changed(&unit, &system_definition)?;
         let command = system_unit_command(&unit, &system_name, &layout.system_unit_dir);
         return Ok(Installed::NeedsSudo { unit, command });
     }
-    let changed = write_if_changed(&layout.service_file, &systemd_unit(exe, layout, None))?;
+    let (pending, changed) = write_service_update(layout, &systemd_unit(exe, layout, None))?;
     run_ok(sys, "systemctl", &["--user", "daemon-reload"])?;
     run_ok(sys, "systemctl", &["--user", "enable", SYSTEMD_UNIT])?;
     // A hub that crash-looped earlier (a port in use, a state mode the hub refused) has hit the
@@ -784,6 +823,7 @@ fn install_systemd(
     let _ = sys.run("systemctl", &["--user", "reset-failed", SYSTEMD_UNIT]);
     let action = if changed { "restart" } else { "start" };
     run_ok(sys, "systemctl", &["--user", action, SYSTEMD_UNIT])?;
+    remove_file(&pending)?;
     ensure_linger(host, layout, sys);
     Ok(Installed::Service { changed })
 }
@@ -925,13 +965,38 @@ fn lock_holders(sys: &mut dyn System, sidecar: &Path) -> Option<String> {
 /// Takes the hub's own lock on every database the data directory holds, the proof that no hub
 /// uses it; the locks are kept until the caller drops them, after the delete. A held lock refuses
 /// and names the holder.
-fn lock_data(layout: &Layout, sys: &mut dyn System) -> Result<Vec<cli::DatabaseLock>, CliError> {
+///
+/// A database inside a directory being removed takes the outer lock too (kept beside that
+/// directory, so it survives the removal and no start or migration can take a replacement lock
+/// meanwhile); one whose outer lock would lie inside the tree is refused.
+fn lock_data(
+    layout: &Layout,
+    sys: &mut dyn System,
+    targets: &[Target],
+) -> Result<Vec<cli::DatabaseLock>, CliError> {
     let mut locks = Vec::new();
     for database in databases(layout) {
-        if !database.parent().is_some_and(Path::is_dir) {
+        let Some(parent) = database.parent().filter(|p| p.is_dir()) else {
             continue;
-        }
-        match cli::try_lock_database(&database)
+        };
+        let doomed = parent
+            .canonicalize()
+            .is_ok_and(|parent| targets.iter().any(|t| parent.starts_with(&t.path)));
+        let attempt = if doomed {
+            if let Some(outer) = cli::outer_lock_for(&database)
+                .map_err(|e| refuse_delete(&format!("cannot resolve the lock ({})", e.0)))?
+                && targets.iter().any(|t| outer.starts_with(&t.path))
+            {
+                return Err(refuse_delete(&format!(
+                    "the lock for {} would lie inside the data being deleted",
+                    database.display()
+                )));
+            }
+            cli::try_lock_database_for_removal(&database)
+        } else {
+            cli::try_lock_database(&database)
+        };
+        match attempt
             .map_err(|e| refuse_delete(&format!("cannot take the hub's lock ({})", e.0)))?
         {
             LockAttempt::Locked(lock) => locks.push(lock),
@@ -954,7 +1019,9 @@ fn lock_data(layout: &Layout, sys: &mut dyn System) -> Result<Vec<cli::DatabaseL
 /// Stops and removes the per-user service, then (with `delete_data`) deletes the data while
 /// holding the hub's own database lock. It refuses, removing nothing more, when the service
 /// belongs to another copy of the hub, when it cannot confirm the hub stopped, or when a hub
-/// still holds the data.
+/// still holds the data. With `delete_data` it first refuses, before touching the service, a
+/// directory that is not the hub's own, that sits behind a redirect below home, or that is not
+/// at least two levels below home (see [`removal_targets`]).
 pub fn uninstall(
     host: &Host,
     layout: &Layout,
@@ -978,6 +1045,12 @@ pub fn uninstall(
             program.display()
         )));
     }
+    // Every removal target is checked, after symlinks, before the service or any data changes.
+    let targets = if delete_data {
+        removal_targets(layout, &host.home)?
+    } else {
+        Vec::new()
+    };
     let had_service = layout.service_file.exists();
     match host.os {
         Os::MacOs => uninstall_launch_agent(host, layout, had_service || delete_data, sys)?,
@@ -995,15 +1068,20 @@ pub fn uninstall(
     if delete_data {
         if system_unit_command.is_some() {
             return Err(CliError(
-                "the hub still runs as a system service; remove it with the sudo command below \
-                 first, then delete the data"
+                "the hub still runs as a system service. Run trackex-hub setup --uninstall \
+                 to see the removal command."
                     .to_owned(),
             ));
         }
-        let locks = lock_data(layout, sys)?;
-        delete_dir(&layout.data_dir, &host.home)?;
-        if let Some(logs) = &layout.log_dir {
-            delete_dir(logs, &host.home)?;
+        let locks = lock_data(layout, sys, &targets)?;
+        // Checked again under the locks: what is removed is what was checked and locked.
+        if removal_targets(layout, &host.home)? != targets {
+            return Err(refuse_delete(
+                "the data directories changed during the check",
+            ));
+        }
+        for target in &targets {
+            delete_dir(&target.path)?;
         }
         drop(locks);
     }
@@ -1119,12 +1197,149 @@ fn remove_file(path: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Deletes one of the hub's own directories below `home`; anything shallower is refused.
-fn delete_dir(dir: &Path, home: &Path) -> Result<(), CliError> {
-    let inside_home = dir.starts_with(home) && dir.components().count() > home.components().count();
-    if !dir.is_absolute() || !inside_home || dir.components().count() < 4 {
-        return Err(CliError(format!("refusing to delete {}", dir.display())));
+/// A directory `--delete-data` has checked: its resolved path and the identity of the directory
+/// itself, compared again under the locks so what is deleted is what was checked.
+#[derive(Debug, PartialEq, Eq)]
+struct Target {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+/// The directories `--delete-data` removes that exist. Each must be this hub's own: the data
+/// directory holds the hub's config or its database, the log directory only `.log` files. No
+/// component of its path below the resolved home may be a redirect (symbolic link), and it must
+/// be at least two levels below home. Otherwise it is refused, naming the reason: redirect,
+/// depth, or not a hub directory.
+fn removal_targets(layout: &Layout, home: &Path) -> Result<Vec<Target>, CliError> {
+    let mut targets: Vec<Target> = Vec::new();
+    if let Some(target) = removal_target(&layout.data_dir, home, Kind::Data(layout))? {
+        targets.push(target);
     }
+    if let Some(logs) = &layout.log_dir
+        && let Some(target) = removal_target(logs, home, Kind::Logs)?
+        && !targets.contains(&target)
+    {
+        targets.push(target);
+    }
+    // One target inside another would be removed twice; the outer one is enough.
+    let paths: Vec<PathBuf> = targets.iter().map(|t| t.path.clone()).collect();
+    targets.retain(|t| !paths.iter().any(|o| *o != t.path && t.path.starts_with(o)));
+    Ok(targets)
+}
+
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Data(&'a Layout),
+    Logs,
+}
+
+fn removal_target(dir: &Path, home: &Path, kind: Kind<'_>) -> Result<Option<Target>, CliError> {
+    let refuse = |why: &str| CliError(format!("refusing to delete {}: {why}", dir.display()));
+    let Ok(rest) = dir.strip_prefix(home) else {
+        return Err(refuse("it is outside the home folder"));
+    };
+    if !dir.is_absolute()
+        || rest
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(refuse("its path is not absolute and plain"));
+    }
+    if rest.components().count() < 2 {
+        return Err(refuse(
+            "it is the home folder or directly inside it; a hub directory is at least two \
+             levels below home",
+        ));
+    }
+    // Home is resolved once; every component below it is then looked at without following it.
+    let mut path = home
+        .canonicalize()
+        .map_err(|e| refuse(&format!("cannot resolve the home folder ({e})")))?;
+    let mut meta = None;
+    for component in rest.components() {
+        path.push(component);
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(refuse(&format!(
+                    "{} is a redirect (symbolic link), so what it leads to is not known to be \
+                     the hub's",
+                    path.display()
+                )));
+            }
+            Ok(m) if !m.is_dir() => {
+                return Err(refuse(&format!("{} is not a directory", path.display())));
+            }
+            Ok(m) => meta = Some(m),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(refuse(&format!("cannot inspect {} ({e})", path.display())));
+            }
+        }
+    }
+    let Some(meta) = meta else { return Ok(None) };
+    if !is_hub_directory(&path, kind) {
+        return Err(refuse(match kind {
+            Kind::Data(_) => {
+                "it is not a hub directory: it holds neither the hub's config nor its database"
+            }
+            Kind::Logs => "it is not a hub directory: it holds something other than .log files",
+        }));
+    }
+    Ok(Some(Target {
+        path,
+        identity: identity(&meta),
+    }))
+}
+
+#[cfg(unix)]
+fn identity(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(not(unix))]
+fn identity(_: &std::fs::Metadata) -> (u64, u64) {
+    (0, 0)
+}
+
+/// A TOML table that sets one of the hub's own keys (a stricter `Config::load` would refuse an old
+/// but genuine config, and uninstall must still recognise it).
+fn looks_like_hub_config(path: &Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|t| {
+            ["bind", "advertise_host", "database"]
+                .iter()
+                .any(|k| t.contains_key(*k))
+        })
+}
+
+/// Whether `dir` is what the hub itself made: a data directory holds the hub's config (a TOML
+/// table with the hub's keys) or its database as a plain file; a log directory holds only plain
+/// log files (`hub.out.log`, a rotated `hub.out.log.1`).
+fn is_hub_directory(dir: &Path, kind: Kind<'_>) -> bool {
+    let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    match kind {
+        Kind::Data(layout) => {
+            let file = |p: &Path| p.strip_prefix(&layout.data_dir).ok().map(|r| dir.join(r));
+            let config = file(&layout.config).filter(|p| plain(p));
+            let database = file(&layout.database).filter(|p| plain(p));
+            config.is_some_and(|p| looks_like_hub_config(&p)) || database.is_some()
+        }
+        Kind::Logs => std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().all(|e| {
+                plain(&e.path())
+                    && e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with(".log") || n.contains(".log."))
+            })
+        }),
+    }
+}
+
+/// Removes one checked directory. Not following symlinks is `remove_dir_all`'s own rule.
+fn delete_dir(dir: &Path) -> Result<(), CliError> {
     match std::fs::remove_dir_all(dir) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),

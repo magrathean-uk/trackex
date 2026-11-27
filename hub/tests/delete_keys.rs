@@ -720,3 +720,54 @@ async fn delete_keys_body_is_strict_over_http() {
     }
     assert_eq!(count(&hub.db(), "gpx"), (s.a.len() + s.b.len()) as i64);
 }
+
+/// Review round 2, blocker 1: on local day 2026-06-14 a Health fix sits between two phone fixes,
+/// so the day draws no phone edge for a purge to check, and in phone order a fix of the next day
+/// (+01:00) lies between them. Undoing the Health fix after the purge must not join the phone
+/// fixes through the cleared circle, in tracks or in the day summary.
+#[tokio::test]
+async fn undo_after_a_purge_never_joins_through_the_cleared_circle() {
+    let hub = Hub::start("delete-keys-purge-undo").await;
+    let night = T0 + 45_000_000; // 23:30:00Z
+    let at = |secs: i64, offset: i32, (x, y): (f64, f64), source: &str| {
+        let (lat, lon) = unproject(50.0, 10.0, x, y);
+        let mut p = phone_point(night + secs * 1_000, lat, lon);
+        p.utc_offset_min = offset;
+        p.source = source.into();
+        p
+    };
+    let phone = [
+        at(0, 0, (-300.0, 0.0), "phone"),
+        at(200, 60, (0.0, 500.0), "phone"),
+        at(400, 0, (300.0, 0.0), "phone"),
+    ];
+    let health = [at(200, 0, (0.0, 500.0), "health")];
+    hub.ingest(&features(&phone)).await;
+    hub.ingest(&run_features(&health, RUN_H)).await;
+    let circle = Circle {
+        lat: 50.0,
+        lon: 10.0,
+        radius_m: 100.0,
+    };
+    let (status, body) = post(
+        &hub,
+        "/v1/points/delete-area",
+        r#"{"lat":50,"lon":10,"radius_m":100}"#,
+        true,
+    )
+    .await;
+    assert_eq!((status, body.as_str()), (200, r#"{"deleted":0}"#));
+    assert_eq!(undo_run(&hub, "health", RUN_H, &health).await, (1, 0));
+    for level in 0..4 {
+        let t: Tracks = hub
+            .get(&format!("/v1/tracks?period=day&at={DAY}&level={level}"))
+            .await
+            .json();
+        assert_no_line_enters(&t, &circle, &format!("level {level}"));
+    }
+    let days: Days = hub
+        .get(&format!("/v1/days?from={DAY}&to={DAY}"))
+        .await
+        .json();
+    assert_eq!((days.days[0].distance_m, days.days[0].duration_s), (0.0, 0));
+}

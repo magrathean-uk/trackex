@@ -6,6 +6,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::StoreError;
 use super::points::{Event, NewPoint, Source};
+use crate::geo::SEGMENT_GAP_MS;
 
 /// Replaces the geometry of `day` at `level`.
 pub fn put(
@@ -108,49 +109,62 @@ pub fn bump_generation(conn: &Connection, day: &str) -> Result<usize, StoreError
     )?)
 }
 
-/// Wider than the UTC span of any local day (24 h plus the widest offset difference, 28 h).
-const DAY_SPAN_MS: i64 = 3 * 86_400_000;
-
-/// The local days holding a point of `source` before and a point after one of `keys`
-/// (ascending, UTC ms). A tombstone there splits a pair of that day's points when its lines and
-/// summary are drawn (DEC-060), although none of its rows changes. With mixed UTC offsets near
+/// The local days holding a point of `source` within `SEGMENT_GAP_MS` before and one within it
+/// after one of `keys` (ascending, UTC ms). A tombstone there splits a pair of that day's points
+/// when its lines and summary are drawn (DEC-060), although none of its rows changes; points
+/// further apart are never joined, so nothing else can change. With mixed UTC offsets near
 /// midnight such a day can lie apart from the points next to the key in UTC order. One
-/// index-backed scan of the source between the keys, widened by [`DAY_SPAN_MS`] on each side.
+/// index-backed scan of the source per cluster of keys ([`key_windows`]), so a sparse undo never
+/// reads the history between its keys.
 pub fn days_spanning(
     conn: &Connection,
     source: &str,
     keys: &[i64],
 ) -> Result<BTreeSet<String>, StoreError> {
-    let (Some(&first), Some(&last)) = (keys.first(), keys.last()) else {
-        return Ok(BTreeSet::new());
-    };
     let mut stmt = conn.prepare_cached(
         "SELECT day, min(ts_ms), max(ts_ms) FROM points
          WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3 GROUP BY day",
     )?;
-    let rows = stmt.query_map(
-        params![
-            source,
-            first.saturating_sub(DAY_SPAN_MS),
-            last.saturating_add(DAY_SPAN_MS)
-        ],
-        |r| {
+    let mut days = BTreeSet::new();
+    for (from, to, cluster) in key_windows(keys) {
+        let rows = stmt.query_map(params![source, from, to], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
             ))
-        },
-    )?;
-    let mut days = BTreeSet::new();
-    for row in rows {
-        let (day, min, max) = row?;
-        let i = keys.partition_point(|&k| k <= min);
-        if keys.get(i).is_some_and(|&k| k < max) {
-            days.insert(day);
+        })?;
+        for row in rows {
+            let (day, min, max) = row?;
+            // A pair a key splits lies within SEGMENT_GAP_MS of it, inside this window. A day
+            // taken without such a pair is only rebuilt for nothing.
+            let i = cluster.partition_point(|&k| k <= min);
+            if cluster.get(i).is_some_and(|&k| k < max) {
+                days.insert(day);
+            }
         }
     }
     Ok(days)
+}
+
+/// Ascending `keys` grouped so that each key lies no more than two `SEGMENT_GAP_MS` after the
+/// previous one in its group: each group with the UTC range a scan for it reads, widened by
+/// `SEGMENT_GAP_MS` each side.
+pub fn key_windows(keys: &[i64]) -> Vec<(i64, i64, &[i64])> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for i in 1..=keys.len() {
+        if i == keys.len() || keys[i] - keys[i - 1] > 2 * SEGMENT_GAP_MS {
+            let cluster = &keys[start..i];
+            out.push((
+                cluster[0].saturating_sub(SEGMENT_GAP_MS),
+                cluster[cluster.len() - 1].saturating_add(SEGMENT_GAP_MS),
+                cluster,
+            ));
+            start = i;
+        }
+    }
+    out
 }
 
 /// The interface 3 rule 2 order: timestamp, source priority, device, then source name.
@@ -208,6 +222,18 @@ pub fn day_points_sql() -> String {
 /// Every point of the local day `day`, all sources, in interface 3 rule 2 order.
 pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreError> {
     day_points_page(conn, day, 0, i64::MAX)
+}
+
+/// Every point of `day` with its row id, in interface 3 rule 2 order.
+pub fn day_points_with_ids(
+    conn: &Connection,
+    day: &str,
+) -> Result<Vec<(i64, NewPoint)>, StoreError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {POINT_COLUMNS}, id FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}"
+    ))?;
+    let rows = stmt.query_map(params![day], |r| Ok((r.get(14)?, point_from_row(r)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
 }
 
 /// At most `limit` points of `day` after the first `offset`, in interface 3 rule 2 order.
@@ -358,4 +384,61 @@ pub fn vertex_count(conn: &Connection, day: &str, level: u8) -> Result<Option<u3
         .prepare_cached("SELECT vertex_count FROM day_geometry WHERE day = ?1 AND level = ?2")?
         .query_row(params![day, level], |r| r.get(0))
         .optional()?)
+}
+
+#[cfg(test)]
+mod key_window_tests {
+    use super::*;
+
+    /// Issue #116 and review round 2: a scan reaches only the segment gap round each key, so keys
+    /// five days apart read two short windows, not the days between.
+    #[test]
+    fn delete_keys_distant_keys_scan_separate_windows() {
+        let (g, five) = (SEGMENT_GAP_MS, 5 * 86_400_000);
+        let keys = [0, 1_000, five, five + 2 * g];
+        assert_eq!(
+            key_windows(&keys),
+            [
+                (-g, 1_000 + g, &keys[..2]),
+                (five - g, five + 3 * g, &keys[2..]),
+            ]
+        );
+        assert!(key_windows(&[]).is_empty());
+    }
+
+    /// Only days with points of the source within the segment gap on both sides of a key.
+    #[test]
+    fn delete_keys_days_spanning_takes_days_a_key_can_split() {
+        let dir = std::env::temp_dir().join(format!("trackex-spanning-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("hub.sqlite")).unwrap();
+        // 2026-06-14T12:00:00Z.
+        let key = 1_781_438_400_000_i64;
+        let p = |ts: i64, offset: i32| NewPoint {
+            device_id: "import".into(),
+            ts_ms: ts,
+            utc_offset_min: offset,
+            lat: 50.0,
+            lon: 10.0,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 1.0,
+            course: -1.0,
+            source: Source::Gpx,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        // 2026-06-14 at +00:00: 300 s either side. 2026-06-15 at +14:00: 700 s either side.
+        for (ts, offset) in [(-300, 0), (300, 0), (-700, 840), (700, 840)] {
+            crate::store::points::insert_point(store.conn(), &p(key + ts * 1_000, offset)).unwrap();
+        }
+        let days = days_spanning(store.conn(), "gpx", &[key]).unwrap();
+        assert_eq!(days.into_iter().collect::<Vec<_>>(), ["2026-06-14"]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

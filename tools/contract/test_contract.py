@@ -239,6 +239,129 @@ class HistoryFixtureTests(unittest.TestCase):
         self.assertEqual({line["source"] for line in track["properties"]["lines"]}, {"phone"})
 
 
+class DeleteAreaTests(unittest.TestCase):
+    @staticmethod
+    def fix(ts, offset, x, y):
+        lat, lon = ref.unproject(50.0, 10.0, x, y)
+        return {"timestamp": ts, "utc_offset_min": offset, "lat": lat, "lon": lon, "source": "phone",
+                "device_id": "d", "event": None, "break_before": False, "keep": False}
+
+    def test_an_antimeridian_edge_breaks_in_either_order(self):
+        """Round 2 review: a short edge across the antimeridian by the pole, 142 m from a 150 m
+        circle's centre, must break whichever end comes first, so tracks and the summary drop it."""
+        circle = {"lat": 89.99, "lon": 0.0, "radius_m": 150.0}
+        ends = [(89.98, 179.9995), (89.99136, -0.002)]
+        for order in (ends, ends[::-1]):
+            points = []
+            for k, (lat, lon) in enumerate(order):
+                p = self.fix(f"2026-06-14T23:3{k * 5}:00Z", 0, 0, 0)
+                p.update(lat=lat, lon=lon, source="gpx", speed=1.0)
+                points.append(p)
+            remaining, deleted = ref.delete_area(points, circle)
+            self.assertEqual(deleted, 0)
+            day = ref.by_day(remaining)["2026-06-14"]
+            self.assertTrue(all(len(s) < 2 for s in ref.segments(day)), order)
+            summary = ref.day_summary("2026-06-14", day)
+            self.assertEqual((summary["distance_m"], summary["duration_s"]), (0.0, 0), order)
+
+    def test_a_same_day_edge_split_by_another_days_fix_breaks(self):
+        """Issue #113: in source order a fix of the next local day lies between two fixes of
+        2026-06-14, so neither checked edge meets the circle, yet the day joins them through it."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:30:10Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:30:20Z", 0, 300, 0)]
+        remaining, deleted = ref.delete_area(points, circle)
+        self.assertEqual(deleted, 0)
+        day = ref.by_day(remaining)["2026-06-14"]
+        for seg in ref.segments(day):
+            for a, b in zip(seg, seg[1:]):
+                self.assertGreaterEqual(ref.edge_circle_gap(a, b, circle), 0)
+        self.assertEqual([p["break_before"] for p in day], [False, True])
+
+    def test_a_pair_split_only_by_another_source_breaks(self):
+        """Review round 2: a Health fix between the two phone fixes keeps them apart only until
+        its import is undone, so the purge must judge their edge too."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        health = dict(self.fix("2026-06-14T23:33:20Z", 0, 0, 500), source="health", device_id="import")
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:33:20Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:36:40Z", 0, 300, 0), health]
+        remaining, _ = ref.delete_area(points, circle)
+        phone = [p for p in ref.by_day(remaining)["2026-06-14"] if p["source"] == "phone"]
+        self.assertEqual([p["break_before"] for p in phone], [False, True])
+
+    def test_an_earlier_tombstone_keeps_the_pair_apart(self):
+        """A tombstone already recorded between the two same-day fixes splits them, so the purge
+        leaves the later fix without a break."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:30:10Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:30:20Z", 0, 300, 0)]
+        earlier = [("d", ref.epoch_ms({"timestamp": "2026-06-14T23:30:15Z"}), "phone")]
+        remaining, _ = ref.delete_area(points, circle, earlier)
+        day = ref.by_day(remaining)["2026-06-14"]
+        self.assertEqual([p["break_before"] for p in day], [False, False])
+
+
+class SimplifyTests(unittest.TestCase):
+    def test_a_bend_round_a_circle_far_south_of_the_segment_start_is_kept(self):
+        """Issue #122: a flight south from 80 degrees north, then a bend 130 m east round a 50 m
+        circle at 50 degrees north. No raw edge is within KEEP_MARGIN_M, so nothing is forced; the
+        bend must still be kept at every level, or the chord crosses the circle."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 50.0}
+
+        def at(x, y):
+            lat, lon = ref.unproject(50.0, 10.0, x, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        seg = [at(0, k * 15000.0) for k in range(220, 0, -1)]
+        seg += [at(0, 300), at(130, 0), at(0, -300), at(0, -15000)]
+        self.assertTrue(all(ref.edge_circle_gap(a, b, circle) > ref.KEEP_MARGIN_M for a, b in zip(seg, seg[1:])))
+        for level in range(4):
+            line = ref.simplify(seg, level)
+            for a, b in zip(line, line[1:]):
+                self.assertGreater(ref.edge_circle_gap(a, b, circle), 0, f"level {level}")
+
+    def test_both_ends_of_an_antimeridian_crossing_stay(self):
+        """Round 2 review: taken the short way, fixes either side of the antimeridian are
+        collinear; the two beside the crossing must stay, as tiles never draw the crossing edge."""
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.998, 179.9995, -179.9995, -179.998)]
+        for level in range(4):
+            self.assertEqual([p["lon"] for p in ref.simplify(seg, level)], [179.998, 179.9995, -179.9995, -179.998])
+
+    def test_a_continuous_straight_route_keeps_chords_the_tiles_draw(self):
+        """Issue #124: 20 km north sampled every 50 m, then a 10 km jump: no chord over
+        MAX_CHORD_M except the jump itself."""
+        def at(y):
+            lat, lon = ref.unproject(50.0, 10.0, 0, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        seg = [at(i * 50.0) for i in range(401)] + [at(30000.0 + i * 50.0) for i in range(21)]
+        for level in range(4):
+            line = ref.simplify(seg, level)
+            long = [ref.haversine_m(a, b) for a, b in zip(line, line[1:]) if ref.haversine_m(a, b) > ref.MAX_CHORD_M]
+            self.assertEqual(len(long), 1, f"level {level}")
+            self.assertAlmostEqual(long[0], 10000.0, delta=1.0)
+
+
+class AntimeridianTests(unittest.TestCase):
+    """Longitude differences run the short way round, as the phone's zone geometry takes them."""
+
+    def test_a_circle_over_the_antimeridian_holds_both_sides(self):
+        circle = {"lat": 0.0, "lon": 179.9999, "radius_m": 100.0}
+        self.assertLess(ref.point_circle_gap({"lat": 0.0, "lon": -179.9999}, circle), 0)
+        gap = ref.edge_circle_gap({"lat": 0.0005, "lon": 179.999}, {"lat": 0.0005, "lon": -179.999}, circle)
+        self.assertAlmostEqual(gap, 55.6 - 100.0, delta=1.0)
+        self.assertEqual(ref.unwrapped(540.0, 0.0), -180.0)
+        far = ref.edge_circle_gap({"lat": 0.0, "lon": 179.9995}, {"lat": 0.0, "lon": -179.9995},
+                                  {"lat": 0.0, "lon": 0.0, "radius_m": 1000.0})
+        self.assertGreater(far, 19_000_000)
+
+    def test_simplification_runs_the_short_way(self):
+        """Straight stretches either side of the crossing simplify; the crossing's ends stay."""
+        lons = (179.997, 179.998, 179.999, -179.999, -179.998, -179.997)
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in lons]
+        self.assertEqual([p["lon"] for p in ref.simplify(seg, 0)], [179.997, 179.999, -179.999, -179.997])
+
+
 class WatchFixtureTests(unittest.TestCase):
     def acked(self, committed):
         n = 0

@@ -19,7 +19,7 @@ usage() { echo "usage: tools/e2e/day-check.sh <YYYY-MM-DD> --zones <file>" >&2; 
 day="$1"
 zones="$3"
 [[ "$day" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || usage
-[ -r "$zones" ] || { echo "day-check: cannot read zones file $zones" >&2; exit 2; }
+[ -r "$zones" ] || { echo "day-check: cannot read the zones file" >&2; exit 2; }
 
 route="${TRACKEX_DAYCHECK_ROUTE:-db}"
 case "$route" in

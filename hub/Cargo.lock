@@ -1144,6 +1144,7 @@ version = "1.0.0"
 dependencies = [
  "axum",
  "axum-server",
+ "hyper-util",
  "libc",
  "qrcode",
  "rcgen",
