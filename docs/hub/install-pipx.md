@@ -153,7 +153,7 @@ trackex-hub setup --uninstall
 pipx uninstall trackex-hub
 ```
 
-This stops and removes the service, turns lingering off again if `setup` turned it on, and keeps your data. It removes nothing if it cannot confirm the hub stopped, and it leaves a service the Mac app installed to the app. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. It takes the hub's own database lock first and refuses while any hub still uses the data (one started in a terminal, a system service, a container), naming it. It cannot be undone.
+This stops and removes the service, turns lingering off again if `setup` turned it on, and keeps your data. It removes nothing if it cannot confirm the hub stopped, and it leaves a service the Mac app installed to the app. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. It first checks where the data and log folders really are and refuses a symbolic link or anything that resolves outside your home folder, before it stops the service. It then takes the hub's own database lock, plus a second lock file kept beside the data folder (a small hidden file that stays after the delete), and refuses while any hub still uses the data (one started in a terminal, a system service, a container), naming it. It cannot be undone.
 
 ## Other ways to install
 
