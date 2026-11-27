@@ -577,8 +577,13 @@ fn entries(dir: &Path) -> Result<Vec<(String, std::fs::FileType)>, CliError> {
 }
 
 /// A pre-upgrade snapshot's name (`trackex-YYYYMMDDTHHMMSSZ.sqlite`, [`backup::snapshot_name`]),
-/// or the staging name a crashed snapshot leaves (`.<snapshot name>.<pid>-<n>.partial`).
+/// or the staging name a crashed snapshot leaves (`.<snapshot name>.<pid>-<n>.partial`), or that
+/// staging file's rollback journal: `VACUUM INTO` journals its output, and a hub killed mid-write
+/// leaves both. Only a staging name's journal counts, never another file's.
 fn is_snapshot_file(name: &str) -> bool {
+    if let Some(staged) = name.strip_suffix("-journal") {
+        return staged.ends_with(".partial") && is_snapshot_file(staged);
+    }
     let snapshot = |n: &str| {
         n.strip_prefix("trackex-")
             .and_then(|n| n.strip_suffix("Z.sqlite"))
@@ -2070,7 +2075,17 @@ mod remove_data_tests {
         assert!(is_snapshot_file(
             ".trackex-20260101T000000Z.sqlite.123-4.partial"
         ));
+        // Round 2 verify: a snapshot killed mid-VACUUM leaves its staging file's journal too.
+        assert!(is_snapshot_file(
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-journal"
+        ));
         for name in [
+            "trackex-20260101T000000Z.sqlite-journal",
+            "trackex.sqlite-journal",
+            "notes-journal",
+            ".trackex-20260101T000000Z.sqlite.12-.partial-journal",
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-journal-journal",
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-wal",
             "trackex.sqlite",
             "trackex-20260101T000000Z.sqlite-wal",
             "trackex-20260101X000000Z.sqlite",

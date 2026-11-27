@@ -611,6 +611,11 @@ fn cli_remove_data_never_recurses_into_pre_upgrade() {
     assert!(snapshot.exists());
 
     std::fs::remove_file(snapshots.join("notes.txt")).unwrap();
+    // Round 2 verify: a snapshot killed mid-VACUUM leaves its staging file and that file's
+    // journal; both are the hub's.
+    let staged = ".trackex-20260102T000000Z.sqlite.123-0.partial";
+    std::fs::write(snapshots.join(staged), "half").unwrap();
+    std::fs::write(snapshots.join(format!("{staged}-journal")), "journal").unwrap();
     let removed = hub.run(&["remove-data", "--yes"]);
     assert!(removed.status.success(), "{}", text(&removed.stderr));
     assert!(!hub.dir.exists());
