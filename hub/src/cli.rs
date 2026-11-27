@@ -121,6 +121,9 @@ commands:
   migrate               apply pending schema migrations (needs the configured
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
+  remove-data --yes     delete the directory holding the config and the database
+                        (the Mac app's layout), holding the hub's lock: refused
+                        while a hub uses the database
 
 The configuration defaults to ~/Library/Application Support/Trackex Hub/config.toml
 on macOS; on Linux to ~/.local/share/trackex-hub/config.toml when setup wrote it,
@@ -154,6 +157,7 @@ pub enum Command {
     Backup {
         out: PathBuf,
     },
+    RemoveData,
 }
 
 /// A parsed command line.
@@ -217,6 +221,8 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             out: PathBuf::from(dir),
         },
         ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("remove-data", [flag]) if flag == "--yes" => Command::RemoveData,
+        ("remove-data", _) => return Err("remove-data needs --yes".to_owned()),
         ("help" | "version" | "serve" | "status" | "devices" | "migrate", _) => {
             return Err(format!("{name} takes no arguments"));
         }
@@ -391,6 +397,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Uninstall { delete_data } => {
             return crate::setup::run_uninstall(*delete_data, &mut crate::setup::RealSystem);
         }
+        Command::RemoveData => return remove_data(&invocation.config),
         _ => {}
     }
     let config = Config::load(&invocation.config)
@@ -400,7 +407,8 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         | Command::Version
         | Command::Init { .. }
         | Command::Setup(_)
-        | Command::Uninstall { .. } => Ok(()),
+        | Command::Uninstall { .. }
+        | Command::RemoveData => Ok(()),
         Command::Serve => serve(&config),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
@@ -413,6 +421,107 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
             Ok(())
         }
     }
+}
+
+/// `remove-data --yes`: deletes the directory that holds both the config and the database, under
+/// the removal lock `serve` and `setup --uninstall --delete-data` share, so a hub any process
+/// runs from it (the Mac app's LaunchAgent, or `serve` in a terminal) keeps its files: the
+/// command refuses while one holds the lock. The Mac app's Delete Data runs it (issue #190).
+///
+/// A config that cannot be loaded runs no hub, so the database is then taken to be the default
+/// `trackex.sqlite` beside it, still locked. Only a directory holding nothing but a hub's own files
+/// is removed, and never through a symbolic link, so a config placed in a shared folder can never
+/// take that folder with it.
+fn remove_data(config_path: &Path) -> Result<(), CliError> {
+    let refuse = |why: String| CliError(format!("{why}, so nothing was deleted"));
+    let given = config_path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if std::fs::symlink_metadata(given).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(refuse(format!("{} is a symbolic link", given.display())));
+    }
+    let dir = given
+        .canonicalize()
+        .map_err(|e| refuse(format!("cannot resolve the config's directory: {e}")))?;
+    let database = match Config::load(config_path) {
+        Ok(config) => resolved_database(&config.database)?,
+        Err(_) => dir.join("trackex.sqlite"),
+    };
+    if database.parent() != Some(dir.as_path()) {
+        return Err(refuse(format!(
+            "the database {} is not beside the config in {}",
+            database.display(),
+            dir.display()
+        )));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .and_then(|h| PathBuf::from(h).canonicalize().ok());
+    if dir.components().count() < 4 || home.is_some_and(|h| h.starts_with(&dir)) {
+        return Err(refuse(format!(
+            "{} is not a hub's own directory",
+            dir.display()
+        )));
+    }
+    let _lock = match try_lock_database_for_removal(&database)? {
+        LockAttempt::Locked(lock) => lock,
+        LockAttempt::Busy(_) => {
+            return Err(CliError(format!(
+                "{} is in use by a running hub, so nothing was deleted; stop that hub first",
+                database.display()
+            )));
+        }
+    };
+    // Checked under the lock, so what is removed is what was checked.
+    if let Some(other) = foreign_entry(&dir, config_path, &database)? {
+        return Err(refuse(format!(
+            "{} holds {other:?}, which is not the hub's",
+            dir.display()
+        )));
+    }
+    std::fs::remove_dir_all(&dir)
+        .map_err(|e| CliError(format!("cannot delete {}: {e}", dir.display())))?;
+    println!("deleted {}", dir.display());
+    Ok(())
+}
+
+/// The first entry of the hub directory `dir` that a hub does not write there: its config, the
+/// database with its SQLite sidecars and lock, the TLS key, certificate and their lock, the pre-upgrade
+/// snapshots and setup's update marker (and Finder's `.DS_Store`).
+fn foreign_entry(
+    dir: &Path,
+    config_path: &Path,
+    database: &Path,
+) -> Result<Option<String>, CliError> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let db = name(database).unwrap_or_default();
+    let mut own: Vec<String> = ["-wal", "-shm", "-journal", ".lock"]
+        .iter()
+        .map(|suffix| format!("{db}{suffix}"))
+        .collect();
+    own.extend([
+        db.clone(),
+        tls::CERT_FILE.to_owned(),
+        tls::KEY_FILE.to_owned(),
+        tls::IDENTITY_LOCK_FILE.to_owned(),
+    ]);
+    own.extend(name(config_path));
+    own.extend(
+        ["pre-upgrade", "service-update-pending", ".DS_Store"]
+            .iter()
+            .map(|s| (*s).to_owned()),
+    );
+    let entries = std::fs::read_dir(dir)
+        .map_err(|e| CliError(format!("cannot read {}: {e}", dir.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| CliError(format!("cannot read {}: {e}", dir.display())))?;
+        let entry = entry.file_name().to_string_lossy().into_owned();
+        if !own.contains(&entry) {
+            return Ok(Some(entry));
+        }
+    }
+    Ok(None)
 }
 
 fn now_ms() -> i64 {
