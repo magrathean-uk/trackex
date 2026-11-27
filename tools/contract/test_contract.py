@@ -261,6 +261,26 @@ class DeleteAreaTests(unittest.TestCase):
         self.assertEqual([p["break_before"] for p in day], [False, True])
 
 
+class SimplifyTests(unittest.TestCase):
+    def test_a_bend_round_a_circle_far_south_of_the_segment_start_is_kept(self):
+        """Issue #122: a flight south from 80 degrees north, then a bend 130 m east round a 50 m
+        circle at 50 degrees north. No raw edge is within KEEP_MARGIN_M, so nothing is forced; the
+        bend must still be kept at every level, or the chord crosses the circle."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 50.0}
+
+        def at(x, y):
+            lat, lon = ref.unproject(50.0, 10.0, x, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        seg = [at(0, k * 15000.0) for k in range(220, 0, -1)]
+        seg += [at(0, 300), at(130, 0), at(0, -300), at(0, -15000)]
+        self.assertTrue(all(ref.edge_circle_gap(a, b, circle) > ref.KEEP_MARGIN_M for a, b in zip(seg, seg[1:])))
+        for level in range(4):
+            line = ref.simplify(seg, level)
+            for a, b in zip(line, line[1:]):
+                self.assertGreater(ref.edge_circle_gap(a, b, circle), 0, f"level {level}")
+
+
 class WatchFixtureTests(unittest.TestCase):
     def acked(self, committed):
         n = 0

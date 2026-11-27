@@ -14,6 +14,8 @@ OVERLAP_GAP_S = 120
 TOLERANCES_M = (2.0, 8.0, 25.0, 60.0)  # simplification levels 0, 1, 2, 3
 KEEP_MARGIN_M = TOLERANCES_M[3]
 VISIT_RADIUS_M = 50.0
+# Largest zone or deleted-area radius.
+MAX_CIRCLE_RADIUS_M = 5000.0
 # A line touching a rim within this distance (coordinate rounding) does not enter the circle.
 RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
@@ -279,29 +281,44 @@ def day_summary(day, day_points):
 
 # ---------------------------------------------------------------- simplification
 
-def _dp(xy, lo, hi, tol, keep_idx):
-    """Douglas-Peucker over xy[lo..hi]; first index wins a tie; adds kept indices."""
+def window_xy(seg, lo, hi):
+    """The planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
+    seg[lo], east-west metres scaled at the latitude nearest the equator that a circle the stretch
+    can enter may lie at (MAX_CIRCLE_RADIUS_M beyond its latitudes), so no distance is shorter than
+    in the projection around such a circle (interface 3 rule 6)."""
+    lats = [p["lat"] for p in seg[lo:hi + 1]]
+    south, north = min(lats), max(lats)
+    nearest = 0.0 if south <= 0.0 <= north else math.radians(min(abs(south), abs(north)))
+    x_scale = EARTH_RADIUS_M * math.cos(max(0.0, nearest - MAX_CIRCLE_RADIUS_M / EARTH_RADIUS_M))
+    o = seg[lo]
+    return lambda p: (math.radians(p["lon"] - o["lon"]) * x_scale, math.radians(p["lat"] - o["lat"]) * EARTH_RADIUS_M)
+
+
+def _dp(seg, lo, hi, tol, keep_idx):
+    """Douglas-Peucker over seg[lo..hi]; first index wins a tie; adds kept indices."""
+    if hi - lo < 2:
+        return
+    xy = window_xy(seg, lo, hi)
+    a, b = xy(seg[lo]), xy(seg[hi])
     best, best_i = -1.0, None
     for i in range(lo + 1, hi):
-        d = point_segment_distance(xy[i], xy[lo], xy[hi])
+        d = point_segment_distance(xy(seg[i]), a, b)
         if d > best:
             best, best_i = d, i
     if best_i is not None and best > tol:
         keep_idx.add(best_i)
-        _dp(xy, lo, best_i, tol, keep_idx)
-        _dp(xy, best_i, hi, tol, keep_idx)
+        _dp(seg, lo, best_i, tol, keep_idx)
+        _dp(seg, best_i, hi, tol, keep_idx)
 
 
 def simplify(seg, level):
     """Interface 3 simplification of one segment; returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
-    o = seg[0]
-    xy = [project(o["lat"], o["lon"], p["lat"], p["lon"]) for p in seg]
     forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"]})
     kept = set(forced)
     for lo, hi in zip(forced, forced[1:]):
-        _dp(xy, lo, hi, TOLERANCES_M[level], kept)
+        _dp(seg, lo, hi, TOLERANCES_M[level], kept)
     return [seg[i] for i in sorted(kept)]
 
 

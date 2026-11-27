@@ -538,15 +538,44 @@ mod tests {
     }
 
     /// Random walks of three sources around midnight with a UTC offset drawn per fix, a random
-    /// circle purged: no level of any day draws into it.
-    fn purge_random_circles(seed: u64, trials: usize) {
+    /// circle purged: no level of any day draws into it. With `approach`, the phone first flies in
+    /// from far north and bends round the circle, so simplification measures a long stretch whose
+    /// start lies far from the circle (issue #122).
+    fn purge_random_circles(seed: u64, trials: usize, approach: bool) {
         let mut rng = Rng(seed);
         for trial in 0..trials {
             let mut t = TempStore::new(&format!("property-{seed}-{trial}"));
+            // Approach trials keep the circle and the bend small: a bend under 60 m measured
+            // around the flight's start is what an unsafe simplifier drops.
+            let max_r = if approach { 60.0 } else { 300.0 };
+            let (cx, cy, r) = (
+                rng.range(-600.0, 600.0),
+                rng.range(-600.0, 600.0),
+                rng.range(MIN_RADIUS_M, max_r),
+            );
+            let c = circle_m(cx, cy, r);
             let tx = t.store.conn_mut().transaction().unwrap();
             for source in [Source::Phone, Source::Health, Source::Gpx] {
                 let mut ts = T0 + rng.range(-600_000.0, 600_000.0) as i64;
                 let (mut x, mut y) = (rng.range(-800.0, 800.0), rng.range(-800.0, 800.0));
+                if approach && source == Source::Phone {
+                    // South from 20 to 30 degrees further north along the circle's meridian,
+                    // round it by a bend 10 to 60 m beyond the keep margin.
+                    let side = rng.pick(&[-1.0, 1.0]);
+                    let bend = side * (r + KEEP_MARGIN_M + rng.range(10.0, 60.0));
+                    let far = rng.range(2.2e6, 3.3e6);
+                    let mut path: Vec<(f64, f64)> = (1..=30)
+                        .rev()
+                        .map(|k| (cx, cy + 5_000.0 + far * f64::from(k) / 30.0))
+                        .collect();
+                    path.extend([(cx, cy + 5_000.0), (cx + bend, cy), (cx, cy - 5_000.0)]);
+                    let n = path.len() as i64;
+                    for (k, (px, py)) in path.into_iter().enumerate() {
+                        // Over 600 s before the walk, so the flight is a segment of its own.
+                        let at = ts - 660_000 - (n - k as i64) * 60_000;
+                        insert_point(&tx, &fix(source, at, 0, at_m(px, py))).unwrap();
+                    }
+                }
                 for _ in 0..40 {
                     let offset = rng.pick(&[0, 0, 60, -60, -600]);
                     insert_point(&tx, &fix(source, ts, offset, at_m(x, y))).unwrap();
@@ -558,11 +587,6 @@ mod tests {
                 }
             }
             tx.commit().unwrap();
-            let c = circle_m(
-                rng.range(-600.0, 600.0),
-                rng.range(-600.0, 600.0),
-                rng.range(MIN_RADIUS_M, 300.0),
-            );
             t.warm();
             delete_area(t.store.conn_mut(), &c).unwrap();
             t.assert_clear(&c, &format!("seed {seed} trial {trial}"));
@@ -571,7 +595,8 @@ mod tests {
 
     #[test]
     fn delete_area_property_no_level_enters_a_purged_circle() {
-        purge_random_circles(0x5eed_0113, 60);
+        purge_random_circles(0x5eed_0113, 60, false);
+        purge_random_circles(0x5eed_0122, 60, true);
     }
 
     #[test]
