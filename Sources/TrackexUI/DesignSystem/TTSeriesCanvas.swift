@@ -2,16 +2,7 @@
 
 import SwiftUI
 
-/// Substrate for dense per-sample series.
-///
-/// Swift Charts earns its cost up to roughly a hundred marks, where axis, legend and
-/// accessibility machinery pay for themselves. Beyond that it does not: three series over 9,000
-/// samples is 27,000 view identities, and that is a different substrate, not a tuning question.
-/// Here one `context.stroke` per series replaces N view identities.
-///
-/// The render model is built **once**, off the main actor, and handed in whole. The body performs
-/// geometry only, no sorting, mapping, bucketing, downsampling or path construction, here or in
-/// any computed property reachable from it.
+/// Draws sampled series on a canvas. The caller supplies contiguous runs in data coordinates.
 public struct TTSeriesCanvas: View {
     /// One series, already reduced to plottable points.
     public struct Series: Identifiable, Sendable {
