@@ -740,13 +740,10 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
         _ => PathBuf::from("pre-upgrade"),
     };
-    let dir_existed = std::fs::symlink_metadata(&dir).is_ok();
-    let made = backup::snapshot_file(&config.database, &dir, now_ms());
-    // Also after a failed snapshot: the directory may have been created by this process. The
-    // snapshot's own error is the one reported.
-    let handed = hand_run_files_to_owner(&dir, !dir_existed, made.as_ref().ok(), &config.database);
-    let path = made?;
-    handed?;
+    let owner = database_owner(&config.database);
+    let path = take_snapshot(&dir, &config.database, owner, &mut chown_to, || {
+        backup::snapshot_file(&config.database, &dir, now_ms())
+    })?;
     eprintln!(
         "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
         migrations::LATEST,
@@ -755,6 +752,119 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
     for old in backup::prune(&dir, PRE_UPGRADE_KEPT)? {
         eprintln!("trackex-hub: removed older snapshot {}", old.display());
     }
+    Ok(())
+}
+
+/// Changes a file's owner through its descriptor; injected so ownership can be tested unprivileged.
+type Chown<'a> = dyn FnMut(&File, (u32, u32)) -> std::io::Result<()> + 'a;
+
+/// The uid and gid of the database, the identity the service runs as.
+fn database_owner(database: &Path) -> Option<(u32, u32)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(database).ok().map(|m| (m.uid(), m.gid()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = database;
+        None
+    }
+}
+
+/// Changes `file`'s owner and group through its descriptor.
+#[cfg(unix)]
+fn chown_to(file: &File, owner: (u32, u32)) -> std::io::Result<()> {
+    std::os::unix::fs::fchown(file, Some(owner.0), Some(owner.1))
+}
+
+#[cfg(not(unix))]
+fn chown_to(_file: &File, _owner: (u32, u32)) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Runs `snapshot` (which writes into `dir`) and hands what the run made to the database's owner.
+/// The snapshot's own error is always the one returned. `pre-upgrade/` is created here, first, so
+/// that a descriptor verified at creation exists for it: when the snapshot then fails (the disk
+/// fills during `VACUUM INTO`), the empty directory goes to the owner through that descriptor,
+/// because a root-owned 0700 directory would stop the service from staging its next snapshot
+/// and so from starting.
+fn take_snapshot(
+    dir: &Path,
+    database: &Path,
+    owner: Option<(u32, u32)>,
+    chown: &mut Chown,
+    snapshot: impl FnOnce() -> Result<PathBuf, backup::BackupError>,
+) -> Result<PathBuf, CliError> {
+    let created = create_run_dir(dir);
+    let made = snapshot();
+    let handed = if made.is_ok() {
+        hand_run_files_to_owner(dir, created.is_some(), made.as_ref().ok(), database)
+    } else {
+        hand_created_dir(created.as_ref(), owner, chown)
+    };
+    let path = made?;
+    handed?;
+    Ok(path)
+}
+
+/// Creates `dir` (private, 0700) when it does not exist and returns a descriptor opened without
+/// following links and checked to be that very directory (same device and inode as the path, a
+/// directory owned by this process). `None` when the directory already existed or cannot be
+/// verified: the snapshot then reports any real problem itself.
+#[cfg(unix)]
+fn create_run_dir(dir: &Path) -> Option<File> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    std::fs::DirBuilder::new().mode(0o700).create(dir).ok()?;
+    let mut open = OpenOptions::new();
+    open.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC);
+    let file = open.open(dir).ok()?;
+    let held = file.metadata().ok()?;
+    let named = std::fs::symlink_metadata(dir).ok()?;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    (held.is_dir() && held.uid() == me && (held.dev(), held.ino()) == (named.dev(), named.ino()))
+        .then_some(file)
+}
+
+#[cfg(not(unix))]
+fn create_run_dir(_dir: &Path) -> Option<File> {
+    None
+}
+
+/// After a failed snapshot: hands the directory this run created to the database's owner through
+/// its verified descriptor. A privileged failure is an error (the next start would fail), but
+/// the caller reports the snapshot's error first.
+fn hand_created_dir(
+    created: Option<&File>,
+    owner: Option<(u32, u32)>,
+    chown: &mut Chown,
+) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let (Some(dir), Some(owner)) = (created, owner) else {
+            return Ok(());
+        };
+        let Ok(meta) = dir.metadata() else {
+            return Ok(());
+        };
+        if (meta.uid(), meta.gid()) == owner {
+            return Ok(());
+        }
+        // Without privilege the owner is already this process or cannot be changed.
+        if let Err(e) = chown(dir, owner)
+            && is_root()
+        {
+            return Err(CliError(format!(
+                "cannot give the new pre-upgrade directory to the database's owner ({e}); the \
+                 service could not make its next snapshot"
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (created, owner, chown);
     Ok(())
 }
 
@@ -974,6 +1084,55 @@ mod owner_tests {
         let linked = root.join("linked-dir");
         std::os::unix::fs::symlink(&dir, &linked).unwrap();
         assert!(handed(&linked, true, Some(&linked.join("x"))).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A snapshot that fails after this run created `pre-upgrade/` (the disk fills during
+    /// `VACUUM INTO`) still hands the new, empty directory to the database owner, through the
+    /// descriptor verified at creation, and reports the snapshot's own error.
+    #[test]
+    fn a_failed_snapshot_hands_over_the_directory_this_run_created() {
+        let root = scratch("failed");
+        let dir = root.join("pre-upgrade");
+        let database = root.join("trackex.sqlite");
+        write(&database, "db");
+        let owner = (u32::MAX - 1, u32::MAX - 1);
+        let mut handed = Vec::new();
+        let result = take_snapshot(
+            &dir,
+            &database,
+            Some(owner),
+            &mut |file, to| {
+                let meta = file.metadata().unwrap();
+                handed.push((meta.ino(), meta.is_dir(), to));
+                Ok(())
+            },
+            || {
+                Err(backup::BackupError::Io(std::io::Error::other(
+                    "no space left on device",
+                )))
+            },
+        );
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("no space left"), "{error}");
+        let ino = std::fs::metadata(&dir).unwrap().ino();
+        assert_eq!(handed, [(ino, true, owner)]);
+        assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+
+        // A directory that was already there is not this run's to hand over.
+        handed.clear();
+        let result = take_snapshot(
+            &dir,
+            &database,
+            Some(owner),
+            &mut |file, to| {
+                handed.push((file.metadata().unwrap().ino(), true, to));
+                Ok(())
+            },
+            || Err(backup::BackupError::Io(std::io::Error::other("again"))),
+        );
+        assert!(result.is_err());
+        assert!(handed.is_empty(), "{handed:?}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 
