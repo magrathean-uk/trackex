@@ -215,8 +215,17 @@ actor ScriptedHub: HubAPI {
 
     var ingestCalls: Int { calls.count { if case .ingest = $0 { true } else { false } } }
 
+    /// The pinned certificate of the hub paired now; nil is unpaired, which binds the queue to no hub.
+    private var pairedPin: String?
+    func pair(pin: String?) { pairedPin = pin }
+
+    func pairingState() async -> PairingState {
+        guard let pairedPin else { return .unpaired }
+        return .paired(HubCredential(
+            hubURL: URL(string: "https://hub.invalid:8443")!, tlsPin: pairedPin, deviceID: UUID(), expiresAt: .distantFuture))
+    }
+
     // Not used by the outbox.
-    func pairingState() async -> PairingState { .unpaired }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }

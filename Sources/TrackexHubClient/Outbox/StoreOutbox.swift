@@ -196,6 +196,12 @@ public actor StoreOutbox: Outbox {
         do {
             while true {
                 try Task.checkCancellation()
+                // Before every send: a pairing changed during the drain must not receive the next operation.
+                guard try await queueGoesToPairedHub() else {
+                    diagnostics.record("queue_held_for_hub")
+                    signals.send()
+                    return false
+                }
                 if let head = try await store.operations().first(where: { $0.state != .quarantined }) {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {

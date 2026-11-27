@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexStore
 import TrackexUI
 
 /// Settings > Upload details (`settings.uploadDetail`): the queue, the full last upload, where the map's history
@@ -107,6 +108,9 @@ struct StatusHubDetail: View {
                         testConnectionButton
                     }
                 }
+                if let work = model.previousHubWork {
+                    previousHub(work)
+                }
                 if let connectionTest {
                     connectionResult(connectionTest)
                 }
@@ -135,6 +139,35 @@ struct StatusHubDetail: View {
     }
 
     private var testRunning: Bool { connectionTest?.phase == .running }
+
+    /// Points recorded for the hub paired before wait here until the owner sends them on or discards them (#220).
+    private func previousHub(_ work: PreviousHubWork) -> some View {
+        StatusGroup(title: "Waiting for the previous hub", notes: [SyncText.previousHubNote(work)]) {
+            choiceButton("Send to this hub", identifier: "settings.previousHub.send") {
+                await model.resolvePreviousHub(send: true)
+            }
+            StatusDivider()
+            choiceButton("Discard", tint: .statusError, identifier: "settings.previousHub.discard") {
+                await model.resolvePreviousHub(send: false)
+            }
+        }
+        .accessibilityIdentifier("settings.previousHub")
+    }
+
+    private func choiceButton(
+        _ title: String, tint: Color = .trackexAccent, identifier: String, action: @escaping () async -> Void
+    ) -> some View {
+        Button { Task { await action() } } label: {
+            Text(title)
+                .font(TTType.rowTitle)
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                .padding(.horizontal, TTSpace.m)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(identifier)
+    }
 
     private var testConnectionButton: some View {
         Button {
