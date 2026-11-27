@@ -37,6 +37,9 @@ public final class DayModel {
     /// The store's rules revision `clipCircles` and `purgedAreas` were read at; nil without a store. A share of an
     /// export made under another revision is withdrawn (round 2 review).
     public private(set) var rulesRevision: Int64?
+    /// The newest rules revision the store has announced or a read returned, set the moment a notification arrives
+    /// (before any reread), also while the day loads (round 3 medium 4). The export closes an open share on it.
+    public private(set) var latestRulesRevision: Int64?
     /// True when the figures come from the cache because the hub was unreachable.
     public private(set) var fromCache = false
     /// Why the saved copy shows; nil while the hub's answer does.
@@ -89,6 +92,7 @@ public final class DayModel {
             }
             // Read after the day, so a purge made while it was read still applies to its points.
             let rules = try await history.clipRules()
+            note(rules.revision)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             partial = value.partial
@@ -122,6 +126,7 @@ public final class DayModel {
     /// task is cancelled or the reader's changes end.
     public func followRules() async {
         for await revision in history.clipRuleChanges() {
+            note(revision)
             guard phase == .ready, revision != rulesRevision else { continue }
             lines = []
             guard let rules = try? await history.clipRules() else { continue }
@@ -129,6 +134,11 @@ public final class DayModel {
             if let shown = rulesRevision, let read = rules.revision, read < shown { continue }
             show(points, under: rules)
         }
+    }
+
+    private func note(_ revision: Int64?) {
+        guard let revision else { return }
+        latestRulesRevision = max(latestRulesRevision ?? revision, revision)
     }
 
     private func showPending(_ ticket: DeletionTicket) {
@@ -190,6 +200,9 @@ public final class DayModel {
     public nonisolated func currentClipRules() async throws -> ClipRules {
         try await history.clipRules()
     }
+
+    /// The store's rules revision read now, synchronously (`HistoryReading.rulesRevisionNow`).
+    public func rulesRevisionNow() -> Int64? { history.rulesRevisionNow() }
 
     /// Whether the day may be exported: loaded, not being deleted and not deleted. The phone removes
     /// a day before the hub answers, so a file shared after that would outlive the deletion.

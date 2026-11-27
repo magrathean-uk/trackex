@@ -29,8 +29,9 @@ private struct DayGPXExportHost: ViewModifier {
             // Leaving the screen or switching day abandons a pending export and deletes a finished one.
             .onDisappear { export.cancel() }
             .onChange(of: day) { export.cancel() }
-            // A zone or deletion written since: a pending export or an open share was made under the old rules.
-            .onChange(of: rulesRevision) { export.cancel() }
+            // A zone or deletion written since, as soon as the store announces it: a pending export or an open share
+            // was made under the old rules (round 3 blocker 5).
+            .onChange(of: rulesRevision) { _, now in export.rulesChanged(to: now) }
             .onChange(of: allowed) { _, now in
                 // A deletion has started: dismiss any open share sheet and delete its file.
                 if !now { export.close() }

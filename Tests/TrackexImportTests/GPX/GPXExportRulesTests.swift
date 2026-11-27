@@ -3,25 +3,21 @@ import Testing
 import TrackexCore
 @testable import TrackexImport
 
-/// A maker that writes a fresh file per call, records the circles it was given and parks until released.
+/// A maker that records the circles it was given and parks until released; its bytes name the call.
 private actor Maker {
     private(set) var circles: [[ZoneCircle]] = []
-    private(set) var urls: [URL] = []
     private var gate: CheckedContinuation<Void, Never>?
     private var entered: CheckedContinuation<Void, Never>?
 
-    func make(_ clip: [ZoneCircle]) async -> GPXTempFile? {
-        guard let url = try? GPXExporter.writeFile(
-            Data("x".utf8), named: "t.gpx", in: FileManager.default.temporaryDirectory)
-        else { return nil }
+    func make(_ clip: [ZoneCircle]) async -> Data? {
         circles.append(clip)
-        urls.append(url)
+        let call = circles.count
         await withCheckedContinuation { continuation in
             gate = continuation
             entered?.resume()
             entered = nil
         }
-        return GPXTempFile(url: url)
+        return Data("call \(call)".utf8)
     }
 
     /// Returns once call `n` is parked.
@@ -33,92 +29,102 @@ private actor Maker {
     func release() { gate?.resume(); gate = nil }
 }
 
-@MainActor private final class RulesBox {
-    var value = GPXExportRules(clipCircles: [])
-    var reads = 0
+/// The store as the export sees it: the rules a read returns, and the revision read at publication.
+@MainActor private final class Store {
+    var rules = GPXExportRules(clipCircles: [], revision: 1)
+    var revision: Int64 = 1
+    var writes = 0
+
+    func save(_ circles: [ZoneCircle]) {
+        revision += 1
+        rules = GPXExportRules(clipCircles: circles, revision: revision)
+    }
 }
 
-/// GPX export reads the rules when it runs and drops a file made under rules that changed meanwhile (#211).
+/// GPX export cuts the bytes in memory and publishes them only under the revision they were cut by (round 3
+/// blocker 5); a revision announced after publication closes the share.
 @MainActor @Suite struct GPXExportRulesTests {
     private let day = LocalDay(year: 2026, month: 3, day: 14)!
     private let zone = ZoneCircle(centre: Coordinate(latitude: 10, longitude: -30), radiusMetres: 100)
 
-    private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+    private func job(_ maker: Maker, _ store: Store) -> GPXExportJob {
+        GPXExportJob(
+            maker: { _, _, circles, _ in await maker.make(circles) },
+            writer: { data, day in
+                store.writes += 1
+                return GPXTempFile.write(data, day: day)
+            })
+    }
 
-    @Test func aZoneSavedWhileTheFileIsMadeDeletesItAndTheExportRunsUnderTheNewRules() async throws {
+    private func start(_ job: GPXExportJob, _ store: Store) {
+        job.start(
+            day: day, points: [], rules: { await MainActor.run { store.rules } }, revisionNow: { store.revision },
+            allowed: { true })
+    }
+
+    private func contents(_ file: GPXTempFile?) throws -> String {
+        try #require(String(bytes: try Data(contentsOf: try #require(file).url), encoding: .utf8))
+    }
+
+    @Test func aZoneCommittedAfterTheLastReadIsNeverPublishedUnder() async throws {
         let maker = Maker()
-        let box = RulesBox()
-        let job = GPXExportJob { _, _, circles, _ in await maker.make(circles) }
-        job.start(day: day, points: [], rules: { await MainActor.run { box.value } }, allowed: { true })
+        let store = Store()
+        let job = job(maker, store)
+        start(job, store)
 
         await maker.waitForCall(1)
-        box.value = GPXExportRules(clipCircles: [zone])
+        // The export read revision 1; revision 2 lands before it publishes.
+        store.save([zone])
         await maker.release()
         await maker.waitForCall(2)
-        let first = try #require(await maker.urls.first)
-        #expect(!exists(first))
         #expect(job.file == nil)
+        #expect(store.writes == 0)
         #expect(await maker.circles == [[], [zone]])
 
         await maker.release()
         await job.finished()
-        let file = try #require(job.file)
-        #expect(file.url == (await maker.urls.last))
-        job.close()
-    }
-
-    @Test func aNewRulesRevisionDropsTheFileEvenWhenTheListsReadTheSame() async throws {
-        let maker = Maker()
-        let box = RulesBox()
-        box.value = GPXExportRules(clipCircles: [], revision: 7)
-        let job = GPXExportJob { _, _, circles, _ in await maker.make(circles) }
-        job.start(day: day, points: [], rules: { await MainActor.run { box.value } }, allowed: { true })
-
-        await maker.waitForCall(1)
-        box.value = GPXExportRules(clipCircles: [], revision: 8)
-        await maker.release()
-        await maker.waitForCall(2)
-        let first = try #require(await maker.urls.first)
-        #expect(!exists(first))
-        await maker.release()
-        await job.finished()
-        #expect(job.file?.url == (await maker.urls.last))
+        #expect(try contents(job.file) == "call 2")
+        #expect(store.writes == 1)
         job.close()
     }
 
     @Test func rulesThatKeepChangingNeverReachTheShareSheet() async throws {
         let maker = Maker()
-        let box = RulesBox()
-        let job = GPXExportJob { _, _, circles, _ in await maker.make(circles) }
-        job.start(day: day, points: [], rules: { await MainActor.run { box.value } }, allowed: { true })
-
+        let store = Store()
+        let job = job(maker, store)
+        start(job, store)
         for call in 1...GPXExportJob.maxAttempts {
             await maker.waitForCall(call)
-            box.value = GPXExportRules(clipCircles: Array(repeating: zone, count: call))
+            store.save(Array(repeating: zone, count: call))
             await maker.release()
         }
         await job.finished()
         #expect(job.file == nil && job.failed)
-        for url in await maker.urls { #expect(!exists(url)) }
+        #expect(store.writes == 0)
     }
 
-    @Test func rulesThatCannotBeReadAgainDropTheFile() async throws {
-        struct Unreadable: Error {}
+    @Test func aRevisionAnnouncedAfterPublicationClosesTheShare() async throws {
         let maker = Maker()
-        let box = RulesBox()
-        let job = GPXExportJob { _, _, circles, _ in await maker.make(circles) }
-        job.start(day: day, points: [], rules: {
-            try await MainActor.run {
-                box.reads += 1
-                if box.reads > 1 { throw Unreadable() }
-                return box.value
-            }
-        }, allowed: { true })
+        let store = Store()
+        let job = job(maker, store)
+        start(job, store)
         await maker.waitForCall(1)
         await maker.release()
         await job.finished()
+        let file = try #require(job.file)
+
+        job.rulesChanged(to: 1)
+        #expect(job.file != nil)
+        job.rulesChanged(to: 2)
+        #expect(job.file == nil)
+        #expect(!FileManager.default.fileExists(atPath: file.url.path))
+    }
+
+    @Test func rulesThatCannotBeReadFailTheExport() async throws {
+        struct Unreadable: Error {}
+        let job = GPXExportJob(maker: { _, _, _, _ in Data("x".utf8) })
+        job.start(day: day, points: [], rules: { throw Unreadable() }, revisionNow: { 1 }, allowed: { true })
+        await job.finished()
         #expect(job.file == nil && job.failed)
-        let url = try #require(await maker.urls.first)
-        #expect(!exists(url))
     }
 }

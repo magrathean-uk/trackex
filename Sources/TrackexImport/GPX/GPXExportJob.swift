@@ -9,20 +9,19 @@ public struct GPXTempFile: Identifiable, Sendable {
 
     public init(url: URL) { self.url = url }
 
-    /// The day's GPX written to a temporary file, built off the calling actor; nil when there is nothing
-    /// to export or the write fails.
-    public static func make(
+    /// The day's GPX bytes, built off the calling actor; nil when there is nothing to export.
+    public static func bytes(
         day: LocalDay, points: [Point], clipCircles: [ZoneCircle], purgedAreas: [PurgedArea] = []
-    ) async -> GPXTempFile? {
+    ) async -> Data? {
         await Task.detached(priority: .userInitiated) {
-            guard let data = GPXExporter.data(for: day, points: points, clipCircles: clipCircles, purgedAreas: purgedAreas)
-            else { return nil }
-            let base = FileManager.default.temporaryDirectory
-            guard let url = try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base) else {
-                return nil
-            }
-            return GPXTempFile(url: url)
+            GPXExporter.data(for: day, points: points, clipCircles: clipCircles, purgedAreas: purgedAreas)
         }.value
+    }
+
+    /// `data` written to its own temporary directory; nil when the write fails.
+    public static func write(_ data: Data, day: LocalDay) -> GPXTempFile? {
+        let base = FileManager.default.temporaryDirectory
+        return (try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base)).map(GPXTempFile.init)
     }
 
     public func remove() {
@@ -47,27 +46,39 @@ public struct GPXExportRules: Sendable, Hashable {
 
 /// One day screen's GPX export: built when Export is tapped, handed to a share sheet through `file`.
 ///
-/// A file finished after `cancel()` (the screen went away or changed day) or after `allowed` turned
-/// false (a deletion started) is deleted on arrival and never shown. The rules are read when the export
-/// starts and again once the file is made: a zone or deletion written meanwhile deletes that file and the
-/// export runs again under the new rules (#211).
+/// The bytes are built in memory under the rules read when the export runs. Publication (writing the file and
+/// handing it to the share sheet) happens on the main actor with no await before it, and only when the store's
+/// rules revision read right then (`revisionNow`) is the one the bytes were cut by; otherwise the export runs again
+/// under the new rules (round 3 blocker 5). A zone or deletion written after publication reaches the screen as a
+/// revision notification, and `rulesChanged(to:)` closes the share and deletes the file. A file finished after
+/// `cancel()` (the screen went away or changed day) or after `allowed` turned false (a deletion started) is never
+/// written.
 @MainActor @Observable
 public final class GPXExportJob {
-    public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> GPXTempFile?
+    public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> Data?
+    public typealias Writer = @MainActor (Data, LocalDay) -> GPXTempFile?
     public typealias Rules = @Sendable () async throws -> GPXExportRules
+    public typealias RevisionNow = @MainActor () -> Int64?
 
-    /// Runs under rules that keep changing give up after this many files, rather than loop.
+    /// Runs under rules that keep changing give up after this many, rather than loop.
     static let maxAttempts = 3
 
     public private(set) var busy = false
     public var file: GPXTempFile?
     public var failed = false
+    /// The rules revision the open file was cut by.
+    @ObservationIgnored private var fileRevision: Int64?
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private let maker: Maker
+    @ObservationIgnored private let writer: Writer
 
-    public init(maker: @escaping Maker = { await GPXTempFile.make(day: $0, points: $1, clipCircles: $2, purgedAreas: $3) }) {
+    public init(
+        maker: @escaping Maker = { await GPXTempFile.bytes(day: $0, points: $1, clipCircles: $2, purgedAreas: $3) },
+        writer: @escaping Writer = { GPXTempFile.write($0, day: $1) }
+    ) {
         self.maker = maker
+        self.writer = writer
     }
 
     /// An export under fixed rules.
@@ -76,12 +87,13 @@ public final class GPXExportJob {
         allowed: @escaping @MainActor () -> Bool
     ) {
         let rules = GPXExportRules(clipCircles: clipCircles, purgedAreas: purgedAreas)
-        start(day: day, points: points, rules: { rules }, allowed: allowed)
+        start(day: day, points: points, rules: { rules }, revisionNow: { nil }, allowed: allowed)
     }
 
-    /// An export under the rules `rules` reads, checked again after the file is made.
+    /// An export under the rules `rules` reads, published only while `revisionNow` still gives their revision.
     public func start(
-        day: LocalDay, points: [Point], rules: @escaping Rules, allowed: @escaping @MainActor () -> Bool
+        day: LocalDay, points: [Point], rules: @escaping Rules, revisionNow: @escaping RevisionNow,
+        allowed: @escaping @MainActor () -> Bool
     ) {
         guard allowed(), !busy else { return }
         busy = true
@@ -89,26 +101,39 @@ public final class GPXExportJob {
         let mine = generation
         let maker = maker
         task = Task {
-            var made: GPXTempFile?
+            var published: (file: GPXTempFile, revision: Int64?)?
             for _ in 0..<Self.maxAttempts {
-                guard let before = try? await rules(), generation == mine else { break }
-                made = await maker(day, points, before.clipCircles, before.purgedAreas)
-                // Rules that cannot be read again count as changed: the file is never shown unchecked.
-                guard made != nil else { break }
-                if let after = try? await rules(), after == before { break }
-                made?.remove()
-                made = nil
+                guard let read = try? await rules(), generation == mine,
+                      let bytes = await maker(day, points, read.clipCircles, read.purgedAreas)
+                else { break }
+                guard generation == mine else { return }
+                // From here to the end of the task nothing awaits: a rule written after this check reaches the
+                // screen as a notification and closes the share.
+                guard revisionNow() == read.revision else { continue }
+                guard allowed() else { break }
+                published = writer(bytes, day).map { ($0, read.revision) }
+                break
             }
             guard generation == mine else {
-                made?.remove()
+                published?.file.remove()
                 return
             }
             busy = false
-            guard let made else {
-                failed = true
+            guard let published else {
+                failed = allowed()
                 return
             }
-            if allowed() { file = made } else { made.remove() }
+            file = published.file
+            fileRevision = published.revision
+        }
+    }
+
+    /// A rules revision the screen was told of: an open share or a pending export made under another one is closed.
+    public func rulesChanged(to revision: Int64?) {
+        if busy {
+            cancel()
+        } else if file != nil, fileRevision != revision {
+            close()
         }
     }
 

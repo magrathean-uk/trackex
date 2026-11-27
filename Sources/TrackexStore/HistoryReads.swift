@@ -95,6 +95,11 @@ extension PhoneStore {
         }
     }
 
+    /// The rules revision now, read synchronously (a short read; it waits only for a write in progress).
+    public func rulesRevisionNow() throws -> Int64 {
+        try writer.read { db in try GRDBPointSink.rulesRevision(db).value }
+    }
+
     /// The rules revision now and after each zone, deletion or import undo written.
     public func rulesRevisionUpdates() -> AsyncStream<Int64> {
         let observation = ValueObservation.tracking { db in try GRDBPointSink.rulesRevision(db).value }.removeDuplicates()

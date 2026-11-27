@@ -8,10 +8,10 @@ import TrackexCore
 private actor Hold {
     private var held: CheckedContinuation<Void, Never>?
     private var entered: CheckedContinuation<Void, Never>?
-    private(set) var made: [URL] = []
+    private(set) var made = 0
 
-    func park(_ url: URL) async {
-        made.append(url)
+    func park() async {
+        made += 1
         await withCheckedContinuation { continuation in
             held = continuation
             entered?.resume()
@@ -32,16 +32,13 @@ private actor Hold {
 @MainActor @Suite struct GPXExportJobTests {
     private let day = LocalDay(year: 2026, month: 3, day: 14)!
 
-    /// The file is written before the job exists, so a failed write fails the test instead of leaving
-    /// `waitUntilHeld` waiting for a maker that returned early.
+    /// The maker parks until released and then gives bytes; the job writes the file only when it publishes.
     private func rig() throws -> (job: GPXExportJob, hold: Hold) {
         let hold = Hold()
-        let url = try GPXExporter.writeFile(
-            Data("x".utf8), named: "t.gpx", in: FileManager.default.temporaryDirectory)
-        let job = GPXExportJob { _, _, _, _ in
-            await hold.park(url)
-            return GPXTempFile(url: url)
-        }
+        let job = GPXExportJob(maker: { _, _, _, _ in
+            await hold.park()
+            return Data("x".utf8)
+        })
         return (job, hold)
     }
 
@@ -64,12 +61,10 @@ private actor Hold {
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await hold.waitUntilHeld()
         job.cancel()
-        let url = try #require(await hold.made.first)
-        #expect(exists(url))
+        #expect(await hold.made == 1)
         await hold.release()
         await job.finished()
         #expect(job.file == nil && !job.busy && !job.failed)
-        #expect(!exists(url))
     }
 
     @Test func aFileFinishedAfterADeletionStartedIsDeleted() async throws {
@@ -80,8 +75,7 @@ private actor Hold {
         allowed.value = false
         await hold.release()
         await job.finished()
-        let url = try #require(await hold.made.first)
-        #expect(job.file == nil && !exists(url))
+        #expect(job.file == nil && !job.failed)
     }
 
     @Test func cancelClosesAnOpenShareSheetAndFreesTheJobForANewExport() async throws {

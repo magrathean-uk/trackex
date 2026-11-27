@@ -83,6 +83,9 @@ public protocol HistoryReading: Sendable {
     func clipRules() async throws -> ClipRules
     /// The rules revision now and after each change; finishes at once for a reader whose rules cannot change.
     func clipRuleChanges() -> AsyncStream<Int64>
+    /// The store's rules revision read right now, synchronously, for a check that must not await before it acts
+    /// (publishing a GPX file, round 3 blocker 5); nil for a reader without a store or when it cannot be read.
+    func rulesRevisionNow() -> Int64?
 }
 
 extension HistoryReading {
@@ -97,6 +100,8 @@ extension HistoryReading {
     /// One element now and after every zone, deletion or import undo written; finishes at once for readers
     /// without a phone store, whose rules do not change.
     public func clipRuleChanges() -> AsyncStream<Int64> { AsyncStream { $0.finish() } }
+
+    public func rulesRevisionNow() -> Int64? { nil }
 }
 
 /// The rules a view or export clips by, read in one go (round 2 review): zones, deleted areas, and the store's
