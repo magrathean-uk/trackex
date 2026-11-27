@@ -151,15 +151,14 @@ extension WatchTracker {
         }
     }
 
-    /// Opens an outing where the phone was last heard (the watch's position at the last fresh heartbeat); inside a
-    /// zone only that zone's radius is logged (`OutingPlaceFields`).
+    /// Opens an outing where the phone was last heard. The line carries no position and no zone field: the log
+    /// can be shared (round 3 blocker 6).
     private func startOuting() {
         let outing = UUID().uuidString.lowercased()
         snapshot.outingID = outing
-        var fields: [String: DiagnosticsValue] = [
+        let fields: [String: DiagnosticsValue] = [
             "event": .string("outing_start"), "outing": .string(outing), "mechanism": .string(PilotLog.mechanism)
         ]
-        fields.merge(OutingPlaceFields.fields(phone: snapshot.phonePosition?.coordinate, zones: snapshot.zones)) { _, new in new }
         record(.session, fields)
     }
 }

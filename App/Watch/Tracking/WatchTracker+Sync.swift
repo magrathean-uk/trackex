@@ -196,7 +196,7 @@ extension WatchTracker {
             try PilotLogTransfer.sendPending(&pending, snapshot: {
                 let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
                 do {
-                    return try log.exportFile(into: directory, redacting: snapshot.zones)
+                    return try log.exportFile(into: directory)
                 } catch {
                     // exportFile creates the directory before it can fail; do not leave it behind.
                     try? FileManager.default.removeItem(at: directory)

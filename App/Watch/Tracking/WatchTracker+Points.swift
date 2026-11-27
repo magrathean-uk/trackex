@@ -50,8 +50,6 @@ extension WatchTracker {
                 "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
                 "kept": .bool(true), "full_accuracy": .bool(true), "demand": .string(takenUnder.name)
             ]
-            // Inside a zone the line carries the depth, not the position (`ZoneLogFields`).
-            fields.merge(ZoneLogFields.position(fix.coordinate, zones: snapshot.zones)) { _, new in new }
             if keep == .held { fields["held"] = .bool(true) }
             record(.fix, fields)
         }
@@ -190,15 +188,13 @@ extension WatchTracker {
     /// on leaving.
     func apply(_ transition: ZoneSleepTracker.Transition) {
         let entering: Bool
-        let circle: ZoneCircle
         switch transition {
-        case let .enter(zone): (entering, circle) = (true, zone)
-        case let .exit(zone): (entering, circle) = (false, zone)
+        case .enter: entering = true
+        case .exit: entering = false
         }
         let name = entering ? "enter" : "exit"
-        var fields = ZoneLogFields.transition(circle)
-        fields["transition"] = .string(name)
-        record(.zone, fields)
+        // No geometry of the zone: the log can be shared (round 3 blocker 6).
+        record(.zone, ["transition": .string(name)])
         dispatch(entering ? .enteredZone : .leftZone, reason: "zone_\(name)")
     }
 

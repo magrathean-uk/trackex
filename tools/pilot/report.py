@@ -318,12 +318,9 @@ def check_outing(name, start, end, events, delivered):
     if mechanism == "A":
         distance = first_point_distance(start, points[0])
         facts["first_point_m"] = distance
-        if distance is None and (zone_without_centre(start) or points[0].f("zone_edge_m") is not None):
-            # Builds from #213 on log a zone start as its radius alone, and a fix inside a zone without its
-            # position, so this distance is not measured.
-            pass
-        elif distance is None:
-            failures.append("first point: phone position or zone of the outing missing")
+        if distance is None:
+            # Logs from round 3 on carry no position at all (and exports strip older ones): not measured.
+            facts.setdefault("unmeasured", []).append("first point")
         elif distance > FIRST_POINT_BAR_M:
             failures.append(f"first point: {fmt_m(distance)} from the phone, over {FIRST_POINT_BAR_M:.0f} m")
     gaps = []
@@ -386,9 +383,7 @@ def check_stay(stay, events):
     enter, exit_ = stay.enter, stay.exit
     centre = coords(enter.fields)
     radius = number(enter.f("radius_m"))
-    # Builds from round 2 on log a zone's radius alone; the centre is needed only for logs without fix_summary.
-    if radius is None or (centre is None and not fix_summaries(events)):
-        return ["zone: enter line has no radius_m, or no lat and lon for a log without fix_summary"], facts
+    # Logs from round 3 on carry no zone geometry; without fix_summary lines the stay needs it.
     if fix_summaries(events):
         # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
         covering = [e for e in fix_summaries(events)
@@ -404,6 +399,8 @@ def check_stay(stay, events):
             if extra_count:
                 failures.append(f"GPS sleep: {extra_count} full-accuracy fix(es) inside the zone after the one that "
                                 f"placed the watch inside (from fix_summary lines)")
+    elif centre is None or radius is None:
+        facts.setdefault("unmeasured", []).append("GPS sleep")
     else:
         inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
                   and stay.since < e.t <= stay.until
@@ -424,13 +421,12 @@ def check_stay(stay, events):
         return failures, facts
     point = coords(after[0].fields)
     distance = logged_edge(after[0].fields)
-    if distance is None and (point is None or centre is None):
-        failures.append("recovery: first point after leaving has no position")
-        return failures, facts
-    if distance is None:
+    if distance is None and point is not None and centre is not None and radius is not None:
         distance = edge_distance(point, enter.fields, "")
     facts["exit_edge_m"] = distance
-    if distance > ZONE_EXIT_BAR_M:
+    if distance is None:
+        facts.setdefault("unmeasured", []).append("recovery")
+    elif distance > ZONE_EXIT_BAR_M:
         failures.append(f"recovery: first point after leaving {fmt_m(distance)} from the zone edge, "
                         f"over {ZONE_EXIT_BAR_M:.0f} m")
     return failures, facts
@@ -556,6 +552,12 @@ def since_filter(events, since):
     return kept
 
 
+def unmeasured(facts):
+    """The checks a log without positions could not measure, for a PASS line."""
+    names = facts.get("unmeasured")
+    return f"; unmeasured (no positions in the log): {', '.join(names)}" if names else ""
+
+
 def cmd_outing(args):
     events = since_filter(load_events([args.logs]), args.since)
     found = outings(events)
@@ -596,7 +598,7 @@ def cmd_outing(args):
                 print(f"FAIL outing {name}: {failure}")
         else:
             extra = f", first point {fmt_m(facts['first_point_m'])}" if facts.get("first_point_m") is not None else ""
-            print(f"PASS outing {name}: {facts['touches']} touches, {facts['kept']} kept points{extra}")
+            print(f"PASS outing {name}: {facts['touches']} touches, {facts['kept']} kept points{extra}{unmeasured(facts)}")
     starts = len(found) - len(judged)
     extra = f"; {starts} false start(s) not judged" if starts else ""
     print(f"{len(judged) - failed} of {len(judged)} outings pass{extra}")
@@ -618,7 +620,9 @@ def cmd_zone_sleep(args):
             for failure in failures:
                 print(f"FAIL {name}: {failure}")
         else:
-            print(f"PASS {name}: first point after leaving {fmt_m(facts['exit_edge_m'])} from the edge")
+            reach = f"first point after leaving {fmt_m(facts['exit_edge_m'])} from the edge" \
+                if facts.get("exit_edge_m") is not None else "stay judged"
+            print(f"PASS {name}: {reach}{unmeasured(facts)}")
     print(f"{len(stays) - failed} of {len(stays)} stays pass")
     return 1 if failed else 0
 

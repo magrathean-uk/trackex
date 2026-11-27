@@ -288,7 +288,7 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 1)
         self.assertIn("FAIL outing no-start: touch count: no tracking_start", out)
         self.assertIn("FAIL outing no-points: kept points: no kept watch point", out)
-        self.assertIn("FAIL outing no-phone: first point: phone position or zone of the outing missing", out)
+        self.assertNotIn("FAIL outing no-phone: first point", out)
         self.assertIn("FAIL outing no-phone: outing end: no outing_end line", out)
 
     def test_outing_start_without_an_id_fails(self):
@@ -821,6 +821,29 @@ class SummaryLineZoneSleepTests(LogDirTest):
                 log.write(directory)
                 code, out = run(["zone-sleep", "--logs", directory])
                 self.assertIn(verdict, out)
+
+    def test_a_log_without_positions_reports_what_it_could_not_measure(self):
+        # What builds from round 3 on write: no coordinate and no zone field on any line.
+        log = Log()
+        log.add(T0, "watch", "session", event="outing_start", outing="bare", mechanism="A")
+        log.add(T0 + 0.5, "watch", "session", event="tracking_start", trigger="auto", touches=0)
+        times = [T0 + 10 + i * 20 for i in range(4)]
+        for t in times:
+            log.add(t, "watch", "fix", ts=round(t * 1000), speed=5.0, accuracy=5.0, kept=True, full_accuracy=True,
+                    source="gps")
+        log.add(times[-1] + 1, "watch", "session", event="outing_end", outing="bare")
+        log.deliver(times[-1] + 2, times)
+        log.add(T0 + 501, "watch", "zone", transition="enter")
+        log.add(T0 + 600, "watch", "zone", transition="exit")
+        log.add(T0 + 610, "watch", "fix", ts=round((T0 + 610) * 1000), speed=5.0, accuracy=5.0, kept=True,
+                full_accuracy=True, source="gps")
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing bare", out)
+        self.assertIn("unmeasured (no positions in the log): first point", out)
+        code, out = run(["zone-sleep", "--logs", self.dir])
+        self.assertIn("PASS stay 1", out)
+        self.assertIn("unmeasured (no positions in the log): GPS sleep, recovery", out)
 
     def test_summary_of_another_stay_is_not_counted(self):
         log = Log()

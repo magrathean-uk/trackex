@@ -303,12 +303,9 @@ final class AppModel {
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = AppServices.watchLogDirectory()
-        // The phone log is redacted as the watch's is: no zone geometry and no position inside a zone. Without
-        // the zones nothing is exported rather than an unredacted log.
-        let zones = ZoneSet(circles: try await services.environment.zones.zones().map(\.circle))
         return try await PilotLogExport.collect(
             request: { try await WatchFeature.requestLogs() },
-            phone: { try services.log.exportFile(redacting: zones) }, watchDirectory: watchLogs)
+            phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
     func recordSession(_ event: String, withFix: Bool, waited: String? = nil) {
