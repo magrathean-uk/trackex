@@ -67,7 +67,12 @@ pub fn unwrapped(lon: f64, reference: f64) -> f64 {
 
 /// Local equirectangular metres of `(lat, lon)` around `(lat0, lon0)`, longitude the short way.
 pub fn project(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
-    let x = (unwrapped(lon, lon0) - lon0).to_radians() * EARTH_RADIUS_M * lat0.to_radians().cos();
+    plane(lat0, lon0, lat, unwrapped(lon, lon0))
+}
+
+/// [`project`] of a longitude already placed the way it should run (no unwrapping).
+fn plane(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
+    let x = (lon - lon0).to_radians() * EARTH_RADIUS_M * lat0.to_radians().cos();
     let y = (lat - lat0).to_radians() * EARTH_RADIUS_M;
     (x, y)
 }
@@ -90,8 +95,8 @@ pub fn edge_circle_gap(a: (f64, f64), b: (f64, f64), centre: (f64, f64), radius_
     // is as short as it was walked.
     let a_lon = unwrapped(a.1, centre.1);
     let b_lon = unwrapped(b.1, a.1) + (a_lon - a.1);
-    let pa = project(centre.0, centre.1, a.0, a_lon);
-    let pb = project(centre.0, centre.1, b.0, b_lon);
+    let pa = plane(centre.0, centre.1, a.0, a_lon);
+    let pb = plane(centre.0, centre.1, b.0, b_lon);
     point_segment_distance((0.0, 0.0), pa, pb) - radius_m
 }
 
@@ -218,6 +223,9 @@ mod tests {
         assert_eq!(unwrapped(-179.0, 179.0), 181.0);
         assert_eq!(unwrapped(179.0, -179.0), -181.0);
         assert_eq!(unwrapped(540.0, 0.0), -180.0);
+        // An edge across the meridian opposite the centre stays a short edge half a world away.
+        let far = edge_circle_gap((0.0, 179.9995), (0.0, -179.9995), (0.0, 0.0), 1_000.0);
+        assert!(far > 19_000_000.0, "{far}");
     }
 
     #[test]

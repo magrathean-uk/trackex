@@ -92,7 +92,12 @@ def unwrapped(lon, reference):
 
 def project(origin_lat, origin_lon, lat, lon):
     """Local equirectangular metres around an origin, longitude the short way."""
-    x = math.radians(unwrapped(lon, origin_lon) - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
+    return _plane(origin_lat, origin_lon, lat, unwrapped(lon, origin_lon))
+
+
+def _plane(origin_lat, origin_lon, lat, lon):
+    """project for a longitude already placed the way it should run (no unwrapping)."""
+    x = math.radians(lon - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
     y = math.radians(lat - origin_lat) * EARTH_RADIUS_M
     return x, y
 
@@ -120,8 +125,8 @@ def edge_circle_gap(a, b, circle):
     # b is placed the short way from a and moves with it.
     a_lon = unwrapped(a["lon"], circle["lon"])
     b_lon = unwrapped(b["lon"], a["lon"]) + (a_lon - a["lon"])
-    pa = project(circle["lat"], circle["lon"], a["lat"], a_lon)
-    pb = project(circle["lat"], circle["lon"], b["lat"], b_lon)
+    pa = _plane(circle["lat"], circle["lon"], a["lat"], a_lon)
+    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_lon)
     return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
 
 

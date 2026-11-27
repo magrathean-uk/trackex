@@ -326,6 +326,9 @@ class AntimeridianTests(unittest.TestCase):
         gap = ref.edge_circle_gap({"lat": 0.0005, "lon": 179.999}, {"lat": 0.0005, "lon": -179.999}, circle)
         self.assertAlmostEqual(gap, 55.6 - 100.0, delta=1.0)
         self.assertEqual(ref.unwrapped(540.0, 0.0), -180.0)
+        far = ref.edge_circle_gap({"lat": 0.0, "lon": 179.9995}, {"lat": 0.0, "lon": -179.9995},
+                                  {"lat": 0.0, "lon": 0.0, "radius_m": 1000.0})
+        self.assertGreater(far, 19_000_000)
 
     def test_simplification_runs_the_short_way(self):
         seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.999, 180.0, -179.999)]
