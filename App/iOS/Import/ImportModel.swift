@@ -196,6 +196,13 @@ final class ImportModel {
     private static let noPreviewError = "Imports need a preview first, and this build cannot make one."
     static let sampleError = "Imports are off while sample data is shown. Connect your own hub first."
 
+    /// Every import can be undone, so it starts only when the paired hub can undo it (#217).
+    func hubCanUndo() async -> Bool {
+        guard let message = await runtime.undoGate.check().message else { return true }
+        errors = [message]
+        return false
+    }
+
     /// Sample data (item 12G): every import entry refuses, before anything is read or written.
     private func refusedForSample() -> Bool {
         guard runtime.sampleOn else { return false }

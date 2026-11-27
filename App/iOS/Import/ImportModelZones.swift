@@ -26,7 +26,8 @@ extension ImportModel {
     /// False, with the gate state refreshed, while the zones are not settled; every preview and import checks it.
     func zonesReady() async -> Bool {
         await refreshZoneGate()
-        return zonesSettled
+        guard zonesSettled else { return false }
+        return await hubCanUndo()
     }
 
     /// Reads and previews the picked files once the gate, read again now rather than taken from the screen,

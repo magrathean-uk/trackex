@@ -2,6 +2,7 @@ import Foundation
 import HealthKit
 import TrackexCore
 import TrackexHistory
+import TrackexHubClient
 import TrackexImport
 import UIKit
 
@@ -68,6 +69,8 @@ final class ImportRuntime {
     /// Imports wait until the zones are settled (DEC-055); Health runs started by launch or background delivery
     /// defer without moving the anchor while it is shut.
     let zoneGate: ZoneImportGate
+    /// Imports start only when the paired hub can undo them (#217).
+    let undoGate: ImportUndoGate
     /// The zone editor, for the gate's "Add zones".
     let environment: AppEnvironment
     let access: HealthAccess
@@ -101,6 +104,7 @@ final class ImportRuntime {
             source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
             requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
         let zoneGate = ZoneRestore.gate(defaults: defaults)
+        let undoGate = Self.undoGate(for: environment, defaults: defaults)
         let sampleData = Self.sampleData(in: environment)
         let created = ImportRuntime(
             coordinator: HealthImportCoordinator(
@@ -109,6 +113,8 @@ final class ImportRuntime {
                 // moving the anchor, so nothing reaches the store until it is left.
                 zonesSettled: {
                     guard sampleData?.isOn != true else { return false }
+                    // A hub without import undo takes no Health run either, until it is updated (#217).
+                    guard await undoGate.check() == .allowed else { return false }
                     return await zoneGate.zonesSettled()
                 },
                 // A Health delivery in a running process is a wake like any other: check Location on it. The
@@ -116,7 +122,7 @@ final class ImportRuntime {
                 // the app before it finishes.
                 wake: { @MainActor in await ShellLauncher.shared.model?.checkLocationAccessNow(trigger: "health_delivery") }),
             importer: importer, previewer: environment.plainPointSink as? any ImportPreviewing, recorder: recorder,
-            zoneGate: zoneGate, environment: environment,
+            zoneGate: zoneGate, undoGate: undoGate, environment: environment,
             access: HealthAccess(store: store, defaults: defaults), sink: environment.plainPointSink, defaults: defaults,
             requestUpload: requestUpload, sampleData: sampleData)
         // Before anything reads the confirmation: an install from before previews keeps its delivery.
@@ -132,6 +138,18 @@ final class ImportRuntime {
     /// install had asked for or imported Health before previews existed.
     var healthConfirmed: Bool { confirmation.isConfirmed }
 
+    /// The paired hub's import undo, asked through the app's hub client; a stand-in hub (UI tests) is not asked.
+    nonisolated static func undoGate(for environment: AppEnvironment, defaults: UserDefaults) -> ImportUndoGate {
+        let client = environment.hub as? HubClient
+        return ImportUndoGate(
+            defaults: defaults,
+            pin: {
+                guard let client, case let .paired(credential) = await client.pairingState() else { return nil }
+                return credential.tlsPin
+            },
+            probe: { try await client?.supportsImportUndo() ?? true })
+    }
+
     /// The switch the app's environment carries on its outbox (`AppServices.switched`), if any.
     nonisolated static func sampleData(in environment: AppEnvironment) -> SampleDataSwitch? {
         (environment.outbox as? SampleSwitchedOutbox)?.sampleData
@@ -139,12 +157,14 @@ final class ImportRuntime {
 
     private init(
         coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
-        recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, environment: AppEnvironment, access: HealthAccess,
+        recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, undoGate: ImportUndoGate, environment: AppEnvironment,
+        access: HealthAccess,
         sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void,
         sampleData: SampleDataSwitch?
     ) {
         self.sampleData = sampleData
         self.zoneGate = zoneGate
+        self.undoGate = undoGate
         self.environment = environment
         self.coordinator = coordinator
         self.importer = importer

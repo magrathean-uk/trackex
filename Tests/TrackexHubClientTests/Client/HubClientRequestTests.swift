@@ -163,6 +163,28 @@ struct HubClientRequestTests {
         #expect(stub.requests.count == before)
     }
 
+    /// #217: an empty body that the route refuses as 400 tells a hub with import undo from an older one (404).
+    @Test func theImportUndoProbeTellsACurrentHubFromAnOlderOne() async throws {
+        let (current, currentStub) = try await paired { _ in
+            .json(400, #"{"error":{"code":"invalid_body","message":"missing field"}}"#)
+        }
+        #expect(try await current.supportsImportUndo())
+        let probe = try #require(currentStub.requests.last)
+        #expect(probe.method == "POST")
+        #expect(probe.path == "/v1/points/delete-keys")
+        #expect(probe.body == Data("{}".utf8))
+
+        let (older, olderStub) = try await paired { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+        }
+        #expect(try await !older.supportsImportUndo())
+        #expect(olderStub.requests.last?.path == "/v1/points/delete-keys")
+
+        let (busy, busyStub) = try await paired { _ in .json(503, #"{"error":{"code":"busy","message":"busy"}}"#) }
+        await #expect(throws: HubError.server(status: 503, code: "busy")) { _ = try await busy.supportsImportUndo() }
+        #expect(busyStub.requests.last?.path == "/v1/points/delete-keys")
+    }
+
     @Test func aDeleteKeysReplyWithoutKeptIsMalformed() async throws {
         let (client, stub) = try await paired { _ in .json(200, #"{"deleted":2}"#) }
         let date = try #require(HubWire.utcDate("2026-06-16T08:00:00Z"))
