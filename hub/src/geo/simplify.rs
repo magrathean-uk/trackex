@@ -4,6 +4,7 @@ use crate::store::points::NewPoint;
 
 use super::{
     EARTH_RADIUS_M, MAX_CHORD_M, MAX_CIRCLE_RADIUS_M, haversine_m, point_segment_distance,
+    unwrapped,
 };
 
 /// Forced vertex spacing in points (index within the segment a multiple of it): a dense day of
@@ -50,12 +51,12 @@ fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Ve
         }
         let window = &seg[lo..=hi];
         let xy = window_projection(points, window);
-        let (a, b) = (xy(window[0]), xy(window[window.len() - 1]));
+        let (a, b) = (xy[0], xy[xy.len() - 1]);
         let mut best = -1.0;
         let mut best_k = None;
-        for (k, &i) in window.iter().enumerate().take(window.len() - 1).skip(1) {
+        for (k, &p) in xy.iter().enumerate().take(xy.len() - 1).skip(1) {
             checks += 1;
-            let d = point_segment_distance(xy(i), a, b);
+            let d = point_segment_distance(p, a, b);
             if d > best {
                 best = d;
                 best_k = Some(lo + k);
@@ -86,10 +87,7 @@ fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Ve
 /// circle the stretch can enter may lie at (`MAX_CIRCLE_RADIUS_M` beyond the stretch's latitudes).
 /// Projections centred elsewhere differ only in that east-west scale, so distances here are never
 /// shorter than in the projection around such a circle.
-pub fn window_projection<'a>(
-    points: &'a [NewPoint],
-    window: &[usize],
-) -> impl Fn(usize) -> (f64, f64) + 'a {
+pub fn window_projection(points: &[NewPoint], window: &[usize]) -> Vec<(f64, f64)> {
     let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
     for &i in window {
         south = south.min(points[i].lat);
@@ -106,13 +104,20 @@ pub fn window_projection<'a>(
             .cos();
     let origin = &points[window[0]];
     let (lat0, lon0) = (origin.lat, origin.lon);
-    move |i| {
-        let p = &points[i];
-        (
-            (p.lon - lon0).to_radians() * x_scale,
-            (p.lat - lat0).to_radians() * EARTH_RADIUS_M,
-        )
-    }
+    // Each point is placed the short way from the one before, so a stretch across the
+    // antimeridian stays as continuous as it was walked.
+    let mut lon = lon0;
+    window
+        .iter()
+        .map(|&i| {
+            let p = &points[i];
+            lon = unwrapped(p.lon, lon);
+            (
+                (lon - lon0).to_radians() * x_scale,
+                (p.lat - lat0).to_radians() * EARTH_RADIUS_M,
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -233,7 +238,7 @@ mod tests {
             let c = at(0.0, -2_000.0 - south_m, false);
             let around = |i: usize| project(c.lat, c.lon, pts[i].lat, pts[i].lon);
             for (i, j) in [(0, 1), (1, 2), (0, 2)] {
-                let mine = (xy(i).0 - xy(j).0).hypot(xy(i).1 - xy(j).1);
+                let mine = (xy[i].0 - xy[j].0).hypot(xy[i].1 - xy[j].1);
                 let theirs = (around(i).0 - around(j).0).hypot(around(i).1 - around(j).1);
                 assert!(mine >= theirs, "{mine} < {theirs}");
             }
@@ -261,9 +266,22 @@ mod tests {
         for w in kept.windows(2) {
             let window: Vec<usize> = (w[0]..=w[1]).collect();
             let xy = window_projection(&pts, &window);
-            for &i in &window[1..window.len() - 1] {
-                assert!(point_segment_distance(xy(i), xy(w[0]), xy(w[1])) <= 2.0);
+            for &p in &xy[1..xy.len() - 1] {
+                assert!(point_segment_distance(p, xy[0], xy[xy.len() - 1]) <= 2.0);
             }
         }
+    }
+
+    /// A straight stretch across the antimeridian simplifies like any other: longitude runs the
+    /// short way, not round the world.
+    #[test]
+    fn history_simplify_takes_longitude_the_short_way() {
+        let p = |lon: f64| NewPoint {
+            lat: 0.0,
+            lon,
+            ..at(0.0, 0.0, false)
+        };
+        let pts = [p(179.999), p(180.0), p(-179.999)];
+        assert_eq!(simplify(&pts, &[0, 1, 2], 2.0), [0, 2]);
     }
 }

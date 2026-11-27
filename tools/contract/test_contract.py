@@ -317,6 +317,21 @@ class SimplifyTests(unittest.TestCase):
             self.assertAlmostEqual(long[0], 10000.0, delta=1.0)
 
 
+class AntimeridianTests(unittest.TestCase):
+    """Longitude differences run the short way round, as the phone's zone geometry takes them."""
+
+    def test_a_circle_over_the_antimeridian_holds_both_sides(self):
+        circle = {"lat": 0.0, "lon": 179.9999, "radius_m": 100.0}
+        self.assertLess(ref.point_circle_gap({"lat": 0.0, "lon": -179.9999}, circle), 0)
+        gap = ref.edge_circle_gap({"lat": 0.0005, "lon": 179.999}, {"lat": 0.0005, "lon": -179.999}, circle)
+        self.assertAlmostEqual(gap, 55.6 - 100.0, delta=1.0)
+        self.assertEqual(ref.unwrapped(540.0, 0.0), -180.0)
+
+    def test_simplification_runs_the_short_way(self):
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.999, 180.0, -179.999)]
+        self.assertEqual(len(ref.simplify(seg, 0)), 2)
+
+
 class WatchFixtureTests(unittest.TestCase):
     def acked(self, committed):
         n = 0

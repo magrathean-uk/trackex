@@ -537,6 +537,26 @@ mod tests {
         t.assert_clear(&c, "mixed offsets");
     }
 
+    /// A purge over the antimeridian removes the fixes on both sides of it.
+    #[test]
+    fn delete_area_reaches_across_the_antimeridian() {
+        let mut t = TempStore::new("antimeridian");
+        for (k, lon) in [(0, 179.9999), (1, -179.9999), (2, -179.99)] {
+            let p = NewPoint {
+                lat: 0.0,
+                lon,
+                ..fix(Source::Phone, T0 + k * 10_000, 0, (0.0, 0.0))
+            };
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        let c = Circle {
+            lat: 0.0,
+            lon: -179.9999,
+            radius_m: 100.0,
+        };
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
+    }
+
     /// xorshift64, so every run draws the same histories.
     struct Rng(u64);
 

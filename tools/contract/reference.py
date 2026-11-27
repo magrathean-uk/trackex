@@ -79,9 +79,20 @@ def haversine_m(a, b):
     return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(h)))
 
 
+def unwrapped(lon, reference):
+    """lon, or the same meridian 360 degrees east or west, whichever lies within 180 degrees of
+    reference: longitude differences run the short way round (unchanged away from the antimeridian)."""
+    d = lon - reference
+    if d > 180:
+        return lon - 360 * math.floor((d + 180) / 360)
+    if d < -180:
+        return lon + 360 * math.floor((180 - d) / 360)
+    return lon
+
+
 def project(origin_lat, origin_lon, lat, lon):
-    """Local equirectangular metres around an origin."""
-    x = math.radians(lon - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
+    """Local equirectangular metres around an origin, longitude the short way."""
+    x = math.radians(unwrapped(lon, origin_lon) - origin_lon) * EARTH_RADIUS_M * math.cos(math.radians(origin_lat))
     y = math.radians(lat - origin_lat) * EARTH_RADIUS_M
     return x, y
 
@@ -106,8 +117,11 @@ def point_segment_distance(p, a, b):
 
 def edge_circle_gap(a, b, circle):
     """Metres between the raw edge a-b (points) and the circle's rim; negative when it enters."""
-    pa = project(circle["lat"], circle["lon"], a["lat"], a["lon"])
-    pb = project(circle["lat"], circle["lon"], b["lat"], b["lon"])
+    # b is placed the short way from a and moves with it.
+    a_lon = unwrapped(a["lon"], circle["lon"])
+    b_lon = unwrapped(b["lon"], a["lon"]) + (a_lon - a["lon"])
+    pa = project(circle["lat"], circle["lon"], a["lat"], a_lon)
+    pb = project(circle["lat"], circle["lon"], b["lat"], b_lon)
     return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
 
 
@@ -300,7 +314,7 @@ def day_summary(day, day_points):
 # ---------------------------------------------------------------- simplification
 
 def window_xy(seg, lo, hi):
-    """The planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
+    """{index: (x, y)}, the planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
     seg[lo], east-west metres scaled at the latitude nearest the equator that a circle the stretch
     can enter may lie at (MAX_CIRCLE_RADIUS_M beyond its latitudes), so no distance is shorter than
     in the projection around such a circle (interface 3 rule 6)."""
@@ -309,7 +323,12 @@ def window_xy(seg, lo, hi):
     nearest = 0.0 if south <= 0.0 <= north else math.radians(min(abs(south), abs(north)))
     x_scale = EARTH_RADIUS_M * math.cos(max(0.0, nearest - MAX_CIRCLE_RADIUS_M / EARTH_RADIUS_M))
     o = seg[lo]
-    return lambda p: (math.radians(p["lon"] - o["lon"]) * x_scale, math.radians(p["lat"] - o["lat"]) * EARTH_RADIUS_M)
+    xy, lon = {}, o["lon"]
+    # Each point is placed the short way from the one before.
+    for i in range(lo, hi + 1):
+        lon = unwrapped(seg[i]["lon"], lon)
+        xy[i] = (math.radians(lon - o["lon"]) * x_scale, math.radians(seg[i]["lat"] - o["lat"]) * EARTH_RADIUS_M)
+    return xy
 
 
 def _dp(seg, lo, hi, tol, keep_idx):
@@ -317,10 +336,10 @@ def _dp(seg, lo, hi, tol, keep_idx):
     if hi - lo < 2:
         return
     xy = window_xy(seg, lo, hi)
-    a, b = xy(seg[lo]), xy(seg[hi])
+    a, b = xy[lo], xy[hi]
     best, best_i = -1.0, None
     for i in range(lo + 1, hi):
-        d = point_segment_distance(xy(seg[i]), a, b)
+        d = point_segment_distance(xy[i], a, b)
         if d > best:
             best, best_i = d, i
     if best_i is None or best <= tol:
