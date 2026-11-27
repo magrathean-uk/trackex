@@ -722,10 +722,11 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
         _ => PathBuf::from("pre-upgrade"),
     };
+    let dir_existed = std::fs::symlink_metadata(&dir).is_ok();
     let made = backup::snapshot_file(&config.database, &dir, now_ms());
     // Also after a failed snapshot: the directory may have been created by this process. The
     // snapshot's own error is the one reported.
-    let handed = give_snapshots_to_database_owner(&dir, &config.database);
+    let handed = hand_run_files_to_owner(&dir, !dir_existed, made.as_ref().ok(), &config.database);
     let path = made?;
     handed?;
     eprintln!(
@@ -739,52 +740,118 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
     Ok(())
 }
 
-/// A privileged offline `migrate` creates the snapshot directory and its files as root, which
-/// would leave the service (running as the database's owner) unable to stage the next required
-/// snapshot, so the hub would exit before migrating. Hands the directory and its snapshot files
-/// to the database's owner; modes stay private. Without privilege the owner is already this
-/// process or cannot be changed, so a refused change is ignored; a privileged one that fails is
-/// an error, since the next start would fail.
-fn give_snapshots_to_database_owner(dir: &Path, database: &Path) -> Result<(), CliError> {
+/// A privileged offline `migrate` creates `pre-upgrade/` and its snapshot as root, which would
+/// leave the service (running as the database's owner) unable to stage the next required
+/// snapshot, so the hub would exit before migrating. Hands the database's owner exactly what this
+/// run made: the snapshot it just published, and `dir` when this run created it. Nothing else in
+/// the directory is touched. Each is opened without following links, checked on the descriptor
+/// (the right kind, owned by this process, a single link) and changed through that descriptor.
+/// Without privilege the owner is already this process or cannot be changed, so a refused change
+/// is ignored; a privileged one that fails is an error, since the next start would fail.
+fn hand_run_files_to_owner(
+    dir: &Path,
+    dir_created: bool,
+    snapshot: Option<&PathBuf>,
+    database: &Path,
+) -> Result<(), CliError> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, lchown};
+        use std::os::unix::fs::MetadataExt;
         let Ok(owner) = std::fs::metadata(database) else {
             return Ok(());
         };
-        // A linked directory could lead a privileged run to files that are not snapshots.
-        if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Ok(());
+        let owner = (owner.uid(), owner.gid());
+        let result = give_with(dir, dir_created, snapshot, owner, &mut |file| {
+            std::os::unix::fs::fchown(file, Some(owner.0), Some(owner.1))
+        });
+        if let Err(e) = result
+            && is_root()
+        {
+            return Err(e);
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return Ok(());
-        };
-        let mut paths = vec![dir.to_path_buf()];
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|t| t.is_file()) {
-                paths.push(entry.path());
-            }
-        }
-        for path in paths {
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if (meta.uid(), meta.gid()) == (owner.uid(), owner.gid()) {
-                continue;
-            }
-            if let Err(e) = lchown(&path, Some(owner.uid()), Some(owner.gid()))
-                && is_root()
-            {
-                return Err(CliError(format!(
-                    "cannot give {} to the database's owner ({e}); the service could not make \
-                     its next snapshot",
-                    path.display()
-                )));
-            }
+        if !dir_created
+            && is_root()
+            && std::fs::metadata(dir).is_ok_and(|m| (m.uid(), m.gid()) != owner)
+        {
+            eprintln!(
+                "trackex-hub: {} is not owned by the database's owner, so the service cannot make \
+                 its next snapshot there; run chown on it",
+                dir.display()
+            );
         }
     }
     #[cfg(not(unix))]
-    let _ = (dir, database);
+    let _ = (dir, dir_created, snapshot, database);
+    Ok(())
+}
+
+/// [`hand_run_files_to_owner`] with the ownership change injected, so the choice of what is
+/// handed over can be tested without privilege. `owner` is the identity being given away to.
+#[cfg(unix)]
+fn give_with(
+    dir: &Path,
+    dir_created: bool,
+    snapshot: Option<&PathBuf>,
+    owner: (u32, u32),
+    chown: &mut dyn FnMut(&File) -> std::io::Result<()>,
+) -> Result<(), CliError> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::unix::io::{AsRawFd, FromRawFd};
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    let fail = |what: &Path, e: std::io::Error| {
+        CliError(format!(
+            "cannot give {} to the database's owner ({e}); the service could not make its next \
+             snapshot",
+            what.display()
+        ))
+    };
+    let mut open = OpenOptions::new();
+    open.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC);
+    let Ok(dir_fd) = open.open(dir) else {
+        return Ok(());
+    };
+    let Ok(dir_meta) = dir_fd.metadata() else {
+        return Ok(());
+    };
+    if !dir_meta.is_dir() {
+        return Ok(());
+    }
+    let mut give = |file: &File, meta: &std::fs::Metadata, path: &Path| {
+        if (meta.uid(), meta.gid()) == owner {
+            return Ok(());
+        }
+        chown(file).map_err(|e| fail(path, e))
+    };
+    if let Some(snapshot) = snapshot
+        && snapshot.parent() == Some(dir)
+        && let Some(name) = snapshot.file_name()
+        && let Ok(name) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(name))
+    {
+        // SAFETY: `dir_fd` is open for the whole call and `name` is a NUL-terminated name.
+        let raw = unsafe {
+            libc::openat(
+                dir_fd.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if raw >= 0 {
+            // SAFETY: `raw` is a descriptor this call just opened and nothing else owns.
+            let file = unsafe { File::from_raw_fd(raw) };
+            if let Ok(meta) = file.metadata()
+                && meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == me
+            {
+                give(&file, &meta, snapshot)?;
+            }
+        }
+    }
+    if dir_created && dir_meta.uid() == me {
+        give(&dir_fd, &dir_meta, dir)?;
+    }
     Ok(())
 }
 
@@ -792,6 +859,98 @@ fn give_snapshots_to_database_owner(dir: &Path, database: &Path) -> Result<(), C
 mod owner_tests {
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    fn scratch(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("trackex-owner-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn write(path: &Path, text: &str) {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// The files `give_with` handed over, by name, for an owner nobody here has.
+    fn handed(dir: &Path, created: bool, snapshot: Option<&PathBuf>) -> Vec<String> {
+        let mut names = Vec::new();
+        give_with(
+            dir,
+            created,
+            snapshot,
+            (u32::MAX - 1, u32::MAX - 1),
+            &mut |file| {
+                let meta = file.metadata().unwrap();
+                let found = std::fs::read_dir(dir)
+                    .unwrap()
+                    .flatten()
+                    .find(|e| e.metadata().is_ok_and(|m| m.ino() == meta.ino()))
+                    .map_or_else(
+                        || "<dir>".to_owned(),
+                        |e| e.file_name().to_string_lossy().into(),
+                    );
+                names.push(found);
+                Ok(())
+            },
+        )
+        .unwrap();
+        names
+    }
+
+    /// Only the snapshot this run published is handed over: not a file already in the directory,
+    /// not an older snapshot, and the directory only when this run created it.
+    #[test]
+    fn a_root_migration_hands_over_only_what_it_made() {
+        let root = scratch("only");
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir(&dir).unwrap();
+        write(&dir.join("restore-notes.txt"), "keep");
+        write(&dir.join("trackex-20250101T000000Z.sqlite"), "older");
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
+
+        assert_eq!(
+            handed(&dir, false, Some(&fresh)),
+            ["trackex-20260101T000000Z.sqlite"]
+        );
+        assert_eq!(
+            handed(&dir, true, Some(&fresh)),
+            ["trackex-20260101T000000Z.sqlite", "<dir>"]
+        );
+        assert!(handed(&dir, false, None).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A snapshot with another name (a hard link into a separate backup directory) would change
+    /// that name's inode too, so it is never handed over; nor is a link or a non-snapshot path.
+    #[test]
+    fn a_root_migration_never_hands_over_a_linked_file() {
+        let root = scratch("links");
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir(&dir).unwrap();
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
+        std::fs::hard_link(&fresh, root.join("other-backup.sqlite")).unwrap();
+        assert!(handed(&dir, false, Some(&fresh)).is_empty());
+
+        let target = root.join("elsewhere");
+        write(&target, "x");
+        let link = dir.join("trackex-20260102T000000Z.sqlite");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(handed(&dir, false, Some(&link)).is_empty());
+
+        // A path outside the directory is not this run's snapshot.
+        let stray = root.join("stray.sqlite");
+        write(&stray, "x");
+        assert!(handed(&dir, false, Some(&stray)).is_empty());
+
+        // A linked directory is not walked at all, created or not.
+        let linked = root.join("linked-dir");
+        std::os::unix::fs::symlink(&dir, &linked).unwrap();
+        assert!(handed(&linked, true, Some(&linked.join("x"))).is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     /// The identity the database is given to: another user and group as root, otherwise another
     /// group of the current user (the one change an ordinary user can make). `None` skips.
@@ -810,33 +969,37 @@ mod owner_tests {
             .map(|g| (uid, g))
     }
 
-    /// A snapshot directory made by a privileged `migrate` goes to the database's owner.
+    /// End to end with a real ownership change (root, or a user with a second group): the new
+    /// snapshot and the new directory change, an old snapshot beside them does not, and the modes
+    /// stay private.
     #[test]
     fn privileged_migration_hands_snapshots_to_the_database_owner() {
         let Some((uid, gid)) = other_owner() else {
             eprintln!("skipped: no other group to give files to");
             return;
         };
-        let root = std::env::temp_dir().join(format!("trackex-owner-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let root = scratch("real");
         let dir = root.join("pre-upgrade");
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&dir).unwrap();
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let database = root.join("trackex.sqlite");
-        std::fs::write(&database, b"db").unwrap();
-        let snapshot = dir.join("trackex-20260101T000000Z.sqlite");
-        std::fs::write(&snapshot, b"snapshot").unwrap();
-        std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600)).unwrap();
+        write(&database, "db");
+        let older = dir.join("trackex-20250101T000000Z.sqlite");
+        write(&older, "older");
+        let fresh = dir.join("trackex-20260101T000000Z.sqlite");
+        write(&fresh, "fresh");
         std::os::unix::fs::chown(&database, Some(uid), Some(gid)).unwrap();
+        let before = std::fs::metadata(&older).unwrap().gid();
 
-        give_snapshots_to_database_owner(&dir, &database).unwrap();
+        hand_run_files_to_owner(&dir, true, Some(&fresh), &database).unwrap();
 
-        for path in [&dir, &snapshot] {
+        for path in [&dir, &fresh] {
             let meta = std::fs::metadata(path).unwrap();
             assert_eq!((meta.uid(), meta.gid()), (uid, gid), "{}", path.display());
         }
+        assert_eq!(std::fs::metadata(&older).unwrap().gid(), before);
         assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
-        assert_eq!(std::fs::metadata(&snapshot).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&fresh).unwrap().mode() & 0o777, 0o600);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
