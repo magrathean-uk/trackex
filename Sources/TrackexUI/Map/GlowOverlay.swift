@@ -172,6 +172,9 @@ public struct MapPointProjection: GlowProjection {
         return unitsPerMetre(at: Coordinate(latitude: edge, longitude: circle.centre.longitude))
     }
 
+    /// The world repeats east and west, so a zone over the antimeridian is cut on both of its edges.
+    public var wrapWidth: CGFloat? { CGFloat(MKMapSize.world.width) }
+
     static let clipSafety = 1.0025
 }
 #endif

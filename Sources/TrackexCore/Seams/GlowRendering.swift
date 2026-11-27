@@ -8,10 +8,14 @@ public protocol GlowProjection: Sendable {
     /// Drawing units per metre to scale `circle`'s radius by so the drawn circle holds every point of the zone:
     /// the largest scale across it. Defaults to the centre's (a projection whose scale does not vary).
     func unitsPerMetre(across circle: ZoneCircle) -> CGFloat
+    /// The drawing width of one turn of the world when the surface repeats it east and west (a world map); nil
+    /// for a surface that does not wrap. A clip circle is cut at each of its copies (round 2 review).
+    var wrapWidth: CGFloat? { get }
 }
 
 extension GlowProjection {
     public func unitsPerMetre(across circle: ZoneCircle) -> CGFloat { unitsPerMetre(at: circle.centre) }
+    public var wrapWidth: CGFloat? { nil }
 }
 
 public struct GlowStyle: Sendable, Hashable {

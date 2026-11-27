@@ -27,15 +27,18 @@ public enum ZoneGeometry {
         return hypot(p.x, p.y)
     }
 
-    /// Both ends of the raw edge `a`-`b` in the plane around `origin`, `b` placed the short way from `a`.
+    /// Both ends of the raw edge `a`-`b` in the plane around `origin`, `b` placed the short way from `a`, as
+    /// `point(at:)` does, so both agree on the way round even at exactly 180 degrees. The whole edge is then
+    /// shifted by 360 degrees where that brings its midpoint within 180 degrees of `origin`: an edge no longer
+    /// than half the world that reaches the origin's meridian does so within 90 degrees of its midpoint, so a
+    /// circle near either end is met, whichever end lies across the antimeridian.
     public static func edge(from a: Coordinate, to b: Coordinate, around origin: Coordinate)
         -> (a: (x: Double, y: Double), b: (x: Double, y: Double)) {
-        let aLon = unwrapped(a.longitude, near: origin.longitude)
-        // `b` is unwrapped against `a` itself, as `point(at:)` does, so both agree on the way round even at
-        // exactly 180 degrees; the shift that moved `a` then moves `b` with it.
-        let bLon = unwrapped(b.longitude, near: a.longitude) + (aLon - a.longitude)
-        return (x(longitude: aLon, latitude: a.latitude, around: origin),
-                x(longitude: bLon, latitude: b.latitude, around: origin))
+        let bShort = unwrapped(b.longitude, near: a.longitude)
+        let middle = (a.longitude + bShort) / 2
+        let shift = unwrapped(middle, near: origin.longitude) - middle
+        return (x(longitude: a.longitude + shift, latitude: a.latitude, around: origin),
+                x(longitude: bShort + shift, latitude: b.latitude, around: origin))
     }
 
     /// The coordinate at fraction `t` along the raw edge `a`-`b`, the short way, its longitude in -180...180.

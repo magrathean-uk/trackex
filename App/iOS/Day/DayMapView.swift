@@ -1,6 +1,5 @@
 import MapKit
 import SwiftUI
-import Synchronization
 import TrackexCore
 import TrackexUI
 import UIKit
@@ -139,48 +138,5 @@ struct DayMapView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             if fittedSheetHeight == nil { fitIfNeeded(on: mapView) }
         }
-    }
-}
-
-/// What the day map draws: the day's lines and the clip circles.
-struct DayOverlayContent: Sendable, Hashable {
-    var day: LocalDay?
-    var lines: [TrackLine]
-    var clipCircles: [ZoneCircle]
-
-    static let empty = DayOverlayContent(day: nil, lines: [], clipCircles: [])
-}
-
-/// Draws the day's route into the world-sized `GlowOverlay` with the day style.
-final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
-    // MapKit calls `draw` on background threads; the content is swapped under this lock.
-    private let content = Mutex(DayOverlayContent.empty)
-    private let renderer: any GlowRendering
-
-    init(overlay: GlowOverlay, renderer: any GlowRendering) {
-        self.renderer = renderer
-        super.init(overlay: overlay)
-    }
-
-    /// Replaces what is drawn; true when it changed, after which every tile is redrawn.
-    func show(_ next: DayOverlayContent) -> Bool {
-        let changed = content.withLock { current in
-            guard current != next else { return false }
-            current = next
-            return true
-        }
-        if changed { setNeedsDisplay() }
-        return changed
-    }
-
-    override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        let content = self.content.withLock { $0 }
-        guard let day = content.day, !content.lines.isEmpty else { return }
-        renderer.draw(
-            [DayTrack(date: day, lines: content.lines)], in: context,
-            projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
-            clipCircles: content.clipCircles,
-            style: GlowStyle(
-                lineWidth: TTRoute.dayLineWidth / zoomScale, baseAlpha: TTRoute.dayBaseAlpha))
     }
 }

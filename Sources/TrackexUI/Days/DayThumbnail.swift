@@ -51,9 +51,18 @@ public struct ThumbnailFragment: Sendable, Hashable {
 
     static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
         guard let track else { return [] }
+        // Each point is unwrapped next to the one before it, through every fragment of the day, so a crossing of
+        // the antimeridian is drawn the short way and never across the tile (round 2 review).
+        var previous: Double?
         return track.lines.flatMap { line -> [ThumbnailFragment] in
-            CircleClip.outside(line.coordinates, circles: clipCircles)
-                .map { ThumbnailFragment(points: $0, meanSpeed: line.meanSpeed) }
+            CircleClip.outside(line.coordinates, circles: clipCircles).map { piece in
+                let points = piece.map { c -> Coordinate in
+                    let lon = previous.map { ZoneGeometry.unwrapped(c.longitude, near: $0) } ?? c.longitude
+                    previous = lon
+                    return Coordinate(latitude: c.latitude, longitude: lon)
+                }
+                return ThumbnailFragment(points: points, meanSpeed: line.meanSpeed)
+            }
         }
     }
 

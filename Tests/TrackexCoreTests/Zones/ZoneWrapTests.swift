@@ -80,6 +80,20 @@ private func run(_ points: [Point], _ zones: [ZoneCircle]) -> [Point] {
         #expect(run([pt(0, east: -200), pt(10, east: 200)], [far]).count == 2)
     }
 
+    @Test func anEdgeAcrossTheAntimeridianMeetsAZoneAtItsFarEnd() {
+        // 0.0012 degrees west of Greenwich is about 133 m from a 150 m zone there.
+        let greenwich = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 150)
+        let east = Coordinate(latitude: 0, longitude: 179.9995)
+        let west = Coordinate(latitude: 0, longitude: -0.0012)
+        #expect(ZoneSet(circles: [greenwich]).contains(west))
+        let forward = CircleClip.outside([east, west], circles: [greenwich])
+        let backward = CircleClip.outside([west, east], circles: [greenwich])
+        #expect(!forward.joined().contains(west))
+        #expect(!backward.joined().contains(west))
+        #expect(CircleClip.crosses(from: east, to: west, circle: greenwich))
+        #expect(CircleClip.crosses(from: west, to: east, circle: greenwich))
+    }
+
     @Test func longitudeIsUnwrappedTheShortWay() {
         #expect(abs(ZoneGeometry.unwrapped(-179.9, near: 179.9) - 180.1) < 1e-9)
         #expect(ZoneGeometry.unwrapped(10, near: 20) == 10)

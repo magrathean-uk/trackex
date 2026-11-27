@@ -42,8 +42,11 @@ public struct GlowRenderCore: GlowRendering {
 
         for track in tracks {
             for line in track.lines where line.coordinates.count >= 2 {
-                let path = Self.path(
-                    of: line.coordinates.map(projection.point(for:)), within: visible, minimumStep: minimumStep)
+                // An edge across the antimeridian is not drawn: projected straight it would cross the world.
+                let path = CGMutablePath()
+                for piece in Self.seamPieces(line.coordinates) where piece.count >= 2 {
+                    path.addPath(Self.path(of: piece.map(projection.point(for:)), within: visible, minimumStep: minimumStep))
+                }
                 guard !path.isEmpty else { continue }
                 let colour = Self.colour(for: line)
                 let alpha = TTRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
@@ -61,17 +64,23 @@ public struct GlowRenderCore: GlowRendering {
     public static func clipOut(_ clipCircles: [ZoneCircle], projection: some GlowProjection, in context: CGContext) {
         // One clip per circle: the intersection of the outsides is the outside of the union.
         let bounds = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
+        let shifts: [CGFloat] = projection.wrapWidth.map { [0, -$0, $0] } ?? [0]
         for circle in clipCircles {
             let radius = circle.radiusMetres * Double(projection.unitsPerMetre(across: circle))
             guard radius.isFinite, radius > 0 else { continue }
-            let centre = projection.point(for: circle.centre)
-            guard centre.x.isFinite, centre.y.isFinite else { continue }
-            let path = CGMutablePath()
-            path.addRect(bounds)
-            path.addEllipse(in: CGRect(
-                x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2))
-            context.addPath(path)
-            context.clip(using: .evenOdd)
+            let projected = projection.point(for: circle.centre)
+            guard projected.x.isFinite, projected.y.isFinite else { continue }
+            // A circle near the antimeridian is cut where the world repeats as well (round 2 review).
+            for shift in shifts {
+                let ellipse = CGRect(
+                    x: projected.x + shift - radius, y: projected.y - radius, width: radius * 2, height: radius * 2)
+                guard shift == 0 || ellipse.intersects(bounds) else { continue }
+                let path = CGMutablePath()
+                path.addRect(bounds)
+                path.addEllipse(in: ellipse)
+                context.addPath(path)
+                context.clip(using: .evenOdd)
+            }
         }
     }
 
@@ -109,6 +118,21 @@ public struct GlowRenderCore: GlowRendering {
             previous = point
         }
         return path
+    }
+
+    /// `coordinates` cut wherever two neighbours lie more than half the world apart in longitude.
+    static func seamPieces(_ coordinates: [Coordinate]) -> [[Coordinate]] {
+        var pieces: [[Coordinate]] = []
+        var current: [Coordinate] = []
+        for c in coordinates {
+            if let last = current.last, abs(c.longitude - last.longitude) > 180 {
+                pieces.append(current)
+                current = []
+            }
+            current.append(c)
+        }
+        if !current.isEmpty { pieces.append(current) }
+        return pieces
     }
 
     /// The colour of a line: its mean speed's band (`TTRoute.band(for:)`), or the amber glow colour when its
