@@ -511,18 +511,36 @@ pub fn try_lock_database_for_removal(database: &Path) -> Result<LockAttempt, Cli
     try_lock(database, true)
 }
 
-/// The outer lock of a database: a hidden file beside its directory, named for the directory and
-/// the database (two databases in one directory do not share it). It is deliberately left behind
-/// by a removal: deleting it would let a process that already opened it lock a file nobody else
-/// can see.
+/// The outer lock of a database: a hidden file beside its directory, keyed by the directory and
+/// database names so two databases never share it. The key is a hash over the raw name bytes
+/// with the directory name's length in front (so `live-west` + `trackex.sqlite` and `live` +
+/// `west-trackex.sqlite` differ); the names, shortened, are only there for a person reading the
+/// directory. It is deliberately left behind by a removal: deleting it would let a process that
+/// already opened it lock a file nobody else can see.
 fn outer_lock_path(resolved: &Path) -> Option<PathBuf> {
     let dir = resolved.parent()?;
-    let name = format!(
-        ".{}-{}.lock",
-        dir.file_name()?.to_string_lossy(),
-        resolved.file_name()?.to_string_lossy()
-    );
-    Some(dir.parent()?.join(name))
+    let (dir_name, db_name) = (dir.file_name()?, resolved.file_name()?);
+    let mut key = (dir_name.len() as u64).to_be_bytes().to_vec();
+    key.extend_from_slice(&os_bytes(dir_name));
+    key.extend_from_slice(&os_bytes(db_name));
+    let key = token::hex(&token::sha256(&key)[..12]);
+    let short =
+        |name: &std::ffi::OsStr| name.to_string_lossy().chars().take(40).collect::<String>();
+    Some(dir.parent()?.join(format!(
+        ".{}-{}-{key}.lock",
+        short(dir_name),
+        short(db_name)
+    )))
+}
+
+#[cfg(unix)]
+fn os_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    std::os::unix::ffi::OsStrExt::as_bytes(name).to_vec()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(name: &std::ffi::OsStr) -> Vec<u8> {
+    name.to_string_lossy().into_owned().into_bytes()
 }
 
 /// The outer lock file [`try_lock_database_for_removal`] takes for `database`, without creating

@@ -990,6 +990,26 @@ fn setup_does_not_offer_a_second_service_when_the_user_manager_is_unreachable() 
     }
 }
 
+/// Review: `state/live-west/trackex.sqlite` and `state/live/west-trackex.sqlite` once shared one
+/// outer lock name, so the second hub reported its database in use. Both are held at once now,
+/// and each still excludes a second holder of the same database.
+#[test]
+fn two_databases_beside_each_other_hold_their_locks_at_once() {
+    let home = scratch("lock-names");
+    let one = home.join("state/live-west/trackex.sqlite");
+    let two = home.join("state/live/west-trackex.sqlite");
+    for db in [&one, &two] {
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    }
+    let first = cli::lock_database(&one).unwrap();
+    let second = cli::lock_database(&two).unwrap();
+    assert_ne!(first.outer(), second.outer());
+    assert!(cli::lock_database(&one).is_err());
+    assert!(cli::lock_database(&two).is_err());
+    drop((first, second));
+    assert!(cli::lock_database(&one).is_ok());
+}
+
 fn parse(args: &[&str]) -> Result<Command, String> {
     cli::parse(args.iter().map(OsString::from)).map(|i| i.command)
 }
