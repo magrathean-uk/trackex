@@ -12,9 +12,9 @@ use super::{
 pub const MAX_STRETCH_POINTS: usize = 256;
 
 /// Simplifies one segment (indices into `points`) at `tolerance_m` and returns the kept indices
-/// in order. Both endpoints, every `keep` point and every [`MAX_STRETCH_POINTS`]-th point are
-/// forced vertices; between consecutive
-/// forced vertices Douglas-Peucker splits at the point of greatest distance from the chord when
+/// in order. Both endpoints, every `keep` point, every [`MAX_STRETCH_POINTS`]-th point and both
+/// ends of a raw edge across the antimeridian are forced vertices; between consecutive forced
+/// vertices Douglas-Peucker splits at the point of greatest distance from the chord when
 /// that distance is strictly greater than the tolerance, the lowest index winning a tie, and
 /// otherwise at the stretch's middle point when the chord is longer than [`MAX_CHORD_M`]. The
 /// output is a subset of the segment.
@@ -41,6 +41,12 @@ fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Ve
         // Douglas-Peucker is quadratic in a stretch when each pass splits off one point.
         if points[i].keep || k % MAX_STRETCH_POINTS == 0 {
             kept[k] = true;
+        }
+        // Both ends of a raw edge across the antimeridian stay: the tiles never draw an edge
+        // across it, so these are where each approach ends on the map.
+        if k + 1 < n && crosses_antimeridian(&points[i], &points[seg[k + 1]]) {
+            kept[k] = true;
+            kept[k + 1] = true;
         }
     }
     let forced: Vec<usize> = (0..n).filter(|&k| kept[k]).collect();
@@ -82,11 +88,17 @@ fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Ve
     (out, checks)
 }
 
+/// Whether the raw edge `a`-`b` crosses the antimeridian: its stored longitudes lie more than half
+/// a world apart, the test the tile builder uses to leave such an edge undrawn.
+fn crosses_antimeridian(a: &NewPoint, b: &NewPoint) -> bool {
+    (b.lon - a.lon).abs() > 180.0
+}
+
 /// The planar metres one Douglas-Peucker step measures a stretch of a segment in: equirectangular
-/// around its first point, with east-west metres scaled at the latitude nearest the equator that a
-/// circle the stretch can enter may lie at (`MAX_CIRCLE_RADIUS_M` beyond the stretch's latitudes).
-/// Projections centred elsewhere differ only in that east-west scale, so distances here are never
-/// shorter than in the projection around such a circle.
+/// around its first point, with east-west metres scaled at the stretch's smallest absolute
+/// latitude moved `MAX_CIRCLE_RADIUS_M` towards the equator. The centre of a circle the stretch can
+/// enter is no closer to the equator than that bound, and projections centred elsewhere differ
+/// only in that east-west scale, so distances here are never shorter than around such a circle.
 pub fn window_projection(points: &[NewPoint], window: &[usize]) -> Vec<(f64, f64)> {
     let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
     for &i in window {
@@ -272,16 +284,23 @@ mod tests {
         }
     }
 
-    /// A straight stretch across the antimeridian simplifies like any other: longitude runs the
-    /// short way, not round the world.
+    /// Next to the antimeridian the two ends of the crossing edge stay and the straight stretches
+    /// either side simplify as usual.
     #[test]
-    fn history_simplify_takes_longitude_the_short_way() {
+    fn history_simplify_keeps_both_ends_of_an_antimeridian_crossing() {
         let p = |lon: f64| NewPoint {
             lat: 0.0,
             lon,
             ..at(0.0, 0.0, false)
         };
-        let pts = [p(179.999), p(180.0), p(-179.999)];
-        assert_eq!(simplify(&pts, &[0, 1, 2], 2.0), [0, 2]);
+        let pts = [
+            p(179.997),
+            p(179.998),
+            p(179.999),
+            p(-179.999),
+            p(-179.998),
+            p(-179.997),
+        ];
+        assert_eq!(simplify(&pts, &[0, 1, 2, 3, 4, 5], 2.0), [0, 2, 3, 5]);
     }
 }

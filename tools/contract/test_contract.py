@@ -246,6 +246,24 @@ class DeleteAreaTests(unittest.TestCase):
         return {"timestamp": ts, "utc_offset_min": offset, "lat": lat, "lon": lon, "source": "phone",
                 "device_id": "d", "event": None, "break_before": False, "keep": False}
 
+    def test_an_antimeridian_edge_breaks_in_either_order(self):
+        """Round 2 review: a short edge across the antimeridian by the pole, 142 m from a 150 m
+        circle's centre, must break whichever end comes first, so tracks and the summary drop it."""
+        circle = {"lat": 89.99, "lon": 0.0, "radius_m": 150.0}
+        ends = [(89.98, 179.9995), (89.99136, -0.002)]
+        for order in (ends, ends[::-1]):
+            points = []
+            for k, (lat, lon) in enumerate(order):
+                p = self.fix(f"2026-06-14T23:3{k * 5}:00Z", 0, 0, 0)
+                p.update(lat=lat, lon=lon, source="gpx", speed=1.0)
+                points.append(p)
+            remaining, deleted = ref.delete_area(points, circle)
+            self.assertEqual(deleted, 0)
+            day = ref.by_day(remaining)["2026-06-14"]
+            self.assertTrue(all(len(s) < 2 for s in ref.segments(day)), order)
+            summary = ref.day_summary("2026-06-14", day)
+            self.assertEqual((summary["distance_m"], summary["duration_s"]), (0.0, 0), order)
+
     def test_a_same_day_edge_split_by_another_days_fix_breaks(self):
         """Issue #113: in source order a fix of the next local day lies between two fixes of
         2026-06-14, so neither checked edge meets the circle, yet the day joins them through it."""
@@ -302,6 +320,13 @@ class SimplifyTests(unittest.TestCase):
             for a, b in zip(line, line[1:]):
                 self.assertGreater(ref.edge_circle_gap(a, b, circle), 0, f"level {level}")
 
+    def test_both_ends_of_an_antimeridian_crossing_stay(self):
+        """Round 2 review: taken the short way, fixes either side of the antimeridian are
+        collinear; the two beside the crossing must stay, as tiles never draw the crossing edge."""
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.998, 179.9995, -179.9995, -179.998)]
+        for level in range(4):
+            self.assertEqual([p["lon"] for p in ref.simplify(seg, level)], [179.998, 179.9995, -179.9995, -179.998])
+
     def test_a_continuous_straight_route_keeps_chords_the_tiles_draw(self):
         """Issue #124: 20 km north sampled every 50 m, then a 10 km jump: no chord over
         MAX_CHORD_M except the jump itself."""
@@ -331,8 +356,10 @@ class AntimeridianTests(unittest.TestCase):
         self.assertGreater(far, 19_000_000)
 
     def test_simplification_runs_the_short_way(self):
-        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in (179.999, 180.0, -179.999)]
-        self.assertEqual(len(ref.simplify(seg, 0)), 2)
+        """Straight stretches either side of the crossing simplify; the crossing's ends stay."""
+        lons = (179.997, 179.998, 179.999, -179.999, -179.998, -179.997)
+        seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in lons]
+        self.assertEqual([p["lon"] for p in ref.simplify(seg, 0)], [179.997, 179.999, -179.999, -179.997])
 
 
 class WatchFixtureTests(unittest.TestCase):

@@ -91,12 +91,14 @@ pub fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f6
 /// Gap between the edge `a`-`b` (lat, lon) and a circle: centre distance minus radius, metres;
 /// negative when the edge enters the circle. Longitudes run the short way round.
 pub fn edge_circle_gap(a: (f64, f64), b: (f64, f64), centre: (f64, f64), radius_m: f64) -> f64 {
-    // `b` is placed the short way from `a` and moves with it, so an edge across the antimeridian
-    // is as short as it was walked.
-    let a_lon = unwrapped(a.1, centre.1);
-    let b_lon = unwrapped(b.1, a.1) + (a_lon - a.1);
-    let pa = plane(centre.0, centre.1, a.0, a_lon);
-    let pb = plane(centre.0, centre.1, b.0, b_lon);
+    // `b` is placed the short way from `a`, so an edge across the antimeridian is as short as it
+    // was walked; the pair then moves together by the shift that brings its midpoint within half a
+    // world of the centre, so neither end decides the result and both orders measure alike.
+    let b_short = unwrapped(b.1, a.1);
+    let middle = (a.1 + b_short) / 2.0;
+    let shift = unwrapped(middle, centre.1) - middle;
+    let pa = plane(centre.0, centre.1, a.0, a.1 + shift);
+    let pb = plane(centre.0, centre.1, b.0, b_short + shift);
     point_segment_distance((0.0, 0.0), pa, pb) - radius_m
 }
 

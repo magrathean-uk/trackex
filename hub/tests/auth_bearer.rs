@@ -21,6 +21,7 @@ struct Hub {
     dir: PathBuf,
     addr: SocketAddr,
     clock: Arc<AtomicI64>,
+    state: ApiState,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -35,7 +36,7 @@ impl Hub {
         let reader = Arc::clone(&clock);
         let state =
             ApiState::with_clock(db.clone(), Arc::new(move || reader.load(Ordering::SeqCst)));
-        let app = hub::cli::app_with(state, db);
+        let app = hub::cli::app_with(state.clone(), db);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -45,6 +46,7 @@ impl Hub {
             dir,
             addr,
             clock,
+            state,
             server,
         }
     }
@@ -478,4 +480,51 @@ async fn auth_rotation_issues_while_the_expiry_can_still_move() {
     assert_ne!(rotated.field("token"), bearer);
     assert!(!rotated.body.contains("reason"));
     assert_eq!(rotated.field("expires_at"), "2026-08-12T11:00:00Z");
+}
+
+/// Issue #106: a request queued behind other store work is judged at the time its store work
+/// runs, not when it arrived. Another task holds the store while the clock passes the invitation's
+/// and the bearer's deadlines; the queued pairing and probe must then be refused.
+#[tokio::test]
+async fn auth_expiry_is_judged_when_the_store_work_runs() {
+    let hub = Hub::start("queued-expiry").await;
+    let (_, bearer) = hub.pair().await;
+    let code = hub.invite();
+    for (what, deadline) in [("pair", T0 + 3_600_000), ("probe", T0 + 30 * DAY)] {
+        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let clock = Arc::clone(&hub.clock);
+        let holder = hub.state.clone();
+        let hold = tokio::spawn(async move {
+            holder
+                .with_store(move |_| {
+                    held_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    clock.store(deadline, Ordering::SeqCst);
+                    Ok(())
+                })
+                .await
+                .unwrap();
+        });
+        held_rx.await.unwrap();
+        let request = async {
+            match what {
+                "pair" => {
+                    hub.send("POST", "/v1/pair", None, &pair_body(&code))
+                        .await
+                        .status
+                }
+                _ => hub.probe(&bearer).await,
+            }
+        };
+        let release = async {
+            // Long enough for the request to read the clock and queue behind the store.
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            go_tx.send(()).unwrap();
+        };
+        let (status, ()) = tokio::join!(request, release);
+        hold.await.unwrap();
+        assert_eq!(status, 401, "{what} was judged at the time it arrived");
+        hub.set_time(T0);
+    }
 }

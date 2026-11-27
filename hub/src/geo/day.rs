@@ -723,6 +723,53 @@ mod tests {
             .collect()
     }
 
+    /// Round 2 review: four fixes 20 s apart across the antimeridian. Taken the short way they are
+    /// collinear, so simplification kept only the ends, and the tiles never draw the remaining
+    /// edge across the seam: neither approach showed. The two fixes beside the crossing stay.
+    #[test]
+    fn tiles_both_approaches_to_the_antimeridian_draw() {
+        let dir = std::env::temp_dir().join(format!("trackex-geo-seam-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let lat = 0.0001;
+        for (i, lon) in [179.998, 179.9995, -179.9995, -179.998]
+            .into_iter()
+            .enumerate()
+        {
+            let p = NewPoint {
+                device_id: "d".into(),
+                ts_ms: 1_781_420_400_000 + i as i64 * 20_000,
+                utc_offset_min: 0,
+                lat,
+                lon,
+                altitude: None,
+                horizontal_accuracy: 5.0,
+                speed: 8.0,
+                course: -1.0,
+                source: Source::Phone,
+                event: None,
+                synthetic: false,
+                break_before: false,
+                keep: false,
+                import_run: None,
+            };
+            insert_point(store.conn(), &p).unwrap();
+        }
+        let day = "2026-06-14";
+        rebuild_day(store.conn(), day).unwrap();
+        // About 167 m on each side: a pixel or more from z10 up.
+        for side in [179.999, -179.999] {
+            for (z, n) in tile_draws(store.conn(), day, (lat, side)) {
+                if z >= 10 {
+                    assert!(n > 0, "the approach at {side} is not drawn at z{z}");
+                }
+            }
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Issue #124: a straight 20 km drive sampled every 50 m simplifies to its two ends at every
     /// level, a chord the tiles never draw (over 5 km), so the drive vanished from the map. A
     /// genuine 10 km jump between fixes stays undrawn.

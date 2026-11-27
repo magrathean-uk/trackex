@@ -557,6 +557,42 @@ mod tests {
         assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
     }
 
+    /// Round 2 review: a short edge across the antimeridian next to the pole, 142 m from a
+    /// 150 m circle's centre, was measured from its first end; placed that way the far end lay at
+    /// 359.998 degrees and the edge seemed 3.7 km off, so the purge kept it in one order only.
+    /// Either order now breaks it: no line at any level, no distance or duration in the summary.
+    #[test]
+    fn delete_area_breaks_an_antimeridian_edge_in_either_order() {
+        let c = Circle {
+            lat: 89.99,
+            lon: 0.0,
+            radius_m: 150.0,
+        };
+        let ends = [(89.98, 179.9995), (89.99136, -0.002)];
+        for (order, (first, second)) in [(ends[0], ends[1]), (ends[1], ends[0])]
+            .into_iter()
+            .enumerate()
+        {
+            let mut t = TempStore::new(&format!("antimeridian-edge-{order}"));
+            for (k, at) in [first, second].into_iter().enumerate() {
+                let p = fix(Source::Gpx, T0 + k as i64 * 300_000, 0, at);
+                insert_point(t.store.conn(), &p).unwrap();
+            }
+            t.warm();
+            assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
+            for day in t.days() {
+                for level in 0..4u8 {
+                    let (lines, _) = cached_lines(t.store.conn(), &day, level).unwrap();
+                    assert!(lines.is_empty(), "order {order} level {level}: {lines:?}");
+                }
+                let points = geometry::day_points(t.store.conn(), &day).unwrap();
+                let gaps = DeletedGaps::for_points(t.store.conn(), &points).unwrap();
+                let sum = crate::geo::segments::summary(&points, &gaps);
+                assert_eq!((sum.distance_m, sum.duration_s), (0.0, 0), "order {order}");
+            }
+        }
+    }
+
     /// xorshift64, so every run draws the same histories.
     struct Rng(u64);
 

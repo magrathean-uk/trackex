@@ -122,11 +122,13 @@ def point_segment_distance(p, a, b):
 
 def edge_circle_gap(a, b, circle):
     """Metres between the raw edge a-b (points) and the circle's rim; negative when it enters."""
-    # b is placed the short way from a and moves with it.
-    a_lon = unwrapped(a["lon"], circle["lon"])
-    b_lon = unwrapped(b["lon"], a["lon"]) + (a_lon - a["lon"])
-    pa = _plane(circle["lat"], circle["lon"], a["lat"], a_lon)
-    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_lon)
+    # b is placed the short way from a; the pair then moves together by the shift that brings its
+    # midpoint within half a world of the centre, so both orders measure alike.
+    b_short = unwrapped(b["lon"], a["lon"])
+    middle = (a["lon"] + b_short) / 2
+    shift = unwrapped(middle, circle["lon"]) - middle
+    pa = _plane(circle["lat"], circle["lon"], a["lat"], a["lon"] + shift)
+    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_short + shift)
     return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
 
 
@@ -320,9 +322,10 @@ def day_summary(day, day_points):
 
 def window_xy(seg, lo, hi):
     """{index: (x, y)}, the planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
-    seg[lo], east-west metres scaled at the latitude nearest the equator that a circle the stretch
-    can enter may lie at (MAX_CIRCLE_RADIUS_M beyond its latitudes), so no distance is shorter than
-    in the projection around such a circle (interface 3 rule 6)."""
+    seg[lo], east-west metres scaled at the stretch's smallest absolute latitude moved
+    MAX_CIRCLE_RADIUS_M towards the equator; the centre of a circle the stretch can enter is no
+    closer to the equator than that, so no distance is shorter than around such a circle
+    (interface 3 rule 6)."""
     lats = [p["lat"] for p in seg[lo:hi + 1]]
     south, north = min(lats), max(lats)
     nearest = 0.0 if south <= 0.0 <= north else math.radians(min(abs(south), abs(north)))
@@ -360,7 +363,13 @@ def simplify(seg, level):
     """Interface 3 simplification of one segment; returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
-    forced = sorted({0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0})
+    forced = {0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0}
+    # Both ends of a raw edge across the antimeridian: tiles never draw that edge, so these are
+    # where each approach ends on the map.
+    for i in range(len(seg) - 1):
+        if abs(seg[i + 1]["lon"] - seg[i]["lon"]) > 180:
+            forced |= {i, i + 1}
+    forced = sorted(forced)
     kept = set(forced)
     for lo, hi in zip(forced, forced[1:]):
         _dp(seg, lo, hi, TOLERANCES_M[level], kept)
