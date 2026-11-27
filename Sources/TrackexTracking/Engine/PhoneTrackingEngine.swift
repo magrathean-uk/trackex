@@ -65,8 +65,11 @@ public enum EngineRestartOutcome: Sendable, Hashable {
 ///   it, whichever comes first; later ones are inert. A sleep never ends the stream for the filter, so the
 ///   first fix after it gets the re-entry rim point with `breakBefore`.
 /// - Commits run one after another in order and are never cancelled by `stop`. A commit that throws is
-///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. A
-///   stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
+///   logged as `session` `commit_failed` and kept: the next commit sends it again first, in order. Every
+///   commit is saved with the stay in `EngineStateStoring` before it is sent and removed once the sink has
+///   stored it, so after a process exit the next launch replays what the store never confirmed, in order,
+///   before anything new (#143).
+///   A stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
 ///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
 ///   for the recording that made it.
 /// - Zones not settled (DEC-062): on a fresh install `start` records nothing (it logs `session`
@@ -170,6 +173,8 @@ public final class PhoneTrackingEngine {
         var points: [Point]
         var endOfStream: Bool
         var generation: Int
+        /// The `PendingCommit` that keeps it across a process exit.
+        var id: Int
     }
 
     let source: any LocationSampleSource
@@ -216,6 +221,13 @@ public final class PhoneTrackingEngine {
     var commits: Task<Void, Never>?
     /// Commits that threw, oldest first; the next commit sends them before its own.
     var unsent: [Commit] = []
+    /// Every accepted commit the sink has not stored yet, as persisted; `unsent` starts from it on launch.
+    var journal: [PendingCommit]
+    var journalIDs: Int
+    /// The previous process left commits in `journal`: the first start with settled zones replays them.
+    var replayDue: Bool
+    /// The stored boot time, written back with every save so a save never needs a read first.
+    var storedBootTime: TimeInterval?
 
     /// Points handed to the sink since this engine was made.
     public internal(set) var emittedCount = 0
@@ -245,7 +257,14 @@ public final class PhoneTrackingEngine {
         self.state = state
         self.bootTime = bootTime
         self.now = now
-        pipeline = TrackingPipeline(stay: state.load()?.stay)
+        let stored = state.load()
+        pipeline = TrackingPipeline(stay: stored?.stay)
+        storedBootTime = stored?.bootTime
+        journal = stored?.pending ?? []
+        journalIDs = journal.map(\.id).max() ?? 0
+        // The previous process's commits belong to no recording of this one (generation -1).
+        unsent = journal.map { Commit(points: $0.points, endOfStream: $0.endOfStream, generation: -1, id: $0.id) }
+        replayDue = !journal.isEmpty
     }
 
     /// The pilot shell's initialiser until M03-T09 passes the store: `output` stands in for the
@@ -280,6 +299,8 @@ public final class PhoneTrackingEngine {
     public func start(launch reason: LaunchReason) {
         let authorization = source.authorization()
         recordLaunch(reason, authorization: authorization)
+        // Accepted points come before anything this launch records, and an explicit stop does not discard them.
+        if zonesSettled() { replayJournal() }
         if reason == .user { stopBlocked = false }
         guard !stopBlocked else {
             diagnostics.record(TrackingPipeline.session("start_blocked", at: now()))
@@ -375,26 +396,5 @@ public final class PhoneTrackingEngine {
             await tail.value
             if commits == tail { break }
         }
-    }
-
-    // MARK: Launch
-
-    func recordLaunch(_ reason: LaunchReason, authorization: LocationAuthorization) {
-        let boot = bootTime()
-        var snapshot = state.load() ?? EngineSnapshot()
-        let launch = LaunchCause.classify(reason: reason, storedBootTime: snapshot.bootTime, bootTime: boot)
-        snapshot.bootTime = boot
-        snapshot.stay = pipeline.stay
-        state.save(snapshot)
-        var fields: [String: DiagnosticsValue] = [
-            "reason": .string(reason.rawValue),
-            "cause": .string(launch.cause.rawValue),
-            "after_reboot": .bool(launch.afterReboot),
-            "authorization": .string(TrackingPipeline.name(of: authorization)),
-            "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
-        ]
-        fields.merge(pause.regionFields()) { $1 }
-        pause.noteLaunch(reason)
-        diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: fields))
     }
 }

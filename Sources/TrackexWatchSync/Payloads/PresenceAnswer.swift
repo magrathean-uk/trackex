@@ -99,6 +99,13 @@ public struct PresenceAnswer: Sendable, Hashable {
         return gap <= Self.farMetres
     }
 
+    /// The policy event the watch app dispatches for this answer: the verdict and its proof, both judged against the
+    /// watch's own fix at `arrival`. One mapping for the app and the host tests, so a fallback near can never reach
+    /// the policy as proven without a test noticing (#156).
+    public func policyEvent(watch: Fix?, at arrival: Date) -> WatchTrackingPolicy.Event {
+        .presenceAnswer(pingID: pingID, verdict: verdict(watch: watch, at: arrival), proven: provesNear(watch: watch, at: arrival))
+    }
+
     /// What `presence_answer` logs about the phone's nearness: the very proof the policy is given (`provesNear`),
     /// never a distance or a position, so a stale fix within the radius never reads as proven (round 4 low 1).
     public func proximityFields(watch: Fix?, at arrival: Date) -> [String: DiagnosticsValue] {

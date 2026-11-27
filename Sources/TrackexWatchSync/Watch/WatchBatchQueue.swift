@@ -1,18 +1,27 @@
 import Foundation
 import TrackexCore
 
-/// Durable storage for the watch's sync state. `save` must replace the previous value atomically.
+/// Durable storage for the watch's sync state: one main value and the sealed batches beside it, one value per
+/// sequence, so saving a fix never rewrites a sealed batch (#154). Every save replaces its value atomically.
 public protocol WatchSyncPersistence: Sendable {
     func load() throws -> Data?
     func save(_ data: Data) throws
+    /// Every stored batch value by sequence.
+    func loadBatches() throws -> [Int: Data]
+    func saveBatch(_ data: Data, seq: Int) throws
+    /// Removing a batch that is not stored is not an error.
+    func removeBatch(seq: Int) throws
 }
 
-/// One file, written atomically. On the watch it stays readable after first unlock, so background
-/// launches can append points while the watch is locked.
+/// One file for the main value and a directory beside it (`<name>.batches/<seq>.json`), each written atomically.
+/// On the watch they stay readable after first unlock, so background launches can append points while the watch
+/// is locked.
 public struct FileWatchSyncPersistence: WatchSyncPersistence {
     public let url: URL
 
     public init(url: URL) { self.url = url }
+
+    var batchDirectory: URL { url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".batches") }
 
     public func load() throws -> Data? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
@@ -20,11 +29,37 @@ public struct FileWatchSyncPersistence: WatchSyncPersistence {
     }
 
     public func save(_ data: Data) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Self.write(data, to: url)
+    }
+
+    public func loadBatches() throws -> [Int: Data] {
+        guard FileManager.default.fileExists(atPath: batchDirectory.path) else { return [:] }
+        var batches: [Int: Data] = [:]
+        for file in try FileManager.default.contentsOfDirectory(at: batchDirectory, includingPropertiesForKeys: nil)
+        where file.pathExtension == "json" {
+            // An atomic write's temporary file, or anything else, is not a batch.
+            guard let seq = Int(file.deletingPathExtension().lastPathComponent) else { continue }
+            batches[seq] = try Data(contentsOf: file)
+        }
+        return batches
+    }
+
+    public func saveBatch(_ data: Data, seq: Int) throws {
+        try Self.write(data, to: batchDirectory.appendingPathComponent("\(seq).json"))
+    }
+
+    public func removeBatch(seq: Int) throws {
+        let file = batchDirectory.appendingPathComponent("\(seq).json")
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        try FileManager.default.removeItem(at: file)
+    }
+
+    private static func write(_ data: Data, to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         #if os(iOS) || os(watchOS)
-        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         #else
-        try data.write(to: url, options: .atomic)
+        try data.write(to: file, options: .atomic)
         #endif
     }
 }
@@ -37,13 +72,29 @@ public enum WatchBatchQueueError: Error, Equatable {
 /// The watch side of interface 7. Every point is persisted until the phone acknowledges its batch;
 /// `installID` is created and persisted at first launch; `seq` is persisted before a batch is
 /// returned for sending and is never reused. Every mutation is saved before it takes effect, so a
-/// failed save throws and leaves the queue as it was.
+/// failed save throws and leaves the queue in memory as it was (see `commit` for what is then on disk).
+///
+/// Storage (#154): the main value holds the install, `lastSeq`, the pending points and the filter checkpoint;
+/// each sealed batch is its own value, written once when sealed and removed when acknowledged. A seal writes its
+/// batches before the main value that moves `lastSeq` past them, so a batch above `lastSeq` was never returned and
+/// is discarded on open; an acknowledgement removes batches in ascending order, so those left are always the ones
+/// above the floor. A main value from before (build 14 and earlier) lists its batches inline: opening it writes
+/// each one out, then the main value without them, and an interrupted migration simply runs again.
 public actor WatchBatchQueue {
     private struct Snapshot: Codable, Equatable {
         var installID: UUID
         var lastSeq: Int
         var pending: [Point]
+        /// Kept in memory; stored as separate batch values. The main value always carries an empty list, so a
+        /// build from before the split still opens it after a rollback (its batches wait in their own values).
         var unacknowledged: [Batch]
+
+        /// The main value as stored.
+        var withoutBatches: Snapshot {
+            var main = self
+            main.unacknowledged = []
+            return main
+        }
         /// The zone filter's state after the points in `pending` and the batches, written in the same save as the
         /// points it released (issue 80). Absent from files written before it existed.
         var filter: FilterCheckpoint?
@@ -104,13 +155,43 @@ public actor WatchBatchQueue {
     public init(persistence: any WatchSyncPersistence, newInstallID: @Sendable () -> UUID = { UUID() }) throws {
         self.persistence = persistence
         if let data = try persistence.load() {
-            snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
+            snapshot = try Self.open(try JSONDecoder().decode(Snapshot.self, from: data), persistence)
         } else {
             let fresh = Snapshot(installID: newInstallID(), lastSeq: 0, pending: [], unacknowledged: [])
-            try persistence.save(try JSONEncoder().encode(fresh))
+            try persistence.save(try Self.encodeMain(fresh))
             snapshot = fresh
         }
         openedCheckpoint = snapshot.filter
+    }
+
+    /// The stored batches joined to the main value: batches the main value still lists inline (an older layout)
+    /// are written out first, and a batch above `lastSeq` (from a seal that never completed) is discarded.
+    private static func open(_ main: Snapshot, _ persistence: any WatchSyncPersistence) throws -> Snapshot {
+        var byKey: [Int: Batch] = [:]
+        for (seq, data) in try persistence.loadBatches() {
+            guard seq <= main.lastSeq else {
+                try persistence.removeBatch(seq: seq)
+                continue
+            }
+            byKey[seq] = try JSONDecoder().decode(Batch.self, from: data)
+        }
+        if !main.unacknowledged.isEmpty {
+            // The inline list is the truth for its sequences; a batch only stored separately (written by this layout
+            // before a rollback) stays as well, and at worst the phone sees it again as a repeat.
+            for batch in main.unacknowledged {
+                try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
+                byKey[batch.seq] = batch
+            }
+            try persistence.save(try encodeMain(main))
+        }
+        var opened = main
+        opened.unacknowledged = byKey.keys.sorted().compactMap { byKey[$0] }
+        return opened
+    }
+
+    /// The main value: everything but the sealed batches.
+    private static func encodeMain(_ snapshot: Snapshot) throws -> Data {
+        try JSONEncoder().encode(snapshot.withoutBatches)
     }
 
     /// The zone filter state the queue file held when it was opened; nil for a file without one.
@@ -273,8 +354,22 @@ public actor WatchBatchQueue {
         WatchBatch(installID: snapshot.installID, seq: stored.seq, points: stored.points)
     }
 
+    /// Writes what changed: new batches, then the main value (only when it changed), then batches a reconcile
+    /// changed, then removes acknowledged batches in ascending order. A failure part way leaves the queue in memory
+    /// as it was; repeating the operation writes the same values again.
     private func commit(_ next: Snapshot) throws {
-        try persistence.save(try JSONEncoder().encode(next))
+        let before = Dictionary(uniqueKeysWithValues: snapshot.unacknowledged.map { ($0.seq, $0) })
+        let after = Set(next.unacknowledged.map(\.seq))
+        for batch in next.unacknowledged where batch.seq > snapshot.lastSeq {
+            try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
+        }
+        if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try Self.encodeMain(next)) }
+        for batch in next.unacknowledged where batch.seq <= snapshot.lastSeq && before[batch.seq] != batch {
+            try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
+        }
+        for seq in before.keys.sorted() where !after.contains(seq) {
+            try persistence.removeBatch(seq: seq)
+        }
         snapshot = next
     }
 }

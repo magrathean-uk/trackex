@@ -173,4 +173,14 @@ enum StatusWatchSummary {
         guard let context = store.load() else { return "No word yet" }
         return WatchPhoneStatus(context, ackedSeq: nil).rowText
     }
+
+    /// Groups of points the watch has sent or sealed that this phone has not saved yet, as the Watch page counts
+    /// them; nil with no word from a watch or when the phone's store cannot be read.
+    static func batchesWaiting(
+        store: ReceivedWatchContextStore = ReceivedWatchContextStore(), sink: any PointSink
+    ) async -> Int? {
+        guard let context = store.load() else { return nil }
+        let acked = try? await sink.ackedSeq(installID: context.installID)
+        return WatchPhoneStatus(context, ackedSeq: acked).batchesWaiting
+    }
 }

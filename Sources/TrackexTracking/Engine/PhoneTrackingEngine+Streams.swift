@@ -121,13 +121,16 @@ extension PhoneTrackingEngine {
         if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
             diagnostics.record(line)
         }
-        if pipeline.stay != stayBefore { saveStay() }
+        let commits = !step.points.isEmpty || step.endsStream
+        // A step that commits saves its stay with the commit, in one write, so the checkpoint never runs
+        // ahead of the marker that goes with it (#143).
+        if pipeline.stay != stayBefore, !commits { persist() }
         if pipeline.isStationary != wasStationary { noteActivity() }
         if let fix = step.usableFix {
             noteUsable(fix, sleepZones: step.sleepZones, in: run)
             onUsableFix?()
         }
-        guard !step.points.isEmpty || step.endsStream else { return nil }
+        guard commits else { return nil }
         return enqueueCommit(step.points, endOfStream: step.endsStream)
     }
 

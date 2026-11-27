@@ -21,6 +21,23 @@ import TrackexWatchSync
         #expect(WatchStatus.Blocked(status: "not_determined", reducedAccuracy: false) == nil)
     }
 
+    @Test func alwaysRefusedWarnsWhileArmedOrTrackingAndClearsOnceGranted() {
+        let blocked = WatchStatus.Blocked(status: "when_in_use", reducedAccuracy: false)
+        #expect(blocked == .whileUsing)
+        #expect(WatchStatus.Blocked(status: "when_in_use", reducedAccuracy: true) == .whileUsing,
+                "While Using wins over precise off, as on the phone")
+        for state in [WatchState.dormant, .full, .zoneSleep] {
+            let shown = status(state, blocked: blocked)
+            #expect(shown.label == "While Using" && shown.glyph == "location.slash" && shown.tone == .error)
+            #expect(WatchCaption.firstLine(status: shown, absent: false, checking: false, lastHeard: now, now: now)
+                    == "Choose Always in Settings")
+        }
+        #expect(blocked?.mirrored == "while-using")
+        let granted = WatchStatus.Blocked(status: "always", reducedAccuracy: false)
+        #expect(status(.full, blocked: granted).label == "Tracking")
+        #expect(granted?.mirrored == nil, "the complication's blocked key is cleared")
+    }
+
     @Test func blockedReplacesTheStateWordGlyphAndColourWhileArmed() {
         let blocked = status(.dormant, blocked: .locationOff)
         #expect(blocked.label == "Location off" && blocked.glyph == "location.slash" && blocked.tone == .error)
