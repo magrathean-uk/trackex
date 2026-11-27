@@ -93,14 +93,27 @@ extension PhoneTrackingEngine {
     }
 
     /// Saves the stay and the journal together, in one write, with every fix inside the latest zones removed from
-    /// both. Writes nothing while the stored state has not been read. Returns whether the write succeeded.
+    /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
+    /// before the store's first zone list has arrived: one read from an older build may lie inside a zone, and the
+    /// first write also clears the legacy copy (round 3 high 1). A write held back is owed (`journalWrites.dirty`)
+    /// and made when the list comes. A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also
+    /// while nothing else happens, and a snapshot equal to the last one written is not written again (round 3
+    /// high 4). Returns whether the state on disk is now this snapshot.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
+        guard journalZones != nil || (pipeline.stay == nil && journal.isEmpty) else {
+            journalWrites.dirty = true
+            return false
+        }
         scrubJournal()
         let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal)
+        if snapshot == journalWrites.lastWritten, !journalWrites.dirty { return true }
         do {
             try state.save(snapshot)
+            journalWrites.lastWritten = snapshot
+            journalWrites.dirty = false
+            journalWrites.nextDelay = nil
             if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
             journalWriteFailing = false
             return true
@@ -111,7 +124,22 @@ extension PhoneTrackingEngine {
                 diagnostics.record(line)
             }
             journalWriteFailing = true
+            journalWrites.dirty = true
+            scheduleJournalRetry()
             return false
+        }
+    }
+
+    /// One pending retry of an owed write at a time; each failure doubles the pause, up to the cap.
+    func scheduleJournalRetry() {
+        guard journalWrites.retry == nil else { return }
+        let delay = journalWrites.nextDelay ?? journalWrites.retryBase
+        journalWrites.nextDelay = min(delay * 2, JournalWrites.retryCap)
+        journalWrites.retry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self else { return }
+            self.journalWrites.retry = nil
+            if self.journalWrites.dirty { self.persist() }
         }
     }
 
@@ -152,9 +180,9 @@ extension PhoneTrackingEngine {
         return true
     }
 
-    /// The zones every write is scrubbed against: the latest list the store published, or the recording's own
-    /// before the engine's observer has heard one.
-    var writeZones: ZoneSet { journalZones ?? zones }
+    /// The zones every write is scrubbed against: the latest list the store published (to either observer). No
+    /// write with a stay or a fix happens before the first one.
+    var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
     /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
     var savedStay: Stay? {
@@ -185,14 +213,26 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// A new zone list: rewrites the saved state when it covers a saved fix or the saved stay. A state not read yet
-    /// is read first, so a zone saved after a launch before first unlock still reaches what the file holds.
+    /// A new zone list: rewrites the saved state when it differs from the last snapshot written (a zone now covers
+    /// a saved fix or the stay), or a write is owed. A state not read yet is read first, so a zone saved after a
+    /// launch before first unlock still reaches what the file holds.
     func noteJournalZones(_ list: [Zone]) {
-        let unread = !stateRecovered
-        let before = (journal, savedStay)
         journalZones = ZoneSet(circles: list.map(\.circle))
         guard recoverState() else { return }
-        scrubJournal()
-        if unread || journal != before.0 || savedStay != before.1 { persist() }
+        persist()
     }
+}
+
+/// What the engine still owes the state file.
+struct JournalWrites {
+    static let retryCap: Duration = .seconds(300)
+
+    /// A write was held back or failed and no snapshot has been written since.
+    var dirty = false
+    /// The last snapshot actually written; nil before the first write of this process.
+    var lastWritten: EngineSnapshot?
+    var retry: Task<Void, Never>?
+    /// The first retry's pause; tests shorten it.
+    var retryBase: Duration = .seconds(2)
+    var nextDelay: Duration?
 }
