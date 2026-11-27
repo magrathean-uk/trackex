@@ -174,6 +174,13 @@ grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not n
 pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
 # The Docker kit holds the build context, compose, the guides and the notices, and was built.
+mkdir "$tmp/unpacked-kit"
+if tar -xzf "$rel/trackex-hub-docker-$version.tar.gz" -C "$tmp/unpacked-kit" 2>/dev/null \
+  && cmp -s "$hub_dir/Cargo.lock" "$tmp/unpacked-kit/trackex-hub-docker-$version/Cargo.lock"; then
+  pass "Docker kit archive preserves the lockfile"
+else
+  fail "Docker kit archive is missing or incomplete"
+fi
 tar -tzf "$rel/trackex-hub-docker-$version.tar.gz" | sed "s|^trackex-hub-docker-$version/||" > "$tmp/kit"
 for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock src/main.rs migrations/ examples/ \
   packaging/linux/docker-entrypoint.sh LICENSE NOTICE THIRD-PARTY-NOTICES.md README.md \
