@@ -101,7 +101,10 @@ struct ImportView: View {
                 Section {
                     runningRow(
                         "Importing Health routes", fraction: healthFraction, cancelling: model.healthCancelling,
-                        hint: "Stops the Health import after the current route. What is already imported is kept."
+                        copy: (
+                            note: "You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.",
+                            cancelHint: "Stops the Health import after the current route. What is already imported is kept."
+                        )
                     ) { model.cancelHealth() }
                 }
                 .listRowBackground(Color.surfaceRaised)
@@ -110,7 +113,10 @@ struct ImportView: View {
                 Section {
                     runningRow(
                         text, fraction: fileFraction, cancelling: model.fileCancelling,
-                        hint: "Stops the file import after the current track. What is already imported is kept."
+                        copy: (
+                            note: "If Trackex closes, choose the same GPX files again to finish the import.",
+                            cancelHint: "Stops the file import after the current track. What is already imported is kept."
+                        )
                     ) { model.cancelFiles() }
                 }
                 .listRowBackground(Color.surfaceRaised)
@@ -184,7 +190,8 @@ struct ImportView: View {
     }
 
     private func runningRow(
-        _ text: String, fraction: Fraction?, cancelling: Bool, hint: String, cancel: @escaping () -> Void
+        _ text: String, fraction: Fraction?, cancelling: Bool,
+        copy: (note: LocalizedStringKey, cancelHint: String), cancel: @escaping () -> Void
     ) -> some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
             Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
@@ -202,7 +209,7 @@ struct ImportView: View {
                     .accessibilityLabel("\(text) progress")
                     .accessibilityValue("Preparing")
             }
-            Text("You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.")
+            Text(copy.note)
                 .font(TTType.caption)
                 .foregroundStyle(Color.textSecondary)
             Button(cancelling ? "Cancelling..." : "Cancel import", action: cancel)
@@ -211,7 +218,7 @@ struct ImportView: View {
                 .foregroundStyle(cancelling ? Color.textTertiary : Color.trackexAccent)
                 .disabled(cancelling)
                 .accessibilityLabel(cancelling ? "Cancelling import" : "Cancel import")
-                .accessibilityHint(hint)
+                .accessibilityHint(copy.cancelHint)
         }
     }
 
