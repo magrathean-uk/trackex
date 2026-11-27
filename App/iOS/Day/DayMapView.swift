@@ -186,8 +186,7 @@ final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     }
 }
 
-/// The overlay renderer's drawing space: MapKit map points relative to the overlay's origin, with
-/// the clip scale of the main map's projection, so a clip circle is never drawn smaller than its zone.
+/// Projects the Day route into MapKit map points relative to the overlay origin.
 struct DayMapPointProjection: GlowProjection {
     let origin: MKMapPoint
 

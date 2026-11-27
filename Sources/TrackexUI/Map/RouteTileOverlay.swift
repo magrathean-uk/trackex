@@ -21,7 +21,7 @@ enum RouteTileGeometry {
     static let maxTilesPerDraw = 64
     /// Most segments one draw call strokes (9C): with butt caps a dense tile of the hub's whole budget
     /// strokes in a fraction of this, so the cap only bounds a pile of placeholders and saturated tiles.
-    /// Past it the rest of that draw is skipped and the next draw of the area completes it.
+    /// Each draw starts with a fresh budget. Segments past the cap are omitted.
     static let maxSegmentsPerDraw = 120_000
 
     static var worldMapPoints: Double { MKMapRect.world.size.width }
