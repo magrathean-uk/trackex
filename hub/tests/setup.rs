@@ -874,6 +874,49 @@ fn setup_writes_private_files_whatever_the_umask() {
     }
 }
 
+#[test]
+fn setup_retries_a_service_update_after_manager_failure() {
+    for (os, failed_command, retry_action) in [
+        (
+            Os::MacOs,
+            "/bin/launchctl bootout",
+            "/bin/launchctl bootstrap",
+        ),
+        (
+            Os::Linux,
+            "systemctl --user daemon-reload",
+            "systemctl --user restart",
+        ),
+    ] {
+        let home = scratch(&format!("retry-update-{os:?}"));
+        let host = host(os, &home);
+        let mut layout = Layout::for_host(&host);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        let install = |fake: &mut Fake| setup::install(&host, &layout, &exe, &options(), fake);
+        install(&mut fake).unwrap();
+        {
+            let _other_setup = cli::lock_database(&layout.config).unwrap();
+            assert!(install(&mut fake).is_err(), "{os:?}");
+        }
+        std::fs::write(&exe, b"updated hub binary").unwrap();
+        fake.failing.push(failed_command);
+        assert!(install(&mut fake).is_err(), "{os:?}");
+        fake.failing.clear();
+        fake.take();
+        assert!(matches!(
+            install(&mut fake).unwrap(),
+            Installed::Service { changed: true }
+        ));
+        assert!(
+            fake.take()
+                .iter()
+                .any(|call| call.starts_with(retry_action))
+        );
+    }
+}
+
 /// A rerun after `pipx upgrade` (a new binary at the same path) or an edited port restarts the
 /// running hub, on both platforms.
 #[test]
