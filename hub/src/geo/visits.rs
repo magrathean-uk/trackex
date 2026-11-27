@@ -164,6 +164,9 @@ pub struct VisitCache {
     /// Held by the one request bringing the index up to date day by day, so a second request
     /// waits for that refresh instead of reading the same days again.
     refreshing: tokio::sync::Mutex<()>,
+    /// Test hook run after each day is read, to interleave a commit with a refresh.
+    #[cfg(test)]
+    pub(crate) after_day: Mutex<Option<Box<dyn FnMut() + Send>>>,
 }
 
 #[derive(Default)]
@@ -180,6 +183,15 @@ impl VisitCache {
         for day in self.stale(&geometry::day_generations(conn)?) {
             let (generation, points) = read_day(conn, &day)?;
             self.apply(&day, generation, &points);
+            #[cfg(test)]
+            if let Some(hook) = self
+                .after_day
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+            {
+                hook();
+            }
         }
         Ok(self.current())
     }

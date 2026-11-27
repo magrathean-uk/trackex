@@ -190,24 +190,50 @@ async fn tracks_reply(
                 .await?;
         }
     };
-    let index = if walk.features.is_empty() {
-        None
+    let (index, current) = if walk.features.is_empty() {
+        (None, true)
     } else {
-        Some(visit_index(state).await?)
+        let (index, current) = visit_index(state).await?;
+        (Some(index), current)
     };
-    tokio::task::spawn_blocking(move || format_tracks(&q, walk, index.as_deref()))
+    let mut reply = tokio::task::spawn_blocking(move || format_tracks(&q, walk, index.as_deref()))
         .await
-        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?;
+    // Visits that may count a day already gone are served, but never as a validated reply.
+    reply.partial |= !current;
+    Ok(reply)
 }
+
+/// Refreshes of the visit index one request tries before it answers without a validator.
+const VISIT_REFRESHES: usize = 3;
 
 /// The visit index brought up to date on the read connection, in one WAL snapshot and without the
 /// store lock: after a restart the first request reads every changed day's points, however large,
 /// while ingest goes on. One refresh at a time; a second request waits for it.
-async fn visit_index(state: &ApiState) -> Result<std::sync::Arc<VisitIndex>, ApiError> {
+///
+/// A commit during that read is not in its snapshot, so the data revision is taken inside the
+/// snapshot and compared with the current one afterwards: false with the index when it still
+/// moved after [`VISIT_REFRESHES`] refreshes (each re-reads only the days that changed).
+async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bool), ApiError> {
     let cache = state.visit_cache();
     let _refresh = cache.exclusive().await;
-    let reading = std::sync::Arc::clone(&cache);
-    state.with_reader(move |conn| reading.index(conn)).await
+    let revision = |conn: &Connection| -> Result<i64, StoreError> {
+        Ok(conn
+            .prepare_cached("SELECT data_revision FROM tile_summary_state")?
+            .query_row([], |r| r.get(0))?)
+    };
+    let mut index = None;
+    for _ in 0..VISIT_REFRESHES {
+        let reading = std::sync::Arc::clone(&cache);
+        let (read, seen) = state
+            .with_reader(move |conn| Ok((reading.index(conn)?, revision(conn)?)))
+            .await?;
+        if state.with_reader(revision).await? == seen {
+            return Ok((read, true));
+        }
+        index = Some(read);
+    }
+    Ok((index.expect("at least one refresh"), false))
 }
 
 fn days_page(
@@ -404,7 +430,8 @@ struct TracksQuery {
     key: String,
 }
 
-/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out.
+/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out, or
+/// when its visit counts could not be read at the current data revision.
 struct TracksReply {
     body: String,
     partial: bool,
@@ -687,6 +714,102 @@ fn decode(s: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round 2 verify (medium): the visit index is read in one snapshot of the read connection.
+    /// A deletion committed while that read is under way is not in it, so the page counted a
+    /// visit of a day already gone and carried a validator a client could revalidate against.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn history_visits_read_before_a_deletion_never_get_a_validator() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        let dir = std::env::temp_dir().join(format!("trackex-visit-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.sqlite");
+        let p = |ts_ms: i64, lon: f64, source: Source| NewPoint {
+            device_id: "d".into(),
+            ts_ms,
+            utc_offset_min: 60,
+            lat: 50.0,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 5.0,
+            course: -1.0,
+            source,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        // 09:00 local on 2026-06-10 (elsewhere), 2026-06-14 (the page) and 2026-06-16 (a watch
+        // day at both of the page's ends, so the page's line counts two visits).
+        let day_ms = 86_400_000;
+        let a = 1_781_420_400_000_i64;
+        {
+            let store = Store::open(&db).unwrap();
+            let conn = store.conn();
+            insert_point(conn, &p(a - 4 * day_ms, 12.0, Source::Phone)).unwrap();
+            for (t, source) in [(a, Source::Phone), (a + 2 * day_ms, Source::Watch)] {
+                insert_point(conn, &p(t, 10.0, source)).unwrap();
+                insert_point(conn, &p(t + 20_000, 10.001, source)).unwrap();
+            }
+            crate::geo::day::rebuild_day(conn, "2026-06-14").unwrap();
+        }
+        let state = ApiState::with_clock(db.clone(), std::sync::Arc::new(|| 0));
+        // The watch day is deleted, and committed, after the refresh read the first day.
+        let deleting = db.clone();
+        *state.visit_cache().after_day.lock().unwrap() = Some(Box::new(move || {
+            let mut store = Store::open(&deleting).unwrap();
+            crate::api::delete::delete_day(store.conn_mut(), "2026-06-16").unwrap();
+        }));
+        let q = TracksQuery {
+            period: "day".into(),
+            at: Some("2026-06-14".into()),
+            lo: "2026-06-14".into(),
+            hi: "2026-06-14".into(),
+            level: 0,
+            key: "tracks|day|2026-06-14|0".into(),
+        };
+        let reply = tracks_reply(&state, q, None).await.unwrap();
+        *state.visit_cache().after_day.lock().unwrap() = None;
+        assert!(reply.body.contains(r#""visits":1"#), "{}", reply.body);
+        assert!(
+            !reply.partial,
+            "a fresh refresh read the deletion: validated"
+        );
+
+        // A commit during every refresh: the counts are served without a validator. A new day
+        // first, so the first refresh reads a day and the hook runs.
+        insert_point(
+            Store::open(&db).unwrap().conn(),
+            &p(a + 9 * day_ms, 11.0, Source::Phone),
+        )
+        .unwrap();
+        let deleting = db.clone();
+        let mut next = a + 10 * day_ms;
+        *state.visit_cache().after_day.lock().unwrap() = Some(Box::new(move || {
+            let store = Store::open(&deleting).unwrap();
+            insert_point(store.conn(), &p(next, 11.0, Source::Phone)).unwrap();
+            next += day_ms;
+        }));
+        let q = TracksQuery {
+            period: "day".into(),
+            at: Some("2026-06-14".into()),
+            lo: "2026-06-14".into(),
+            hi: "2026-06-14".into(),
+            level: 0,
+            key: "tracks|day|2026-06-14|0".into(),
+        };
+        let reply = tracks_reply(&state, q, None).await.unwrap();
+        *state.visit_cache().after_day.lock().unwrap() = None;
+        assert!(
+            reply.partial,
+            "visits read while the data kept moving carry no validator"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn history_cursor_is_bound_to_its_query_and_position() {
