@@ -221,6 +221,11 @@ def edge_distance(point, fields, prefix):
     return max(0.0, distance_m(point[0], point[1], *centre) - radius)
 
 
+def zone_without_centre(start):
+    """An outing that began inside a zone, logged without any coordinate (#213)."""
+    return number(start.f("zone_radius_m")) is not None and coords(start.fields, "zone_lat", "zone_lon") is None
+
+
 def first_point_distance(start, first):
     """Distance from the first point to where the phone was left, or to that zone's edge."""
     point = coords(first.fields)
@@ -305,7 +310,10 @@ def check_outing(name, start, end, events, delivered):
     if mechanism == "A":
         distance = first_point_distance(start, points[0])
         facts["first_point_m"] = distance
-        if distance is None:
+        if distance is None and zone_without_centre(start):
+            # Builds from #213 on log a zone start as its radius alone, so this distance is not measured.
+            pass
+        elif distance is None:
             failures.append("first point: phone position or zone of the outing missing")
         elif distance > FIRST_POINT_BAR_M:
             failures.append(f"first point: {fmt_m(distance)} from the phone, over {FIRST_POINT_BAR_M:.0f} m")

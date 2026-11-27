@@ -59,10 +59,13 @@ class Log:
                  timestamps=",".join(str(round(x * 1000)) for x in times))
 
     def outing(self, name, start, times, *, mechanism="A", touches=None, first_m=100.0, spacing_m=100.0,
-               speeds=None, deliver=True, zone=None):
+               speeds=None, deliver=True, zone=None, zone_centre=True):
         start_fields = {"outing": name, "mechanism": mechanism, "phone_lat": PHONE[0], "phone_lon": PHONE[1]}
-        if zone:
+        if zone and zone_centre:
             start_fields.update(zone_lat=PHONE[0], zone_lon=PHONE[1], zone_radius_m=zone)
+        elif zone:
+            # What builds from #213 on write: the radius alone, no coordinate of the place or the zone.
+            start_fields = {"outing": name, "mechanism": mechanism, "zone_radius_m": zone}
         self.add(start, "watch", "session", event="outing_start", **start_fields)
         if touches is not False:
             default = 0 if mechanism == "A" else 1
@@ -139,6 +142,13 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 1)
         self.assertIn("PASS outing inside", out)
         self.assertIn("FAIL outing far: first point: 301.0 m", out)
+
+    def test_a_zone_start_without_coordinates_is_not_failed_on_the_first_point(self):
+        log = Log()
+        log.outing("inside", T0, self.walk(), first_m=900, zone=200, zone_centre=False)
+        code, out = self.check(log)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS outing inside", out)
 
     def test_moving_gap_of_60_s_passes_and_61_s_fails(self):
         log = Log()
