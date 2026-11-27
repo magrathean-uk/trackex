@@ -57,8 +57,7 @@ final class GatedPointSink: PointSink {
     func ackedSeq(installID: UUID) async throws -> Int { 0 }
 }
 
-/// One zone subscription. It delivers like a database observation: a value already being produced
-/// arrives even after the observing task was cancelled.
+/// Delivers a pending zone list even after the observing task is cancelled.
 final class ZoneFeed: Sendable {
     private struct State {
         var queue: [[Zone]] = []
@@ -67,6 +66,8 @@ final class ZoneFeed: Sendable {
     }
 
     private let state = Mutex(State())
+
+    var isWaiting: Bool { state.withLock { $0.waiter != nil } }
 
     func next() async -> [Zone]? {
         await withCheckedContinuation { continuation in
@@ -102,9 +103,7 @@ final class ZoneFeed: Sendable {
     }
 }
 
-/// A zone store for the engine: each `updates()` call is one subscription that emits the current list,
-/// then every `publish`. With `holdsInitial`, a new subscription's first list (the list at subscription
-/// time) waits for `releaseHeld()`. Counts `zones()` calls, which the engine must never make.
+/// A zone store that can hold a subscription's first snapshot until the test releases it.
 final class ScriptedZoneObserver: ZoneStoring {
     private struct State {
         var list: [Zone]
@@ -120,6 +119,7 @@ final class ScriptedZoneObserver: ZoneStoring {
 
     var zonesCalls: Int { state.withLock { $0.zonesCalls } }
     var subscriptions: Int { state.withLock { $0.feeds.count } }
+    var isWaitingForHeldList: Bool { state.withLock { $0.held.contains { $0.feed.isWaiting } } }
     var list: [Zone] { state.withLock { $0.list } }
 
     func holdInitial(_ hold: Bool) { state.withLock { $0.holdsInitial = hold } }
@@ -147,13 +147,15 @@ final class ScriptedZoneObserver: ZoneStoring {
         return AsyncStream(unfolding: { await feed.next() })
     }
 
-    /// Delivers each held first list, as it was when its subscription opened.
-    func releaseHeld() {
+    func releaseAndFinishHeld() {
         let held = state.withLock { state in
             defer { state.held = [] }
             return state.held
         }
-        for entry in held { entry.feed.send(entry.list) }
+        for entry in held {
+            entry.feed.send(entry.list)
+            entry.feed.finish()
+        }
     }
 
     /// Changes the zones; every subscription not holding its first list receives the new list.
