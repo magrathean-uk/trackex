@@ -33,8 +33,6 @@ trackex-hub revoke <device-id>   # stop one from uploading or reading
 
 Use the same `sudo` or `docker compose exec hub` prefix as above. On a Mac, run the command inside the app ([install-mac.md](install-mac.md)).
 
-Points still waiting for upload follow the pairing only to the same hub. After pairing a different hub, uploads stop until you choose in Settings > Hub: send the waiting points to the new hub, or discard them. Deletions queued for the earlier hub are dropped either way.
-
 Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
 
 ## If pairing fails

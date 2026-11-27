@@ -11,7 +11,7 @@ enum Schema {
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
-        "0021-outbox-landing-window", "0022-outbox-hub"
+        "0021-outbox-landing-window"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -292,7 +292,7 @@ enum Schema {
 }
 
 extension Schema {
-    /// From 0020 on: the outbox handoff, ordering and hub rules of review round 2.
+    /// From 0020 on: the outbox handoff and deletion ordering of review round 2.
     static func registerOutboxMigrations(_ m: inout DatabaseMigrator) {
         m.registerMigration("0020-outbox-handed-off") { db in
             // Set while a transport holds the batch (round 4 blocker 1): from its task's submission until it finishes
@@ -308,21 +308,6 @@ extension Schema {
             // Until when a request a transport sent for this batch, and that ended without the hub confirming it, may
             // still land (#91): a delete queued behind the batch is confirmed only by a reply received after it.
             try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN landing_until_ms INTEGER")
-        }
-        m.registerMigration("0022-outbox-hub") { db in
-            // The hub the whole queue belongs to, by certificate pin (#210, #219): NULL until the first flush with a
-            // pairing binds it, which is also how a queue from before this migration is assigned. While a different hub
-            // is paired, `held_for` names it and the boundaries mark what was queued for the earlier one.
-            try db.execute(sql: """
-                CREATE TABLE outbox_hub (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    pin TEXT,
-                    held_for TEXT,
-                    held_point INTEGER,
-                    held_operation INTEGER
-                );
-                INSERT INTO outbox_hub (id) VALUES (1);
-                """)
         }
     }
 }

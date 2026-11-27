@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 import TrackexCore
-import TrackexStore
 import TrackexUI
 
 /// Everything the Settings status rows read. The tracking card, the Upload details row and its page build
@@ -236,12 +235,6 @@ enum SyncText {
     static func sendAgainLabel(_ status: OutboxStatus?) -> String {
         guard let status, status.quarantinedPoints > 0 else { return "Send held back uploads again" }
         return "Send \(points(status.quarantinedPoints)) held back again"
-    }
-
-    /// Why uploads stopped after pairing a different hub, and what each choice does.
-    static func previousHubNote(_ work: PreviousHubWork) -> String {
-        let note = "\(points(work.points)) for your previous hub. Nothing uploads until you choose."
-        return work.deletes > 0 ? note + " Its queued deletions are dropped either way." : note
     }
 
     static func deletionsNote(_ status: OutboxStatus?) -> String? {

@@ -3,7 +3,6 @@ import Observation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexHubClient
-import TrackexStore
 import TrackexTracking
 import UIKit
 
@@ -24,8 +23,6 @@ final class AppModel {
 
     private(set) var settings: PilotSettings
     private(set) var outboxStatus: OutboxStatus?
-    /// Work queued for the hub paired before this one, held until the owner chooses in Settings > Hub (#220).
-    private(set) var previousHubWork: PreviousHubWork?
     /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
     private(set) var hubUnreachable = false
     private(set) var notificationAnswer: PermissionAnswer?
@@ -128,7 +125,6 @@ final class AppModel {
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
                 self.outboxStatus = status
-                self.previousHubWork = await outbox.previousHubWork()
                 await self.refreshHubReach()
                 // A flush that changed something in a live process also retries a due bearer refresh.
                 Task { await self.rotateBearerIfDue() }
@@ -236,13 +232,6 @@ final class AppModel {
     /// hub refuses again is held back again. Held back deletions stay held.
     func sendHeldBackAgain() async {
         _ = try? await services.outbox.sendQuarantinedAgain()
-    }
-
-    /// The owner's choice for points waiting for the hub paired before: send them to this hub or discard them. That
-    /// hub's queued deletions are dropped either way.
-    func resolvePreviousHub(send: Bool) async {
-        try? await services.outbox.resolvePreviousHub(send: send)
-        previousHubWork = await services.outbox.previousHubWork()
     }
 
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }

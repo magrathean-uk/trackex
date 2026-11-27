@@ -27,7 +27,6 @@ extension StoreOutbox {
     /// kept in flight and sent again once it cannot. Everything behind it waits meanwhile, since a resend has no
     /// time cutoff and would remove newer points sent after it.
     func settleDelete(_ operation: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
-        try await confirmSameHub()
         if let again = try await store.acknowledgeDelete(operation, hubDeleted: hubDeleted, hubKept: hubKept) {
             deleteResends[operation] = again
             diagnostics.record("delete_unsettled", operation: operation, fields: [
