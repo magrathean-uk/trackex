@@ -33,7 +33,7 @@ private func mapX(_ c: Coordinate) -> Double {
         let bounds = DayRouteFraming.visibleBounds(of: [route], clipCircles: [zone])
         #expect(!bounds.isNull)
         #expect(abs(bounds.minX - mapX(at(east: -1000))) < 1)
-        // The rim point lies under the drawn mask, so the last vertex drawn is the one at -500 m.
+        // The visible stretch ends where the drawn mask, slightly larger than the planar circle, cuts the edge.
         #expect(bounds.maxX < mapX(at(east: -149)))
         #expect(bounds.maxX >= mapX(at(east: -501)))
     }

@@ -40,3 +40,29 @@ import TrackexCore
         #expect(pending.first?.breakBefore == true)
     }
 }
+
+/// A break forwarded past a withdrawn fix never lands on a covered fix already sent (round 3 pre-review).
+@Suite struct ZoneWithdrawalForwardTests {
+    private func circle(at metres: Double) -> ZoneCircle {
+        ZoneCircle(centre: Coordinate(latitude: north(metres), longitude: baseLon), radiusMetres: 150)
+    }
+
+    @Test func aForwardedBreakSkipsACoveredFixAlreadySent() async throws {
+        let store = try PhoneStore.inMemory()
+        // C and D are sent first; A and B, earlier, stay unsent.
+        let c = makePoint(20, metresNorth: 1000), d = makePoint(30, metresNorth: 1500)
+        _ = try await store.pointSink.commit([c, d], origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        _ = try await store.claimBatchUpload(batch.id)
+        try await store.acknowledgeBatch(batch.id)
+        _ = try await store.pointSink.commit(
+            [makePoint(0, metresNorth: 0), makePoint(10, metresNorth: 500)], origin: .phone, endOfStream: true)
+
+        try await store.zoneStore.save(Zone(id: UUID(), name: "C", circle: circle(at: 1000)))
+        try await store.zoneStore.save(Zone(id: UUID(), name: "B", circle: circle(at: 500)))
+        _ = try await store.deleteLocally(.area(circle(at: 0)))
+
+        #expect(try await store.pendingPoints().allSatisfy { $0.timestamp != c.timestamp })
+    }
+}

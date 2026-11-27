@@ -130,11 +130,21 @@ extension PhoneStore {
     /// again: the break goes to the next fix of its source instead (round 3 blocker 1).
     static func markBreak(_ id: Int64, _ db: Database) throws {
         if let withdrawn = try Row.fetchOne(
-            db, sql: "SELECT source, t_ms FROM point WHERE id = ? AND upload_withdrawn = 1", arguments: [id]) {
-            let next = try Int64.fetchOne(
-                db, sql: "SELECT id FROM point WHERE source = ? AND t_ms > ? AND upload_withdrawn = 0 ORDER BY t_ms LIMIT 1",
+            db, sql: "SELECT source, t_ms, watch_install FROM point WHERE id = ? AND upload_withdrawn = 1", arguments: [id]) {
+            // The next fix that can carry it: not withdrawn and outside every zone, since a covered fix already sent is
+            // never queued again either. With none stored yet, the live stream owes the break.
+            let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+            let later = try Row.fetchCursor(
+                db, sql: "SELECT id, lat, lon FROM point WHERE source = ? AND t_ms > ? AND upload_withdrawn = 0 ORDER BY t_ms",
                 arguments: [withdrawn["source"] as String, withdrawn["t_ms"] as Int64])
-            if let next { try markBreak(next, db) }
+            while let next = try later.next() {
+                guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
+                try markBreak(next["id"], db)
+                return
+            }
+            if let stream = ZoneCoverage.stream(source: withdrawn["source"], watchInstall: withdrawn["watch_install"]) {
+                try FilterStateRows.oweBreak(stream, db)
+            }
             return
         }
         guard let row = try Row.fetchOne(db, sql: """

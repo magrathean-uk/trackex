@@ -74,7 +74,7 @@ enum ZoneCoverage {
     }
 
     /// The live stream a source's next fix arrives on, for a break owed past its last stored fix.
-    private static func stream(source: String, watchInstall: String?) -> String? {
+    static func stream(source: String, watchInstall: String?) -> String? {
         switch source {
         case PointSource.phone.rawValue: GRDBPointSink.streamKey(.phone)
         case PointSource.watch.rawValue: watchInstall.map { "watch:\($0)" }
