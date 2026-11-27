@@ -131,8 +131,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let revalidateInterval: TimeInterval
     let clock: @Sendable () -> Date
     let deletionState: @Sendable () async throws -> RouteTileDeletionState
-    /// The pending points with the newest tombstone sequence read before them (`RouteTileRefresh.deletionSequence`).
-    private let pendingPoints: @Sendable () async throws -> (points: [Point], deletionSequence: Int64)
+    /// The pending tracks with the newest tombstone sequence read before their points (`RouteTileRefresh.deletionSequence`).
+    private let pendingTracks: @Sendable () async throws -> (tracks: [DayTrack], deletionSequence: Int64)
     private let isPaired: @Sendable () async -> Bool
 
     /// Tiles from `tiles`, cached in `directory` (a folder under Caches, never backed up), following the
@@ -144,13 +144,13 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         self.init(
             hub: tiles, directory: directory, limits: limits,
             deletionState: { try await store.routeTileDeletionState() },
-            pendingPoints: {
+            pendingTracks: {
                 // Tombstones first: a deletion committed between the two reads has already removed its
                 // points, and its higher sequence makes the map leave the day out until the next refresh.
                 let tombstones = try await store.historyTombstones()
-                let scrub = TombstoneScrub(tombstones: tombstones)
-                let points = scrub.pending(try await store.recentPendingPoints(limit: pendingLimit))
-                return (points, tombstones.map(\.sequence).max() ?? 0)
+                let points = try await store.recentPendingPoints(limit: pendingLimit)
+                let tracks = PendingTracks.days(from: points, scrub: TombstoneScrub(tombstones: tombstones))
+                return (tracks, tombstones.map(\.sequence).max() ?? 0)
             },
             isPaired: {
                 if case .paired = await hub.pairingState() { return true }
@@ -163,7 +163,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         partialRetry: TimeInterval = 5, backoff: TimeInterval = 60,
         clock: @escaping @Sendable () -> Date = { Date() },
         deletionState: @escaping @Sendable () async throws -> RouteTileDeletionState,
-        pendingPoints: @escaping @Sendable () async throws -> (points: [Point], deletionSequence: Int64) = { ([], 0) },
+        pendingTracks: @escaping @Sendable () async throws -> (tracks: [DayTrack], deletionSequence: Int64) = { ([], 0) },
         isPaired: @escaping @Sendable () async -> Bool = { true }, revalidateInterval: TimeInterval = 0
     ) {
         self.revalidateInterval = revalidateInterval
@@ -175,7 +175,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         self.backoff = backoff
         self.clock = clock
         self.deletionState = deletionState
-        self.pendingPoints = pendingPoints
+        self.pendingTracks = pendingTracks
         self.isPaired = isPaired
         Self.excludeFromBackup(directory)
     }
@@ -219,8 +219,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         guard let deletions = await readDeletions() else { return .none }
         // A reload is when the hub is tried again.
         state.withLock { $0.quietUntil = nil }
-        let read = try? await pendingPoints()
-        let pending = read.map { PendingTracks.days(from: $0.points) } ?? []
+        let read = try? await pendingTracks()
+        let pending = read?.tracks ?? []
         let paired = await isPaired()
         var summary = paired ? await readSummary() : nil
         revalidateIfDue(revision: summary?.revision)

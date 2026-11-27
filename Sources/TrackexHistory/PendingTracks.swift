@@ -1,15 +1,14 @@
 import Foundation
 import TrackexCore
 
-/// The phone's points not uploaded yet as day tracks for the map: one line per run of points, broken
-/// where the source changes, the gap is over five minutes or the jump is over 5 km (the hub's longest
-/// drawn segment).
+/// Pending points as day tracks for the map. Runs break at stored segment starts, source changes,
+/// gaps over five minutes, jumps over 5 km and edges that cross an area purged after both points.
 enum PendingTracks {
     static let maxGapSeconds: TimeInterval = 300
     static let maxJumpMetres: Double = 5_000
 
-    static func days(from points: [Point]) -> [DayTrack] {
-        let byDay = Dictionary(grouping: points, by: \.day)
+    static func days(from points: [Point], scrub: TombstoneScrub = TombstoneScrub(tombstones: [])) -> [DayTrack] {
+        let byDay = Dictionary(grouping: scrub.pending(points), by: \.day)
         return byDay.keys.sorted().map { day in
             let sorted = byDay[day, default: []].sorted { $0.timestamp < $1.timestamp }
             var lines: [TrackLine] = []
@@ -25,8 +24,10 @@ enum PendingTracks {
             }
             for point in sorted {
                 if let last = run.last,
-                   last.source != point.source || point.timestamp.timeIntervalSince(last.timestamp) > maxGapSeconds
-                    || last.distance(to: point) > maxJumpMetres {
+                   point.breakBefore || last.source != point.source
+                    || point.timestamp.timeIntervalSince(last.timestamp) > maxGapSeconds
+                    || last.distance(to: point) > maxJumpMetres
+                    || scrub.crossesDeletedArea(from: last, to: point) {
                     close()
                 }
                 run.append(point)
