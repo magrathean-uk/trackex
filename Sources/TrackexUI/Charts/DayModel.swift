@@ -118,24 +118,48 @@ public final class DayModel {
         Task { await follow(ticket) }
     }
 
-    /// Finds the neighbouring days with history for the day pill. The hub answers a days list for at
-    /// most 3660 days, so the list is read in windows from 1970 (or the day's own year, if earlier) to
-    /// the end of this year (or of the day's own year, if later), so imported old days count too.
-    /// A failed read leaves both nil, so the arrows are disabled rather than the screen failing.
+    /// Finds the neighbouring recorded days from the same whole-range query used by Days.
+    /// Show saved neighbours first, including on older hubs that use bounded windows.
     public func loadNeighbours() async {
         let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-        guard let start = LocalDay(year: min(1970, day.year), month: 1, day: 1),
+        guard let first = LocalDay("0001-01-01"), let last = LocalDay("9999-12-31"),
+              let start = LocalDay(year: min(1970, day.year), month: 1, day: 1),
               let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
         else { return }
-        var withHistory: [LocalDay] = []
-        for (from, to) in DayRangeWindows.windows(from: start, to: end) {
-            guard let value = try? await history.days(from: from, to: to) else {
-                previousDay = nil
-                nextDay = nil
-                return
-            }
-            withHistory += value.value.filter { $0.pointCount > 0 }.map(\.date)
+        let windows = DayRangeWindows.windows(from: start, to: end)
+        let saved: [DaySummary]?
+        if let whole = await history.savedDays(from: first, to: last) {
+            saved = whole.value
+        } else {
+            saved = await neighbourIndex(in: windows) { await history.savedDays(from: $0, to: $1) }
         }
+        guard !Task.isCancelled else { return }
+        if let saved { setNeighbours(saved) }
+
+        if let whole = try? await history.days(from: first, to: last) {
+            setNeighbours(whole.value)
+            return
+        }
+        guard !Task.isCancelled else { return }
+        let index = await neighbourIndex(in: windows) { try? await history.days(from: $0, to: $1) }
+        guard !Task.isCancelled else { return }
+        setNeighbours(index ?? saved ?? [])
+    }
+
+    private func neighbourIndex(
+        in windows: [(LocalDay, LocalDay)],
+        read: (LocalDay, LocalDay) async -> HistoryValue<[DaySummary]>?
+    ) async -> [DaySummary]? {
+        var index: [DaySummary] = []
+        for (from, to) in windows {
+            guard let value = await read(from, to) else { return nil }
+            index += value.value
+        }
+        return index
+    }
+
+    private func setNeighbours(_ index: [DaySummary]) {
+        let withHistory = index.filter { $0.pointCount > 0 }.map(\.date)
         let neighbours = DayNeighbours.around(day, in: withHistory)
         previousDay = neighbours.previous
         nextDay = neighbours.next
