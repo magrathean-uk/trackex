@@ -71,6 +71,9 @@ pub struct ApiState {
 struct Inner {
     database: PathBuf,
     store: Mutex<Option<Store>>,
+    /// A second connection that only reads, kept outside the store lock (WAL readers never wait
+    /// for the writer).
+    reader: Mutex<Option<rusqlite::Connection>>,
     clock: Clock,
     visits: Arc<VisitCache>,
     warmer: Option<warm::Warmer>,
@@ -98,6 +101,7 @@ impl ApiState {
             inner: Arc::new(Inner {
                 database,
                 store: Mutex::new(None),
+                reader: Mutex::new(None),
                 clock,
                 visits: Arc::default(),
                 warmer: warmer.then(warm::Warmer::default),
@@ -162,6 +166,53 @@ impl ApiState {
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
     }
+}
+
+impl ApiState {
+    /// Runs `f` in one read transaction (one WAL snapshot) on the read-only connection, in a
+    /// blocking task, without the store lock, so a long read never holds up ingest. The store is
+    /// opened first if needed, so the schema is migrated before anything reads it.
+    pub async fn with_reader<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Connection) -> Result<T, StoreError> + Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let mut reader = inner.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            if reader.is_none() {
+                {
+                    let mut store = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
+                    if store.is_none() {
+                        *store = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
+                    }
+                }
+                *reader = Some(open_reader(&inner.database).map_err(ApiError::unavailable)?);
+            }
+            let conn = reader.as_mut().expect("reader opened above");
+            let read = || -> Result<T, StoreError> {
+                let tx = conn.transaction()?;
+                let value = f(&tx)?;
+                tx.commit()?;
+                Ok(value)
+            };
+            read().map_err(ApiError::internal)
+        })
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
+    }
+}
+
+/// A connection to the store that refuses writes (`query_only`), waiting for a writer's lock
+/// like the store's own.
+fn open_reader(database: &std::path::Path) -> Result<rusqlite::Connection, StoreError> {
+    let conn = rusqlite::Connection::open_with_flags(
+        database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "query_only", true)?;
+    Ok(conn)
 }
 
 /// A non-2xx reply with the error envelope `{"error":{"code","message"}}`.

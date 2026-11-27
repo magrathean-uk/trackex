@@ -79,6 +79,19 @@ impl Sampler {
 struct Reply {
     status: u16,
     body: Vec<u8>,
+    /// Answered `Cache-Control: no-store`: a partial page (cold days left out).
+    partial: bool,
+}
+
+/// Whether a reply head marks the page partial: the hub answers a page that left cold days out
+/// with `Cache-Control: no-store` and no `ETag`.
+fn is_partial(head: &str) -> bool {
+    head.lines().any(|l| {
+        l.split_once(':').is_some_and(|(k, v)| {
+            k.trim().eq_ignore_ascii_case("cache-control")
+                && v.to_ascii_lowercase().contains("no-store")
+        })
+    })
 }
 
 async fn http(
@@ -108,8 +121,13 @@ async fn http(
     stream.read_to_end(&mut raw).await.unwrap();
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let status = std::str::from_utf8(&raw[9..12]).unwrap().parse().unwrap();
+    let partial = is_partial(&String::from_utf8_lossy(&raw[..split]));
     raw.drain(..split + 4);
-    Reply { status, body: raw }
+    Reply {
+        status,
+        body: raw,
+        partial,
+    }
 }
 
 /// The `cursor` member at the end of a history reply.
@@ -134,9 +152,25 @@ struct Pass {
     vertices: usize,
     items: usize,
     lines: usize,
+    /// Pages answered partial.
+    partial_pages: usize,
+}
+
+/// The all-time tracks passes in order: name, level, whether its first read is dumped for the
+/// phone, and reads. The cold level 3 read may be partial, so the phone's level 3 input is the
+/// warmed read's (issue #188).
+fn tracks_passes(reps: usize) -> [(&'static str, u8, bool, usize); 5] {
+    [
+        ("l3_cold", 3, false, 1),
+        ("l3", 3, true, reps),
+        ("l2", 2, true, reps),
+        ("l1", 1, true, reps),
+        ("l0", 0, true, reps),
+    ]
 }
 
 /// Reads every page of `path` (a query without cursor), dumping each page as `<stem>-p<k>.json`.
+/// A dump is the phone benchmark's whole-history input, so a partial page fails the run there.
 async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8]) -> Pass {
     let mut pass = Pass::default();
     let mut cursor: Option<String> = None;
@@ -162,7 +196,15 @@ async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8
             .count();
         pass.items += count(&reply.body, item);
         pass.lines += count(&reply.body, b"\"mean_speed_mps\"");
+        if reply.partial {
+            pass.partial_pages += 1;
+        }
         if let Some((dir, stem)) = dump {
+            assert!(
+                !reply.partial,
+                "{path}: page {} is partial; the phone dump must hold the whole history",
+                pass.pages - 1
+            );
             std::fs::write(
                 dir.join(format!("{stem}-p{}.json", pass.pages - 1)),
                 &reply.body,
@@ -199,7 +241,8 @@ fn pass_json(p: &Pass, peak_mib: f64) -> String {
     format!(
         concat!(
             r#"{{"pages":{},"bytes":{},"mib":{:.2},"secs":{:.3},"max_page_secs":{:.3},"#,
-            r#""max_page_mib":{:.2},"vertices":{},"items":{},"lines":{},"peak_rss_mib":{:.0}}}"#
+            r#""max_page_mib":{:.2},"vertices":{},"items":{},"lines":{},"partial_pages":{},"#,
+            r#""peak_rss_mib":{:.0}}}"#
         ),
         p.pages,
         p.bytes,
@@ -210,6 +253,7 @@ fn pass_json(p: &Pass, peak_mib: f64) -> String {
         p.vertices,
         p.items,
         p.lines,
+        p.partial_pages,
         peak_mib
     )
 }
@@ -307,16 +351,17 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     // before, and level 0 alone dumps about 470 MiB).
     let levels = std::env::var("TRACKEX_BENCH_TRACKS_LEVELS").unwrap_or_else(|_| "3,2,1,0".into());
     let mut passes = Vec::new();
-    for (name, level, keep, reps) in [
-        ("l3_cold", 3u8, true, 1),
-        ("l3", 3, false, reps),
-        ("l2", 2, true, reps),
-        ("l1", 1, true, reps),
-        ("l0", 0, true, reps),
-    ]
-    .into_iter()
-    .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
+    let mut warmed = false;
+    for (name, level, keep, reps) in tracks_passes(reps)
+        .into_iter()
+        .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
     {
+        // A dumped read is the phone's whole-history input: warm first when the cold level 3
+        // read was filtered out (TRACKEX_BENCH_TRACKS_LEVELS), so the read cannot be partial.
+        if keep && dump_dir.is_some() && !warmed {
+            hub.warm();
+            warmed = true;
+        }
         let stem = format!("tracks-L{level}");
         let mut best: Option<(Pass, f64)> = None;
         for rep in 0..reps {
@@ -349,6 +394,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
             // Warm every day in one go, as the background warmer would over its steps.
             let started = Instant::now();
             hub.warm();
+            warmed = true;
             eprintln!(
                 "  warmed every day after the cold read: {:.1} s",
                 started.elapsed().as_secs_f64()
@@ -734,5 +780,36 @@ async fn main() {
             .open(out.join("hub-results.jsonl"))
             .unwrap();
         std::io::Write::write_all(&mut log, format!("{line}\n").as_bytes()).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #188: the phone input was dumped from the cold level 3 read, which may leave days out.
+    #[test]
+    fn bench_dumps_each_level_once_from_a_warmed_read() {
+        let passes = tracks_passes(3);
+        for level in 0..4u8 {
+            let dumped: Vec<_> = passes.iter().filter(|p| p.1 == level && p.2).collect();
+            assert_eq!(dumped.len(), 1, "level {level}");
+            assert_ne!(dumped[0].0, "l3_cold");
+        }
+        // The cold read comes first, so the dumped level 3 read follows the warming.
+        assert_eq!(passes[0].0, "l3_cold");
+    }
+
+    #[test]
+    fn bench_reads_a_no_store_page_as_partial() {
+        let partial =
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncache-control: no-store";
+        assert!(is_partial(partial));
+        assert!(is_partial(
+            "HTTP/1.1 200 OK\r\nCache-Control: private, No-Store"
+        ));
+        assert!(!is_partial(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\netag: \"ab\""
+        ));
     }
 }

@@ -5,10 +5,14 @@
 //! The strong `ETag` is a hash of the tile key, the payload format and every (day, generation)
 //! with a box touching the tile, read from the `day_bounds` R*Tree and `day_index` alone (the
 //! boxes, one per day and 1/8-degree cell of its points, are kept at write time, never taken on a
-//! read): a 304, an empty tile and a current stored tile cost one indexed query and no build, and
-//! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
-//! is not stored. A build reads the touching days newest first and stops at the segment cap,
-//! repeats included.
+//! read): a 304 and a current stored tile cost one indexed query and no build, and a tile with no
+//! track near it finds no day and returns the 8-byte empty payload at once, unstored. A tile whose
+//! days are near but draw nothing in it (vertices rounding to one pixel, lines outside it) is built
+//! and comes out empty; it is not stored either, so every unconditional read builds it again. A
+//! build reads the touching days in spread order and stops at its work budget: 4,000,000 draws or
+//! 8,000,000 units of projected vertices and visited tiles, whichever comes first. The stored
+//! tiles stay within 20,000 rows and 64 MiB of payload, the tiles stored longest ago going first
+//! (`store::tiles`).
 //!
 //! A read never builds day geometry: the background warmer (`api::warm`) keeps it built after
 //! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
@@ -31,8 +35,8 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::warm_lines_in_tile;
 use crate::geo::tiles::{
-    FORMAT_VERSION, FORMAT_VERSION_V2, MAX_DRAWS_PER_TILE, TileSegments, add_lines, decode_v2,
-    empty_payload_version, encode_v2, level_for_zoom, spread_order, v1_from_v2,
+    FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
+    encode_v2, level_for_zoom, spread_order, v1_from_v2,
 };
 use crate::geo::{json_number, parse_date};
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
@@ -365,9 +369,11 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
 }
 
 /// Revision of the tile builder inside a payload version, part of every validator: a build rule
-/// change (here the v2 speed bin and weight bytes, spread day order, thinning by weight and the
-/// 16 384-segment cap) makes every stored tile and every phone's cached tag stale at once.
-pub(crate) const BUILD_REVISION: u32 = 3;
+/// change makes every stored tile and every phone's cached tag stale at once. Revision 3: the v2
+/// speed bin and weight bytes, spread day order, thinning by weight and the 16 384-segment cap;
+/// 4: the work budget on projected vertices and visited tiles, and tiles that draw nothing are
+/// not stored (migration 10 clears the tiles revision 3 built).
+pub(crate) const BUILD_REVISION: u32 = 4;
 
 /// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
 /// pairs that touch it.
@@ -391,16 +397,16 @@ fn payload(
     days: &[(String, i64)],
     tag: &str,
 ) -> Result<Built, StoreError> {
-    payload_within(conn, (z, x, y), days, tag, MAX_DRAWS_PER_TILE)
+    payload_within(conn, (z, x, y), days, tag, TileSegments::new())
 }
 
-/// [`payload`] with the build's draw budget given.
+/// [`payload`] drawn into `segments`, an empty build with its draw and work budget.
 fn payload_within(
     conn: &Connection,
     (z, x, y): (u8, u32, u32),
     days: &[(String, i64)],
     tag: &str,
-    draw_limit: usize,
+    mut segments: TileSegments,
 ) -> Result<Built, StoreError> {
     if days.is_empty() {
         return Ok(Built::Final(empty_payload_version(FORMAT_VERSION_V2)));
@@ -413,7 +419,6 @@ fn payload_within(
         return Ok(Built::Final(payload));
     }
     let level = level_for_zoom(z);
-    let mut segments = TileSegments::with_draw_limit(draw_limit);
     let mut cold = false;
     let mut unreadable = Vec::new();
     let mut order = spread_order(days.len());
@@ -431,7 +436,7 @@ fn payload_within(
             break;
         }
     }
-    // The draw budget ended the loop early: the days it did not reach still decide whether the
+    // The work budget ended the loop early: the days it did not reach still decide whether the
     // payload is final, so each is tested for warmth (rows only, no geometry text read).
     for offset in order {
         let (day, _) = &days[days.len() - 1 - offset];
@@ -448,6 +453,11 @@ fn payload_within(
             body: payload,
             unreadable,
         });
+    }
+    // A tile nothing drew on is not kept (issue #128): it would add a row per browsed key to the
+    // cache and every snapshot, and building it again stops at the line boxes.
+    if segments.is_empty() {
+        return Ok(Built::Final(payload));
     }
     if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
         log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
@@ -487,6 +497,27 @@ mod tests {
         for q in ["v=3", "v=02", "V=2", "v=2&v=1", "x=1", "v="] {
             assert_eq!(parse_version(Some(q)), None, "{q}");
         }
+    }
+
+    /// Round 2 review: the builder's output rules changed (work budget, empty tiles not kept)
+    /// without a new revision, so a tile cached or held by a phone under a version-9 tag kept
+    /// answering 304 while a rebuild could differ under the same tag. Revision 3 was version 9's.
+    #[test]
+    fn tiles_validators_differ_from_the_version_9_builder() {
+        let days = [("2026-01-01".to_owned(), 3)];
+        let old = |s: &str| format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32]);
+        for version in [1, 2] {
+            assert_ne!(
+                validator(version, 5, 1, 2, &days),
+                old(&format!("tile|{version}|r3|5|1|2|2026-01-01:3"))
+            );
+        }
+        let c = SummaryState {
+            data: 7,
+            geometry: 8,
+            deletions: 9,
+        };
+        assert_ne!(summary_tag(&c), old("summary|v2|r3|7|8|9"));
     }
 
     #[test]
@@ -574,6 +605,52 @@ mod tests {
         (16, (nx * 65_536.0) as u32, (ny * 65_536.0) as u32)
     }
 
+    fn one_draw() -> TileSegments {
+        TileSegments::with_draw_limit(1)
+    }
+
+    /// Issue #129: a build stopped by its work budget, not its draws, is final and stored like
+    /// one stopped by its draws, the same on every build (the days in spread order), and its
+    /// validator still answers 304-worthy reads from the store; a cold day it never reached
+    /// still makes it partial.
+    #[test]
+    fn tiles_a_build_stopped_by_its_work_budget_is_final_and_repeatable() {
+        let (store, dir) = temp_store("work");
+        let conn = store.conn();
+        let days = ["2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13"];
+        for day in days {
+            put_day(conn, day, 50.0, 10.0, 5);
+        }
+        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let (z, x, y) = tile_key();
+        let touching = tiles::touching(conn, z, x, y).unwrap();
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
+        // Six units: the five vertices of the first day read and one more.
+        let budget = || TileSegments::with_limits(usize::MAX, 6);
+        let Built::Final(first) =
+            payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap()
+        else {
+            panic!("all warm: final");
+        };
+        let decoded = decode_v2(&first).unwrap();
+        assert_eq!(decoded.days, [days[3]], "only the newest day was reached");
+        assert_eq!(
+            tiles::get(conn, z, x, y).unwrap().unwrap(),
+            (tag.clone(), first.clone())
+        );
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        let again = payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap();
+        assert_eq!(again, Built::Final(first));
+
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        crate::store::geometry::clear_day(conn, days[1]).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap();
+        assert!(matches!(built, Built::Partial { .. }), "{built:?}");
+        assert!(tiles::get(conn, z, x, y).unwrap().is_none());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn tiles_a_cold_day_behind_the_draw_budget_makes_the_payload_partial() {
         // Review input (B3 medium 10): the draw budget ended the loop before a cold touching day
@@ -591,16 +668,92 @@ mod tests {
 
         // All warm: final and stored, even when the budget ends the build early.
         let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
-        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, one_draw()).unwrap();
         assert!(matches!(built, Built::Final(_)));
         assert!(tiles::get(conn, z, x, y).unwrap().is_some());
         conn.execute("DELETE FROM tiles", []).unwrap();
 
         // The middle day is read last (spread order 0, 2, 1) and is cold.
         crate::store::geometry::clear_day(conn, days[1]).unwrap();
-        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, one_draw()).unwrap();
         assert!(matches!(built, Built::Partial { .. }), "{built:?}");
         assert!(tiles::get(conn, z, x, y).unwrap().is_none(), "not stored");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Issue #128: browsing unchanged history kept every new tile key, empty ones too, so the
+    /// cache and every snapshot grew with each pan. An empty tile is no longer stored and the
+    /// cache stays within its budget, oldest out first; its totals follow every write.
+    #[test]
+    fn tiles_browsing_keeps_the_cache_within_its_budget() {
+        let (store, dir) = temp_store("budget");
+        let conn = store.conn();
+        // One day of 40 fixes going east from (50, 10), about 2.8 km.
+        put_day(conn, "2026-06-10", 50.0, 10.0, 40);
+        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let (nx, ny) = normalised(50.0, 10.0).unwrap();
+        let (cx, cy) = ((nx * 65_536.0) as u32, (ny * 65_536.0) as u32);
+        // Browse a 9 x 9 block of z16 tiles round the start of the track: the day's box reaches
+        // all of them, the track only a row of them.
+        let mut drawn = 0;
+        for dy in 0..9u32 {
+            for dx in 0..9u32 {
+                let (x, y) = (cx - 4 + dx, cy - 4 + dy);
+                let days = tiles::touching(conn, 16, x, y).unwrap();
+                assert_eq!(days.len(), 1);
+                let tag = validator(FORMAT_VERSION_V2, 16, x, y, &days);
+                let Built::Final(body) = payload(conn, 16, x, y, &days, &tag).unwrap() else {
+                    panic!("warm");
+                };
+                drawn += usize::from(body.len() > 8);
+            }
+        }
+        let stored = tiles::cache_size(conn).unwrap();
+        println!("81 tiles browsed, {drawn} drawn, stored {stored:?}");
+        assert!(drawn > 0 && drawn < 81);
+        assert_eq!(stored.0, drawn as i64, "only tiles with segments are kept");
+
+        // A budget of three tiles: the cache never holds more, the newest stay.
+        let budget = tiles::Budget {
+            rows: 3,
+            bytes: i64::MAX,
+        };
+        let total = |c: &Connection| -> (i64, i64) {
+            c.query_row(
+                "SELECT count(*), coalesce(sum(length(payload)), 0) FROM tiles",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        for i in 0..10u32 {
+            tiles::put_within(conn, (16, i, 0), "\"t\"", &[1u8; 20], budget).unwrap();
+            assert!(tiles::cache_size(conn).unwrap().0 <= 3);
+        }
+        assert_eq!(tiles::cache_size(conn).unwrap(), total(conn));
+        let kept: Vec<u32> = conn
+            .prepare("SELECT x FROM tiles ORDER BY x")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, [7, 8, 9]);
+        // Putting a held key again makes it the newest; a byte budget holds too.
+        tiles::put_within(conn, (16, 7, 0), "\"t\"", &[1u8; 30], budget).unwrap();
+        let bytes = tiles::Budget {
+            rows: i64::MAX,
+            bytes: 50,
+        };
+        tiles::put_within(conn, (16, 11, 0), "\"t\"", &[1u8; 20], bytes).unwrap();
+        assert_eq!(total(conn), (2, 50));
+        assert!(tiles::get(conn, 16, 7, 0).unwrap().is_some());
+        assert!(tiles::get(conn, 16, 9, 0).unwrap().is_none());
+        // Deleting the day forgets its tiles and the totals follow.
+        crate::store::geometry::clear_day(conn, "2026-06-10").unwrap();
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        assert_eq!(tiles::cache_size(conn).unwrap(), (0, 0));
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

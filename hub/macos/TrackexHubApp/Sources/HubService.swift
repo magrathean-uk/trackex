@@ -194,18 +194,29 @@ final class HubService {
         try? launchctl(["enable", env.serviceTarget])
     }
 
-    /// Removes the service, then the database, certificate, config and logs.
+    /// Removes the service, then the database, certificate, config and logs. The hub itself
+    /// deletes the data directory (`remove-data`) under the lock every hub holds on its database,
+    /// so a hub started from the same config outside this app (`serve` in a terminal) keeps its
+    /// files: the deletion is refused while it runs.
     func deleteData() throws {
         try removeService()
         let home = env.home.standardizedFileURL.path
-        for directory in [env.dataDirectory, env.logDirectory] {
-            let path = directory.standardizedFileURL.path
+        let directories = [env.dataDirectory, env.logDirectory].map { $0.standardizedFileURL.path }
+        for path in directories {
             guard path.hasPrefix("/"), path != "/", path != home, path.split(separator: "/").count >= 3 else {
                 throw HubError("Refusing to delete \(path).")
             }
-            if FileManager.default.fileExists(atPath: path) {
-                try FileManager.default.removeItem(atPath: path)
+        }
+        if FileManager.default.fileExists(atPath: env.dataDirectory.path) {
+            let result = try hub(["remove-data", "--yes"], timeout: 60)
+            guard result.succeeded else {
+                throw HubError("The hub data was kept: \(result.reason)")
             }
+        }
+        // The logs hold no database, so no hub lock guards them.
+        let logs = env.logDirectory.standardizedFileURL.path
+        if FileManager.default.fileExists(atPath: logs) {
+            try FileManager.default.removeItem(atPath: logs)
         }
     }
 

@@ -14,12 +14,24 @@ use tokio::net::{TcpListener, TcpStream};
 /// A scratch directory with a config pointing at `hub.sqlite` inside it; removed on drop.
 struct Hub {
     dir: PathBuf,
+    /// What drop removes: `dir` or a directory above it.
+    root: PathBuf,
 }
 
 impl Hub {
     fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("trackex-cli-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        Self::at(dir.clone(), dir)
+    }
+
+    /// A hub in `root/Support/Trackex Hub`, laid out as the Mac app lays out its own.
+    fn nested(tag: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("trackex-cli-{tag}-{}", std::process::id()));
+        Self::at(root.join("Support/Trackex Hub"), root)
+    }
+
+    fn at(dir: PathBuf, root: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&dir).unwrap();
         // `serve` and `migrate` refuse a state directory other users can open.
         set_mode(&dir, 0o700);
@@ -28,7 +40,7 @@ impl Hub {
             dir.join("hub.sqlite").display()
         );
         std::fs::write(dir.join("hub.toml"), config).unwrap();
-        Self { dir }
+        Self { dir, root }
     }
 
     fn db(&self) -> PathBuf {
@@ -47,7 +59,7 @@ impl Hub {
 
 impl Drop for Hub {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -71,7 +83,7 @@ fn add_device(db: &Path, id: &str) {
 
 #[test]
 fn cli_parses_every_subcommand() {
-    let cases: [(&[&str], Cmd); 13] = [
+    let cases: [(&[&str], Cmd); 14] = [
         (&["serve"], Cmd::Serve),
         (
             &["invite"],
@@ -135,6 +147,7 @@ fn cli_parses_every_subcommand() {
                 out: PathBuf::from("/var/backups/x"),
             },
         ),
+        (&["remove-data", "--yes"], Cmd::RemoveData),
     ];
     for (args, command) in cases {
         let parsed = parse(args).unwrap();
@@ -478,6 +491,152 @@ fn cli_migrate_and_a_second_serve_are_refused_while_serve_owns_the_database() {
     // Once the owner has gone, migrate runs again.
     let after = hub.run(&["migrate"]);
     assert!(after.status.success(), "{}", text(&after.stderr));
+}
+
+/// Issue #190: the Mac app's Delete Data removed the data directory after stopping only its own
+/// LaunchAgent, so a hub started from the same config in a terminal lost its files under it.
+/// `remove-data` takes the removal lock `serve` holds: refused while a hub runs, files kept.
+#[test]
+fn cli_remove_data_is_refused_while_a_hub_holds_the_database() {
+    let hub = Hub::nested("remove-data");
+    let mut serving = hub.spawn_serve_until("listening on");
+    let refused = hub.run(&["remove-data", "--yes"]);
+    let still_there = hub.db().exists() && hub.dir.join("hub.toml").exists();
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    assert!(
+        text(&refused.stderr).contains("in use by a running hub"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert!(still_there, "a running hub's files were removed");
+
+    assert_eq!(hub.run(&["remove-data"]).status.code(), Some(2));
+    // A file the hub never writes there: the directory is not only the hub's.
+    std::fs::write(hub.dir.join("notes.txt"), "mine").unwrap();
+    let foreign = hub.run(&["remove-data", "--yes"]);
+    assert_eq!(foreign.status.code(), Some(1));
+    assert!(
+        text(&foreign.stderr).contains("notes.txt"),
+        "{}",
+        text(&foreign.stderr)
+    );
+    assert!(hub.db().exists());
+    std::fs::remove_file(hub.dir.join("notes.txt")).unwrap();
+    let removed = hub.run(&["remove-data", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!hub.dir.exists());
+    assert!(
+        hub.root.join("Support").exists(),
+        "only the hub's directory goes"
+    );
+
+    // A database kept elsewhere than beside the config is never removed this way.
+    let other = Hub::nested("remove-data-apart");
+    let elsewhere = other.root.join("elsewhere.sqlite");
+    std::fs::write(
+        other.dir.join("hub.toml"),
+        format!(
+            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    let apart = other.run(&["remove-data", "--yes"]);
+    assert_eq!(apart.status.code(), Some(1));
+    assert!(text(&apart.stderr).contains("not beside the config"));
+    assert!(other.dir.join("hub.toml").exists());
+
+    // A config that no longer loads runs no hub; its directory still goes, under the lock of the
+    // default database beside it.
+    std::fs::write(other.dir.join("hub.toml"), "not toml [").unwrap();
+    let broken = other.run(&["remove-data", "--yes"]);
+    assert!(broken.status.success(), "{}", text(&broken.stderr));
+    assert!(!other.dir.exists());
+}
+
+/// Round 2 review (blocker): `pre-upgrade/` was accepted by name and removed recursively, so a
+/// recovery hub running from a copy under it lost its database. Only snapshot files are taken
+/// out of it, one by one; anything else there, a directory above all, refuses the removal.
+#[test]
+fn cli_remove_data_never_recurses_into_pre_upgrade() {
+    let hub = Hub::nested("remove-data-recovery");
+    drop(Store::open(&hub.db()).unwrap());
+    let snapshots = hub.dir.join("pre-upgrade");
+    std::fs::create_dir(&snapshots).unwrap();
+    let snapshot = snapshots.join("trackex-20260101T000000Z.sqlite");
+    std::fs::write(&snapshot, "older").unwrap();
+    // Finder's folder file is no reason to refuse.
+    std::fs::write(snapshots.join(".DS_Store"), "").unwrap();
+    let recovery = Hub::at(snapshots.join("recovery"), snapshots.join("recovery"));
+    let mut serving = recovery.spawn_serve_until("listening on");
+    let refused = hub.run(&["remove-data", "--yes"]);
+    let kept = recovery.db().exists() && snapshot.exists() && hub.db().exists();
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    assert!(
+        text(&refused.stderr).contains("recovery"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert!(
+        kept,
+        "a recovery hub's files under pre-upgrade were removed"
+    );
+
+    // A stray file among the snapshots refuses too.
+    // The recovery hub gone, with the outer lock it left beside its directory.
+    std::fs::remove_dir_all(snapshots.join("recovery")).unwrap();
+    for entry in std::fs::read_dir(&snapshots).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".recovery")
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::write(snapshots.join("notes.txt"), "mine").unwrap();
+    let stray = hub.run(&["remove-data", "--yes"]);
+    assert_eq!(stray.status.code(), Some(1));
+    assert!(
+        text(&stray.stderr).contains("notes.txt"),
+        "{}",
+        text(&stray.stderr)
+    );
+    assert!(snapshot.exists());
+
+    std::fs::remove_file(snapshots.join("notes.txt")).unwrap();
+    // Round 2 verify: a snapshot killed mid-VACUUM leaves its staging file and that file's
+    // journal; both are the hub's.
+    let staged = ".trackex-20260102T000000Z.sqlite.123-0.partial";
+    std::fs::write(snapshots.join(staged), "half").unwrap();
+    std::fs::write(snapshots.join(format!("{staged}-journal")), "journal").unwrap();
+    let removed = hub.run(&["remove-data", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!hub.dir.exists());
+}
+
+/// Round 2 verify (low): `pre-upgrade` kept elsewhere through a symbolic link refused the
+/// removal. The link is unlinked as an entry; what it leads to is never read or removed.
+#[test]
+fn cli_remove_data_unlinks_a_linked_pre_upgrade_and_keeps_its_target() {
+    let hub = Hub::nested("remove-data-linked");
+    drop(Store::open(&hub.db()).unwrap());
+    let external = hub.root.join("external-backups");
+    std::fs::create_dir(&external).unwrap();
+    let kept = external.join("trackex-20260101T000000Z.sqlite");
+    std::fs::write(&kept, "older").unwrap();
+    std::fs::write(external.join("notes.txt"), "mine").unwrap();
+    std::os::unix::fs::symlink(&external, hub.dir.join("pre-upgrade")).unwrap();
+    let removed = hub.run(&["remove-data", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!hub.dir.exists());
+    assert!(kept.exists() && external.join("notes.txt").exists());
 }
 
 /// Issue #2: `migrate` refuses while something already listens on the configured address (a

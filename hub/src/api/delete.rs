@@ -202,6 +202,8 @@ struct Plan {
     /// Delete-area only: per local day, the box of its remaining points in the circle's
     /// projection, so only days that can draw near the circle are checked edge by edge.
     boxes: BTreeMap<String, [f64; 4]>,
+    /// Rows the scan read.
+    scanned: usize,
 }
 
 impl Plan {
@@ -267,19 +269,50 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
     Ok(plan.deleted.len())
 }
 
-/// One pass over every point in source-sequence order, mirroring `reference.delete_area`.
+/// The points [`apply`] decides from, in source-sequence order, mirroring
+/// `reference.delete_area`: every point for an area; for a day only each source's points from its
+/// first to its last point on that day, and the one after, which is all a day deletion can change
+/// (the point after a removed run gets a break), so distant history is never read.
 fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT id, device_id, ts_ms, source, day, lat, lon, break_before, keep FROM points
-         ORDER BY source, ts_ms, device_id",
-    )?;
-    let mut rows = stmt.query([])?;
-    let mut plan = Plan::default();
-    let mut source: Option<String> = None;
-    let mut pending: Option<Pending> = None;
-    let mut removed_before = false;
-    while let Some(r) = rows.next()? {
-        let row = Row {
+    let mut scan = Scan::new(target);
+    match target {
+        Target::Area(_) => scan.feed_all(conn)?,
+        Target::Day(day) => {
+            let spans: Vec<(String, i64, i64)> = conn
+                .prepare(
+                    "SELECT source, min(ts_ms), max(ts_ms) FROM points WHERE day = ?1
+                     GROUP BY source ORDER BY source",
+                )?
+                .query_map(params![day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<_, _>>()?;
+            let mut span = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM points WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3
+                 ORDER BY ts_ms, device_id"
+            ))?;
+            let mut next = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM points WHERE source = ?1 AND ts_ms > ?2
+                 ORDER BY ts_ms, device_id LIMIT 1"
+            ))?;
+            for (source, first, last) in &spans {
+                let mut rows = span.query(params![source, first, last])?;
+                while let Some(r) = rows.next()? {
+                    scan.feed(Row::from_sql(r)?);
+                }
+                let mut rows = next.query(params![source, last])?;
+                if let Some(r) = rows.next()? {
+                    scan.feed(Row::from_sql(r)?);
+                }
+            }
+        }
+    }
+    Ok(scan.into_plan())
+}
+
+const COLUMNS: &str = "id, device_id, ts_ms, source, day, lat, lon, break_before, keep";
+
+impl Row {
+    fn from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
             id: r.get(0)?,
             device_id: r.get(1)?,
             ts_ms: r.get(2)?,
@@ -289,14 +322,59 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
             lon: r.get(6)?,
             break_before: r.get(7)?,
             keep: r.get(8)?,
-        };
-        if source.as_deref() != Some(row.source.as_str()) {
-            plan.finish(pending.take());
-            removed_before = false;
-            source = Some(row.source.clone());
+        })
+    }
+}
+
+/// The state of one [`scan`]: rows arrive grouped by source, each source in (timestamp, device)
+/// order.
+struct Scan<'a> {
+    target: Target<'a>,
+    plan: Plan,
+    source: Option<String>,
+    pending: Option<Pending>,
+    removed_before: bool,
+}
+
+impl<'a> Scan<'a> {
+    fn new(target: Target<'a>) -> Self {
+        Self {
+            target,
+            plan: Plan::default(),
+            source: None,
+            pending: None,
+            removed_before: false,
+        }
+    }
+
+    /// Feeds every stored point.
+    fn feed_all(&mut self, conn: &Connection) -> Result<(), StoreError> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM points ORDER BY source, ts_ms, device_id"
+        ))?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            self.feed(Row::from_sql(r)?);
+        }
+        Ok(())
+    }
+
+    fn into_plan(self) -> Plan {
+        let mut plan = self.plan;
+        plan.finish(self.pending);
+        plan
+    }
+
+    fn feed(&mut self, row: Row) {
+        self.plan.scanned += 1;
+        let plan = &mut self.plan;
+        if self.source.as_deref() != Some(row.source.as_str()) {
+            plan.finish(self.pending.take());
+            self.removed_before = false;
+            self.source = Some(row.source.clone());
         }
         let here = (row.lat, row.lon);
-        let removed = match target {
+        let removed = match self.target {
             Target::Day(day) => row.day == day,
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
         };
@@ -304,17 +382,17 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
             plan.days.insert(row.day);
             plan.deleted
                 .push((row.id, row.device_id, row.ts_ms, row.source));
-            removed_before = true;
-            continue;
+            self.removed_before = true;
+            return;
         }
-        let mut brk = removed_before;
+        let mut brk = self.removed_before;
         let mut near = false;
-        if let Target::Area(c) = target {
+        if let Target::Area(c) = self.target {
             let (x, y) = c.xy(here);
             let b = plan.boxes.entry(row.day.clone()).or_insert([x, y, x, y]);
             *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
             near = c.edge_gap(here, here) <= KEEP_MARGIN_M;
-            if let Some(prev) = pending.as_mut() {
+            if let Some(prev) = self.pending.as_mut() {
                 let gap = c.edge_gap((prev.lat, prev.lon), here);
                 brk |= gap < 0.0;
                 if gap <= KEEP_MARGIN_M {
@@ -323,13 +401,13 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
                 }
             }
         }
-        plan.finish(pending.take());
+        plan.finish(self.pending.take());
         if brk && !row.break_before {
             plan.set_break.push(row.id);
             plan.days.insert(row.day.clone());
         }
-        removed_before = false;
-        pending = Some(Pending {
+        self.removed_before = false;
+        self.pending = Some(Pending {
             id: row.id,
             day: row.day,
             lat: row.lat,
@@ -338,8 +416,6 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
             near,
         });
     }
-    plan.finish(pending);
-    Ok(plan)
 }
 
 /// Applies the delete-area break and `keep` rule to every edge `day` can draw, after this
@@ -535,6 +611,71 @@ mod tests {
         t.warm();
         assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
         t.assert_clear(&c, "mixed offsets");
+    }
+
+    /// Issue #115: deleting one populated day read every stored point under the store lock. The
+    /// scan now reads each source's span of that day and the point after it, and decides exactly
+    /// what the full scan decides: the same removals and the same breaks, here with a second
+    /// source, a fix of a neighbouring local day inside the span (UTC offset) and a break owed to
+    /// a point two days later after a long gap.
+    #[test]
+    fn delete_day_scans_only_the_day_and_its_neighbours() {
+        let t = TempStore::new("day-scan");
+        let conn = t.store.conn();
+        let day_ms = 86_400_000;
+        // 2026-06-14T12:00:00Z.
+        let base = T0 - 41_400_000;
+        let tx = conn.unchecked_transaction().unwrap();
+        // Thirty days of 100 phone fixes and 50 watch fixes each.
+        for d in -15..15i64 {
+            for k in 0..100 {
+                let p = fix(
+                    Source::Phone,
+                    base + d * day_ms + k * 60_000,
+                    0,
+                    at_m(k as f64, 0.0),
+                );
+                insert_point(&tx, &p).unwrap();
+            }
+            for k in 0..50 {
+                let p = fix(
+                    Source::Watch,
+                    base + d * day_ms + k * 90_000,
+                    0,
+                    at_m(0.0, k as f64),
+                );
+                insert_point(&tx, &p).unwrap();
+            }
+        }
+        // Inside the target day's phone span, a fix that is a day later locally (+14:00).
+        let p = fix(Source::Phone, base + 30 * 60_000 + 1, 840, at_m(5.0, 5.0));
+        insert_point(&tx, &p).unwrap();
+        tx.commit().unwrap();
+        let day = crate::geo::format_utc_ms(base)[..10].to_owned();
+        // The watch fixes after the target day are gone, so the next one is two days later.
+        conn.execute(
+            "DELETE FROM points WHERE source = 'watch' AND ts_ms > ?1 AND ts_ms < ?2",
+            params![base + day_ms / 2, base + 2 * day_ms],
+        )
+        .unwrap();
+        let total: i64 = conn
+            .query_row("SELECT count(*) FROM points", [], |r| r.get(0))
+            .unwrap();
+        let total = usize::try_from(total).unwrap();
+
+        let bounded = scan(conn, Target::Day(&day)).unwrap();
+        let mut full = Scan::new(Target::Day(&day));
+        full.feed_all(conn).unwrap();
+        let full = full.into_plan();
+        assert_eq!(full.scanned, total);
+        assert_eq!(bounded.deleted, full.deleted);
+        assert_eq!(bounded.set_break, full.set_break);
+        assert_eq!(bounded.days, full.days);
+        assert_eq!(bounded.deleted.len(), 150);
+        assert_eq!(bounded.set_break.len(), 3, "{:?}", bounded.days);
+        // The day's 150 fixes, the other day's fix in its span and one successor per source.
+        assert_eq!(bounded.scanned, 153, "of {total}");
+        println!("delete day scan: {} of {total} rows", bounded.scanned);
     }
 
     /// A purge over the antimeridian removes the fixes on both sides of it.

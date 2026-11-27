@@ -13,10 +13,12 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::{Line, push_coordinates, rebuild_day, warm_lines};
+use crate::geo::day::{
+    DayRead, Line, build_levels, push_coordinates, read_day, warm_lines, write_built,
+};
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::summary;
-use crate::geo::visits::VisitCache;
+use crate::geo::visits::VisitIndex;
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
 use crate::store::StoreError;
 use crate::store::geometry::{self, StoredSummary};
@@ -122,20 +124,15 @@ pub async fn tracks(
         };
         let key = format!("tracks|{period}|{}|{level}", at.as_deref().unwrap_or(""));
         let after = q.cursor(&key, |p| parse_date(p).is_some())?;
-        let cache = state.visit_cache();
-        state
-            .with_store(move |store| {
-                let page = TracksQuery {
-                    period: &period,
-                    at: at.as_deref(),
-                    lo: &lo,
-                    hi: &hi,
-                    level,
-                    key: &key,
-                };
-                tracks_page(store.conn(), &cache, &page, after.as_deref())
-            })
-            .await
+        let q = TracksQuery {
+            period,
+            at,
+            lo,
+            hi,
+            level,
+            key,
+        };
+        tracks_reply(&state, q, after).await
     }
     .await;
     match reply {
@@ -154,6 +151,89 @@ pub async fn tracks(
         Ok(page) => respond(Ok(page.body), &headers),
         Err(e) => respond(Err(e), &headers),
     }
+}
+
+/// One `GET /v1/tracks` page. The store lock is held only for bounded steps: the walk over the
+/// page's days (reading, never building, the cold days that fit the point budget) and each cold
+/// day's write-back; the visit index is read on the read connection. Cold days are built outside the
+/// lock and written only when their generation has not moved (the warmer's rule), so a dense
+/// cold day never stalls ingest or a second request.
+async fn tracks_reply(
+    state: &ApiState,
+    q: TracksQuery,
+    after: Option<String>,
+) -> Result<TracksReply, ApiError> {
+    let q = std::sync::Arc::new(q);
+    let mut budget = SYNC_BUILD_POINTS;
+    let walk = loop {
+        let (qq, from) = (std::sync::Arc::clone(&q), after.clone());
+        let (walk, left) = state
+            .with_store(move |store| {
+                let mut budget = budget;
+                let walk = walk_tracks(store.conn(), &qq, from.as_deref(), &mut budget)?;
+                Ok((walk, budget))
+            })
+            .await?;
+        budget = left;
+        if walk.cold.is_empty() {
+            break walk;
+        }
+        // Each read took its points off the budget, so the walk ends within it.
+        for read in walk.cold {
+            let built = tokio::task::spawn_blocking(move || build_levels(read))
+                .await
+                .map_err(|_| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed")
+                })?;
+            state
+                .with_store(move |store| write_built(store.conn(), &built))
+                .await?;
+        }
+    };
+    let (index, current) = if walk.features.is_empty() {
+        (None, true)
+    } else {
+        let (index, current) = visit_index(state).await?;
+        (Some(index), current)
+    };
+    let mut reply = tokio::task::spawn_blocking(move || format_tracks(&q, walk, index.as_deref()))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?;
+    // Visits that may count a day already gone are served, but never as a validated reply.
+    reply.partial |= !current;
+    Ok(reply)
+}
+
+/// Refreshes of the visit index one request tries before it answers without a validator.
+const VISIT_REFRESHES: usize = 3;
+
+/// The visit index brought up to date on the read connection, in one WAL snapshot and without the
+/// store lock: after a restart the first request reads every changed day's points, however large,
+/// while ingest goes on. One refresh at a time; a second request waits for it.
+///
+/// A commit during that read is not in its snapshot, so the data revision is taken inside the
+/// snapshot and compared with the current one afterwards: false with the index when it still
+/// moved after [`VISIT_REFRESHES`] refreshes (each re-reads only the days that changed).
+async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bool), ApiError> {
+    let cache = state.visit_cache();
+    let _refresh = cache.exclusive().await;
+    let revision = |conn: &Connection| -> Result<i64, StoreError> {
+        Ok(conn
+            .prepare_cached("SELECT data_revision FROM tile_summary_state")?
+            .query_row([], |r| r.get(0))?)
+    };
+    let mut index = None;
+    for _ in 0..VISIT_REFRESHES {
+        let reading = std::sync::Arc::clone(&cache);
+        let (read, seen) = state
+            .with_reader(move |conn| Ok((reading.index(conn)?, revision(conn)?)))
+            .await?;
+        if state.with_reader(revision).await? == seen {
+            return Ok((read, true));
+        }
+        index = Some(read);
+    }
+    Ok((index.expect("at least one refresh"), false))
 }
 
 fn days_page(
@@ -341,16 +421,17 @@ fn push_point(s: &mut String, p: &NewPoint) {
     ));
 }
 
-struct TracksQuery<'a> {
-    period: &'a str,
-    at: Option<&'a str>,
-    lo: &'a str,
-    hi: &'a str,
+struct TracksQuery {
+    period: String,
+    at: Option<String>,
+    lo: String,
+    hi: String,
     level: u8,
-    key: &'a str,
+    key: String,
 }
 
-/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out.
+/// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out, or
+/// when its visit counts could not be read at the current data revision.
 struct TracksReply {
     body: String,
     partial: bool,
@@ -358,81 +439,95 @@ struct TracksReply {
     unreadable: Vec<String>,
 }
 
-/// Rebuilds the cold `day` when its points fit the rest of the request's `budget` (and takes
-/// them off it); false, with nothing built, when they do not.
-fn build_within(conn: &Connection, day: &str, budget: &mut i64) -> Result<bool, StoreError> {
+/// What one walk over a tracks page found, under the store lock.
+struct TracksWalk {
+    features: Vec<(String, Vec<Line>)>,
+    next: Option<String>,
+    partial: bool,
+    unreadable: Vec<String>,
+    /// Cold days within the point budget, read for a build outside the lock; the walk counted
+    /// them as empty, so it went at least as far as the page will once they are built.
+    cold: Vec<DayRead>,
+}
+
+/// Reads the cold `day` for a build when its points fit the rest of the request's `budget` (and
+/// takes them off it); `None`, with nothing read, when they do not.
+fn read_within(
+    conn: &Connection,
+    day: &str,
+    budget: &mut i64,
+) -> Result<Option<DayRead>, StoreError> {
     let points: i64 = conn
         .prepare_cached("SELECT point_count FROM day_index WHERE day = ?1")?
         .query_row([day], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
     if points > *budget {
-        return Ok(false);
+        return Ok(None);
     }
-    *budget -= points;
-    rebuild_day(conn, day)?;
-    Ok(true)
+    *budget -= points.max(1);
+    Ok(Some(read_day(conn, day)?))
 }
 
-fn tracks_page(
+fn walk_tracks(
     conn: &Connection,
-    cache: &VisitCache,
-    q: &TracksQuery<'_>,
+    q: &TracksQuery,
     cursor: Option<&str>,
-) -> Result<TracksReply, StoreError> {
+    budget: &mut i64,
+) -> Result<TracksWalk, StoreError> {
+    let mut walk = TracksWalk {
+        features: Vec::new(),
+        next: None,
+        partial: false,
+        unreadable: Vec::new(),
+        cold: Vec::new(),
+    };
     let mut after = cursor.map(str::to_owned);
-    let mut features: Vec<(String, Vec<Line>)> = Vec::new();
     let mut total = 0u64;
-    let mut next = None;
-    let mut budget = SYNC_BUILD_POINTS;
-    let mut unreadable = Vec::new();
-    let mut partial = false;
-    while let Some(day) = geometry::next_day(conn, q.lo, q.hi, after.as_deref())? {
-        let mut count = geometry::vertex_count(conn, &day, q.level)?;
-        if count.is_none() {
-            // Cold: built here only within the request's point budget.
-            if !build_within(conn, &day, &mut budget)? {
-                partial = true;
-                after = Some(day);
-                continue;
+    while let Some(day) = geometry::next_day(conn, &q.lo, &q.hi, after.as_deref())? {
+        let Some(count) = geometry::vertex_count(conn, &day, q.level)? else {
+            // Cold: read here for a build outside the lock, only within the point budget.
+            match read_within(conn, &day, budget)? {
+                Some(read) => walk.cold.push(read),
+                None => walk.partial = true,
             }
-            count = Some(geometry::vertex_count(conn, &day, q.level)?.unwrap_or(0));
-        }
-        let count = u64::from(count.unwrap_or(0));
+            after = Some(day);
+            continue;
+        };
+        let count = u64::from(count);
         if count > 0 {
-            if !features.is_empty() && total + count > VERTICES_PER_PAGE {
-                next = after;
+            if !walk.features.is_empty() && total + count > VERTICES_PER_PAGE {
+                walk.next = after;
                 break;
             }
-            let lines = match warm_lines(conn, &day, q.level)? {
-                Some(lines) => lines,
-                None if build_within(conn, &day, &mut budget)? => {
-                    warm_lines(conn, &day, q.level)?.unwrap_or_default()
+            let Some(lines) = warm_lines(conn, &day, q.level)? else {
+                match read_within(conn, &day, budget)? {
+                    Some(read) => walk.cold.push(read),
+                    None => {
+                        walk.partial = true;
+                        walk.unreadable.push(day.clone());
+                    }
                 }
-                None => {
-                    partial = true;
-                    unreadable.push(day.clone());
-                    after = Some(day);
-                    continue;
-                }
+                after = Some(day);
+                continue;
             };
-            features.push((day.clone(), lines));
+            walk.features.push((day.clone(), lines));
             total += count;
         }
         after = Some(day);
     }
-    let index = if features.is_empty() {
-        None
-    } else {
-        Some(cache.index(conn)?)
-    };
+    Ok(walk)
+}
+
+fn format_tracks(q: &TracksQuery, walk: TracksWalk, index: Option<&VisitIndex>) -> TracksReply {
     let mut s = format!(
         r#"{{"type":"FeatureCollection","period":"{}","at":{},"level":{},"features":["#,
         q.period,
-        q.at.map_or("null".to_owned(), |a| format!("\"{a}\"")),
+        q.at.as_deref()
+            .map_or("null".to_owned(), |a| format!("\"{a}\"")),
         q.level,
     );
-    for (i, (day, lines)) in features.iter().enumerate() {
+    for (i, (day, lines)) in walk.features.iter().enumerate() {
         if i > 0 {
             s.push(',');
         }
@@ -443,11 +538,7 @@ fn tracks_page(
             if j > 0 {
                 s.push(',');
             }
-            let visits = match (
-                index.as_ref(),
-                line.coordinates.first(),
-                line.coordinates.last(),
-            ) {
+            let visits = match (index, line.coordinates.first(), line.coordinates.last()) {
                 (Some(ix), Some(a), Some(b)) => ix.visits((a[1], a[0]), (b[1], b[0])),
                 _ => 1,
             };
@@ -460,13 +551,13 @@ fn tracks_page(
         s.push_str("]}}");
     }
     s.push_str("],\"cursor\":");
-    push_cursor(&mut s, q.key, next);
+    push_cursor(&mut s, &q.key, walk.next);
     s.push('}');
-    Ok(TracksReply {
+    TracksReply {
         body: s,
-        partial,
-        unreadable,
-    })
+        partial: walk.partial,
+        unreadable: walk.unreadable,
+    }
 }
 
 /// A 200 JSON reply with a strong `ETag`, or 304 when `If-None-Match` holds that tag.
@@ -623,6 +714,102 @@ fn decode(s: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Round 2 verify (medium): the visit index is read in one snapshot of the read connection.
+    /// A deletion committed while that read is under way is not in it, so the page counted a
+    /// visit of a day already gone and carried a validator a client could revalidate against.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn history_visits_read_before_a_deletion_never_get_a_validator() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        let dir = std::env::temp_dir().join(format!("trackex-visit-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.sqlite");
+        let p = |ts_ms: i64, lon: f64, source: Source| NewPoint {
+            device_id: "d".into(),
+            ts_ms,
+            utc_offset_min: 60,
+            lat: 50.0,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 5.0,
+            course: -1.0,
+            source,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        // 09:00 local on 2026-06-10 (elsewhere), 2026-06-14 (the page) and 2026-06-16 (a watch
+        // day at both of the page's ends, so the page's line counts two visits).
+        let day_ms = 86_400_000;
+        let a = 1_781_420_400_000_i64;
+        {
+            let store = Store::open(&db).unwrap();
+            let conn = store.conn();
+            insert_point(conn, &p(a - 4 * day_ms, 12.0, Source::Phone)).unwrap();
+            for (t, source) in [(a, Source::Phone), (a + 2 * day_ms, Source::Watch)] {
+                insert_point(conn, &p(t, 10.0, source)).unwrap();
+                insert_point(conn, &p(t + 20_000, 10.001, source)).unwrap();
+            }
+            crate::geo::day::rebuild_day(conn, "2026-06-14").unwrap();
+        }
+        let state = ApiState::with_clock(db.clone(), std::sync::Arc::new(|| 0));
+        // The watch day is deleted, and committed, after the refresh read the first day.
+        let deleting = db.clone();
+        *state.visit_cache().after_day.lock().unwrap() = Some(Box::new(move || {
+            let mut store = Store::open(&deleting).unwrap();
+            crate::api::delete::delete_day(store.conn_mut(), "2026-06-16").unwrap();
+        }));
+        let q = TracksQuery {
+            period: "day".into(),
+            at: Some("2026-06-14".into()),
+            lo: "2026-06-14".into(),
+            hi: "2026-06-14".into(),
+            level: 0,
+            key: "tracks|day|2026-06-14|0".into(),
+        };
+        let reply = tracks_reply(&state, q, None).await.unwrap();
+        *state.visit_cache().after_day.lock().unwrap() = None;
+        assert!(reply.body.contains(r#""visits":1"#), "{}", reply.body);
+        assert!(
+            !reply.partial,
+            "a fresh refresh read the deletion: validated"
+        );
+
+        // A commit during every refresh: the counts are served without a validator. A new day
+        // first, so the first refresh reads a day and the hook runs.
+        insert_point(
+            Store::open(&db).unwrap().conn(),
+            &p(a + 9 * day_ms, 11.0, Source::Phone),
+        )
+        .unwrap();
+        let deleting = db.clone();
+        let mut next = a + 10 * day_ms;
+        *state.visit_cache().after_day.lock().unwrap() = Some(Box::new(move || {
+            let store = Store::open(&deleting).unwrap();
+            insert_point(store.conn(), &p(next, 11.0, Source::Phone)).unwrap();
+            next += day_ms;
+        }));
+        let q = TracksQuery {
+            period: "day".into(),
+            at: Some("2026-06-14".into()),
+            lo: "2026-06-14".into(),
+            hi: "2026-06-14".into(),
+            level: 0,
+            key: "tracks|day|2026-06-14|0".into(),
+        };
+        let reply = tracks_reply(&state, q, None).await.unwrap();
+        *state.visit_cache().after_day.lock().unwrap() = None;
+        assert!(
+            reply.partial,
+            "visits read while the data kept moving carry no validator"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn history_cursor_is_bound_to_its_query_and_position() {

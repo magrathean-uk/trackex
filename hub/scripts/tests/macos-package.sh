@@ -24,7 +24,9 @@ live="$(mktemp -d /private/tmp/trackex-macos-live.XXXXXX)"
 label=com.magrathean.trackex.hub.package-test
 uid="$(id -u)"
 mount=""
+fg_pid=""
 cleanup() {
+  [ -z "$fg_pid" ] || kill "$fg_pid" >/dev/null 2>&1 || true
   launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
   launchctl enable "gui/$uid/$label" >/dev/null 2>&1 || true
   [ -z "$mount" ] || hdiutil detach -quiet "$mount" >/dev/null 2>&1 || true
@@ -152,6 +154,32 @@ plutil -replace ProgramArguments.0 -string "$foreign/gone/trackex-hub" "$foreign
 [ -z "$(foreign_owner)" ] || die "a service whose program is gone still counts as another owner"
 ok "one owner: a service trackex-hub setup or another app copy runs is left alone; a gone one is not"
 expect_fail "delete-data without --yes" "usage" "$app_exe" --delete-data
+
+# A hub started from the app's config outside the app (serve in a terminal) holds the database:
+# Delete Data is refused and the files stay; once that hub stops, they go. No launchd job runs.
+fg="$live/fg"
+mkdir -p "$fg/agents" "$fg/logs"
+mkdir -m 700 "$fg/data"
+printf 'bind = "127.0.0.1:0"\ndatabase = "%s"\n' "$fg/data/trackex.sqlite" >"$fg/data/config.toml"
+fg_app() {
+  TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$fg/data" \
+    TRACKEX_HUB_LAUNCH_AGENTS_DIR="$fg/agents" TRACKEX_HUB_LOG_DIR="$fg/logs" "$app_exe" "$@"
+}
+"$hub_bin" --config "$fg/data/config.toml" serve 2>"$fg/serve.log" &
+fg_pid=$!
+for _ in $(seq 1 150); do
+  grep -q "listening on" "$fg/serve.log" && break
+  sleep 0.2
+done
+grep -q "listening on" "$fg/serve.log" || die "the foreground hub did not start: $(cat "$fg/serve.log")"
+expect_fail "delete-data under a foreground hub" "in use by a running hub" fg_app --delete-data --yes
+[ -f "$fg/data/trackex.sqlite" ] || die "delete-data removed a running hub's database"
+kill "$fg_pid"
+wait "$fg_pid" 2>/dev/null || true
+fg_pid=""
+fg_app --delete-data --yes || die "delete-data failed once the foreground hub stopped"
+[ ! -e "$fg/data" ] && [ ! -e "$fg/logs" ] || die "data or logs left after delete-data"
+ok "delete-data is refused while a foreground hub holds the database, and removes it once stopped"
 ok "LaunchAgent plist: bundled hub, default paths, restart on crash, private umask, keep-awake wrapper"
 
 # --- Live LaunchAgent ----------------------------------------------------------------------

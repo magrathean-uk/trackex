@@ -121,6 +121,9 @@ commands:
   migrate               apply pending schema migrations (needs the configured
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
+  remove-data --yes     delete the directory holding the config and the database
+                        (the Mac app's layout), holding the hub's lock: refused
+                        while a hub uses the database
 
 The configuration defaults to ~/Library/Application Support/Trackex Hub/config.toml
 on macOS; on Linux to ~/.local/share/trackex-hub/config.toml when setup wrote it,
@@ -154,6 +157,7 @@ pub enum Command {
     Backup {
         out: PathBuf,
     },
+    RemoveData,
 }
 
 /// A parsed command line.
@@ -217,6 +221,8 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             out: PathBuf::from(dir),
         },
         ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("remove-data", [flag]) if flag == "--yes" => Command::RemoveData,
+        ("remove-data", _) => return Err("remove-data needs --yes".to_owned()),
         ("help" | "version" | "serve" | "status" | "devices" | "migrate", _) => {
             return Err(format!("{name} takes no arguments"));
         }
@@ -391,6 +397,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Uninstall { delete_data } => {
             return crate::setup::run_uninstall(*delete_data, &mut crate::setup::RealSystem);
         }
+        Command::RemoveData => return remove_data(&invocation.config),
         _ => {}
     }
     let config = Config::load(&invocation.config)
@@ -400,7 +407,8 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         | Command::Version
         | Command::Init { .. }
         | Command::Setup(_)
-        | Command::Uninstall { .. } => Ok(()),
+        | Command::Uninstall { .. }
+        | Command::RemoveData => Ok(()),
         Command::Serve => serve(&config),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
@@ -413,6 +421,198 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
             Ok(())
         }
     }
+}
+
+/// `remove-data --yes`: deletes the directory that holds both the config and the database, under
+/// the removal lock `serve` and `setup --uninstall --delete-data` share, so a hub any process
+/// runs from it (the Mac app's LaunchAgent, or `serve` in a terminal) keeps its files: the
+/// command refuses while one holds the lock. The Mac app's Delete Data runs it (issue #190).
+///
+/// A config that cannot be loaded runs no hub, so the database is then taken to be the default
+/// `trackex.sqlite` beside it, still locked. Only a directory holding nothing but a hub's own files
+/// is removed, and never through a symbolic link, so a config placed in a shared folder can never
+/// take that folder with it.
+fn remove_data(config_path: &Path) -> Result<(), CliError> {
+    let refuse = |why: String| CliError(format!("{why}, so nothing was deleted"));
+    let given = config_path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    if std::fs::symlink_metadata(given).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(refuse(format!("{} is a symbolic link", given.display())));
+    }
+    let dir = given
+        .canonicalize()
+        .map_err(|e| refuse(format!("cannot resolve the config's directory: {e}")))?;
+    let database = match Config::load(config_path) {
+        Ok(config) => resolved_database(&config.database)?,
+        Err(_) => dir.join("trackex.sqlite"),
+    };
+    if database.parent() != Some(dir.as_path()) {
+        return Err(refuse(format!(
+            "the database {} is not beside the config in {}",
+            database.display(),
+            dir.display()
+        )));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .and_then(|h| PathBuf::from(h).canonicalize().ok());
+    if dir.components().count() < 4 || home.is_some_and(|h| h.starts_with(&dir)) {
+        return Err(refuse(format!(
+            "{} is not a hub's own directory",
+            dir.display()
+        )));
+    }
+    let _lock = match try_lock_database_for_removal(&database)? {
+        LockAttempt::Locked(lock) => lock,
+        LockAttempt::Busy(_) => {
+            return Err(CliError(format!(
+                "{} is in use by a running hub, so nothing was deleted; stop that hub first",
+                database.display()
+            )));
+        }
+    };
+    // Checked under the lock, so what is removed is what was checked.
+    let plan = removal_plan(&dir, config_path, &database)?.map_err(|other| {
+        refuse(format!(
+            "{} holds {other:?}, which is not the hub's",
+            dir.display()
+        ))
+    })?;
+    // One entry at a time and never recursively: what was not checked is never removed.
+    let remove = |path: &Path, result: std::io::Result<()>| {
+        result.map_err(|e| CliError(format!("cannot delete {}: {e}", path.display())))
+    };
+    for file in &plan.files {
+        remove(file, std::fs::remove_file(file))?;
+    }
+    if let Some(snapshots) = &plan.snapshots {
+        remove(snapshots, std::fs::remove_dir(snapshots))?;
+    }
+    remove(&dir, std::fs::remove_dir(&dir))?;
+    println!("deleted {}", dir.display());
+    Ok(())
+}
+
+/// What `remove-data` deletes: the hub's regular files, snapshot files included, and the
+/// snapshot directory, which is emptied first.
+struct RemovalPlan {
+    files: Vec<PathBuf>,
+    snapshots: Option<PathBuf>,
+}
+
+/// The files to delete from the hub directory `dir`, or the first entry that is not the hub's:
+/// a regular file other than its config, the database with its SQLite sidecars and lock, the TLS
+/// key, certificate and their lock, setup's update marker and Finder's `.DS_Store`, or anything
+/// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file and its
+/// journal). Symbolic links and other directories are never the hub's, so a hub running from a
+/// copy under `pre-upgrade/` keeps it; a `pre-upgrade` that is itself a link is only unlinked.
+fn removal_plan(
+    dir: &Path,
+    config_path: &Path,
+    database: &Path,
+) -> Result<Result<RemovalPlan, String>, CliError> {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let db = name(database).unwrap_or_default();
+    let mut own: Vec<String> = ["-wal", "-shm", "-journal", ".lock"]
+        .iter()
+        .map(|suffix| format!("{db}{suffix}"))
+        .collect();
+    own.extend([
+        db.clone(),
+        tls::CERT_FILE.to_owned(),
+        tls::KEY_FILE.to_owned(),
+        tls::IDENTITY_LOCK_FILE.to_owned(),
+        "service-update-pending".to_owned(),
+        "service-update-pending.new".to_owned(),
+        crate::setup::LINGER_MARKER.to_owned(),
+        format!("{}.tmp", tls::CERT_FILE),
+        format!("{}.tmp", tls::KEY_FILE),
+        ".DS_Store".to_owned(),
+    ]);
+    own.extend(name(config_path));
+    // A config write setup left half done.
+    own.extend(name(config_path).map(|c| format!("{c}.new")));
+    let mut plan = RemovalPlan {
+        files: Vec::new(),
+        snapshots: None,
+    };
+    for (entry, file_type) in entries(dir)? {
+        let path = dir.join(&entry);
+        if entry == "pre-upgrade" && file_type.is_symlink() {
+            // Snapshots kept elsewhere through a link: the link goes (`remove_file` unlinks it,
+            // never what it leads to) and its target is never read.
+            plan.files.push(path);
+        } else if entry == "pre-upgrade" && file_type.is_dir() {
+            for (snapshot, file_type) in entries(&path)? {
+                if !(file_type.is_file()
+                    && (is_snapshot_file(&snapshot) || snapshot == ".DS_Store"))
+                {
+                    return Ok(Err(format!("pre-upgrade/{snapshot}")));
+                }
+                plan.files.push(path.join(snapshot));
+            }
+            plan.snapshots = Some(path);
+        } else if file_type.is_file() && own.contains(&entry) {
+            plan.files.push(path);
+        } else {
+            return Ok(Err(entry));
+        }
+    }
+    // The config goes last: a removal that fails halfway keeps it, so a rerun still knows the
+    // database's name and finds the rest the hub's.
+    let config = dir.join(name(config_path).unwrap_or_default());
+    plan.files.sort_by_key(|f| *f == config);
+    Ok(Ok(plan))
+}
+
+/// The names and types (not followed through links) of the entries of `dir`.
+fn entries(dir: &Path) -> Result<Vec<(String, std::fs::FileType)>, CliError> {
+    let failed = |e: std::io::Error| CliError(format!("cannot read {}: {e}", dir.display()));
+    std::fs::read_dir(dir)
+        .map_err(failed)?
+        .map(|entry| {
+            let entry = entry.map_err(failed)?;
+            let file_type = entry.file_type().map_err(failed)?;
+            Ok((entry.file_name().to_string_lossy().into_owned(), file_type))
+        })
+        .collect()
+}
+
+/// A pre-upgrade snapshot's name (`trackex-YYYYMMDDTHHMMSSZ.sqlite`, [`backup::snapshot_name`]),
+/// or the staging name a crashed snapshot leaves (`.<snapshot name>.<pid>-<n>.partial`), or that
+/// staging file's rollback journal: `VACUUM INTO` journals its output, and a hub killed mid-write
+/// leaves both. Only a staging name's journal counts, never another file's.
+fn is_snapshot_file(name: &str) -> bool {
+    if let Some(staged) = name.strip_suffix("-journal") {
+        return staged.ends_with(".partial") && is_snapshot_file(staged);
+    }
+    let snapshot = |n: &str| {
+        n.strip_prefix("trackex-")
+            .and_then(|n| n.strip_suffix("Z.sqlite"))
+            .is_some_and(|stamp| {
+                let b = stamp.as_bytes();
+                b.len() == 15
+                    && b[8] == b'T'
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, c)| i == 8 || c.is_ascii_digit())
+            })
+    };
+    if let Some(staged) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".partial"))
+        && let Some((snapshot_name, run)) = staged.rsplit_once('.')
+    {
+        return snapshot(snapshot_name)
+            && run.split_once('-').is_some_and(|(pid, n)| {
+                [pid, n]
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+            });
+    }
+    snapshot(name)
 }
 
 fn now_ms() -> i64 {
@@ -1865,4 +2065,40 @@ pub fn connection_ready(conn: &Connection) -> Result<(), String> {
     })
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod remove_data_tests {
+    use super::*;
+    #[test]
+    fn cli_remove_data_recognises_only_snapshot_names() {
+        assert!(is_snapshot_file("trackex-20260101T000000Z.sqlite"));
+        assert!(is_snapshot_file(&crate::backup::snapshot_name(
+            1_781_434_800_000
+        )));
+        assert!(is_snapshot_file(
+            ".trackex-20260101T000000Z.sqlite.123-4.partial"
+        ));
+        // Round 2 verify: a snapshot killed mid-VACUUM leaves its staging file's journal too.
+        assert!(is_snapshot_file(
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-journal"
+        ));
+        for name in [
+            "trackex-20260101T000000Z.sqlite-journal",
+            "trackex.sqlite-journal",
+            "notes-journal",
+            ".trackex-20260101T000000Z.sqlite.12-.partial-journal",
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-journal-journal",
+            ".trackex-20260101T000000Z.sqlite.123-4.partial-wal",
+            "trackex.sqlite",
+            "trackex-20260101T000000Z.sqlite-wal",
+            "trackex-20260101X000000Z.sqlite",
+            "trackex-2026010T000000Z.sqlite",
+            ".trackex-20260101T000000Z.sqlite.partial",
+            ".trackex-20260101T000000Z.sqlite.12-.partial",
+            "recovery",
+        ] {
+            assert!(!is_snapshot_file(name), "{name}");
+        }
+    }
 }
