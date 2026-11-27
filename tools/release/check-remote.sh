@@ -29,12 +29,12 @@ case "$url" in
   https://github.com/*) repo="${url#https://github.com/}" ;;
   git@github.com:*) repo="${url#git@github.com:}" ;;
   ssh://git@github.com/*) repo="${url#ssh://git@github.com/}" ;;
-  *) echo "FAIL: origin is not a GitHub repository: $url" >&2; exit 1 ;;
+  *) echo "FAIL: origin is not a GitHub repository" >&2; exit 1 ;;
 esac
 repo="${repo%.git}"
 repo="${repo%/}"
 if ! [[ "$repo" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-  echo "FAIL: cannot parse owner/name from origin: $url" >&2; exit 1
+  echo "FAIL: cannot parse owner/name from origin" >&2; exit 1
 fi
 
 if [ -z "$commit" ]; then

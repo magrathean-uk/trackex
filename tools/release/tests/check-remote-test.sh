@@ -85,6 +85,18 @@ run_case "gh error on hooks fails" 1 "webhook count: gh failed" STUB_HOOKS=FAIL
 run_case "gh error on keys fails" 1 "deploy key count: gh failed" STUB_KEYS=FAIL
 run_case "every failure is reported" 1 "5 check(s) failed" \
   STUB_VISIBILITY=PUBLIC STUB_ACTIONS=true STUB_HOOKS=1 STUB_KEYS=1 STUB_COMPARE=ahead
+original="$(git -C "$repo" remote get-url origin)"
+for rejected in "unrecognised-origin" "$original/unrecognised-origin"; do
+  git -C "$repo" remote set-url origin "$rejected"
+  run_case "rejects malformed origin" 1 "FAIL:"
+  if grep -qF -- "$rejected" "$out"; then
+    failed=$((failed + 1)); echo "FAIL rejected origin appeared in stderr"
+  else
+    passed=$((passed + 1)); echo "PASS rejected origin omitted from stderr"
+  fi
+done
+git -C "$repo" remote set-url origin "$original"
+
 run_case "non-hex --commit is refused" 1 "commit must be a hex sha" -- --commit 'main;x'
 run_case "--commit without value is usage error" 2 "usage:" -- --commit
 run_case "unknown argument is usage error" 2 "usage:" -- --bogus
