@@ -6,7 +6,7 @@ import TrackexCore
 extension StoreOutbox {
     /// Sends one delete in flight and acknowledges it on the hub's reply.
     func sendDelete(_ operation: Int64, target: DeletionTarget) async throws {
-        try waitForLandings(operation)
+        try await waitForLandings(operation)
         diagnostics.record("delete_sending", operation: operation, fields: Self.fields(of: target))
         let deleted: Int
         do {
@@ -23,28 +23,26 @@ extension StoreOutbox {
         try await settleDelete(operation, hubDeleted: deleted)
     }
 
-    /// A delete's reply: acknowledged, or, while an earlier upload may still land (`PhoneStore.acknowledgeDelete`),
-    /// kept in flight and sent again once it cannot. Everything behind it waits meanwhile, since a resend has no
-    /// time cutoff and would remove newer points sent after it.
+    /// A delete's reply: acknowledged, or, should an upload ahead of it still be able to land (`PhoneStore
+    /// .acknowledgeDelete`; `waitForLandings` normally prevents that), kept in flight and sent again once it cannot.
+    /// Everything behind it waits meanwhile, since a resend has no time cutoff and would remove newer points.
     func settleDelete(_ operation: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
         if let again = try await store.acknowledgeDelete(operation, hubDeleted: hubDeleted, hubKept: hubKept) {
-            deleteResends[operation] = again
             diagnostics.record("delete_unsettled", operation: operation, fields: [
                 "hub_deleted": .int(hubDeleted), "seconds": .double(max(0, again.timeIntervalSince(now())))
             ])
             scheduleStaleCheck(in: max(0, again.timeIntervalSince(now())))
             throw OutboxWaiting()
         }
-        deleteResends[operation] = nil
         diagnostics.record("acknowledged", operation: operation, fields: ["hub_deleted": .int(hubDeleted)])
     }
 
-    /// Throws `OutboxWaiting`, with a flush scheduled for then, while this process already sent the delete and an
-    /// earlier upload may still land. After a relaunch the delete is sent at once and the store says again.
-    func waitForLandings(_ operation: Int64) throws {
-        guard let again = deleteResends[operation] else { return }
-        let wait = again.timeIntervalSince(now())
-        guard wait > 0 else { return }
+    /// Before a delete or an import undo is sent (round 3): while an upload ahead of it may still land, by the stored
+    /// deadline, it is not sent at all and a flush is scheduled for then; the same after a relaunch.
+    func waitForLandings(_ operation: Int64) async throws {
+        guard let until = try await store.landingDeadline(beforeDelete: operation) else { return }
+        let wait = max(0, until.timeIntervalSince(now()))
+        diagnostics.record("delete_held", operation: operation, fields: ["seconds": .double(wait)])
         scheduleStaleCheck(in: wait)
         throw OutboxWaiting()
     }

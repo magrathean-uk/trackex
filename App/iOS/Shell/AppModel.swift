@@ -257,6 +257,7 @@ final class AppModel {
         await router.refresh()
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
+        ImportFeature.hubPaired(environment)
         return nil
     }
 

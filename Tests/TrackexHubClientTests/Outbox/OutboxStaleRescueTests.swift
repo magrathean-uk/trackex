@@ -135,17 +135,17 @@ struct OutboxStaleRescueTests {
 
         rig.clock.advance(StoreOutbox.staleUploadAge + 1)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(5), .deleteDay(outboxDay1)], "the whole submitted body, then the delete")
-        #expect(await rig.hub.stored.count == 2, "the hub delete covers every point the stale task could deliver")
+        #expect(await rig.hub.calls == [.ingest(5)], "the whole submitted body; the delete waits for the cancelled task")
         let replayed = await rig.hub.stored.keys.filter { $0.source == .watch }
         let reusedIdentity = replayed.map(\.device) == [submitted.deviceID]
         #expect(reusedIdentity)
         #expect(try await rig.store.operation(1)?.state == .acknowledged)
-        // The cancelled task's own request may still land (#91): the delete goes again once it cannot.
+        // The cancelled task's own request may still land (#91): the delete is sent once it cannot.
         #expect(try await deletions.pending().count == 1)
         rig.clock.advance(PhoneStore.landingWindow)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(5), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.calls == [.ingest(5), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.stored.count == 2, "the hub delete covers every point the stale task could deliver")
         #expect(try await deletions.pending().isEmpty)
     }
 
@@ -168,12 +168,12 @@ struct OutboxStaleRescueTests {
 
         rig.clock.advance(StoreOutbox.staleUploadAge + 1)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.calls == [.ingest(3)])
         #expect(try await rig.store.operation(1)?.state == .acknowledged)
         #expect(try await deletions.pending().count == 1, "the cancelled task may still land (#91)")
         rig.clock.advance(PhoneStore.landingWindow)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
         #expect(try await deletions.pending().isEmpty)
     }
 
@@ -387,14 +387,14 @@ extension OutboxStaleRescueTests {
             store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: rig.uploader, diagnostics: rig.log)
         await relaunched.flush(trigger: .relaunch)
-        try await eventually("the delete was released") { await rig.hub.calls.count == 2 }
-        // The task that ended with no reply may still land (#91): the delete goes again once it cannot.
+        // The task that ended with no reply may still land (#91): the delete is sent once it cannot.
+        try await eventually("the refused batch settled") { try await rig.store.operation(1)?.state == .acknowledged }
+        #expect(await rig.hub.calls == [.ingest(3)])
         #expect(try await deletions.pending().count == 1)
         rig.clock.advance(PhoneStore.landingWindow)
         await relaunched.flush()
         #expect(try await deletions.pending().isEmpty)
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
-        #expect(try await rig.store.operation(1)?.state == .acknowledged)
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
         #expect(stub.requests.count == 1)
     }
 }

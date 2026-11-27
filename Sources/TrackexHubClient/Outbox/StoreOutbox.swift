@@ -65,8 +65,6 @@ public actor StoreOutbox: Outbox {
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
     /// than `staleUploadAge` later.
     var rescueAttempts: [Int64: Date] = [:]
-    /// Deletes this process sent while an earlier upload could still land, and when to send each again (#91).
-    var deleteResends: [Int64: Date] = [:]
     /// Batches whose in-process rescue was refused and whose task then ended with no reply: they wait
     /// for a relaunch (a new outbox), since the hub may still finish that request.
     var lostAfterRefusal: Set<Int64> = []
@@ -238,7 +236,7 @@ public actor StoreOutbox: Outbox {
             case .delete(let target):
                 try await sendDelete(operation.id, target: target)
             case .undoImport:
-                try waitForLandings(operation.id)
+                try await waitForLandings(operation.id)
                 // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
                 var reply = DeleteKeysReply(deleted: 0, kept: 0)
                 if let keys = try await store.undoKeys(operation: operation.id) {
