@@ -522,6 +522,99 @@ fn migration_4_keeps_a_break_from_any_copy() {
     assert_eq!(flags, "0010");
 }
 
+/// A health point of `device_id` at `t` (seed offset +01:00), `x`, `y` metres from (50, 10).
+fn seed_at(device_id: &str, t: i64, (x, y): (f64, f64), keep: bool) -> NewPoint {
+    let (lat, lon) = unproject(50.0, 10.0, x, y);
+    NewPoint {
+        lat,
+        lon,
+        keep,
+        ..seed(device_id, t, Source::Health, false)
+    }
+}
+
+/// Every level-3 chord of `day` stays out of a circle of `radius` m at (50, 10).
+fn assert_level3_clear(conn: &Connection, day: &str, radius: f64) -> usize {
+    let (lines, _) = hub::geo::day::cached_lines(conn, day, 3).unwrap();
+    let mut vertices = 0;
+    for line in &lines {
+        vertices += line.coordinates.len();
+        for w in line.coordinates.windows(2) {
+            let gap = hub::geo::edge_circle_gap(
+                (w[0][1], w[0][0]),
+                (w[1][1], w[1][0]),
+                (50.0, 10.0),
+                radius,
+            );
+            assert!(gap > -RIM_TOLERANCE_M, "level 3 enters by {gap} m");
+        }
+    }
+    vertices
+}
+
+/// Issue #123: two install copies of a health fix at a bend beside a deleted circle (100 m at
+/// (50, 10)). The purge marked only the A copy `keep` (its edge from the previous fix comes within
+/// the margin; the B copy's edges do not). Migration 4 keeps the B row, the first write, and must
+/// carry the flag over: without it level 3 drops the bend and the chord crosses the circle.
+#[test]
+fn migration_4_keeps_a_keep_flag_from_any_copy() {
+    let db = TempDb::new("migrate-4-keep");
+    let t = |k: i64| D14 + k * 20_000;
+    let (first, payload);
+    {
+        let conn = open_v3(&db);
+        add(&conn, &seed_at(UUID_B, t(0), (-400.0, -90.0), true));
+        let b = seed_at(UUID_B, t(1), (300.0, -140.0), false);
+        first = add(&conn, &b);
+        payload = (b.lat, b.lon);
+        add(&conn, &seed_at(UUID_B, t(2), (400.0, -90.0), false));
+        add(&conn, &seed_at(UUID_A, t(1), (300.0, -140.0), true));
+    }
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    let row: (i64, f64, f64, bool, bool) = conn
+        .query_row(
+            "SELECT id, lat, lon, break_before, keep FROM points WHERE ts_ms = ?1",
+            params![t(1)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (first, payload.0, payload.1, false, true));
+    assert_eq!(assert_level3_clear(conn, "2026-06-14", 100.0), 3);
+}
+
+/// Copies of one key at different positions: the kept copy's edges were never checked against
+/// a purged circle, so the line breaks before it and before the next fix of its source on each
+/// local day (here one at +01:00 and one at -10:00, a day earlier).
+#[test]
+fn migration_4_breaks_round_copies_that_disagree_on_position() {
+    let db = TempDb::new("migrate-4-moved");
+    let t = |k: i64| D14 + k * 20_000;
+    {
+        let conn = open_v3(&db);
+        add(&conn, &seed_at(UUID_B, t(0), (-400.0, 0.0), false));
+        add(&conn, &seed_at(UUID_B, t(1), (0.0, 300.0), false));
+        add(&conn, &seed_at(UUID_A, t(1), (0.0, -300.0), false));
+        let mut other_day = seed_at(UUID_B, t(2), (0.0, 900.0), false);
+        other_day.utc_offset_min = -600;
+        add(&conn, &other_day);
+        add(&conn, &seed_at(UUID_B, t(3), (400.0, 0.0), false));
+        add(&conn, &seed_at(UUID_B, t(4), (500.0, 0.0), false));
+    }
+    let store = Store::open(&db.0).unwrap();
+    let flags: String = store
+        .conn()
+        .query_row(
+            "SELECT group_concat(break_before, '') FROM
+             (SELECT break_before FROM points ORDER BY ts_ms)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // t0, t1 (kept copy), t2 (other day), t3, t4.
+    assert_eq!(flags, "01110");
+}
+
 /// Ingest follows the same rule: a duplicate carrying `trackex_break` sets `break_before` on the
 /// stored point and clears that day's geometry; a duplicate without it changes nothing.
 #[test]
