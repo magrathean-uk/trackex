@@ -59,7 +59,7 @@ docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
 
 ### Restore
 
-Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
+Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; if it prints "the hub also runs as a system service", run the command it shows, because uninstall succeeds without stopping that service; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Before replacing anything, check that no hub still has the database (`systemctl status trackex-hub`, or `ps aux | grep trackex-hub` for one started in a terminal). Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
 
 ## Uninstall
 
