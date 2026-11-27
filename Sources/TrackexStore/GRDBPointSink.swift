@@ -168,6 +168,7 @@ public struct GRDBPointSink: PointSink {
         var ids: [Int64] = []
         var days: [LocalDay] = []
         var markers: [(Int64, PointEvent)] = []
+        var duplicateBreaks: [Int64] = []
         for p in kept {
             if let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
                 ids.append(id)
@@ -181,10 +182,11 @@ public struct GRDBPointSink: PointSink {
                 receipt.duplicates += 1
                 // The stored row keeps its key; a break this copy carries (a zone or rim key collision passed it
                 // here) goes onto that row and its upload, or the route would join across the gap (round 2 review).
+                // Applied once this delivery's rows are staged (round 4 medium 1).
                 if p.breakBefore, let stored = try Int64.fetchOne(
                     db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
                     arguments: [p.timestamp.storeMilliseconds, p.source.rawValue]) {
-                    try PhoneStore.markBreak(stored, db)
+                    duplicateBreaks.append(stored)
                 }
             }
         }
@@ -205,7 +207,10 @@ public struct GRDBPointSink: PointSink {
         }
         try store.step(.pendingRowsWritten)
         // After this batch's pending rows exist: `markBreak` on a fix it just inserted then updates that row instead
-        // of adding a second one, which aborted the whole delivery (round 3 medium 1).
+        // of adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded
+        // here too, so a withdrawn copy passes it to a fix later in this delivery whatever the wire order (round 4
+        // medium 1).
+        for id in duplicateBreaks { try PhoneStore.markBreak(id, db) }
         if late { try Self.breakLateEdges(kept, db) }
 
         for gap in areaGaps {
