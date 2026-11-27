@@ -16,6 +16,8 @@ KEEP_MARGIN_M = TOLERANCES_M[3]
 VISIT_RADIUS_M = 50.0
 # Largest zone or deleted-area radius.
 MAX_CIRCLE_RADIUS_M = 5000.0
+# Longest simplified chord: tiles draw no segment of 5 km or more, so a continuous route keeps drawing.
+MAX_CHORD_M = 4000.0
 # A line touching a rim within this distance (coordinate rounding) does not enter the circle.
 RIM_TOLERANCE_M = 0.1
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
@@ -305,7 +307,10 @@ def _dp(seg, lo, hi, tol, keep_idx):
         d = point_segment_distance(xy(seg[i]), a, b)
         if d > best:
             best, best_i = d, i
-    if best_i is not None and best > tol:
+    if best_i is None or best <= tol:
+        # A chord the tiles would not draw splits at the stretch's middle point.
+        best_i = (lo + hi) // 2 if haversine_m(seg[lo], seg[hi]) > MAX_CHORD_M else None
+    if best_i is not None:
         keep_idx.add(best_i)
         _dp(seg, lo, best_i, tol, keep_idx)
         _dp(seg, best_i, hi, tol, keep_idx)

@@ -705,4 +705,85 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The tile segments `day` draws in the tile holding `(lat, lon)` at every zoom from 2 to 16.
+    fn tile_draws(conn: &Connection, day: &str, (lat, lon): (f64, f64)) -> Vec<(u8, usize)> {
+        use super::super::tiles::{TileSegments, add_lines, decode_v2, encode_v2, level_for_zoom};
+        let (nx, ny) = super::super::tiles::normalised(lat, lon).unwrap();
+        (2..=16u8)
+            .map(|z| {
+                let n = f64::from(1_u32 << z);
+                let (x, y) = ((nx * n) as u32, (ny * n) as u32);
+                let lines = warm_lines(conn, day, level_for_zoom(z)).unwrap().unwrap();
+                let mut segments = TileSegments::new();
+                add_lines(&mut segments, &lines, z, x, y);
+                let decoded = decode_v2(&encode_v2(z, x, y, &segments)).unwrap();
+                (z, decoded.segments.len())
+            })
+            .collect()
+    }
+
+    /// Issue #124: a straight 20 km drive sampled every 50 m simplifies to its two ends at every
+    /// level, a chord the tiles never draw (over 5 km), so the drive vanished from the map. A
+    /// genuine 10 km jump between fixes stays undrawn.
+    #[test]
+    fn tiles_a_densely_sampled_straight_route_draws_at_every_zoom() {
+        let dir = std::env::temp_dir().join(format!("trackex-geo-chord-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let m_per_deg = super::super::EARTH_RADIUS_M.to_radians();
+        let p = |i: i64, north_m: f64| NewPoint {
+            device_id: "d".into(),
+            ts_ms: 1_781_420_400_000 + i * 2_500,
+            utc_offset_min: 60,
+            lat: 50.0 + north_m / m_per_deg,
+            lon: 10.0,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 20.0,
+            course: -1.0,
+            source: Source::Phone,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        let day = "2026-06-14";
+        // 0 to 20 km north, then a 10 km jump in 2.5 s and 1 km more.
+        for i in 0..=400 {
+            insert_point(store.conn(), &p(i, i as f64 * 50.0)).unwrap();
+        }
+        for i in 0..=20 {
+            insert_point(store.conn(), &p(401 + i, 30_000.0 + i as f64 * 50.0)).unwrap();
+        }
+        rebuild_day(store.conn(), day).unwrap();
+        for level in 0..4u8 {
+            let lines = warm_lines(store.conn(), day, level).unwrap().unwrap();
+            let longest = lines
+                .iter()
+                .flat_map(|l| l.coordinates.windows(2))
+                .map(|w| super::super::haversine_m(w[0][1], w[0][0], w[1][1], w[1][0]))
+                .filter(|&d| d < 9_000.0)
+                .fold(0.0_f64, f64::max);
+            assert!(
+                longest <= super::super::MAX_CHORD_M,
+                "level {level}: {longest} m"
+            );
+        }
+        for at in [5_000.0, 10_000.0, 15_000.0] {
+            for (z, n) in tile_draws(store.conn(), day, (50.0 + at / m_per_deg, 10.0)) {
+                assert!(n > 0, "{at} m north: nothing drawn at z{z}");
+            }
+        }
+        // Middle of the jump, at zooms whose tiles hold no fix.
+        for (z, n) in tile_draws(store.conn(), day, (50.0 + 25_000.0 / m_per_deg, 10.0)) {
+            if z >= 13 {
+                assert_eq!(n, 0, "the jump is drawn at z{z}");
+            }
+        }
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

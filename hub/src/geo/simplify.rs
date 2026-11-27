@@ -2,12 +2,15 @@
 
 use crate::store::points::NewPoint;
 
-use super::{EARTH_RADIUS_M, MAX_CIRCLE_RADIUS_M, point_segment_distance};
+use super::{
+    EARTH_RADIUS_M, MAX_CHORD_M, MAX_CIRCLE_RADIUS_M, haversine_m, point_segment_distance,
+};
 
 /// Simplifies one segment (indices into `points`) at `tolerance_m` and returns the kept indices
 /// in order. Both endpoints and every `keep` point are forced vertices; between consecutive
 /// forced vertices Douglas-Peucker splits at the point of greatest distance from the chord when
-/// that distance is strictly greater than the tolerance, the lowest index winning a tie. The
+/// that distance is strictly greater than the tolerance, the lowest index winning a tie, and
+/// otherwise at the stretch's middle point when the chord is longer than [`MAX_CHORD_M`]. The
 /// output is a subset of the segment.
 ///
 /// Each chord is measured in [`window_projection`] of its own stretch, never shorter than in the
@@ -44,9 +47,17 @@ pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usi
                 best_k = Some(lo + k);
             }
         }
-        if let Some(k) = best_k
-            && best > tolerance_m
-        {
+        let (first, last) = (&points[window[0]], &points[window[window.len() - 1]]);
+        let split = match best_k {
+            Some(k) if best > tolerance_m => Some(k),
+            // A chord the tiles would not draw splits at the stretch's middle point, so a
+            // continuous route never turns into one.
+            _ if haversine_m(first.lat, first.lon, last.lat, last.lon) > MAX_CHORD_M => {
+                Some((lo + hi) / 2)
+            }
+            _ => None,
+        };
+        if let Some(k) = split {
             kept[k] = true;
             stack.push((lo, k));
             stack.push((k, hi));

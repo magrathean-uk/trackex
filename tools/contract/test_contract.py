@@ -280,6 +280,20 @@ class SimplifyTests(unittest.TestCase):
             for a, b in zip(line, line[1:]):
                 self.assertGreater(ref.edge_circle_gap(a, b, circle), 0, f"level {level}")
 
+    def test_a_continuous_straight_route_keeps_chords_the_tiles_draw(self):
+        """Issue #124: 20 km north sampled every 50 m, then a 10 km jump: no chord over
+        MAX_CHORD_M except the jump itself."""
+        def at(y):
+            lat, lon = ref.unproject(50.0, 10.0, 0, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        seg = [at(i * 50.0) for i in range(401)] + [at(30000.0 + i * 50.0) for i in range(21)]
+        for level in range(4):
+            line = ref.simplify(seg, level)
+            long = [ref.haversine_m(a, b) for a, b in zip(line, line[1:]) if ref.haversine_m(a, b) > ref.MAX_CHORD_M]
+            self.assertEqual(len(long), 1, f"level {level}")
+            self.assertAlmostEqual(long[0], 10000.0, delta=1.0)
+
 
 class WatchFixtureTests(unittest.TestCase):
     def acked(self, committed):
