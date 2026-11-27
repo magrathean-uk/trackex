@@ -945,16 +945,34 @@ pub fn init(path: &Path, bind: SocketAddr, host: &str, database: &Path) -> Resul
     }
     create_private_dir(state_dir(&config.database))?;
     check_private_state(&config.database)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|e| match e.kind() {
-            ErrorKind::AlreadyExists => already_exists(path),
-            _ => CliError(format!("cannot write {}: {e}", path.display())),
-        })?;
-    std::io::Write::write_all(&mut file, text.as_bytes())?;
-    file.sync_all()?;
+    let stage_dir = path.with_file_name(format!(
+        ".trackex-config-{}.tmp",
+        token::hex(&token::random_bytes::<8>())
+    ));
+    let write_error = |e| CliError(format!("cannot write {}: {e}", path.display()));
+    let mut directory = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
+    directory.create(&stage_dir).map_err(write_error)?;
+    let staged = stage_dir.join("config");
+    let published = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        // The private directory protects the file until publication while preserving the umask.
+        let mut file = File::create_new(&staged)?;
+        std::io::Write::write_all(&mut file, text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::hard_link(&staged, path)
+    })();
+    let _ = std::fs::remove_file(&staged);
+    let _ = std::fs::remove_dir(&stage_dir);
+    published.map_err(|e| match e.kind() {
+        ErrorKind::AlreadyExists => already_exists(path),
+        _ => write_error(e),
+    })?;
     println!("wrote {}", path.display());
     println!("hub address for phones: {}", config.hub_url());
     if let Some(warning) = wildcard_warning(&config) {
