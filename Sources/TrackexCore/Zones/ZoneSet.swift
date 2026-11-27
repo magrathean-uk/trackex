@@ -1,7 +1,8 @@
 import Foundation
 
 /// A set of possibly overlapping zone circles. A point is inside when its gap to any circle is
-/// negative; a point exactly on a rim is outside (docs/api/hub-v1.md, geometry definitions).
+/// negative; a point exactly on a rim is outside. Distances are measured in `ZoneGeometry`'s plane, longitude the
+/// short way round (docs/api/hub-v1.md, geometry definitions).
 public struct ZoneSet: Sendable, Hashable {
     public static let defaultRadiusMetres: Double = 150
 
@@ -22,7 +23,7 @@ public struct ZoneSet: Sendable, Hashable {
     public var isEmpty: Bool { circles.isEmpty }
 
     private func gaps(_ c: Coordinate) -> [Double] {
-        circles.map { Geo.planarDistance(from: $0.centre, to: c) - $0.radiusMetres }
+        circles.map { ZoneGeometry.distance(from: $0.centre, to: c) - $0.radiusMetres }
     }
 
     public func contains(_ coordinate: Coordinate) -> Bool {

@@ -97,13 +97,7 @@ public struct ZoneFilter: ZoneFiltering {
 
     /// Metres from the circle's rim to the point: negative inside.
     private static func gap(of c: Coordinate, to circle: ZoneCircle) -> Double {
-        Geo.planarDistance(from: circle.centre, to: c) - circle.radiusMetres
-    }
-
-    private static func project(_ c: Coordinate, around origin: Coordinate) -> (x: Double, y: Double) {
-        let lat0 = origin.latitude * .pi / 180
-        return (Contract.earthRadiusMetres * cos(lat0) * (c.longitude - origin.longitude) * .pi / 180,
-                Contract.earthRadiusMetres * (c.latitude - origin.latitude) * .pi / 180)
+        ZoneGeometry.distance(from: circle.centre, to: c) - circle.radiusMetres
     }
 
     /// Whether the raw edge is within the keep margin of a circle, and the merged parameter intervals
@@ -113,8 +107,7 @@ public struct ZoneFilter: ZoneFiltering {
         var near = false
         var raw: [(Double, Double)] = []
         for circle in circles {
-            let pa = project(a, around: circle.centre)
-            let pb = project(b, around: circle.centre)
+            let (pa, pb) = ZoneGeometry.edge(from: a, to: b, around: circle.centre)
             let dx = pb.x - pa.x
             let dy = pb.y - pa.y
             let len2 = dx * dx + dy * dy
@@ -156,8 +149,7 @@ public struct ZoneFilter: ZoneFiltering {
         let step = length > 0 ? 0.001 / length : 0
         var u = t
         func coordinate(at u: Double) -> Coordinate {
-            Coordinate(latitude: from.latitude + u * (to.latitude - from.latitude),
-                       longitude: from.longitude + u * (to.longitude - from.longitude))
+            ZoneGeometry.point(at: u, from: from.coordinate, to: to.coordinate)
         }
         var tries = 0
         while step > 0, tries < 2000, circles.contains(where: { gap(of: coordinate(at: u), to: $0) < 0 }) {

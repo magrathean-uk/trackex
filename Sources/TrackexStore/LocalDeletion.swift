@@ -150,16 +150,10 @@ extension PhoneStore {
         }
     }
 
-    /// Whether the straight edge passes strictly inside the circle (an end inside counts), in the
-    /// equirectangular projection around its centre that `ZoneSet` uses.
+    /// Whether the edge passes strictly inside the circle (an end inside counts), in the plane around its centre
+    /// that `ZoneSet` uses, the edge taken the short way round (`ZoneGeometry`).
     static func entersCircle(from a: Coordinate, to b: Coordinate, circle: ZoneCircle) -> Bool {
-        let lat0 = circle.centre.latitude * .pi / 180
-        func project(_ c: Coordinate) -> (x: Double, y: Double) {
-            (Contract.earthRadiusMetres * cos(lat0) * (c.longitude - circle.centre.longitude) * .pi / 180,
-             Contract.earthRadiusMetres * (c.latitude - circle.centre.latitude) * .pi / 180)
-        }
-        let p = project(a)
-        let q = project(b)
+        let (p, q) = ZoneGeometry.edge(from: a, to: b, around: circle.centre)
         let dx = q.x - p.x
         let dy = q.y - p.y
         let length2 = dx * dx + dy * dy
@@ -172,14 +166,14 @@ extension PhoneStore {
         let set = ZoneSet(circles: [circle])
         let latSpan = circle.radiusMetres / Contract.earthRadiusMetres * 180 / .pi * 1.01
         let cosLat = cos(circle.centre.latitude * .pi / 180)
-        // The projection uses the unwrapped difference between longitudes, which can reach 360 degrees.
-        let lonSpan = cosLat > 0 ? min(360, latSpan / cosLat) : 360
+        let lonSpan = cosLat > 0 ? latSpan / cosLat : 360
+        let west = circle.centre.longitude - lonSpan
+        let east = circle.centre.longitude + lonSpan
+        // A box that reaches over the antimeridian continues on its far side (`ZoneGeometry`): keep the latitude band.
+        let wraps = west < -180 || east > 180
         let rows = try Row.fetchAll(
-            db, sql: "SELECT id, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
-            arguments: [
-                circle.centre.latitude - latSpan, circle.centre.latitude + latSpan,
-                circle.centre.longitude - lonSpan, circle.centre.longitude + lonSpan
-            ])
+            db, sql: "SELECT id, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND (? OR lon BETWEEN ? AND ?)",
+            arguments: [circle.centre.latitude - latSpan, circle.centre.latitude + latSpan, wraps, west, east])
         return rows.compactMap { row in
             set.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) ? row["id"] : nil
         }

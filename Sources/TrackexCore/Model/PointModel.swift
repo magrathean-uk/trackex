@@ -29,10 +29,7 @@ enum Geo {
 
     /// Planar distance in the equirectangular projection around `origin` (hub-v1 geometry definitions).
     static func planarDistance(from origin: Coordinate, to p: Coordinate) -> Double {
-        let lat0 = origin.latitude * .pi / 180
-        let x = Contract.earthRadiusMetres * cos(lat0) * (p.longitude - origin.longitude) * .pi / 180
-        let y = Contract.earthRadiusMetres * (p.latitude - origin.latitude) * .pi / 180
-        return hypot(x, y)
+        ZoneGeometry.distance(from: origin, to: p)
     }
 }
 

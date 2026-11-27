@@ -110,18 +110,17 @@ public enum GPXExporter {
         abs(abs(delta).truncatingRemainder(dividingBy: 360) - 180) < 1e-9
     }
 
-    /// Whether the edge, straight or wrapped the short way round, passes inside any circle or its
-    /// copy 360 degrees east or west.
+    /// Whether the edge, wrapped the short way round or drawn straight in raw degrees, passes inside any circle.
+    /// `CircleClip` runs an edge the short way (`ZoneGeometry`); a straight edge over 180 degrees long goes the
+    /// long way, which its two halves split at the raw midpoint trace exactly, each being under 180 degrees.
     private static func edgeCrosses(from a: Coordinate, to b: Coordinate, circles: [ZoneCircle]) -> Bool {
-        var wrapped = b
-        while wrapped.longitude - a.longitude > 180 { wrapped.longitude -= 360 }
-        while wrapped.longitude - a.longitude < -180 { wrapped.longitude += 360 }
-        let ends = wrapped.longitude == b.longitude ? [b] : [b, wrapped]
+        var paths = [[a, b]]
+        if abs(b.longitude - a.longitude) > 180 {
+            paths.append([a, Coordinate(latitude: (a.latitude + b.latitude) / 2, longitude: (a.longitude + b.longitude) / 2), b])
+        }
         return circles.contains { circle in
-            [0.0, 360, -360].contains { shift in
-                var shifted = circle
-                shifted.centre.longitude += shift
-                return ends.contains { CircleClip.crosses(from: a, to: $0, circle: shifted) }
+            paths.contains { path in
+                zip(path, path.dropFirst()).contains { CircleClip.crosses(from: $0, to: $1, circle: circle) }
             }
         }
     }
