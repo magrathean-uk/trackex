@@ -11,7 +11,8 @@ import TrackexStore
 
     /// The upload of day 1 reaches the hub but the phone stops waiting; the day is deleted, the emptied batch retired
     /// and the delete sent. The abandoned upload then commits: the delete must not stand confirmed over it.
-    @Test func anUploadThatLandsAfterTheDeleteIsDeletedAgainBeforeTheDeleteIsConfirmed() async throws {
+    /// Round 3: the delete is not even sent while the upload may still land, so its reply can only confirm after it.
+    @Test func anUploadThatMayStillLandHoldsTheDeleteUntilItCannot() async throws {
         let deadlines = RetryRecorder()
         let rig = try OutboxRig(deadlines: deadlines)
         try await rig.commit(day1Points)
@@ -21,17 +22,17 @@ import TrackexStore
         let ticket = try await deletions.delete(.day(outboxDay1))
 
         await rig.outbox.flush(trigger: .relaunch)
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.calls == [.ingest(3)], "the delete waits for the window before it is sent")
         #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
-        #expect(deadlines.requested.last.map { $0 > PhoneStore.landingWindow - 30 } == true, "a flush for the resend")
+        #expect(deadlines.requested.last.map { $0 > PhoneStore.landingWindow - 30 } == true, "a flush when it ends")
 
         await rig.hub.landLate()
         await rig.outbox.flush()
-        #expect(await rig.hub.calls.count == 2, "not sent again while the upload may still land")
+        #expect(await rig.hub.calls.count == 1, "still not sent while the upload may land")
 
         rig.clock.advance(PhoneStore.landingWindow)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
         #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 3))
         #expect(await rig.hub.stored.isEmpty)
     }
@@ -52,6 +53,7 @@ import TrackexStore
         let deletions = rig.coordinator()
         let ticket = try #require(try await deletions.pending().first)
         await rig.outbox.flush(trigger: .relaunch)
+        #expect(await hub.calls == [.ingest(3)], "a new process reads the stored window before sending the delete")
         #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
 
         await hub.landLate()

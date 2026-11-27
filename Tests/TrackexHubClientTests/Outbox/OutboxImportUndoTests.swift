@@ -48,6 +48,26 @@ import TrackexStore
         #expect(try await rig.store.importRuns().first { $0.id == runA }?.hubUndo == .done)
     }
 
+    /// Round 3: an import upload that got no reply may still land, so the undo's key delete is not sent until it cannot.
+    @Test func anUndoWaitsUntilAnUploadWithoutReplyCanNoLongerLand() async throws {
+        let rig = try OutboxRig()
+        let a = gpx(from: 0, count: 6)
+        let runA = try await importRun(rig.store, a, title: "a.gpx")
+        await rig.hub.script(.landLater)
+        await rig.outbox.flush()
+        #expect(try await rig.store.undoImport(runA) == 6)
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.calls == [.ingest(6)], "the key delete waits for the window")
+        await rig.hub.landLate()
+
+        rig.clock.advance(PhoneStore.landingWindow)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(6), .deleteKeys(.gpx, 6)])
+        #expect(await rig.hub.stored.isEmpty)
+        #expect(try await rig.store.importRuns().first { $0.id == runA }?.hubUndo == .done)
+    }
+
     @Test func aPointStillWaitingIsNeverUploadedAfterItsUndo() async throws {
         let rig = try OutboxRig()
         let a = gpx(from: 0, count: 5)

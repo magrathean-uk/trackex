@@ -20,6 +20,28 @@ extension PhoneStore {
         }
     }
 
+    /// Until when an upload ahead of this delete may still land; nil once none can (round 3). The outbox reads it
+    /// before sending the delete or an import undo and holds the operation until then, also after a relaunch, since
+    /// the times are stored: a reply to a delete sent after it can only come after every such upload could land.
+    public func landingDeadline(beforeDelete id: Int64) async throws -> Date? {
+        let nowMs = clock().storeMilliseconds
+        return try await writer.write { db in
+            try Self.openLegacyWindows(nowMs: nowMs, db)
+            guard let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing else { return nil }
+            return Date(storeMilliseconds: landing)
+        }
+    }
+
+    /// The latest `landing_until_ms` of the batches ahead of delete `id` in the FIFO.
+    private static func landingUntil(beforeDelete id: Int64, _ db: Database) throws -> Int64? {
+        try Int64.fetchOne(db, sql: """
+            SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
+            WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
+              AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
+                   OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
+            """, arguments: [id])
+    }
+
     /// Acknowledges a queued or in-flight batch left with no points (a deletion removed them all)
     /// without an upload. Throws `operationNotAvailable` when the batch still holds a point.
     public func acknowledgeEmptyBatch(_ id: Int64) async throws {
@@ -46,13 +68,7 @@ extension PhoneStore {
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
-            let landing = try Int64.fetchOne(db, sql: """
-                SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
-                WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
-                  AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
-                       OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
-                """, arguments: [id])
-            if let landing, nowMs < landing {
+            if let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing {
                 try db.execute(
                     sql: """
                         UPDATE outbox_operation SET hub_deleted = COALESCE(hub_deleted, 0) + ?, hub_kept = ?
