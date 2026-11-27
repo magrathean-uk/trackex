@@ -278,7 +278,14 @@ public actor StoreOutbox: Outbox {
         } else if let uploader, !inProcess {
             try await handOver(operation.id, to: uploader, reason: "not_running")
         } else {
-            try await sendInProcess(operation.id, points: points, identity: identity)
+            do {
+                try await sendInProcess(operation.id, points: points, identity: identity)
+            } catch is OutboxWaiting {
+                throw OutboxWaiting()  // handed to a background task, which holds the points now
+            } catch {
+                try? await store.releaseHandoff(operation.id)
+                throw error
+            }
         }
     }
 

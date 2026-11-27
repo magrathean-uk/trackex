@@ -96,6 +96,15 @@ extension PhoneStore {
         }
     }
 
+    /// An in-process send that failed: whatever it reached, the batch goes back to not handed off, so a zone written
+    /// before the retry withdraws a covered fix from it. A fix the failed send did deliver stays on the hub, as one
+    /// acknowledged before the zone would; the retry never sends it again.
+    public func releaseHandoff(_ id: Int64) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ? AND state = 'in_flight'", arguments: [id])
+        }
+    }
+
     private static func markHandedOff(_ id: Int64, _ db: Database) throws {
         try db.execute(sql: "UPDATE outbox_operation SET handed_off = 1 WHERE id = ?", arguments: [id])
     }
