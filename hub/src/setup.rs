@@ -1010,8 +1010,8 @@ pub fn uninstall(
     if delete_data {
         if system_unit_command.is_some() {
             return Err(CliError(
-                "the hub still runs as a system service; remove it with the sudo command below \
-                 first, then delete the data"
+                "the hub still runs as a system service. Run trackex-hub setup --uninstall \
+                 to see the removal command."
                     .to_owned(),
             ));
         }

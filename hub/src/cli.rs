@@ -107,8 +107,9 @@ commands:
                         stop and remove the service; the data stays unless
                         --delete-data
   init [--port <n>] [--advertise-host <host>] [--database <path>]
-                        write a LAN config for a public install (listens on all
-                        interfaces, serves private source addresses only)
+                        write a LAN config for private peers. Bind to a local
+                        address when available. A host name or non-local address
+                        uses a wildcard listener.
   serve                 run the HTTPS server (migrates the database first)
   invite [--qr] [--minutes <n>]
                         print a single-use pairing invitation; --qr also draws it
