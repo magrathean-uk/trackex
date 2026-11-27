@@ -68,9 +68,14 @@ pub const MAX_SEGMENTS_PER_TILE: usize = 16_384;
 /// of held ones still count (memory bound, about 6 MiB). Kept at its earlier size when the payload
 /// cap came down, so thinning still picks the heaviest from as wide a sample.
 pub const MAX_DISTINCT_WHILE_BUILDING: usize = 262_144;
-/// Most segment draws one build takes, repeats included (work bound): the build stops there. The
+/// Most segment draws one build takes, repeats included (draw bound): the build stops there. The
 /// days come in [`spread_order`], so what was drawn by then samples every age.
 pub const MAX_DRAWS_PER_TILE: usize = 4_000_000;
+/// Most work units one build takes before drawing (work bound): a vertex projected or a tile
+/// visited on an edge's walk is one unit, so a dense history that draws little, its vertices in
+/// one pixel or its edges outside the tile, still stops (issue #129). Twice the draw budget, so
+/// a build that draws is stopped by its draws as before.
+pub const MAX_WORK_PER_TILE: usize = 8_000_000;
 /// Pixels around the tile a drawn segment is clipped to, so every coordinate fits i16.
 pub const CLIP_MARGIN: f64 = 1024.0;
 /// Segments longer than this are not drawn (the donor's rule; a gap, not a route).
@@ -147,6 +152,10 @@ pub struct TileSegments {
     drawn: usize,
     /// Draws after which [`TileSegments::is_full`] holds.
     draw_limit: usize,
+    /// Work units taken before drawing: vertices projected and tiles visited.
+    work: usize,
+    /// Work units after which [`TileSegments::is_full`] holds.
+    work_limit: usize,
 }
 
 impl Default for TileSegments {
@@ -158,6 +167,8 @@ impl Default for TileSegments {
             current_speed: NO_SPEED,
             drawn: 0,
             draw_limit: MAX_DRAWS_PER_TILE,
+            work: 0,
+            work_limit: MAX_WORK_PER_TILE,
         }
     }
 }
@@ -169,8 +180,14 @@ impl TileSegments {
 
     /// A build that stops after `draw_limit` draws instead of [`MAX_DRAWS_PER_TILE`].
     pub fn with_draw_limit(draw_limit: usize) -> Self {
+        Self::with_limits(draw_limit, MAX_WORK_PER_TILE)
+    }
+
+    /// A build that stops after `draw_limit` draws or `work_limit` work units.
+    pub fn with_limits(draw_limit: usize, work_limit: usize) -> Self {
         Self {
             draw_limit,
+            work_limit,
             ..Self::default()
         }
     }
@@ -231,9 +248,15 @@ impl TileSegments {
         self.drawn
     }
 
-    /// Whether the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws).
+    /// Work units taken so far: vertices projected and tiles visited.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// Whether the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws or
+    /// [`MAX_WORK_PER_TILE`] work units).
     pub fn is_full(&self) -> bool {
-        self.drawn >= self.draw_limit
+        self.drawn >= self.draw_limit || self.work >= self.work_limit
     }
 
     pub fn into_weights(self) -> SegmentWeights {
@@ -450,7 +473,7 @@ pub fn speed_of_bin(bin: u8) -> Option<f64> {
 }
 
 /// Adds every segment of `lines` that crosses tile `z/x/y` to `segments`, and returns false as
-/// soon as the build reached its work budget ([`MAX_DRAWS_PER_TILE`] draws), without reading
+/// soon as the build reached its work budget ([`TileSegments::is_full`]), without reading
 /// further. A vertex in the same world pixel as the last drawn vertex of its line is skipped, so a
 /// run of sub-pixel steps draws one segment once it has moved a pixel; a gap or an antimeridian
 /// hop between two consecutive vertices ([`renderable_segment`]) still breaks the line.
@@ -461,6 +484,11 @@ pub fn add_lines(segments: &mut TileSegments, lines: &[Line], z: u8, x: u32, y: 
         let mut previous: Option<ProjectedPoint> = None;
         let mut anchor: Option<ProjectedPoint> = None;
         for &[lon, lat] in &line.coordinates {
+            // Each vertex is work even when it draws nothing (same pixel, no join, off the tile).
+            if segments.is_full() {
+                return false;
+            }
+            segments.work += 1;
             let Some((nx, ny)) = normalised(lat, lon) else {
                 previous = None;
                 anchor = None;
@@ -720,10 +748,9 @@ fn add_world_segment(
         return true;
     }
     let mut hit = false;
-    visit_crossed_tiles(start_x, start_y, end_x, end_y, z, |x, y| {
-        if x == tx && y == ty {
-            hit = true;
-        }
+    output.work += visit_crossed_tiles(start_x, start_y, end_x, end_y, z, |x, y| {
+        hit = x == tx && y == ty;
+        !hit
     });
     if !hit {
         return true;
@@ -802,14 +829,16 @@ fn world_to_tile_pixel(world_x: f64, world_y: f64, tile_x: u32, tile_y: u32) -> 
     )
 }
 
+/// Walks the tiles the segment crosses in order, calling `visit` on each until it returns false;
+/// returns the tiles visited.
 fn visit_crossed_tiles(
     start_world_x: f64,
     start_world_y: f64,
     end_world_x: f64,
     end_world_y: f64,
     zoom: u8,
-    mut visit: impl FnMut(u32, u32),
-) {
+    mut visit: impl FnMut(u32, u32) -> bool,
+) -> usize {
     let size = f64::from(TILE_SIZE);
     let max_tile = ((1_u32 << zoom) - 1) as i32;
     let max_world = f64::from(1_u32 << zoom) * size - 0.0001;
@@ -872,14 +901,15 @@ fn visit_crossed_tiles(
         size * inv_dy
     };
     let mut iterations = 0;
+    let mut visited = 0;
     while tile_x >= 0
         && tile_x <= max_tile
         && tile_y >= 0
         && tile_y <= max_tile
         && iterations < 4096
     {
-        visit(tile_x as u32, tile_y as u32);
-        if tile_x == end_tile_x && tile_y == end_tile_y {
+        visited += 1;
+        if !visit(tile_x as u32, tile_y as u32) || tile_x == end_tile_x && tile_y == end_tile_y {
             break;
         }
         if max_x < max_y {
@@ -896,6 +926,7 @@ fn visit_crossed_tiles(
         }
         iterations += 1;
     }
+    visited
 }
 
 /// Whether the segment is drawn: shorter than the render limit, not across the antimeridian and
@@ -1090,6 +1121,52 @@ mod tests {
             4_096,
             4_096
         ));
+    }
+
+    /// Issue #129: vertices in one pixel, or edges that never reach the tile, drew nothing, so
+    /// the draw budget never stopped a build however much history it projected. Every projected
+    /// vertex and visited tile now counts, and an edge's walk stops at the tile it is drawn in.
+    #[test]
+    fn tiles_stop_at_the_work_budget_when_little_is_drawn() {
+        // 200,000 vertices within a metre of (50, 10): one pixel at z2.
+        let dense = line(
+            (0..200_000)
+                .map(|i| [10.0 + (i % 7) as f64 * 1e-6, 50.0])
+                .collect(),
+        );
+        let (x, y) = tile_of(50.0, 10.0, 2);
+        let mut unbounded = TileSegments::with_limits(MAX_DRAWS_PER_TILE, usize::MAX);
+        assert!(add_lines(
+            &mut unbounded,
+            std::slice::from_ref(&dense),
+            2,
+            x,
+            y
+        ));
+        assert_eq!((unbounded.drawn(), unbounded.work()), (0, 200_000));
+        let mut bounded = TileSegments::with_limits(MAX_DRAWS_PER_TILE, 10_000);
+        assert!(!add_lines(&mut bounded, &[dense], 2, x, y));
+        assert_eq!((bounded.drawn(), bounded.work()), (0, 10_000));
+
+        // An edge from inside tile 16/100/100 eastwards across 3 more: drawn after one visit.
+        let mut w = TileSegments::new();
+        let (left, top) = (100.0 * 512.0, 100.0 * 512.0);
+        assert!(add_world_segment(
+            &mut w,
+            (16, 100, 100),
+            (left + 10.0, top + 10.0),
+            (left + 4.0 * 512.0 - 10.0, top + 20.0),
+        ));
+        assert_eq!((w.drawn(), w.work()), (1, 1));
+        // From the far end, the walk reaches it last: four visits.
+        let mut w = TileSegments::new();
+        assert!(add_world_segment(
+            &mut w,
+            (16, 100, 100),
+            (left + 4.0 * 512.0 - 10.0, top + 20.0),
+            (left + 10.0, top + 10.0),
+        ));
+        assert_eq!((w.drawn(), w.work()), (1, 4));
     }
 
     #[test]

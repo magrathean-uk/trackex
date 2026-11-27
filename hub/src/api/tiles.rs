@@ -7,8 +7,9 @@
 //! boxes, one per day and 1/8-degree cell of its points, are kept at write time, never taken on a
 //! read): a 304, an empty tile and a current stored tile cost one indexed query and no build, and
 //! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
-//! is not stored. A build reads the touching days newest first and stops at the segment cap,
-//! repeats included.
+//! is not stored, nor is a tile nothing drew on. A build reads the touching days in spread order
+//! and stops at its work budget (draws, projected vertices and visited tiles); the stored tiles
+//! stay within the cache budget of `store::tiles`.
 //!
 //! A read never builds day geometry: the background warmer (`api::warm`) keeps it built after
 //! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
@@ -31,8 +32,8 @@ use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
 use crate::geo::day::warm_lines_in_tile;
 use crate::geo::tiles::{
-    FORMAT_VERSION, FORMAT_VERSION_V2, MAX_DRAWS_PER_TILE, TileSegments, add_lines, decode_v2,
-    empty_payload_version, encode_v2, level_for_zoom, spread_order, v1_from_v2,
+    FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
+    encode_v2, level_for_zoom, spread_order, v1_from_v2,
 };
 use crate::geo::{json_number, parse_date};
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
@@ -391,16 +392,16 @@ fn payload(
     days: &[(String, i64)],
     tag: &str,
 ) -> Result<Built, StoreError> {
-    payload_within(conn, (z, x, y), days, tag, MAX_DRAWS_PER_TILE)
+    payload_within(conn, (z, x, y), days, tag, TileSegments::new())
 }
 
-/// [`payload`] with the build's draw budget given.
+/// [`payload`] drawn into `segments`, an empty build with its draw and work budget.
 fn payload_within(
     conn: &Connection,
     (z, x, y): (u8, u32, u32),
     days: &[(String, i64)],
     tag: &str,
-    draw_limit: usize,
+    mut segments: TileSegments,
 ) -> Result<Built, StoreError> {
     if days.is_empty() {
         return Ok(Built::Final(empty_payload_version(FORMAT_VERSION_V2)));
@@ -413,7 +414,6 @@ fn payload_within(
         return Ok(Built::Final(payload));
     }
     let level = level_for_zoom(z);
-    let mut segments = TileSegments::with_draw_limit(draw_limit);
     let mut cold = false;
     let mut unreadable = Vec::new();
     let mut order = spread_order(days.len());
@@ -431,7 +431,7 @@ fn payload_within(
             break;
         }
     }
-    // The draw budget ended the loop early: the days it did not reach still decide whether the
+    // The work budget ended the loop early: the days it did not reach still decide whether the
     // payload is final, so each is tested for warmth (rows only, no geometry text read).
     for offset in order {
         let (day, _) = &days[days.len() - 1 - offset];
@@ -579,6 +579,52 @@ mod tests {
         (16, (nx * 65_536.0) as u32, (ny * 65_536.0) as u32)
     }
 
+    fn one_draw() -> TileSegments {
+        TileSegments::with_draw_limit(1)
+    }
+
+    /// Issue #129: a build stopped by its work budget, not its draws, is final and stored like
+    /// one stopped by its draws, the same on every build (the days in spread order), and its
+    /// validator still answers 304-worthy reads from the store; a cold day it never reached
+    /// still makes it partial.
+    #[test]
+    fn tiles_a_build_stopped_by_its_work_budget_is_final_and_repeatable() {
+        let (store, dir) = temp_store("work");
+        let conn = store.conn();
+        let days = ["2026-06-10", "2026-06-11", "2026-06-12", "2026-06-13"];
+        for day in days {
+            put_day(conn, day, 50.0, 10.0, 5);
+        }
+        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let (z, x, y) = tile_key();
+        let touching = tiles::touching(conn, z, x, y).unwrap();
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
+        // Six units: the five vertices of the first day read and one more.
+        let budget = || TileSegments::with_limits(usize::MAX, 6);
+        let Built::Final(first) =
+            payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap()
+        else {
+            panic!("all warm: final");
+        };
+        let decoded = decode_v2(&first).unwrap();
+        assert_eq!(decoded.days, [days[3]], "only the newest day was reached");
+        assert_eq!(
+            tiles::get(conn, z, x, y).unwrap().unwrap(),
+            (tag.clone(), first.clone())
+        );
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        let again = payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap();
+        assert_eq!(again, Built::Final(first));
+
+        conn.execute("DELETE FROM tiles", []).unwrap();
+        crate::store::geometry::clear_day(conn, days[1]).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap();
+        assert!(matches!(built, Built::Partial { .. }), "{built:?}");
+        assert!(tiles::get(conn, z, x, y).unwrap().is_none());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn tiles_a_cold_day_behind_the_draw_budget_makes_the_payload_partial() {
         // Review input (B3 medium 10): the draw budget ended the loop before a cold touching day
@@ -596,14 +642,14 @@ mod tests {
 
         // All warm: final and stored, even when the budget ends the build early.
         let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
-        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, one_draw()).unwrap();
         assert!(matches!(built, Built::Final(_)));
         assert!(tiles::get(conn, z, x, y).unwrap().is_some());
         conn.execute("DELETE FROM tiles", []).unwrap();
 
         // The middle day is read last (spread order 0, 2, 1) and is cold.
         crate::store::geometry::clear_day(conn, days[1]).unwrap();
-        let built = payload_within(conn, (z, x, y), &touching, &tag, 1).unwrap();
+        let built = payload_within(conn, (z, x, y), &touching, &tag, one_draw()).unwrap();
         assert!(matches!(built, Built::Partial { .. }), "{built:?}");
         assert!(tiles::get(conn, z, x, y).unwrap().is_none(), "not stored");
         drop(store);
