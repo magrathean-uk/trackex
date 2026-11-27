@@ -14,7 +14,7 @@ struct ComplicationState: Equatable {
     static let suite = "group.com.magrathean.trackex.watch"
 
     var state: String
-    /// `location-off` or `precise-off` while the watch is armed or tracking but cannot record.
+    /// `location-off`, `while-using` or `precise-off` while the watch is armed or tracking but cannot record.
     var blocked: String?
     /// Points the phone has not acknowledged yet.
     var waiting = 0
@@ -40,6 +40,7 @@ struct ComplicationState: Equatable {
     var text: String {
         switch blocked {
         case "location-off": return "Location off"
+        case "while-using": return "While Using"
         case "precise-off": return "Precise off"
         default: break
         }
@@ -65,6 +66,7 @@ struct ComplicationState: Equatable {
     var hint: String? {
         switch blocked {
         case "location-off": return "Allow location in Settings"
+        case "while-using": return "Choose Always in Settings"
         case "precise-off": return "Turn on Precise Location"
         default: break
         }

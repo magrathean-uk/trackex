@@ -13,15 +13,19 @@ struct WatchStatus: Equatable {
 
     /// Why the watch cannot record although it is armed or tracking: one status, with the fix in the caption.
     enum Blocked: Equatable {
-        case locationOff, preciseOff
+        case locationOff, whileUsing, preciseOff
 
         /// The blocked status for the watch's location permission (`LocationAccess.status` and
-        /// `.reducedAccuracy`): nothing is recorded with location refused, and too coarse a position is dropped
-        /// with precise location off. Not allowing location yet (`not_determined`) is not blocked: the app asks
-        /// when it opens.
+        /// `.reducedAccuracy`): nothing is recorded with location refused; with While Using only (Always
+        /// refused) the location session stops once the app is no longer in use, so nothing is recorded
+        /// unattended (#155); too coarse a position is dropped with precise location off. While Using wins over
+        /// precise off, as on the phone. Not allowing location yet (`not_determined`) is not blocked: the app
+        /// asks when it opens.
         init?(status: String, reducedAccuracy: Bool) {
             if status == "denied" || status == "restricted" {
                 self = .locationOff
+            } else if status == "when_in_use" {
+                self = .whileUsing
             } else if reducedAccuracy {
                 self = .preciseOff
             } else {
@@ -29,13 +33,31 @@ struct WatchStatus: Equatable {
             }
         }
 
-        var label: String { self == .locationOff ? "Location off" : "Precise off" }
+        var label: String {
+            switch self {
+            case .locationOff: "Location off"
+            case .whileUsing: "While Using"
+            case .preciseOff: "Precise off"
+            }
+        }
 
         /// What the owner has to do, in the watch's own words.
-        var fix: String { self == .locationOff ? "Allow location in Settings" : "Turn on Precise Location" }
+        var fix: String {
+            switch self {
+            case .locationOff: "Allow location in Settings"
+            case .whileUsing: "Choose Always in Settings"
+            case .preciseOff: "Turn on Precise Location"
+            }
+        }
 
         /// The value mirrored to the complication.
-        var mirrored: String { self == .locationOff ? "location-off" : "precise-off" }
+        var mirrored: String {
+            switch self {
+            case .locationOff: "location-off"
+            case .whileUsing: "while-using"
+            case .preciseOff: "precise-off"
+            }
+        }
     }
 
     let state: WatchState
