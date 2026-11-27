@@ -125,7 +125,18 @@ extension PhoneStore {
     /// the hub before that delete, so it is never left for `formBatch` (which skips held rows): it goes again in a
     /// batch of its own in the in-flight batch's place in the FIFO, ahead of the delete. Should that batch be
     /// refused, the hold keeps it out of Send again once the hub may have run the delete.
+    ///
+    /// A fix whose upload a zone write withdrew (`upload_withdrawn`) never reaches the hub, so it is never queued
+    /// again: the break goes to the next fix of its source instead (round 3 blocker 1).
     static func markBreak(_ id: Int64, _ db: Database) throws {
+        if let withdrawn = try Row.fetchOne(
+            db, sql: "SELECT source, t_ms FROM point WHERE id = ? AND upload_withdrawn = 1", arguments: [id]) {
+            let next = try Int64.fetchOne(
+                db, sql: "SELECT id FROM point WHERE source = ? AND t_ms > ? AND upload_withdrawn = 0 ORDER BY t_ms LIMIT 1",
+                arguments: [withdrawn["source"] as String, withdrawn["t_ms"] as Int64])
+            if let next { try markBreak(next, db) }
+            return
+        }
         guard let row = try Row.fetchOne(db, sql: """
             SELECT p.break_before, u.point_id IS NOT NULL AS pending, o.state, o.created_ms,
                    COALESCE(o.order_key, o.id) AS place,

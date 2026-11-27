@@ -15,9 +15,14 @@ enum ZoneCoverage {
     /// uploads (unbatched, or in a queued or refused batch) are removed and the next uploaded fix of the same
     /// source carries a break, so the hub never joins a line across them. The fixes stay in local history, as the
     /// owner chose; a fix already in flight or acknowledged is not chased.
+    ///
+    /// The fixes withdrawn are those inside `circles` (the zones just written); the walk that places breaks judges
+    /// every fix under all active zones, and treats a fix withdrawn earlier as covered, so a second zone never makes
+    /// a fix the first one withdrew a break carrier that `markBreak` would queue again (round 3 blocker 1).
     static func withdrawUploads(inside circles: [ZoneCircle], _ db: Database) throws {
         let zones = ZoneSet(circles: circles)
         guard !zones.isEmpty else { return }
+        let active = ZoneSet(circles: try GRDBZoneStore.circles(db) + circles)
         let rows = try Row.fetchAll(db, sql: """
             SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
             JOIN pending_upload u ON u.point_id = p.id
@@ -28,6 +33,7 @@ enum ZoneCoverage {
         guard !covered.isEmpty else { return }
         for id in Set(covered.map { $0["id"] as Int64 }) {
             try db.execute(sql: "DELETE FROM pending_upload WHERE point_id = ?", arguments: [id])
+            try db.execute(sql: "UPDATE point SET upload_withdrawn = 1 WHERE id = ?", arguments: [id])
         }
         // One walk per source from its first withdrawn fix: after each run of fixes inside the zones (withdrawn, or
         // covered and already sent) the next fix outside carries the break; a covered fix already sent is never
@@ -38,10 +44,13 @@ enum ZoneCoverage {
             var owed = false
             var lastInstall: String?
             let walk = try Row.fetchCursor(
-                db, sql: "SELECT id, lat, lon, watch_install FROM point WHERE source = ? AND t_ms >= ? ORDER BY t_ms",
+                db, sql: """
+                    SELECT id, lat, lon, watch_install, upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
+                    ORDER BY t_ms
+                    """,
                 arguments: [source, start])
             while let next = try walk.next() {
-                if zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) {
+                if next["upload_withdrawn"] as Bool || active.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) {
                     owed = true
                     lastInstall = next["watch_install"]
                 } else if owed {

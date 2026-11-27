@@ -280,6 +280,11 @@ enum Schema {
             // sources and for watch points stored before, which go out under the phone install as they did.
             try db.execute(sql: "ALTER TABLE point ADD COLUMN watch_install TEXT")
         }
+        m.registerMigration("0019-point-upload-withdrawn") { db in
+            // Set when a zone write removes a fix's pending upload (round 3 blocker 1). It outlives the break flag and
+            // any later repair: `markBreak` never queues such a fix again, and passes its break to the next fix.
+            try db.execute(sql: "ALTER TABLE point ADD COLUMN upload_withdrawn INTEGER NOT NULL DEFAULT 0")
+        }
         return m
     }
 }
