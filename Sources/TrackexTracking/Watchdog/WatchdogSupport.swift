@@ -9,9 +9,7 @@ public enum WatchdogIdentifiers {
     /// Legacy build 3 identifier, removed on every launch.
     public static let leaveCircle = "trackex.watchdog.leave"
     public static let stoppedAlert = "trackex.watchdog.stopped"
-    /// The pre-armed "Tracking is off" alert (DEC 23 Nov 22:40): pending about ten minutes ahead while the
-    /// phone records movement, pushed forward by stored fixes, so it shows only if recording goes silent
-    /// with no wake to notice (a suspended app that lost Always or Location Services).
+    /// The timed alert armed during tracking and deferred by usable location fixes.
     public static let silentAlert = "trackex.watchdog.silent"
     public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert, silentAlert]
 }

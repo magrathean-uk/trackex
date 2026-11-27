@@ -176,9 +176,8 @@ extension PhoneTrackingEngine {
         return task
     }
 
-    /// Sends the commits that threw earlier, then `commit`, in order. A commit that throws is logged and
-    /// kept with the ones after it, so a store that is briefly unavailable (for example before first
-    /// unlock) loses nothing and the filter still sees the stream in order.
+    /// Retries failed commits before delivering `commit`. A failure leaves the remaining queue in
+    /// memory until the next delivery or until the process ends.
     func deliver(_ commit: Commit) async {
         var queue = unsent + [commit]
         unsent = []

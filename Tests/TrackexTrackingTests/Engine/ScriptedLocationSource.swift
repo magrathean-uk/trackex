@@ -341,7 +341,7 @@ struct EngineRig {
         return sink.points
     }
 
-    /// Yields until `condition` holds; fails the test after many rounds.
+    /// Yields until `condition` holds or the yield limit is reached.
     func settle(_ condition: () -> Bool) async {
         for _ in 0..<10_000 where !condition() { await Task.yield() }
     }
