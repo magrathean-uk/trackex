@@ -817,7 +817,28 @@ class SummaryLineZoneSleepTests(LogDirTest):
         code, out = run(["summary", self.dir])
 
         self.assertEqual(code, 0, out)
-        self.assertIn("worst first point after leaving none from the edge, bar 150 m: fail", out)
+        self.assertIn("worst first point after leaving unmeasured, bar 150 m: unmeasured for 1 of 1 stays", out)
+
+    def test_summary_prints_an_unmeasured_recovery_as_unmeasured_and_a_breach_as_fail(self):
+        # A stripped export (round 3 on): the stay passes, its recovery distance cannot be measured (round 4 low 2).
+        log = Log()
+        log.add(T0 + 1, "watch", "zone", transition="enter")
+        log.summary(T0 + 60, gps=3, full_in_zone=0, window_s=59.0)
+        log.add(T0 + 100, "watch", "zone", transition="exit")
+        log.add(T0 + 110, "watch", "fix", ts=round((T0 + 110) * 1000), speed=5.0, accuracy=5.0, kept=True,
+                full_accuracy=True, source="gps")
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("worst first point after leaving unmeasured, bar 150 m: unmeasured for 1 of 1 stays", out)
+        self.assertNotIn("bar 150 m: fail", out)
+
+        with tempfile.TemporaryDirectory() as directory:
+            log = Log()
+            self.stay(log, T0, exit_m=200.0)
+            log.write(directory)
+            code, out = run(["summary", directory])
+            self.assertIn("worst first point after leaving 200.0 m from the edge, bar 150 m: fail", out)
 
     def test_zone_lines_without_a_centre_measure_recovery_from_the_fix_line(self):
         # What builds from round 2 on write: radius only on zone lines, the distance to the edge on fix lines.

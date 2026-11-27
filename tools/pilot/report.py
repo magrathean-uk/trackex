@@ -254,8 +254,8 @@ def false_start(start, end, events):
     A false start is not a phone-less outing: the watch went to zone sleep at its start and never to `full` (and
     kept no point) before it ended, and the phone answered the ping that started it with a `near` verdict before
     the end or within `NEAR_ANSWER_AFTER_END_S` after it (the phone's heartbeat ends the outing a moment before
-    its answer arrives). The answer must prove proximity: a `distance_m` (both sides had a fix) of at most
-    `NEAR_PROOF_M`, from fixes both at most `NEAR_PROOF_AGE_S` old at the answer (`phone_fix_age_s`,
+    its answer arrives). The answer must prove proximity: `proximity_proven`, or in older logs a `distance_m` (both
+    sides had a fix) of at most `NEAR_PROOF_M`, from fixes both at most `NEAR_PROOF_AGE_S` old at the answer (`phone_fix_age_s`,
     `watch_fix_age_s`). A `near` without fixes is only the fallback verdict and proves nothing. Nothing was recorded,
     so the outing rules have nothing to judge."""
     if end is None:
@@ -273,7 +273,8 @@ def false_start(start, end, events):
     ping = pings[-1]
     for answer in session(events, "presence_answer"):
         distance = number(answer.f("distance_m"))
-        # Logs from round 3 on carry `proximity_proven` instead of the distance; older ones the distance.
+        # From round 4 `proximity_proven` is the policy's own proof; round 3 set it from the distance alone and older
+        # logs carry the distance, so the fix ages are checked here for every log.
         proven = answer.f("proximity_proven") is True or (distance is not None and distance <= NEAR_PROOF_M)
         if (answer.device == "watch" and answer.f("id") == ping.f("id") and answer.f("verdict") == "near"
                 and ping.t <= answer.t <= end.t + NEAR_ANSWER_AFTER_END_S and proven and fresh_fixes(answer)):
@@ -706,10 +707,18 @@ def measure(events, all_events):
         extra = str(sum(counts)) if len(counts) == len(results) else "unknown number of"
         edges = [f.get("exit_edge_m") for _, f in results]
         measured = [d for d in edges if d is not None]
-        worst = fmt_m(max(measured)) if measured else "none"
-        bar = "pass" if measured and len(measured) == len(edges) and max(measured) <= ZONE_EXIT_BAR_M else "fail"
+        worst = f"{fmt_m(max(measured))} from the edge" if measured else "unmeasured"
+        # Fail only on a measured breach or a failed recovery check; a distance a stripped log cannot give is
+        # reported as unmeasured (round 4 low 2).
+        recovery_failed = any(m.startswith("recovery:") for fails, _ in results for m in fails)
+        if recovery_failed or (measured and max(measured) > ZONE_EXIT_BAR_M):
+            bar = "fail"
+        elif len(measured) < len(edges):
+            bar = f"unmeasured for {len(edges) - len(measured)} of {len(edges)} stays"
+        else:
+            bar = "pass"
         out[8] = (f"{len(stays)} stays, {extra} full-accuracy fixes inside after placement, worst first point "
-                  f"after leaving {worst} from the edge, bar 150 m: {bar}")
+                  f"after leaving {worst}, bar 150 m: {bar}")
     exits = session([e for e in events if e.device == "phone"], "exit_in_background")
     if exits:
         moved = []
