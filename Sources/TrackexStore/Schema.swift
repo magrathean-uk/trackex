@@ -306,8 +306,13 @@ extension Schema {
         }
         m.registerMigration("0021-outbox-landing-window") { db in
             // Until when a request a transport sent for this batch, and that ended without the hub confirming it, may
-            // still land (#91): a delete queued behind the batch is confirmed only by a reply received after it.
-            try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN landing_until_ms INTEGER")
+            // still land (#91): a delete queued behind the batch is confirmed only by a reply received after it. A batch
+            // an earlier build left in flight may already be on its way: -1 opens its window at the first start
+            // (`PhoneStore.openLegacyWindows`), on the store's clock (review round 2, blocker 3).
+            try db.execute(sql: """
+                ALTER TABLE outbox_operation ADD COLUMN landing_until_ms INTEGER;
+                UPDATE outbox_operation SET landing_until_ms = -1 WHERE kind = 'batch' AND state = 'in_flight';
+                """)
         }
     }
 }

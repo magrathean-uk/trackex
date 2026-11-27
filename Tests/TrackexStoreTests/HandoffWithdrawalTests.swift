@@ -96,3 +96,44 @@ import TrackexCore
         #expect(try await store.pendingPoints().isEmpty)
     }
 }
+
+/// Review round 2, blocker 3: a build 14 batch left in flight at the upgrade may already be on its way to the hub, so a
+/// delete queued behind it is not confirmed before that upload could have landed.
+@Suite struct LegacyInFlightLandingTests {
+    @Test func aDeleteBehindABatchLeftInFlightByBuild14WaitsForItsLandingWindow() async throws {
+        let database = try TempDatabase()
+        let clock = TestClock()
+        let points = track(from: 0, count: 3)
+        var batch: Int64 = 0
+        do {
+            let store = try database.open(clock: clock)
+            _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+            batch = try #require(try await store.formBatch()).id
+            try await store.markInFlight(batch)
+            _ = try await store.deleteLocally(.day(day1))
+            // Back to the build 14 schema (0018): the batch is in flight, the delete queued behind it.
+            try await store.writer.write { db in
+                try db.execute(sql: """
+                    ALTER TABLE outbox_operation DROP COLUMN handed_off;
+                    ALTER TABLE outbox_operation DROP COLUMN landing_until_ms;
+                    ALTER TABLE point DROP COLUMN upload_withdrawn;
+                    DELETE FROM grdb_migrations WHERE identifier IN (
+                        '0019-point-upload-withdrawn', '0020-outbox-handed-off', '0021-outbox-landing-window');
+                    """)
+            }
+        }
+        let store = try database.open(clock: clock)
+        // The first start: no background task holds the batch any more.
+        try await store.settleHandoffs(live: [])
+        try await store.acknowledgeEmptyBatch(batch)
+        let delete = try #require(try await store.pendingDeletes().first).id
+        try await store.markInFlight(delete)
+        let again = try await store.acknowledgeDelete(delete, hubDeleted: 0)
+        #expect(again == clock.now.addingTimeInterval(PhoneStore.landingWindow), "the batch may still land")
+        #expect(try await store.operation(delete)?.state == .inFlight)
+
+        clock.set(clock.now.addingTimeInterval(PhoneStore.landingWindow))
+        #expect(try await store.acknowledgeDelete(delete, hubDeleted: 3) == nil)
+        #expect(try await store.operation(delete)?.state == .acknowledged)
+    }
+}
