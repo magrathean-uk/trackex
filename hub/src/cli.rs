@@ -836,6 +836,7 @@ fn give_with(
     if !dir_meta.is_dir() {
         return Ok(());
     }
+    let mut snapshot_found = false;
     let mut give = |file: &File, meta: &std::fs::Metadata, path: &Path| {
         if (meta.uid(), meta.gid()) == owner {
             return Ok(());
@@ -863,11 +864,15 @@ fn give_with(
                 && meta.nlink() == 1
                 && meta.uid() == me
             {
+                snapshot_found = true;
                 give(&file, &meta, snapshot)?;
             }
         }
     }
-    if dir_created && dir_meta.uid() == me {
+    // The directory goes only together with the snapshot found inside the very descriptor being
+    // changed, so a directory swapped in after creation (it would not hold this run's snapshot)
+    // is left alone.
+    if dir_created && snapshot_found && dir_meta.uid() == me {
         give(&dir_fd, &dir_meta, dir)?;
     }
     Ok(())
@@ -937,6 +942,8 @@ mod owner_tests {
             ["trackex-20260101T000000Z.sqlite", "<dir>"]
         );
         assert!(handed(&dir, false, None).is_empty());
+        // Without this run's snapshot in it, a "created" directory is not trusted either.
+        assert!(handed(&dir, true, None).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

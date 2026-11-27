@@ -648,6 +648,8 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
 }
 
 #[test]
+/// The home folder, a direct child of it and a directory outside it are each refused with their
+/// own reason.
 fn setup_delete_data_refuses_a_directory_outside_home() {
     let home = scratch("refuse");
     let host = host(Os::Linux, &home);

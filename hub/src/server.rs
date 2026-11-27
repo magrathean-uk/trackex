@@ -99,8 +99,9 @@ where
 }
 
 /// How long a client has, after the TLS handshake, to send the request line and headers of an
-/// HTTP/1 request, counted from the end of the handshake. hyper's own default is inactive without a timer, so a client that finishes the
-/// handshake and then stalls would otherwise hold its connection open.
+/// HTTP/1 request, counted from the end of the handshake. hyper's own default is inactive without
+/// a timer, so a client that finishes the handshake and then stalls (or sends nothing) would
+/// otherwise hold its connection open.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// [`serve_tls`] with an explicit HTTP/1 header deadline.

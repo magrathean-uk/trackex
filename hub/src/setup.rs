@@ -4,8 +4,9 @@
 //! changes nothing that is already right, and restarts the hub only when its service definition
 //! changed: the definition names the program's path, version and a fingerprint of the binary and
 //! the config, so a `pipx upgrade` or an edited port restarts the hub. `setup --uninstall` removes
-//! the service and keeps the data unless `--delete-data`, which first checks, through symlinks,
-//! that every directory it would remove is inside the home folder, then takes the hub's own
+//! the service and keeps the data unless `--delete-data`, which first checks that every directory
+//! it would remove is the hub's own, two or more levels inside the home folder and not behind a
+//! symlink, then takes the hub's own
 //! database lock (and an outer lock kept beside the data directory) and keeps both while the data
 //! is deleted.
 //!
@@ -1018,7 +1019,9 @@ fn lock_data(
 /// Stops and removes the per-user service, then (with `delete_data`) deletes the data while
 /// holding the hub's own database lock. It refuses, removing nothing more, when the service
 /// belongs to another copy of the hub, when it cannot confirm the hub stopped, or when a hub
-/// still holds the data.
+/// still holds the data. With `delete_data` it first refuses, before touching the service, a
+/// directory that is not the hub's own, that sits behind a redirect below home, or that is not
+/// at least two levels below home (see [`removal_targets`]).
 pub fn uninstall(
     host: &Host,
     layout: &Layout,
@@ -1313,7 +1316,8 @@ fn looks_like_hub_config(path: &Path) -> bool {
 }
 
 /// Whether `dir` is what the hub itself made: a data directory holds the hub's config (a TOML
-/// table with the hub's keys) or its database as a plain file; a log directory holds only plain `.log` files.
+/// table with the hub's keys) or its database as a plain file; a log directory holds only plain
+/// log files (`hub.out.log`, a rotated `hub.out.log.1`).
 fn is_hub_directory(dir: &Path, kind: Kind<'_>) -> bool {
     let plain = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
     match kind {
@@ -1325,7 +1329,10 @@ fn is_hub_directory(dir: &Path, kind: Kind<'_>) -> bool {
         }
         Kind::Logs => std::fs::read_dir(dir).is_ok_and(|entries| {
             entries.flatten().all(|e| {
-                plain(&e.path()) && e.file_name().to_str().is_some_and(|n| n.ends_with(".log"))
+                plain(&e.path())
+                    && e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.ends_with(".log") || n.contains(".log."))
             })
         }),
     }

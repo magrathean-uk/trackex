@@ -631,31 +631,7 @@ fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
         hub::server::Peers::All,
         Duration::from_secs(1),
     );
-    let provider = Arc::new(ring::default_provider());
-    let verifier = Arc::new(Pin {
-        pin,
-        algorithms: provider.signature_verification_algorithms,
-    });
-    let config = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
-    let name = ServerName::IpAddress(addr.ip().into());
-    let conn = ClientConnection::new(Arc::new(config), name).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let tcp = loop {
-        match TcpStream::connect(addr) {
-            Ok(tcp) => break tcp,
-            Err(e) => {
-                assert!(Instant::now() < deadline, "{e}");
-                thread::sleep(Duration::from_millis(20));
-            }
-        }
-    };
-    tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
-    let mut tls = StreamOwned::new(conn, tcp);
+    let mut tls = tls_client(addr, &pin);
     // The request line and one header, never the blank line that ends them.
     tls.write_all(b"GET /healthz HTTP/1.1\r\nHost: hub\r\n")
         .unwrap();
