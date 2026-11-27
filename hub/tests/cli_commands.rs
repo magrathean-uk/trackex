@@ -567,6 +567,8 @@ fn cli_remove_data_never_recurses_into_pre_upgrade() {
     std::fs::create_dir(&snapshots).unwrap();
     let snapshot = snapshots.join("trackex-20260101T000000Z.sqlite");
     std::fs::write(&snapshot, "older").unwrap();
+    // Finder's folder file is no reason to refuse.
+    std::fs::write(snapshots.join(".DS_Store"), "").unwrap();
     let recovery = Hub::at(snapshots.join("recovery"), snapshots.join("recovery"));
     let mut serving = recovery.spawn_serve_until("listening on");
     let refused = hub.run(&["remove-data", "--yes"]);

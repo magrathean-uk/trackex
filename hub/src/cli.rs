@@ -525,9 +525,15 @@ fn removal_plan(
         tls::KEY_FILE.to_owned(),
         tls::IDENTITY_LOCK_FILE.to_owned(),
         "service-update-pending".to_owned(),
+        "service-update-pending.new".to_owned(),
+        crate::setup::LINGER_MARKER.to_owned(),
+        format!("{}.tmp", tls::CERT_FILE),
+        format!("{}.tmp", tls::KEY_FILE),
         ".DS_Store".to_owned(),
     ]);
     own.extend(name(config_path));
+    // A config write setup left half done.
+    own.extend(name(config_path).map(|c| format!("{c}.new")));
     let mut plan = RemovalPlan {
         files: Vec::new(),
         snapshots: None,
@@ -536,7 +542,9 @@ fn removal_plan(
         let path = dir.join(&entry);
         if entry == "pre-upgrade" && file_type.is_dir() {
             for (snapshot, file_type) in entries(&path)? {
-                if !(file_type.is_file() && is_snapshot_file(&snapshot)) {
+                if !(file_type.is_file()
+                    && (is_snapshot_file(&snapshot) || snapshot == ".DS_Store"))
+                {
                     return Ok(Err(format!("pre-upgrade/{snapshot}")));
                 }
                 plan.files.push(path.join(snapshot));
@@ -548,6 +556,10 @@ fn removal_plan(
             return Ok(Err(entry));
         }
     }
+    // The config goes last: a removal that fails halfway keeps it, so a rerun still knows the
+    // database's name and finds the rest the hub's.
+    let config = dir.join(name(config_path).unwrap_or_default());
+    plan.files.sort_by_key(|f| *f == config);
     Ok(Ok(plan))
 }
 
