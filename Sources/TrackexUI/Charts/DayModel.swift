@@ -90,8 +90,13 @@ public final class DayModel {
                 showPending(pendingTicket)
                 return
             }
-            // Read after the day, so a purge made while it was read still applies to its points.
-            let rules = try await history.clipRules()
+            // Read after the day, so a purge made while it was read still applies to its points. A newer revision
+            // announced while this ran is read before anything is shown (round 3 medium 4).
+            var rules = try await history.clipRules()
+            for _ in 0..<3 {
+                guard let latest = latestRulesRevision, let read = rules.revision, read < latest else { break }
+                rules = try await history.clipRules()
+            }
             note(rules.revision)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
