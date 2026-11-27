@@ -80,6 +80,13 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         return (model, tiles)
     }
 
+    @Test func mapDateUsesGregorianComponentsInTheDeviceTimeZone() throws {
+        var calendar = Calendar(identifier: .buddhist)
+        calendar.timeZone = try #require(TimeZone(secondsFromGMT: -3600))
+        let now = Date(timeIntervalSince1970: 0)
+        #expect(MapTileMode.today(now: now, calendar: calendar) == LocalDay("1969-12-31"))
+    }
+
     @Test func aLargeAllTimeHistoryDrawsFromTilesWithTodayAndPendingOnTop() async {
         let history = bigHistory(days: 30, vertices: 1_000)
         let today = history[3].date
