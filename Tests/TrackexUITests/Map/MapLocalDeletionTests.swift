@@ -34,6 +34,35 @@ import TrackexCore
         await reload.value
     }
 
+    /// #170: the day is deleted while a reload's read is already waiting on the hub; the history-change notice
+    /// (`reloadIfStale(maxAge: 0)`) finds the map busy, yet the day leaves the drawing and taps at once, and the read
+    /// that then finishes cannot bring it back.
+    @Test func aDayDeletedWhileAReadIsInFlightLeavesAtOnceAndStaysGone() async {
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let deleted = history[5].date
+        let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])
+        let model = MapModel(history: stub, zones: nil, tiles: StubTiles(RouteTileRefresh(tilesAllowed: false, pending: [])))
+        await model.load()
+        #expect(model.open(at: MapFixture.coordinate(500, 250), toleranceMetres: 20) == deleted)
+        model.openedDay = nil
+
+        await stub.holdNextTracks()
+        let reload = Task { await model.reload() }
+        let deadline = Date().addingTimeInterval(5)
+        while await !stub.isHolding, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        #expect(await stub.isHolding)
+        // The held read took its value before the deletion: it still holds the day.
+        await stub.deleteDay(deleted)
+        await model.reloadIfStale(maxAge: 0)
+        #expect(!model.locallyDrawnDays(today: nil).map(\.date).contains(deleted))
+        #expect(model.open(at: MapFixture.coordinate(500, 250), toleranceMetres: 20) == nil)
+
+        await stub.release()
+        await reload.value
+        #expect(!model.locallyDrawnDays(today: nil).map(\.date).contains(deleted))
+        #expect(model.locallyDrawnDays(today: nil).count == 29)
+    }
+
     /// The review's pending case: the day has two fixes pending upload, read with the tiles' last refresh.
     /// After the deletion (unconfirmed, tracks stalled) the old pending line neither draws nor takes a tap.
     @Test func aDeletedDaysPendingPointsLeaveEveryDrawingAndTapBeforeTheNextRefresh() async {
