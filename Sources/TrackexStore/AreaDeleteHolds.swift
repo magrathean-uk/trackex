@@ -53,23 +53,23 @@ struct AreaDeleteHolds {
     }
 
     mutating func run(_ db: Database) throws {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT p.id, p.source, p.t_ms, p.lat, p.lon, p.break_before, u.batch_id, u.held_by,
+        // Without the index hint SQLite can scan every pending row to find the batched rows.
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT p.id, p.source, p.t_ms, p.lat, p.lon, p.break_before, u.held_by,
                    b.state AS batch_state, d.state AS hold_state
-            FROM point p JOIN pending_upload u ON u.point_id = p.id
+            FROM pending_upload u INDEXED BY pending_upload_batch JOIN point p ON p.id = u.point_id
             LEFT JOIN outbox_operation b ON b.id = u.batch_id
             LEFT JOIN outbox_operation d ON d.id = u.held_by
+            WHERE u.batch_id IS NOT NULL
             """)
-        var unsentRemoved: [(source: String, tMs: Int64)] = []
-        for row in rows {
+        var unsentRemoved = try removedUnbatched(db)
+        while let row = try rows.next() {
             let id: Int64 = row["id"]
             let batchState: String? = row["batch_state"]
             if removed.contains(id) {
                 if batchState == nil || batchState == "queued" || batchState == "quarantined" {
                     unsentRemoved.append((row["source"], row["t_ms"]))
                 }
-            } else if (row["batch_id"] as Int64?) == nil {
-                continue
             } else if (row["held_by"] as Int64?) != nil, (row["hold_state"] as String?) != "quarantined" {
                 heldEarlier.insert(id)
             } else {
@@ -81,6 +81,21 @@ struct AreaDeleteHolds {
         try planHolds(db)
         try planBreaks(db)
         try planGapBreaks(unsentRemoved, db)
+    }
+
+    private func removedUnbatched(_ db: Database) throws -> [(source: String, tMs: Int64)] {
+        let ids = Array(removed)
+        var result: [(source: String, tMs: Int64)] = []
+        for start in stride(from: 0, to: ids.count, by: 256) {
+            let batch = ids[start..<min(start + 256, ids.count)]
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT p.source, p.t_ms FROM pending_upload u NOT INDEXED JOIN point p ON p.id = u.point_id
+                WHERE u.point_id IN (\(placeholders)) AND u.batch_id IS NULL
+                """, arguments: StatementArguments(batch))
+            result += rows.map { ($0["source"], $0["t_ms"]) }
+        }
+        return result
     }
 
     private mutating func planHolds(_ db: Database) throws {

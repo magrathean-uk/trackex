@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SQLite3
 import Testing
 import TrackexCore
 @testable import TrackexStore
@@ -7,6 +8,26 @@ import TrackexCore
 /// Area purges keep the route discontinuity they made, on the phone and for what it sends the hub
 /// (#19 to #21, #26 to #28, #84). Synthetic points only.
 @Suite struct AreaPurgeBreakTests {
+    @Test func purgePlanningSkipsUnrelatedUnbatchedRows() async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/history/valid/overland-batch--zone-day.json")
+        let samples = try OverlandCodec.decodePoints(Data(contentsOf: fixture)).filter { $0.source == .phone }
+        let sample = try #require(samples.first)
+        let centre = try #require(samples.dropFirst().first)
+        let circle = ZoneCircle(centre: centre.coordinate, radiusMetres: 20)
+        let store = try PhoneStore.inMemory()
+        let emptyWork = try await purgePlanningSteps(store, circle: circle)
+        let points = (0..<512).map { index in
+            var point = sample
+            point.timestamp = sample.timestamp.addingTimeInterval(Double(index))
+            return point
+        }
+        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        try #require(receipt.stored == points.count)
+        let backlogWork = try await purgePlanningSteps(store, circle: circle)
+        #expect(backlogWork <= emptyWork + 2)
+    }
+
     /// A point `metresEast` east of `makePoint`'s track.
     private func east(_ point: Point, _ metresEast: Double) -> Point {
         var p = point
@@ -266,5 +287,21 @@ import TrackexCore
         try await store.markInFlight(head.id)
         try await store.acknowledgeBatch(head.id)
         try await store.markInFlight(selected.id)
+    }
+}
+
+private func purgePlanningSteps(_ store: PhoneStore, circle: ZoneCircle) async throws -> Int {
+    try await store.writer.read { db in
+        var steps = 0
+        try withUnsafeMutablePointer(to: &steps) { count in
+            sqlite3_progress_handler(db.sqliteConnection, 1, { pointer in
+                pointer?.assumingMemoryBound(to: Int.self).pointee += 1
+                return 0
+            }, count)
+            defer { sqlite3_progress_handler(db.sqliteConnection, 0, nil, nil) }
+            var plan = AreaDeleteHolds(circle: circle, removed: [])
+            try plan.run(db)
+        }
+        return steps
     }
 }
