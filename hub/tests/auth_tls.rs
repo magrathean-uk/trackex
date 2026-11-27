@@ -554,6 +554,14 @@ fn auth_tls_pair_back_off_never_refuses_a_valid_invitation() {
 
 /// Serves the hub's app on a loopback listener with `peers`, on its own runtime thread.
 fn serve_in_process(tag: &str, peers: hub::server::Peers) -> (SocketAddr, String, PathBuf) {
+    serve_in_process_with(tag, peers, hub::server::HEADER_READ_TIMEOUT)
+}
+
+fn serve_in_process_with(
+    tag: &str,
+    peers: hub::server::Peers,
+    header_timeout: Duration,
+) -> (SocketAddr, String, PathBuf) {
     let dir = scratch(tag);
     let db = dir.join("hub.sqlite");
     let (cert, key) = tls::paths_for(&db);
@@ -565,12 +573,13 @@ fn serve_in_process(tag: &str, peers: hub::server::Peers) -> (SocketAddr, String
     thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
-            hub::server::serve_tls(
+            hub::server::serve_tls_with_header_timeout(
                 listener,
                 config,
                 peers,
                 hub::cli::app(db),
                 std::future::pending::<()>(),
+                header_timeout,
             )
             .await
             .unwrap();
@@ -610,5 +619,59 @@ fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
             "a refused peer was served"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #107: a client that finishes the TLS handshake and then stalls half way through its request
+/// headers is disconnected at the header deadline instead of holding the connection open.
+#[test]
+fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
+    let (addr, pin, dir) = serve_in_process_with(
+        "header-deadline",
+        hub::server::Peers::All,
+        Duration::from_secs(1),
+    );
+    let provider = Arc::new(ring::default_provider());
+    let verifier = Arc::new(Pin {
+        pin,
+        algorithms: provider.signature_verification_algorithms,
+    });
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = ServerName::IpAddress(addr.ip().into());
+    let conn = ClientConnection::new(Arc::new(config), name).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let tcp = loop {
+        match TcpStream::connect(addr) {
+            Ok(tcp) => break tcp,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    let mut tls = StreamOwned::new(conn, tcp);
+    // The request line and one header, never the blank line that ends them.
+    tls.write_all(b"GET /healthz HTTP/1.1\r\nHost: hub\r\n")
+        .unwrap();
+    let started = Instant::now();
+    let mut reply = Vec::new();
+    let ended = tls.read_to_end(&mut reply);
+    let waited = started.elapsed();
+    if let Err(e) = &ended {
+        assert!(
+            !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "the stalled connection was still open after {waited:?}: {e}"
+        );
+    }
+    assert!(waited < Duration::from_secs(6), "closed after {waited:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -10,6 +10,7 @@ use std::time::Duration;
 use axum::{Json, Router, routing::get};
 use axum_server::accept::Accept;
 use axum_server::tls_rustls::{RustlsAcceptor, RustlsConfig};
+use hyper_util::rt::TokioTimer;
 use serde::Serialize;
 use tokio::net::TcpListener;
 
@@ -94,6 +95,26 @@ pub async fn serve_tls<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    serve_tls_with_header_timeout(listener, tls, peers, app, shutdown, HEADER_READ_TIMEOUT).await
+}
+
+/// How long a client has, after the TLS handshake, to send the request line and headers of an
+/// HTTP/1 request. hyper's own default is inactive without a timer, so a client that finishes the
+/// handshake and then stalls would otherwise hold its connection open.
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// [`serve_tls`] with an explicit HTTP/1 header deadline.
+pub async fn serve_tls_with_header_timeout<F>(
+    listener: std::net::TcpListener,
+    tls: Arc<rustls::ServerConfig>,
+    peers: Peers,
+    app: Router,
+    shutdown: F,
+    header_timeout: Duration,
+) -> std::io::Result<()>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     listener.set_nonblocking(true)?;
     let handle = axum_server::Handle::new();
     let stopper = handle.clone();
@@ -103,9 +124,15 @@ where
     });
     let acceptor =
         RustlsAcceptor::new(RustlsConfig::from_config(tls)).acceptor(PeerFilter { peers });
-    axum_server::from_tcp(listener)?
+    let mut server = axum_server::from_tcp(listener)?
         .acceptor(acceptor)
-        .handle(handle)
+        .handle(handle);
+    server
+        .http_builder()
+        .http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(header_timeout);
+    server
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())
         .await
 }
