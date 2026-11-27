@@ -65,6 +65,8 @@ public actor StoreOutbox: Outbox {
     /// When each batch's last in-process rescue was tried, so a failed one is not repeated sooner
     /// than `staleUploadAge` later.
     var rescueAttempts: [Int64: Date] = [:]
+    /// Deletes this process sent while an earlier upload could still land, and when to send each again (#91).
+    var deleteResends: [Int64: Date] = [:]
     /// Batches whose in-process rescue was refused and whose task then ended with no reply: they wait
     /// for a relaunch (a new outbox), since the hub may still finish that request.
     var lostAfterRefusal: Set<Int64> = []
@@ -236,6 +238,7 @@ public actor StoreOutbox: Outbox {
             case .delete(let target):
                 try await sendDelete(operation.id, target: target)
             case .undoImport:
+                try waitForLandings(operation.id)
                 // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
                 var reply = DeleteKeysReply(deleted: 0, kept: 0)
                 if let keys = try await store.undoKeys(operation: operation.id) {
@@ -243,8 +246,7 @@ public actor StoreOutbox: Outbox {
                     noteReach(nil)
                 }
                 try await step(.replied(operation.id))
-                try await store.acknowledgeDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
-                diagnostics.record("acknowledged", operation: operation.id)
+                try await settleDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).
@@ -286,7 +288,7 @@ public actor StoreOutbox: Outbox {
         } catch is OutboxWaiting {
             throw OutboxWaiting()  // handed to a background task, which holds the points now
         } catch {
-            try? await store.releaseHandoff(operation.id)
+            try? await store.releaseHandoff(operation.id, mayLand: Self.mayLand(after: error))
             throw error
         }
     }

@@ -10,7 +10,8 @@ enum Schema {
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
-        "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off"
+        "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
+        "0021-outbox-landing-window"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -294,6 +295,11 @@ enum Schema {
                 ALTER TABLE outbox_operation ADD COLUMN handed_off INTEGER NOT NULL DEFAULT 0;
                 UPDATE outbox_operation SET handed_off = 1 WHERE state = 'acknowledged';
                 """)
+        }
+        m.registerMigration("0021-outbox-landing-window") { db in
+            // Until when a request a transport sent for this batch, and that ended without the hub confirming it, may
+            // still land (#91): a delete queued behind the batch is confirmed only by a reply received after it.
+            try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN landing_until_ms INTEGER")
         }
         return m
     }

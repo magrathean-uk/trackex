@@ -60,6 +60,18 @@ extension StoreOutbox {
         try? await store.settleHandoffs(live: live)
     }
 
+    /// Whether a request that ended with `error` may still land on the hub (#91): false when the hub answered it, or
+    /// when nothing was sent (no pairing, the pin did not match).
+    static func mayLand(after error: any Error) -> Bool {
+        switch error {
+        case HubError.rejected, HubError.server, HubError.unauthorized, HubError.malformedReply, HubError.pinMismatch,
+             HubError.notPaired:
+            false
+        default:
+            true
+        }
+    }
+
     func acknowledgeSent(_ operation: Int64) async throws {
         try await step(.replied(operation))
         try await store.acknowledgeBatch(operation)

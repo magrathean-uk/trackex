@@ -82,7 +82,9 @@ extension PhoneStore {
     public func withCurrentBatch<T>(
         _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
     ) throws -> T {
-        try writer.write { db in
+        let nowMs = clock().storeMilliseconds
+        return try writer.write { db in
+            try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
             let result = try body(Self.batchUpload(id, db))
@@ -95,8 +97,12 @@ extension PhoneStore {
     /// failed or got no reply, a failed unverified resend): no transport holds it now, so a zone written before the
     /// retry withdraws a covered fix from it. A fix the transport did deliver stays on the hub, as one acknowledged
     /// before the zone would.
-    public func releaseHandoff(_ id: Int64) async throws {
+    /// `mayLand` is false only when the hub answered the request or it was never sent; otherwise the request may still
+    /// land (`openLandingWindow`).
+    public func releaseHandoff(_ id: Int64, mayLand: Bool = true) async throws {
+        let nowMs = clock().storeMilliseconds
         try await writer.write { db in
+            if mayLand { try Self.openLandingWindow(id, nowMs: nowMs, db) }
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ? AND state = 'in_flight'", arguments: [id])
         }
     }
@@ -105,7 +111,12 @@ extension PhoneStore {
     /// holds it. An earlier process's in-process request ended with that process, and a background task that is
     /// gone delivered nothing this process can still be told about.
     public func settleHandoffs(live: Set<Int64>) async throws {
+        let nowMs = clock().storeMilliseconds
         try await writer.write { db in
+            let ended = try Int64.fetchAll(db, sql: "SELECT id FROM outbox_operation WHERE state = 'in_flight' AND handed_off = 1")
+            for id in ended where !live.contains(id) {
+                try Self.openLandingWindow(id, nowMs: nowMs, db)
+            }
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE state = 'in_flight'")
             for id in live {
                 try db.execute(sql: "UPDATE outbox_operation SET handed_off = 1 WHERE id = ? AND state = 'in_flight'", arguments: [id])
@@ -118,6 +129,29 @@ extension PhoneStore {
     /// sent again), is caught here instead of by that zone write. Only this batch is read (round 4 medium 2).
     private static func withdrawCovered(batch id: Int64, _ db: Database) throws {
         try ZoneCoverage.withdrawUploads(inside: try GRDBZoneStore.circles(db), batch: id, db)
+    }
+
+    /// How long a request may still land on the hub after its transport ended without a reply (#91). The hub commits a
+    /// request once it has read the whole body, within its 5 s database busy timeout; two minutes is wide margin for a
+    /// slow hub, short enough that a delete held behind it does not keep live points waiting long.
+    public static let landingWindow: TimeInterval = 120
+
+    /// A transport that held the batch ended without the hub confirming its request, which may still land: a delete
+    /// queued behind the batch is confirmed only by a reply received after `landingWindow` from now
+    /// (`acknowledgeDelete`). Nothing when no transport held it.
+    static func openLandingWindow(_ id: Int64, nowMs: Int64, _ db: Database) throws {
+        let until = nowMs + Int64(landingWindow * 1000)
+        try db.execute(sql: """
+            UPDATE outbox_operation SET landing_until_ms = MAX(COALESCE(landing_until_ms, 0), ?)
+            WHERE id = ? AND kind = 'batch' AND handed_off = 1
+            """, arguments: [until, id])
+    }
+
+    /// A background task the outbox cancelled after an in-process rescue confirmed its batch: its own request may
+    /// still land (`openLandingWindow`).
+    public func cancelledHandoff(_ id: Int64) async throws {
+        let nowMs = clock().storeMilliseconds
+        try await writer.write { db in try Self.openLandingWindow(id, nowMs: nowMs, db) }
     }
 
     private static func markHandedOff(_ id: Int64, _ db: Database) throws {

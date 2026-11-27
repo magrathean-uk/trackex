@@ -83,6 +83,11 @@ import TrackexStore
         rig.clock.advance(10)
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(5), .ingest(3), .ingest(3), .deleteDay(outboxDay2)])
+        // The first upload got no reply and may still land with day 2's points (#91): the delete goes again after.
+        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 2))
+        rig.clock.advance(PhoneStore.landingWindow)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls.last == .deleteDay(outboxDay2))
         #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 2, hubDeleted: 0))
         #expect(await rig.hub.stored.count == 3)
     }

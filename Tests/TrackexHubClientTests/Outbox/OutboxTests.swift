@@ -59,7 +59,13 @@ import TrackexStore
 
         rig.clock.advance(10)
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .ingest(3), .ingest(3), .deleteDay(outboxDay2), .ingest(2)])
+        // The unreachable send may still land (#91): the delete goes again once it cannot, and the newer points wait.
+        #expect(await rig.hub.calls == [.ingest(3), .ingest(3), .ingest(3), .deleteDay(outboxDay2)])
+        rig.clock.advance(PhoneStore.landingWindow)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [
+            .ingest(3), .ingest(3), .ingest(3), .deleteDay(outboxDay2), .deleteDay(outboxDay2), .ingest(2)
+        ])
         #expect(await rig.outbox.nextRetry == nil)
         #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
     }

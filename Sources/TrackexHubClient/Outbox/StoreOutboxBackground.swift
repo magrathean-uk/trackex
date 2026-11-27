@@ -66,7 +66,7 @@ extension StoreOutbox {
             } else if try await store.countUnverifiedRefusal(operation) >= Self.maxUnverifiedRefusals {
                 try await refused(operation, code: Self.unverifiedRefusalCode)
             } else {
-                try? await store.releaseHandoff(operation)
+                try? await store.releaseHandoff(operation, mayLand: false)
                 failed()
                 return false
             }
@@ -123,7 +123,7 @@ extension StoreOutbox {
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             try await refused(operation, code: code)
         } catch {
-            try? await store.releaseHandoff(operation)
+            try? await store.releaseHandoff(operation, mayLand: Self.mayLand(after: error))
             throw error
         }
     }
@@ -208,6 +208,8 @@ extension StoreOutbox {
         try await store.acknowledgeBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
         await uploader.cancelUploads(operation)
+        // The cancelled task's request may already be at the hub (#91).
+        try await store.cancelledHandoff(operation)
     }
 
     func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
