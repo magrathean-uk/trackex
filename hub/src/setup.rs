@@ -760,6 +760,17 @@ fn bootstrap(sys: &mut dyn System, domain: &str, plist: &str) -> Result<(), CliE
     }
 }
 
+/// An installed per-user unit, looked for where this session says it lives and where a session
+/// without `XDG_CONFIG_HOME` puts it.
+fn existing_user_unit(host: &Host, layout: &Layout) -> Option<PathBuf> {
+    [
+        layout.service_file.clone(),
+        host.home.join(".config/systemd/user").join(SYSTEMD_UNIT),
+    ]
+    .into_iter()
+    .find(|unit| unit.symlink_metadata().is_ok())
+}
+
 fn install_systemd(
     host: &Host,
     layout: &Layout,
@@ -786,6 +797,17 @@ fn install_systemd(
         .run("systemctl", &["--user", "show-environment"])
         .is_ok_and(|r| r.success);
     if !user_manager {
+        // A user service installed earlier (here or from a session with another XDG_CONFIG_HOME)
+        // still wins: a second, system-wide one would fight it for the port at every boot.
+        if let Some(existing) = existing_user_unit(host, layout) {
+            return Err(CliError(format!(
+                "{} already runs the hub as a user service, but this session cannot reach your \
+                 systemd user manager, so no second service was set up; run trackex-hub setup \
+                 from your own login session (not through sudo or su, and with the same \
+                 XDG_CONFIG_HOME as the first install)",
+                existing.display()
+            )));
+        }
         write_if_changed(&unit, &system_definition)?;
         let command = system_unit_command(&unit, &system_name, &layout.system_unit_dir);
         return Ok(Installed::NeedsSudo { unit, command });

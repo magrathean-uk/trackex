@@ -852,6 +852,43 @@ fn setup_delete_data_refuses_a_nested_database() {
     assert!(nested.exists());
 }
 
+/// #119: an installed user service takes precedence when this session cannot reach its manager,
+/// whichever config home the first install used; no competing system unit is offered.
+#[test]
+fn setup_does_not_offer_a_second_service_when_the_user_manager_is_unreachable() {
+    for xdg_second_session in [false, true] {
+        let home = scratch(&format!("manager-gone-{xdg_second_session}"));
+        let first = host(Os::Linux, &home);
+        let mut layout = Layout::for_host(&first);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let exe = exe(&home);
+        setup::install(&first, &layout, &exe, &options(), &mut Fake::linux()).unwrap();
+        assert!(layout.service_file.exists());
+
+        // The next session sees another XDG_CONFIG_HOME and cannot reach the manager.
+        let mut second = host(Os::Linux, &home);
+        if xdg_second_session {
+            second.xdg_config_home = Some(home.join("elsewhere"));
+        }
+        let mut layout = Layout::for_host(&second);
+        layout.system_unit_dir = home.join("etc-systemd-system");
+        let mut fake = Fake {
+            failing: vec!["systemctl --user"],
+            ..Fake::linux()
+        };
+        let error = setup::install(&second, &layout, &exe, &options(), &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("already runs the hub"), "{error}");
+        assert!(error.contains("login session"), "{error}");
+        assert!(
+            !home.join("trackex-hub/trackex-hub-tester.service").exists()
+                && !layout.data_dir.join("trackex-hub-tester.service").exists(),
+            "a system unit was written beside an existing user service"
+        );
+    }
+}
+
 fn parse(args: &[&str]) -> Result<Command, String> {
     cli::parse(args.iter().map(OsString::from)).map(|i| i.command)
 }
@@ -1051,13 +1088,17 @@ fn setup_writes_private_files_whatever_the_umask() {
         );
         if os == Os::Linux {
             assert_eq!(mode(&home.join(".config")), 0o700);
-            // The sudo fallback's unit too.
+            // The sudo fallback's unit too (a fresh install: an existing user unit refuses it).
+            let home = scratch("umask-fallback");
+            let fresh = self::host(os, &home);
+            let mut layout = Layout::for_host(&fresh);
+            layout.system_unit_dir = home.join("etc-systemd-system");
             let mut fake = Fake {
                 failing: vec!["systemctl --user"],
                 ..Fake::linux()
             };
             let Installed::NeedsSudo { unit, .. } =
-                setup::install(&host, &layout, &exe(&home), &options(), &mut fake).unwrap()
+                setup::install(&fresh, &layout, &exe(&home), &options(), &mut fake).unwrap()
             else {
                 panic!("expected NeedsSudo");
             };
