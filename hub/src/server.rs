@@ -99,7 +99,7 @@ where
 }
 
 /// How long a client has, after the TLS handshake, to send the request line and headers of an
-/// HTTP/1 request. hyper's own default is inactive without a timer, so a client that finishes the
+/// HTTP/1 request, counted from the end of the handshake. hyper's own default is inactive without a timer, so a client that finishes the
 /// handshake and then stalls would otherwise hold its connection open.
 pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -124,9 +124,13 @@ where
     });
     let acceptor =
         RustlsAcceptor::new(RustlsConfig::from_config(tls)).acceptor(PeerFilter { peers });
+    // HTTP/1 only, as the hub's ALPN says: otherwise the protocol detector reads the first bytes
+    // before the connection (and so its header timer) exists, and a client that finishes TLS and
+    // then sends nothing is never timed out.
     let mut server = axum_server::from_tcp(listener)?
         .acceptor(acceptor)
-        .handle(handle);
+        .handle(handle)
+        .http1_only();
     server
         .http_builder()
         .http1()

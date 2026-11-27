@@ -675,3 +675,138 @@ fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
     assert!(waited < Duration::from_secs(6), "closed after {waited:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pinned TLS client on `addr` (retrying while the server thread starts).
+fn tls_client(addr: SocketAddr, pin: &str) -> StreamOwned<ClientConnection, TcpStream> {
+    let provider = Arc::new(ring::default_provider());
+    let verifier = Arc::new(Pin {
+        pin: pin.to_owned(),
+        algorithms: provider.signature_verification_algorithms,
+    });
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = ServerName::IpAddress(addr.ip().into());
+    let conn = ClientConnection::new(Arc::new(config), name).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let tcp = loop {
+        match TcpStream::connect(addr) {
+            Ok(tcp) => break tcp,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    tcp.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    StreamOwned::new(conn, tcp)
+}
+
+/// Review: a client that completes the TLS handshake and then sends no HTTP bytes at all was
+/// never timed out, because the protocol detector reads before the header timer exists.
+#[test]
+fn auth_tls_a_handshake_followed_by_silence_is_cut_off_at_the_deadline() {
+    let (addr, pin, dir) = serve_in_process_with(
+        "silence-deadline",
+        hub::server::Peers::All,
+        Duration::from_secs(1),
+    );
+    let mut tls = tls_client(addr, &pin);
+    while tls.conn.is_handshaking() {
+        tls.conn.complete_io(&mut tls.sock).unwrap();
+    }
+    let started = Instant::now();
+    let mut reply = Vec::new();
+    let ended = tls.read_to_end(&mut reply);
+    let waited = started.elapsed();
+    if let Err(e) = &ended {
+        assert!(
+            !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+            "the silent connection was still open after {waited:?}: {e}"
+        );
+    }
+    assert!(waited < Duration::from_secs(6), "closed after {waited:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The deadline is for the headers only: a valid 1,000-point upload whose headers arrive at once
+/// and whose body takes longer than the deadline still succeeds.
+#[test]
+fn auth_tls_a_slow_body_after_prompt_headers_is_not_cut_off() {
+    let (addr, pin, dir) =
+        serve_in_process_with("slow-body", hub::server::Peers::All, Duration::from_secs(1));
+    // A paired device: the server thread has created the database by the time the first pairing
+    // request is answered, so the invitation goes in through the store like the CLI's would.
+    let db = dir.join("hub.sqlite");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let store = loop {
+        match Store::open(&db) {
+            Ok(store) => break store,
+            Err(e) => {
+                assert!(Instant::now() < deadline, "{e}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let code = token::new_secret();
+    hub::store::invitations::insert_invitation(
+        store.conn(),
+        &token::sha256(code.as_bytes()),
+        now,
+        now + 3_600_000,
+    )
+    .unwrap();
+    let pair = https(
+        addr,
+        &pin,
+        &post(
+            "/v1/pair",
+            None,
+            &format!(r#"{{"code":"{code}","device_name":"slow-body"}}"#),
+        ),
+    )
+    .unwrap();
+    assert_eq!(reply_status(&pair), 200, "{pair}");
+    let bearer = member(&pair, "token");
+
+    let features: Vec<String> = (0..1000)
+        .map(|i| {
+            format!(
+                r#"{{"type":"Feature","geometry":{{"type":"Point","coordinates":[{},{}]}},"properties":{{"timestamp":"2026-06-14T07:{:02}:{:02}Z","device_id":"slow","trackex_source":"phone"}}}}"#,
+                20.0 + f64::from(i) * 1e-5,
+                10.0 + f64::from(i) * 1e-5,
+                i / 60,
+                i % 60
+            )
+        })
+        .collect();
+    let body = format!(r#"{{"locations":[{}]}}"#, features.join(","));
+    let head = format!(
+        "POST /v1/ingest/overland HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\
+         Authorization: Bearer {bearer}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let mut tls = tls_client(addr, &pin);
+    tls.write_all(head.as_bytes()).unwrap();
+    let started = Instant::now();
+    for chunk in body.as_bytes().chunks(body.len() / 4 + 1) {
+        thread::sleep(Duration::from_millis(600));
+        tls.write_all(chunk).unwrap();
+    }
+    assert!(started.elapsed() > Duration::from_secs(2));
+    let mut reply = String::new();
+    tls.read_to_string(&mut reply).unwrap();
+    assert_eq!(reply_status(&reply), 200, "{reply}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
