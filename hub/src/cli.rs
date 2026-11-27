@@ -474,26 +474,45 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
         }
     };
     // Checked under the lock, so what is removed is what was checked.
-    if let Some(other) = foreign_entry(&dir, config_path, &database)? {
-        return Err(refuse(format!(
+    let plan = removal_plan(&dir, config_path, &database)?.map_err(|other| {
+        refuse(format!(
             "{} holds {other:?}, which is not the hub's",
             dir.display()
-        )));
+        ))
+    })?;
+    // One entry at a time and never recursively: what was not checked is never removed.
+    let remove = |path: &Path, result: std::io::Result<()>| {
+        result.map_err(|e| CliError(format!("cannot delete {}: {e}", path.display())))
+    };
+    for file in &plan.files {
+        remove(file, std::fs::remove_file(file))?;
     }
-    std::fs::remove_dir_all(&dir)
-        .map_err(|e| CliError(format!("cannot delete {}: {e}", dir.display())))?;
+    if let Some(snapshots) = &plan.snapshots {
+        remove(snapshots, std::fs::remove_dir(snapshots))?;
+    }
+    remove(&dir, std::fs::remove_dir(&dir))?;
     println!("deleted {}", dir.display());
     Ok(())
 }
 
-/// The first entry of the hub directory `dir` that a hub does not write there: its config, the
-/// database with its SQLite sidecars and lock, the TLS key, certificate and their lock, the pre-upgrade
-/// snapshots and setup's update marker (and Finder's `.DS_Store`).
-fn foreign_entry(
+/// What `remove-data` deletes: the hub's regular files, snapshot files included, and the
+/// snapshot directory, which is emptied first.
+struct RemovalPlan {
+    files: Vec<PathBuf>,
+    snapshots: Option<PathBuf>,
+}
+
+/// The files to delete from the hub directory `dir`, or the first entry that is not the hub's:
+/// a regular file other than its config, the database with its SQLite sidecars and lock, the TLS
+/// key, certificate and their lock, setup's update marker and Finder's `.DS_Store`, or anything
+/// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file). Symbolic
+/// links and other directories are never the hub's, so a hub running from a copy under
+/// `pre-upgrade/` keeps it.
+fn removal_plan(
     dir: &Path,
     config_path: &Path,
     database: &Path,
-) -> Result<Option<String>, CliError> {
+) -> Result<Result<RemovalPlan, String>, CliError> {
     let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
     let db = name(database).unwrap_or_default();
     let mut own: Vec<String> = ["-wal", "-shm", "-journal", ".lock"]
@@ -505,23 +524,74 @@ fn foreign_entry(
         tls::CERT_FILE.to_owned(),
         tls::KEY_FILE.to_owned(),
         tls::IDENTITY_LOCK_FILE.to_owned(),
+        "service-update-pending".to_owned(),
+        ".DS_Store".to_owned(),
     ]);
     own.extend(name(config_path));
-    own.extend(
-        ["pre-upgrade", "service-update-pending", ".DS_Store"]
-            .iter()
-            .map(|s| (*s).to_owned()),
-    );
-    let entries = std::fs::read_dir(dir)
-        .map_err(|e| CliError(format!("cannot read {}: {e}", dir.display())))?;
-    for entry in entries {
-        let entry = entry.map_err(|e| CliError(format!("cannot read {}: {e}", dir.display())))?;
-        let entry = entry.file_name().to_string_lossy().into_owned();
-        if !own.contains(&entry) {
-            return Ok(Some(entry));
+    let mut plan = RemovalPlan {
+        files: Vec::new(),
+        snapshots: None,
+    };
+    for (entry, file_type) in entries(dir)? {
+        let path = dir.join(&entry);
+        if entry == "pre-upgrade" && file_type.is_dir() {
+            for (snapshot, file_type) in entries(&path)? {
+                if !(file_type.is_file() && is_snapshot_file(&snapshot)) {
+                    return Ok(Err(format!("pre-upgrade/{snapshot}")));
+                }
+                plan.files.push(path.join(snapshot));
+            }
+            plan.snapshots = Some(path);
+        } else if file_type.is_file() && own.contains(&entry) {
+            plan.files.push(path);
+        } else {
+            return Ok(Err(entry));
         }
     }
-    Ok(None)
+    Ok(Ok(plan))
+}
+
+/// The names and types (not followed through links) of the entries of `dir`.
+fn entries(dir: &Path) -> Result<Vec<(String, std::fs::FileType)>, CliError> {
+    let failed = |e: std::io::Error| CliError(format!("cannot read {}: {e}", dir.display()));
+    std::fs::read_dir(dir)
+        .map_err(failed)?
+        .map(|entry| {
+            let entry = entry.map_err(failed)?;
+            let file_type = entry.file_type().map_err(failed)?;
+            Ok((entry.file_name().to_string_lossy().into_owned(), file_type))
+        })
+        .collect()
+}
+
+/// A pre-upgrade snapshot's name (`trackex-YYYYMMDDTHHMMSSZ.sqlite`, [`backup::snapshot_name`]),
+/// or the staging name a crashed snapshot leaves (`.<snapshot name>.<pid>-<n>.partial`).
+fn is_snapshot_file(name: &str) -> bool {
+    let snapshot = |n: &str| {
+        n.strip_prefix("trackex-")
+            .and_then(|n| n.strip_suffix("Z.sqlite"))
+            .is_some_and(|stamp| {
+                let b = stamp.as_bytes();
+                b.len() == 15
+                    && b[8] == b'T'
+                    && b.iter()
+                        .enumerate()
+                        .all(|(i, c)| i == 8 || c.is_ascii_digit())
+            })
+    };
+    if let Some(staged) = name
+        .strip_prefix('.')
+        .and_then(|n| n.strip_suffix(".partial"))
+        && let Some((snapshot_name, run)) = staged.rsplit_once('.')
+    {
+        return snapshot(snapshot_name)
+            && run.split_once('-').is_some_and(|(pid, n)| {
+                [pid, n]
+                    .iter()
+                    .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+            });
+    }
+    snapshot(name)
 }
 
 fn now_ms() -> i64 {
@@ -1974,4 +2044,30 @@ pub fn connection_ready(conn: &Connection) -> Result<(), String> {
     })
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod remove_data_tests {
+    use super::*;
+    #[test]
+    fn cli_remove_data_recognises_only_snapshot_names() {
+        assert!(is_snapshot_file("trackex-20260101T000000Z.sqlite"));
+        assert!(is_snapshot_file(&crate::backup::snapshot_name(
+            1_781_434_800_000
+        )));
+        assert!(is_snapshot_file(
+            ".trackex-20260101T000000Z.sqlite.123-4.partial"
+        ));
+        for name in [
+            "trackex.sqlite",
+            "trackex-20260101T000000Z.sqlite-wal",
+            "trackex-20260101X000000Z.sqlite",
+            "trackex-2026010T000000Z.sqlite",
+            ".trackex-20260101T000000Z.sqlite.partial",
+            ".trackex-20260101T000000Z.sqlite.12-.partial",
+            "recovery",
+        ] {
+            assert!(!is_snapshot_file(name), "{name}");
+        }
+    }
 }

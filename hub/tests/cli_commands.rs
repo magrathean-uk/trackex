@@ -556,6 +556,64 @@ fn cli_remove_data_is_refused_while_a_hub_holds_the_database() {
     assert!(!other.dir.exists());
 }
 
+/// Round 2 review (blocker): `pre-upgrade/` was accepted by name and removed recursively, so a
+/// recovery hub running from a copy under it lost its database. Only snapshot files are taken
+/// out of it, one by one; anything else there, a directory above all, refuses the removal.
+#[test]
+fn cli_remove_data_never_recurses_into_pre_upgrade() {
+    let hub = Hub::nested("remove-data-recovery");
+    drop(Store::open(&hub.db()).unwrap());
+    let snapshots = hub.dir.join("pre-upgrade");
+    std::fs::create_dir(&snapshots).unwrap();
+    let snapshot = snapshots.join("trackex-20260101T000000Z.sqlite");
+    std::fs::write(&snapshot, "older").unwrap();
+    let recovery = Hub::at(snapshots.join("recovery"), snapshots.join("recovery"));
+    let mut serving = recovery.spawn_serve_until("listening on");
+    let refused = hub.run(&["remove-data", "--yes"]);
+    let kept = recovery.db().exists() && snapshot.exists() && hub.db().exists();
+    let _ = serving.kill();
+    let _ = serving.wait();
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
+    assert!(
+        text(&refused.stderr).contains("recovery"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert!(
+        kept,
+        "a recovery hub's files under pre-upgrade were removed"
+    );
+
+    // A stray file among the snapshots refuses too.
+    // The recovery hub gone, with the outer lock it left beside its directory.
+    std::fs::remove_dir_all(snapshots.join("recovery")).unwrap();
+    for entry in std::fs::read_dir(&snapshots).unwrap() {
+        let path = entry.unwrap().path();
+        if path
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".recovery")
+        {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    std::fs::write(snapshots.join("notes.txt"), "mine").unwrap();
+    let stray = hub.run(&["remove-data", "--yes"]);
+    assert_eq!(stray.status.code(), Some(1));
+    assert!(
+        text(&stray.stderr).contains("notes.txt"),
+        "{}",
+        text(&stray.stderr)
+    );
+    assert!(snapshot.exists());
+
+    std::fs::remove_file(snapshots.join("notes.txt")).unwrap();
+    let removed = hub.run(&["remove-data", "--yes"]);
+    assert!(removed.status.success(), "{}", text(&removed.stderr));
+    assert!(!hub.dir.exists());
+}
+
 /// Issue #2: `migrate` refuses while something already listens on the configured address (a
 /// running hub from before the lock holds no lock, but it holds its address).
 #[test]
