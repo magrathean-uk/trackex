@@ -40,7 +40,7 @@ The Swift values are `Contract` in `Sources/TrackexCore/Seams/Contract.swift`; t
 
 ### Geometry definitions
 - Distance between two points: haversine with the Earth radius above.
-- Local projection: equirectangular around an origin: `x = R * cos(lat0) * (lon - lon0)`, `y = R * (lat - lat0)` (radians). Point-to-edge and chord distances are planar in this projection; for a circle the origin is the circle centre; simplification uses the projection of interface 3 rule 6.
+- Local projection: equirectangular around an origin: `x = R * cos(lat0) * (lon - lon0)`, `y = R * (lat - lat0)` (radians). Point-to-edge and chord distances are planar in this projection; for a circle the origin is the circle centre; simplification uses the projection of interface 3 rule 6. Longitude runs the short way round: a point's `lon` is taken within 180 degrees of `lon0`, and a raw edge's second end within 180 degrees of its first, the pair then moved together by whole turns so that its midpoint lies within 180 degrees of `lon0`, so an edge measures the same whichever end comes first (`reference.edge_circle_gap`).
 - Gap between a point or raw edge and a circle: the planar distance from the circle centre to the point or closed segment, minus the radius. A raw edge "crosses" a circle when its gap is negative; a point is "inside" when its gap is negative.
 
 ## Interface 1: Point

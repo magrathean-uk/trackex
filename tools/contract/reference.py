@@ -122,11 +122,13 @@ def point_segment_distance(p, a, b):
 
 def edge_circle_gap(a, b, circle):
     """Metres between the raw edge a-b (points) and the circle's rim; negative when it enters."""
-    # b is placed the short way from a and moves with it.
-    a_lon = unwrapped(a["lon"], circle["lon"])
-    b_lon = unwrapped(b["lon"], a["lon"]) + (a_lon - a["lon"])
-    pa = _plane(circle["lat"], circle["lon"], a["lat"], a_lon)
-    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_lon)
+    # b is placed the short way from a; the pair then moves together by the shift that brings its
+    # midpoint within half a world of the centre, so both orders measure alike.
+    b_short = unwrapped(b["lon"], a["lon"])
+    middle = (a["lon"] + b_short) / 2
+    shift = unwrapped(middle, circle["lon"]) - middle
+    pa = _plane(circle["lat"], circle["lon"], a["lat"], a["lon"] + shift)
+    pb = _plane(circle["lat"], circle["lon"], b["lat"], b_short + shift)
     return point_segment_distance((0.0, 0.0), pa, pb) - circle["radius_m"]
 
 

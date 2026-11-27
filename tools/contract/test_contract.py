@@ -246,6 +246,24 @@ class DeleteAreaTests(unittest.TestCase):
         return {"timestamp": ts, "utc_offset_min": offset, "lat": lat, "lon": lon, "source": "phone",
                 "device_id": "d", "event": None, "break_before": False, "keep": False}
 
+    def test_an_antimeridian_edge_breaks_in_either_order(self):
+        """Round 2 review: a short edge across the antimeridian by the pole, 142 m from a 150 m
+        circle's centre, must break whichever end comes first, so tracks and the summary drop it."""
+        circle = {"lat": 89.99, "lon": 0.0, "radius_m": 150.0}
+        ends = [(89.98, 179.9995), (89.99136, -0.002)]
+        for order in (ends, ends[::-1]):
+            points = []
+            for k, (lat, lon) in enumerate(order):
+                p = self.fix(f"2026-06-14T23:3{k * 5}:00Z", 0, 0, 0)
+                p.update(lat=lat, lon=lon, source="gpx", speed=1.0)
+                points.append(p)
+            remaining, deleted = ref.delete_area(points, circle)
+            self.assertEqual(deleted, 0)
+            day = ref.by_day(remaining)["2026-06-14"]
+            self.assertTrue(all(len(s) < 2 for s in ref.segments(day)), order)
+            summary = ref.day_summary("2026-06-14", day)
+            self.assertEqual((summary["distance_m"], summary["duration_s"]), (0.0, 0), order)
+
     def test_a_same_day_edge_split_by_another_days_fix_breaks(self):
         """Issue #113: in source order a fix of the next local day lies between two fixes of
         2026-06-14, so neither checked edge meets the circle, yet the day joins them through it."""
