@@ -20,6 +20,12 @@ pub const KEEP_MARGIN_M: f64 = TOLERANCES_M[3];
 pub const SEGMENT_GAP_MS: i64 = 600_000;
 /// A higher-priority point within this time hides a point, milliseconds.
 pub const OVERLAP_GAP_MS: i64 = 120_000;
+/// Longest simplified chord, metres: a tile draws no segment of 5 km or more (`geo::tiles`), so
+/// a chord replacing a continuous run of shorter edges stays well under that and the route keeps
+/// drawing; a single raw edge that long is a genuine gap and stays undrawn.
+pub const MAX_CHORD_M: f64 = 4_000.0;
+/// Largest radius of a zone or deleted circle, metres.
+pub const MAX_CIRCLE_RADIUS_M: f64 = 5000.0;
 /// `VISIT_RADIUS_M` for the `visits` count per line.
 pub const VISIT_RADIUS_M: f64 = 50.0;
 
@@ -44,8 +50,28 @@ pub fn haversine_m(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     2.0 * EARTH_RADIUS_M * h.sqrt().min(1.0).asin()
 }
 
-/// Local equirectangular metres of `(lat, lon)` around `(lat0, lon0)`.
+/// `lon`, or the same meridian 360 degrees east or west, whichever lies within 180 degrees of
+/// `reference`: longitude differences are taken the short way round, so a circle over the
+/// antimeridian holds the fixes on both sides of it. Away from the antimeridian `lon` is returned
+/// unchanged, so every other value is computed exactly as before.
+pub fn unwrapped(lon: f64, reference: f64) -> f64 {
+    let d = lon - reference;
+    if d > 180.0 {
+        lon - 360.0 * ((d + 180.0) / 360.0).floor()
+    } else if d < -180.0 {
+        lon + 360.0 * ((180.0 - d) / 360.0).floor()
+    } else {
+        lon
+    }
+}
+
+/// Local equirectangular metres of `(lat, lon)` around `(lat0, lon0)`, longitude the short way.
 pub fn project(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
+    plane(lat0, lon0, lat, unwrapped(lon, lon0))
+}
+
+/// [`project`] of a longitude already placed the way it should run (no unwrapping).
+fn plane(lat0: f64, lon0: f64, lat: f64, lon: f64) -> (f64, f64) {
     let x = (lon - lon0).to_radians() * EARTH_RADIUS_M * lat0.to_radians().cos();
     let y = (lat - lat0).to_radians() * EARTH_RADIUS_M;
     (x, y)
@@ -63,10 +89,14 @@ pub fn point_segment_distance(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f6
 }
 
 /// Gap between the edge `a`-`b` (lat, lon) and a circle: centre distance minus radius, metres;
-/// negative when the edge enters the circle.
+/// negative when the edge enters the circle. Longitudes run the short way round.
 pub fn edge_circle_gap(a: (f64, f64), b: (f64, f64), centre: (f64, f64), radius_m: f64) -> f64 {
-    let pa = project(centre.0, centre.1, a.0, a.1);
-    let pb = project(centre.0, centre.1, b.0, b.1);
+    // `b` is placed the short way from `a` and moves with it, so an edge across the antimeridian
+    // is as short as it was walked.
+    let a_lon = unwrapped(a.1, centre.1);
+    let b_lon = unwrapped(b.1, a.1) + (a_lon - a.1);
+    let pa = plane(centre.0, centre.1, a.0, a_lon);
+    let pb = plane(centre.0, centre.1, b.0, b_lon);
     point_segment_distance((0.0, 0.0), pa, pb) - radius_m
 }
 
@@ -179,6 +209,23 @@ mod tests {
         assert_eq!(format_utc_ms(1_781_420_400_250), "2026-06-14T07:00:00.250Z");
         assert!(is_year_month("2026-06") && !is_year_month("2026-00"));
         assert!(is_year("2026") && !is_year("202x"));
+    }
+
+    /// A circle over the antimeridian holds fixes on both sides of it, and an edge across it is
+    /// the short one.
+    #[test]
+    fn history_circle_gaps_take_longitude_the_short_way() {
+        let centre = (0.0, 179.9999);
+        assert!(edge_circle_gap((0.0, -179.9999), (0.0, -179.9999), centre, 100.0) < 0.0);
+        let gap = edge_circle_gap((0.0005, 179.999), (0.0005, -179.999), centre, 100.0);
+        assert!((gap - (55.6 - 100.0)).abs() < 1.0, "{gap}");
+        assert_eq!(unwrapped(10.0, 20.0), 10.0);
+        assert_eq!(unwrapped(-179.0, 179.0), 181.0);
+        assert_eq!(unwrapped(179.0, -179.0), -181.0);
+        assert_eq!(unwrapped(540.0, 0.0), -180.0);
+        // An edge across the meridian opposite the centre stays a short edge half a world away.
+        let far = edge_circle_gap((0.0, 179.9995), (0.0, -179.9995), (0.0, 0.0), 1_000.0);
+        assert!(far > 19_000_000.0, "{far}");
     }
 
     #[test]

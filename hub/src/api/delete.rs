@@ -10,7 +10,12 @@
 //! against the circle. The circle itself is never stored or logged.
 //!
 //! The neighbour relation is the one of `tools/contract/reference.py`: points grouped by source
-//! across all days and devices, each group in (timestamp, device) order.
+//! across all days and devices, each group in (timestamp, device) order. Geometry is drawn per
+//! local day, so with mixed UTC offsets a drawn edge can join two points that are not neighbours
+//! in that order, and a point of another source between two points stops them being joined only
+//! until an import undo removes it. Delete-area therefore also checks every pair of consecutive
+//! points of one source on each day near the circle and applies the same break and `keep` rule to
+//! it (interface 5), so no line at any level enters the cleared circle.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,13 +30,17 @@ use serde::{Deserialize, Serialize};
 use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr};
 use crate::geo::day::rebuild_day;
-use crate::geo::{KEEP_MARGIN_M, edge_circle_gap, parse_date};
+use crate::geo::gaps::DeletedGaps;
+use crate::geo::{
+    KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, SEGMENT_GAP_MS, edge_circle_gap, parse_date, project,
+};
+use crate::store::points::Source;
 use crate::store::{StoreError, geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
 /// Largest accepted delete-area radius, metres.
-pub const MAX_RADIUS_M: f64 = 5000.0;
+pub const MAX_RADIUS_M: f64 = MAX_CIRCLE_RADIUS_M;
 
 /// The only success reply.
 #[derive(Debug, Serialize)]
@@ -52,6 +61,19 @@ impl Circle {
     /// Gap from the edge `a`-`b` (lat, lon) to the rim; negative when the edge enters.
     fn edge_gap(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
         edge_circle_gap(a, b, (self.lat, self.lon), self.radius_m)
+    }
+
+    /// Planar metres of `(lat, lon)` in the projection the gaps are measured in.
+    fn xy(&self, (lat, lon): (f64, f64)) -> (f64, f64) {
+        project(self.lat, self.lon, lat, lon)
+    }
+
+    /// Gap from a box of [`Circle::xy`] coordinates (`[min x, min y, max x, max y]`) to the rim:
+    /// a lower bound for the gap of every edge between points inside it.
+    fn box_gap(&self, b: [f64; 4]) -> f64 {
+        let dx = (b[0].max(0.0) - b[2].min(0.0)).max(0.0);
+        let dy = (b[1].max(0.0) - b[3].min(0.0)).max(0.0);
+        dx.hypot(dy) - self.radius_m
     }
 }
 
@@ -177,6 +199,9 @@ struct Plan {
     set_break: Vec<i64>,
     set_keep: Vec<i64>,
     days: BTreeSet<String>,
+    /// Delete-area only: per local day, the box of its remaining points in the circle's
+    /// projection, so only days that can draw near the circle are checked edge by edge.
+    boxes: BTreeMap<String, [f64; 4]>,
 }
 
 impl Plan {
@@ -193,7 +218,7 @@ impl Plan {
 
 fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError> {
     let tx = conn.transaction()?;
-    let plan = scan(&tx, target)?;
+    let mut plan = scan(&tx, target)?;
     {
         let mut key = tx.prepare(
             "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, ?3)
@@ -211,6 +236,13 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
         let mut keep = tx.prepare("UPDATE points SET keep = 1 WHERE id = ?1")?;
         for id in &plan.set_keep {
             keep.execute(params![id])?;
+        }
+    }
+    if let Target::Area(c) = target {
+        for (day, b) in &plan.boxes {
+            if c.box_gap(*b) <= KEEP_MARGIN_M && guard_drawn_edges(&tx, &c, day)? {
+                plan.days.insert(day.clone());
+            }
         }
     }
     for day in &plan.days {
@@ -278,6 +310,9 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
         let mut brk = removed_before;
         let mut near = false;
         if let Target::Area(c) = target {
+            let (x, y) = c.xy(here);
+            let b = plan.boxes.entry(row.day.clone()).or_insert([x, y, x, y]);
+            *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
             near = c.edge_gap(here, here) <= KEEP_MARGIN_M;
             if let Some(prev) = pending.as_mut() {
                 let gap = c.edge_gap((prev.lat, prev.lon), here);
@@ -307,9 +342,302 @@ fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
     Ok(plan)
 }
 
+/// Applies the delete-area break and `keep` rule to every edge `day` can draw, after this
+/// deletion's rows and tombstones are written: each pair of consecutive points of one source on
+/// the day (visit points skipped, hidden points included) that no stored break, tombstone or
+/// 600 s gap keeps apart. An edge that enters the circle breaks before its later point and one
+/// within `KEEP_MARGIN_M` keeps both ends. Such a pair need not be neighbours in source order
+/// (another local day's point can lie between them with mixed UTC offsets), nor drawn joined yet
+/// (a point of another source between them is displayed until an import undo removes it).
+/// Returns whether any flag changed.
+fn guard_drawn_edges(conn: &Connection, c: &Circle, day: &str) -> Result<bool, StoreError> {
+    let (ids, points): (Vec<i64>, Vec<_>) = geometry::day_points_with_ids(conn, day)?
+        .into_iter()
+        .unzip();
+    let gaps = DeletedGaps::for_points(conn, &points)?;
+    let mut set_break = BTreeSet::new();
+    let mut set_keep = BTreeSet::new();
+    let mut last: Vec<(Source, usize)> = Vec::new();
+    for (j, b) in points.iter().enumerate() {
+        if b.event.is_some() {
+            continue;
+        }
+        let prev = last.iter_mut().find(|(s, _)| *s == b.source);
+        let i = match prev {
+            Some((_, i)) => std::mem::replace(i, j),
+            None => {
+                last.push((b.source, j));
+                continue;
+            }
+        };
+        let a = &points[i];
+        if b.break_before
+            || b.ts_ms - a.ts_ms > SEGMENT_GAP_MS
+            || gaps.between(b.source, a.ts_ms, b.ts_ms)
+        {
+            continue;
+        }
+        let gap = c.edge_gap((a.lat, a.lon), (b.lat, b.lon));
+        if gap < 0.0 {
+            set_break.insert(ids[j]);
+        } else if gap <= KEEP_MARGIN_M {
+            for (p, id) in [(a, ids[i]), (b, ids[j])] {
+                if !p.keep {
+                    set_keep.insert(id);
+                }
+            }
+        }
+    }
+    let mut brk = conn.prepare_cached("UPDATE points SET break_before = 1 WHERE id = ?1")?;
+    for id in &set_break {
+        brk.execute(params![id])?;
+    }
+    let mut keep = conn.prepare_cached("UPDATE points SET keep = 1 WHERE id = ?1")?;
+    for id in &set_keep {
+        keep.execute(params![id])?;
+    }
+    Ok(!set_break.is_empty() || !set_keep.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geo::EARTH_RADIUS_M;
+    use crate::geo::day::cached_lines;
+    use crate::store::Store;
+    use crate::store::points::{NewPoint, Source, insert_point};
+
+    /// A line touching the rim within this distance (coordinate rounding) does not enter it.
+    const RIM_TOLERANCE_M: f64 = 0.1;
+    /// 2026-06-14T23:30:00Z: an hour of UTC offset either way moves a fix to another local day.
+    const T0: i64 = 1_781_479_800_000;
+    const LAT0: f64 = 50.0;
+    const LON0: f64 = 10.0;
+
+    /// (lat, lon) of local metres east and north of (`LAT0`, `LON0`).
+    fn at_m(x: f64, y: f64) -> (f64, f64) {
+        (
+            LAT0 + (y / EARTH_RADIUS_M).to_degrees(),
+            LON0 + (x / (EARTH_RADIUS_M * LAT0.to_radians().cos())).to_degrees(),
+        )
+    }
+
+    fn fix(source: Source, ts_ms: i64, offset_min: i32, (lat, lon): (f64, f64)) -> NewPoint {
+        NewPoint {
+            device_id: if source.is_import() { "import" } else { "d" }.into(),
+            ts_ms,
+            utc_offset_min: offset_min,
+            lat,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 3.0,
+            course: -1.0,
+            source,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        }
+    }
+
+    fn circle_m(x: f64, y: f64, radius_m: f64) -> Circle {
+        let (lat, lon) = at_m(x, y);
+        Circle { lat, lon, radius_m }
+    }
+
+    struct TempStore {
+        store: Store,
+        dir: std::path::PathBuf,
+    }
+
+    impl TempStore {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("trackex-delete-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+            // Durability is beside the point here and syncing every write makes the trials slow.
+            store
+                .conn()
+                .pragma_update(None, "synchronous", "OFF")
+                .unwrap();
+            Self { store, dir }
+        }
+
+        fn days(&self) -> Vec<String> {
+            let mut stmt = self
+                .store
+                .conn()
+                .prepare("SELECT DISTINCT day FROM points ORDER BY day")
+                .unwrap();
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        }
+
+        /// Builds every day's geometry, as a warm hub holds it before a deletion.
+        fn warm(&self) {
+            for day in self.days() {
+                rebuild_day(self.store.conn(), &day).unwrap();
+            }
+        }
+
+        /// No chord of any day at any level enters `c`: first as cached after the deletion, then
+        /// rebuilt from the stored points.
+        fn assert_clear(&self, c: &Circle, what: &str) {
+            for rebuilt in [false, true] {
+                for day in self.days() {
+                    if rebuilt {
+                        rebuild_day(self.store.conn(), &day).unwrap();
+                    }
+                    for level in 0..4u8 {
+                        let (lines, _) = cached_lines(self.store.conn(), &day, level).unwrap();
+                        for line in lines {
+                            for w in line.coordinates.windows(2) {
+                                let gap = c.edge_gap((w[0][1], w[0][0]), (w[1][1], w[1][0]));
+                                assert!(
+                                    gap > -RIM_TOLERANCE_M,
+                                    "{what}: {day} level {level} (rebuilt {rebuilt}) enters by {gap} m"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for TempStore {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Issue #113: a fix on another local day (UTC offset +01:00) lies between two same-day fixes
+    /// in source order, so the scan checks only the edges to it; the day still joins the two
+    /// outer fixes, straight through the circle.
+    #[test]
+    fn delete_area_breaks_a_same_day_edge_split_by_another_days_fix() {
+        let mut t = TempStore::new("offset-edge");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Phone, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0 + 10_000, 60, at_m(0.0, 500.0)),
+            fix(Source::Phone, T0 + 20_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        assert_eq!(t.days(), ["2026-06-14", "2026-06-15"]);
+        t.warm();
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
+        t.assert_clear(&c, "mixed offsets");
+    }
+
+    /// A purge over the antimeridian removes the fixes on both sides of it.
+    #[test]
+    fn delete_area_reaches_across_the_antimeridian() {
+        let mut t = TempStore::new("antimeridian");
+        for (k, lon) in [(0, 179.9999), (1, -179.9999), (2, -179.99)] {
+            let p = NewPoint {
+                lat: 0.0,
+                lon,
+                ..fix(Source::Phone, T0 + k * 10_000, 0, (0.0, 0.0))
+            };
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        let c = Circle {
+            lat: 0.0,
+            lon: -179.9999,
+            radius_m: 100.0,
+        };
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
+    }
+
+    /// xorshift64, so every run draws the same histories.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+        }
+
+        fn pick<T: Copy>(&mut self, xs: &[T]) -> T {
+            xs[(self.next() % xs.len() as u64) as usize]
+        }
+    }
+
+    /// Random walks of three sources around midnight with a UTC offset drawn per fix, a random
+    /// circle purged: no level of any day draws into it. With `approach`, the phone first flies in
+    /// from far north and bends round the circle, so simplification measures a long stretch whose
+    /// start lies far from the circle (issue #122).
+    fn purge_random_circles(seed: u64, trials: usize, approach: bool) {
+        let mut rng = Rng(seed);
+        for trial in 0..trials {
+            let mut t = TempStore::new(&format!("property-{seed}-{trial}"));
+            // Approach trials keep the circle and the bend small: a bend under 60 m measured
+            // around the flight's start is what an unsafe simplifier drops.
+            let max_r = if approach { 60.0 } else { 300.0 };
+            let (cx, cy, r) = (
+                rng.range(-600.0, 600.0),
+                rng.range(-600.0, 600.0),
+                rng.range(MIN_RADIUS_M, max_r),
+            );
+            let c = circle_m(cx, cy, r);
+            let tx = t.store.conn_mut().transaction().unwrap();
+            for source in [Source::Phone, Source::Health, Source::Gpx] {
+                let mut ts = T0 + rng.range(-600_000.0, 600_000.0) as i64;
+                let (mut x, mut y) = (rng.range(-800.0, 800.0), rng.range(-800.0, 800.0));
+                if approach && source == Source::Phone {
+                    // South from 20 to 30 degrees further north along the circle's meridian,
+                    // round it by a bend 10 to 60 m beyond the keep margin.
+                    let side = rng.pick(&[-1.0, 1.0]);
+                    let bend = side * (r + KEEP_MARGIN_M + rng.range(10.0, 60.0));
+                    let far = rng.range(2.2e6, 3.3e6);
+                    let mut path: Vec<(f64, f64)> = (1..=30)
+                        .rev()
+                        .map(|k| (cx, cy + 5_000.0 + far * f64::from(k) / 30.0))
+                        .collect();
+                    path.extend([(cx, cy + 5_000.0), (cx + bend, cy), (cx, cy - 5_000.0)]);
+                    let n = path.len() as i64;
+                    for (k, (px, py)) in path.into_iter().enumerate() {
+                        // Over 600 s before the walk, so the flight is a segment of its own.
+                        let at = ts - 660_000 - (n - k as i64) * 60_000;
+                        insert_point(&tx, &fix(source, at, 0, at_m(px, py))).unwrap();
+                    }
+                }
+                for _ in 0..40 {
+                    let offset = rng.pick(&[0, 0, 60, -60, -600]);
+                    insert_point(&tx, &fix(source, ts, offset, at_m(x, y))).unwrap();
+                    ts += rng.range(20_000.0, 200_000.0) as i64;
+                    let (dir, step) =
+                        (rng.range(0.0, std::f64::consts::TAU), rng.range(0.0, 300.0));
+                    x = (x + step * dir.cos()).clamp(-900.0, 900.0);
+                    y = (y + step * dir.sin()).clamp(-900.0, 900.0);
+                }
+            }
+            tx.commit().unwrap();
+            t.warm();
+            delete_area(t.store.conn_mut(), &c).unwrap();
+            t.assert_clear(&c, &format!("seed {seed} trial {trial}"));
+        }
+    }
+
+    #[test]
+    fn delete_area_property_no_level_enters_a_purged_circle() {
+        purge_random_circles(0x5eed_0113, 60, false);
+        purge_random_circles(0x5eed_0122, 60, true);
+    }
 
     #[test]
     fn delete_area_body_rules() {
