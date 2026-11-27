@@ -20,7 +20,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(StatusHeadline(quiet, history: hubFresh).title == "Everything is on the hub")
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Nothing waiting to upload from this iPhone")
         #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
         let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")

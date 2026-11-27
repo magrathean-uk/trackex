@@ -4,7 +4,7 @@ Trackex is published by Magrathean UK Ltd. This notice covers the Trackex iPhone
 
 ## In short
 
-Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no analytics, no advertising, no crash reporting service and no third-party SDKs. Your location history goes only to a Trackex hub that you run yourself and pair with the app. We cannot see it.
+Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no analytics, no advertising, no crash reporting service and no third-party SDKs. Trackex uploads your history to the hub you run and pair with the app. We cannot see it.
 
 ## What the app reads
 
@@ -17,9 +17,10 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 ## Where it goes
 
 - **On your iPhone and Apple Watch.** Points are stored on the device, protected by iOS data protection, and kept in an outbox until your hub confirms it has them.
-- **To your hub, and nowhere else.** The app sends each point (time, time zone offset, coordinates, altitude, accuracy, speed, direction, whether it came from the phone, the watch or an import, and a few flags the hub uses to draw routes) together with a random identifier for this app installation. When you delete a day or an area, the app sends the hub that date or that circle so it can delete the points. The connection is HTTPS, pinned to your hub's own certificate when you pair. The app reads your history back from the same hub to draw the map and days.
+- **Hub uploads.** The app sends each point (time, time zone offset, coordinates, altitude, accuracy, speed, direction, whether it came from the phone, the watch or an import, and a few flags the hub uses to draw routes) together with a random identifier for this app installation. When you delete a day or an area, the app sends the hub that date or that circle so it can delete the points. The connection is HTTPS, pinned to your hub's own certificate when you pair. The app reads your history back from the same hub to draw the map and days.
 - **Zones stay on your devices.** Places you mark as zones never leave your iPhone and Apple Watch as zones; points inside them are removed on the device before anything is uploaded. So that your zones survive deleting and reinstalling the app, the app keeps a copy of the zone circles (centre and radius) in your Keychain, which Apple synchronises through iCloud Keychain when you have it turned on. Apple encrypts iCloud Keychain end to end.
-- **Pairing token.** The token that lets the app talk to your hub is stored in the Keychain on this iPhone only and is never synchronised.
+- **Pairing.** Your iPhone sends its device name to the hub so you can identify it there. The token that lets the app talk to your hub is stored in the Keychain on this iPhone only and is never synchronised.
+- **GPX export.** When you export a day, the file contains route points. You choose where to save or share it.
 - **Notifications** are local reminders made on the device. No notification service is used.
 - **Diagnostics.** Test builds keep a local diagnostic log. It stays on the device unless you choose to share it yourself.
 
