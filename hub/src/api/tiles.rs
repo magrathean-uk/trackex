@@ -5,11 +5,14 @@
 //! The strong `ETag` is a hash of the tile key, the payload format and every (day, generation)
 //! with a box touching the tile, read from the `day_bounds` R*Tree and `day_index` alone (the
 //! boxes, one per day and 1/8-degree cell of its points, are kept at write time, never taken on a
-//! read): a 304, an empty tile and a current stored tile cost one indexed query and no build, and
-//! a tile with no track near it finds no day. A tile with no day is the 8-byte empty payload and
-//! is not stored, nor is a tile nothing drew on. A build reads the touching days in spread order
-//! and stops at its work budget (draws, projected vertices and visited tiles); the stored tiles
-//! stay within the cache budget of `store::tiles`.
+//! read): a 304 and a current stored tile cost one indexed query and no build, and a tile with no
+//! track near it finds no day and returns the 8-byte empty payload at once, unstored. A tile whose
+//! days are near but draw nothing in it (vertices rounding to one pixel, lines outside it) is built
+//! and comes out empty; it is not stored either, so every unconditional read builds it again. A
+//! build reads the touching days in spread order and stops at its work budget: 4,000,000 draws or
+//! 8,000,000 units of projected vertices and visited tiles, whichever comes first. The stored
+//! tiles stay within 20,000 rows and 64 MiB of payload, the tiles stored longest ago going first
+//! (`store::tiles`).
 //!
 //! A read never builds day geometry: the background warmer (`api::warm`) keeps it built after
 //! every ingest, deletion and migration. When a day the build reaches is still cold, the reply
