@@ -1,0 +1,74 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+/// What a zone write does to what is stored, in the zone write's own transaction (round 2 review).
+enum ZoneCoverage {
+    /// No persisted state keeps a fix inside the current zones or `areas`: filter states and held watch batches.
+    /// Runs at open, after each zone write and in each area delete.
+    static func scrub(areas: [ZoneCircle] = [], _ db: Database) throws {
+        try FilterStateRows.dropInterior(areas: areas, db)
+        try HeldBatchRows.dropInterior(areas: areas, db)
+    }
+
+    /// A zone saved or moved over stored fixes: those not yet handed to the hub are never uploaded. Their pending
+    /// uploads (unbatched, or in a queued or refused batch) are removed and the next uploaded fix of the same
+    /// source carries a break, so the hub never joins a line across them. The fixes stay in local history, as the
+    /// owner chose; a fix already in flight or acknowledged is not chased.
+    static func withdrawUploads(inside circles: [ZoneCircle], _ db: Database) throws {
+        let zones = ZoneSet(circles: circles)
+        guard !zones.isEmpty else { return }
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
+            JOIN pending_upload u ON u.point_id = p.id
+            LEFT JOIN outbox_operation o ON o.id = u.batch_id
+            WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined')
+            """)
+        let covered = rows.filter { zones.contains(Coordinate(latitude: $0["lat"], longitude: $0["lon"])) }
+        guard !covered.isEmpty else { return }
+        for id in Set(covered.map { $0["id"] as Int64 }) {
+            try db.execute(sql: "DELETE FROM pending_upload WHERE point_id = ?", arguments: [id])
+        }
+        // One walk per source from its first withdrawn fix: after each run of fixes inside the zones (withdrawn, or
+        // covered and already sent) the next fix outside carries the break; a covered fix already sent is never
+        // queued again by `markBreak`. A run with nothing after it leaves the break owed by the stream.
+        for source in Set(covered.map { $0["source"] as String }) {
+            let start = covered.filter { $0["source"] as String == source }.map { $0["t_ms"] as Int64 }.min() ?? 0
+            var breaks: [Int64] = []
+            var owed = false
+            var lastInstall: String?
+            let walk = try Row.fetchCursor(
+                db, sql: "SELECT id, lat, lon, watch_install FROM point WHERE source = ? AND t_ms >= ? ORDER BY t_ms",
+                arguments: [source, start])
+            while let next = try walk.next() {
+                if zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) {
+                    owed = true
+                    lastInstall = next["watch_install"]
+                } else if owed {
+                    breaks.append(next["id"])
+                    owed = false
+                }
+            }
+            for id in breaks { try PhoneStore.markBreak(id, db) }
+            if owed, let stream = Self.stream(source: source, watchInstall: lastInstall) {
+                try FilterStateRows.oweBreak(stream, db)
+            }
+        }
+        // A queued or refused batch left with nothing to send is removed.
+        try db.execute(sql: """
+            DELETE FROM outbox_operation WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
+              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE batch_id = outbox_operation.id)
+              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE held_by = outbox_operation.id)
+              AND NOT EXISTS (SELECT 1 FROM outbox_operation r WHERE r.root_id = outbox_operation.id)
+            """)
+    }
+
+    /// The live stream a source's next fix arrives on, for a break owed past its last stored fix.
+    private static func stream(source: String, watchInstall: String?) -> String? {
+        switch source {
+        case PointSource.phone.rawValue: GRDBPointSink.streamKey(.phone)
+        case PointSource.watch.rawValue: watchInstall.map { "watch:\($0)" }
+        default: nil
+        }
+    }
+}

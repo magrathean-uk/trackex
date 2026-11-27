@@ -36,7 +36,8 @@ public struct GRDBZoneStore: ZoneStoring {
             var record = change
             record.version = try Self.version(of: change.id, db) + 1
             try Self.upsert(record, db)
-            try FilterStateRows.dropInterior(db)
+            try ZoneCoverage.scrub(db)
+            if let circle = record.zone?.circle { try ZoneCoverage.withdrawUploads(inside: [circle], db) }
         }
     }
 
@@ -69,7 +70,9 @@ public struct GRDBZoneStore: ZoneStoring {
             if let zone = record.zone, mine?.zone?.circle != zone.circle { added.append(zone.circle) }
             try upsert(record, db)
         }
-        if !added.isEmpty { try FilterStateRows.dropInterior(db) }
+        // Also for a snapshot that only removes zones: an anchor of a removed zone is not kept.
+        try ZoneCoverage.scrub(db)
+        try ZoneCoverage.withdrawUploads(inside: added, db)
         return added
     }
 

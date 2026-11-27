@@ -70,7 +70,21 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         #expect(clean.previousRawInside)
         #expect(clean.withoutInterior(zones: [added]) == clean)
         #expect(state.withoutInterior(zones: [zone]) == state)
-        // Once that zone is removed its centre is not kept.
-        #expect(clean.withoutInterior(zones: []) == ZoneFilterState())
+        // Once that zone is removed its centre is not kept, but the break it owes is.
+        #expect(clean.withoutInterior(zones: []) == ZoneFilterState(previousRaw: nil, previousRawInside: true))
+    }
+}
+
+/// Two tracking stretches are never joined, also by a reader that filters across deliveries (round 2 medium).
+@Suite struct ZoneFilterStretchTests {
+    @Test func theFirstPointAfterAStretchEndsStartsANewSegment() throws {
+        var state = ZoneFilterState()
+        let f = ZoneFilter()
+        _ = f.filter([pt(0, east: -300), pt(10, east: -280)], zones: [], state: &state)
+        _ = f.finishStretch(zones: [], state: &state)
+        let next = f.filter([pt(60, east: 300), pt(70, east: 320)], zones: [], state: &state)
+            + f.finish(zones: [], state: &state)
+        #expect(next.first?.breakBefore == true)
+        #expect(next.dropFirst().allSatisfy { !$0.breakBefore })
     }
 }

@@ -270,8 +270,9 @@ import TrackexStore
 
     // MARK: Out of order through a zone
 
-    /// Batches that arrive out of order reach `ZoneFilter` in sequence order, so the stored stream equals
-    /// the in-order one: no extra rim point and no extra break.
+    /// Batches that arrive out of order reach `ZoneFilter` in sequence order, so the stored stream keeps the
+    /// in-order one's outside fixes and its one break. A held batch loses its interior fixes before it is held
+    /// (round 2 review), so a crossing inside it has no rim points.
     @Test(arguments: [[3, 1, 2], [2, 3, 1], [3, 2, 1]])
     func outOfOrderBatchesThroughAZoneStoreTheInOrderStream(order: [Int]) async throws {
         // Centred on point 15 with a 10 m radius: points 7 to 23 lie inside.
@@ -292,7 +293,13 @@ import TrackexStore
         #expect(inOrder.filter(\.synthetic).count == 2)
         #expect(inOrder.filter(\.breakBefore).count == 1)
         #expect(inOrder.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
-        #expect(try await run(order) == inOrder)
+        func fixes(_ points: [Point]) -> [Point] {
+            points.filter { !$0.synthetic }.map { var p = $0; p.breakBefore = false; p.keep = false; return p }
+        }
+        let arrived = try await run(order)
+        #expect(fixes(arrived) == fixes(inOrder))
+        #expect(arrived.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+        #expect(arrived.filter(\.breakBefore).count == 1)
     }
 }
 

@@ -9,11 +9,12 @@ import TrackexCore
 /// row each, the new filter state and, for a watch batch, the `(install_id, seq)` record and the
 /// new contiguous `acked_seq`. A throw anywhere rolls all of it back.
 ///
-/// A watch batch above a gap (`seq > acked_seq + 1`) is held as it arrived, before any filtering,
-/// and does not move `acked_seq`; the commit that closes the gap writes it, and every held batch
-/// that follows on, in sequence order through the stream's one filter state. So arrival order
-/// never adds rim points or breaks. A batch at or below `acked_seq` is a repeat only when this phone
-/// committed it (at or below `committed_seq`, or recorded); otherwise, below a watch floor, it is committed.
+/// A watch batch above a gap (`seq > acked_seq + 1`) is held without its fixes inside a zone (a break in their
+/// place, `HeldBatch`) and does not move `acked_seq`; the commit that closes the gap writes it, and every held
+/// batch that follows on, in sequence order through the stream's one filter state. So arrival order adds no
+/// break beyond those for dropped fixes; a crossing inside a held batch has no rim points. A batch at or below
+/// `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded);
+/// otherwise, below a watch floor, it is committed.
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
     /// The import run the points this sink stores belong to; nil for tracking and plain commits.
@@ -94,8 +95,8 @@ public struct GRDBPointSink: PointSink {
             return receipt
         }
         guard key.seq == current + 1 else {
-            // A later batch that arrives first is held, unfiltered, until the gap below it closes, so
-            // `ZoneFilter` sees the stream in sequence order whatever the arrival order.
+            // A later batch that arrives first is held, without its fixes inside a zone, until the gap below it
+            // closes, so `ZoneFilter` sees the stream in sequence order whatever the arrival order.
             try HeldBatchRows.hold(key, points: points, nowMs: nowMs, db)
             try store.step(.batchHeld)
             return PointSinkReceipt(ackedSeq: current)
@@ -104,7 +105,8 @@ public struct GRDBPointSink: PointSink {
         var acked = try record(key, nowMs: nowMs, db)
         // The gap is closed: commit every held batch that now follows on, in sequence order.
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
-            try write(held, stream: stream, watchInstall: install, endOfStream: endOfStream, into: &receipt, db)
+            try write(held.points, stream: stream, watchInstall: install, endOfStream: endOfStream, into: &receipt, db)
+            if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
             acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
@@ -130,14 +132,16 @@ public struct GRDBPointSink: PointSink {
         for seq in below {
             let key = WatchBatchKey(installID: installID, seq: seq)
             if let held = try HeldBatchRows.take(key, db) {
-                try write(held, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
+                try write(held.points, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
+                if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
                 _ = try record(key, nowMs: nowMs, db)
             }
         }
         // Nothing above the old ack was recorded (only a batch that follows on is), so the ack is the floor here.
         var acked = ackedThrough
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: installID, seq: acked + 1), db) {
-            try write(held, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
+            try write(held.points, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
+            if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
             acked = try record(WatchBatchKey(installID: installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
@@ -150,6 +154,7 @@ public struct GRDBPointSink: PointSink {
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
+        let late = try watchInstall != nil && Self.isLate(points, stream: stream, db)
         let (filtered, zoneState) = try zoneFiltered(
             points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
@@ -174,9 +179,17 @@ public struct GRDBPointSink: PointSink {
                 }
             } else {
                 receipt.duplicates += 1
+                // The stored row keeps its key; a break this copy carries (a zone or rim key collision passed it
+                // here) goes onto that row and its upload, or the route would join across the gap (round 2 review).
+                if p.breakBefore, let stored = try Int64.fetchOne(
+                    db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
+                    arguments: [p.timestamp.storeMilliseconds, p.source.rawValue]) {
+                    try PhoneStore.markBreak(stored, db)
+                }
             }
         }
         receipt.stored += ids.count
+        if late { try Self.breakLateEdges(kept, db) }
         if let importRun {
             let nowMs = store.clock().storeMilliseconds
             try PhoneStore.record(importRun, points: zip(ids, days).map { (id: $0, day: $1) }, nowMs: nowMs, db)
@@ -198,34 +211,6 @@ public struct GRDBPointSink: PointSink {
         }
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
-    }
-
-    /// The stream's points through the stored zones with its persisted filter state: what is left, how
-    /// many raw points lay inside a zone, and the stream's new filter state. Reads only. A watch transfer ends
-    /// a delivery, not the route (`acrossDeliveries`): its held point is released but the last raw point is kept,
-    /// so a crossing of a phone-side zone between two transfers still gets its break (#212).
-    private func zoneFiltered(
-        _ points: [Point], stream: String, endOfStream: Bool, acrossDeliveries: Bool = false, _ db: Database
-    ) throws -> ((points: [Point], droppedInZone: Int), ZoneFilterState) {
-        let zones = try GRDBZoneStore.circles(db)
-        let zoneSet = ZoneSet(circles: zones)
-        let inside = points.count { zoneSet.contains($0) }
-        let stored = try FilterStateRows.load(stream, db)
-        var state = stored
-        // A watch batch older than the kept edge (one below a floor this phone never committed) is no continuation
-        // of it: it is filtered on its own and leaves the stream's edge as it was.
-        let late = acrossDeliveries && stored.previousRaw.map { raw in
-            points.first.map { $0.timestamp <= raw.timestamp } ?? false
-        } ?? false
-        if late { state = ZoneFilterState() }
-        var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
-        if endOfStream {
-            filtered += acrossDeliveries
-                ? store.zoneFilter.finishDelivery(zones: zones, state: &state)
-                : store.zoneFilter.finish(zones: zones, state: &state)
-        }
-        if late, endOfStream { state = stored }
-        return ((filtered, inside), state)
     }
 
     // MARK: Import preview

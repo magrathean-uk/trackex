@@ -126,8 +126,9 @@ import TrackexCore
         #expect(try store.rowCount("point") == 0)
     }
 
-    /// Batches 3 and 2 before 1 through a zone give exactly the points of 1, 2, 3 in order: the
-    /// held batches reach `ZoneFilter` in sequence order, so no extra rim point or break appears.
+    /// Batches 3 and 2 before 1 through a zone give the outside fixes of 1, 2, 3 in order, with the crossing
+    /// broken: the held batches reach `ZoneFilter` in sequence order. A held batch loses its interior fixes before
+    /// it is held (round 2 review), so a crossing inside it is a break without rim points.
     @Test(arguments: [[1, 2, 3], [3, 2, 1], [2, 3, 1], [3, 1, 2]])
     func arrivalOrderDoesNotChangeTheFilteredStream(order: [Int]) async throws {
         let zone = ZoneCircle(centre: Coordinate(latitude: north(300), longitude: baseLon), radiusMetres: 50)
@@ -147,8 +148,13 @@ import TrackexCore
 
         let inOrder = try await run([1, 2, 3])
         let arrived = try await run(order)
-        #expect(arrived.stored == inOrder.stored)
-        #expect(arrived.stored.filter(\.synthetic).count == 2)
+        func fixes(_ points: [Point]) -> [Point] {
+            points.filter { !$0.synthetic }.map { var p = $0; p.breakBefore = false; p.keep = false; return p }
+        }
+        let set = ZoneSet(circles: [zone])
+        #expect(fixes(arrived.stored) == fixes(inOrder.stored))
+        #expect(arrived.stored.allSatisfy { !set.contains($0) })
+        #expect(arrived.stored.filter(\.synthetic).count <= 2)
         #expect(arrived.stored.filter(\.breakBefore).count == 1)
         #expect(arrived.acks.last == 3)
         // `acked_seq` never passes a gap.

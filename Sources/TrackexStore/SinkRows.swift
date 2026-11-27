@@ -2,7 +2,46 @@ import Foundation
 import GRDB
 import TrackexCore
 
-/// Watch batches received above a gap, kept unfiltered until the batches below them are committed.
+/// A watch batch held above a gap: its points, and whether a fix inside a zone was dropped after the last of them.
+struct HeldBatch: Codable, Equatable {
+    var points: [Point]
+    var breakAfter: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case points, breakAfter = "break_after"
+    }
+
+    /// The batch with every fix inside `zones` removed: the next fix kept carries `breakBefore` in its place, and
+    /// one dropped at the end sets `breakAfter`, so no route is joined across the gap and no position is kept.
+    func withoutInterior(_ zones: ZoneSet) -> HeldBatch {
+        guard !zones.isEmpty else { return self }
+        var kept: [Point] = []
+        var owed = false
+        for var p in points {
+            if zones.contains(p) {
+                owed = true
+                continue
+            }
+            if owed { p.breakBefore = true }
+            owed = false
+            kept.append(p)
+        }
+        return HeldBatch(points: kept, breakAfter: breakAfter || owed)
+    }
+
+    /// Stored as the plain point array an older build wrote when there is no trailing break.
+    func encoded() throws -> Data {
+        breakAfter ? try JSONEncoder().encode(self) : try JSONEncoder().encode(points)
+    }
+
+    static func decoded(_ data: Data) throws -> HeldBatch {
+        if let points = try? JSONDecoder().decode([Point].self, from: data) { return HeldBatch(points: points, breakAfter: false) }
+        return try JSONDecoder().decode(HeldBatch.self, from: data)
+    }
+}
+
+/// Watch batches received above a gap, kept until the batches below them are committed. Fixes inside a zone are
+/// removed before a batch is held (round 2 review), and again from every held batch at open and on zone changes.
 enum HeldBatchRows {
     static func contains(_ key: WatchBatchKey, _ db: Database) throws -> Bool {
         try Bool.fetchOne(
@@ -11,19 +50,36 @@ enum HeldBatchRows {
     }
 
     static func hold(_ key: WatchBatchKey, points: [Point], nowMs: Int64, _ db: Database) throws {
+        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+        let batch = HeldBatch(points: points, breakAfter: false).withoutInterior(zones)
         try db.execute(
             sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, ?, ?, ?)",
-            arguments: [key.installID.uuidString, key.seq, try JSONEncoder().encode(points), nowMs])
+            arguments: [key.installID.uuidString, key.seq, try batch.encoded(), nowMs])
     }
 
-    /// Removes and returns the held batch's points; nil when that batch is not held.
-    static func take(_ key: WatchBatchKey, _ db: Database) throws -> [Point]? {
+    /// Removes and returns the held batch; nil when that batch is not held.
+    static func take(_ key: WatchBatchKey, _ db: Database) throws -> HeldBatch? {
         let args: StatementArguments = [key.installID.uuidString, key.seq]
         guard let data = try Data.fetchOne(
             db, sql: "SELECT points FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
         else { return nil }
         try db.execute(sql: "DELETE FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
-        return try JSONDecoder().decode([Point].self, from: data)
+        return try HeldBatch.decoded(data)
+    }
+
+    /// Removes the fixes inside the current zones and `areas` from every held batch.
+    static func dropInterior(areas: [ZoneCircle] = [], _ db: Database) throws {
+        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db) + areas)
+        guard !zones.isEmpty else { return }
+        let rows = try Row.fetchAll(db, sql: "SELECT install_id, seq, points FROM watch_held")
+        for row in rows {
+            let stored = try HeldBatch.decoded(row["points"])
+            let clean = stored.withoutInterior(zones)
+            guard clean != stored else { continue }
+            try db.execute(
+                sql: "UPDATE watch_held SET points = ? WHERE install_id = ? AND seq = ?",
+                arguments: [try clean.encoded(), row["install_id"] as String, row["seq"] as Int])
+        }
     }
 }
 
@@ -57,6 +113,14 @@ enum FilterStateRows {
             let clean = state.withoutInterior(zones: zones)
             if clean != state { try save(clean, stream: stream, db) }
         }
+    }
+
+    /// Leaves the stream owing a break: the next point it stores starts a new segment. The rest of the state (the
+    /// last raw point, a held point) is kept, so an edge from there is still judged against the zones.
+    static func oweBreak(_ stream: String, _ db: Database) throws {
+        var state = try load(stream, db)
+        state.previousRawInside = true
+        try save(state, stream: stream, db)
     }
 
     /// A fresh state (after `finish`) removes the row.

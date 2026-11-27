@@ -49,7 +49,7 @@ import TrackexCore
         try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
         _ = try await store.pointSink.commit(batch(200, [300, 320, 340, 360, 380]), origin: watchOrigin(1), endOfStream: true)
         _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 5)
-        let edge = try store.filterStateBytes(watchOrigin(1))
+        let edge = try #require(try store.filterStateBytes(watchOrigin(1)))
 
         let late = batch(100, [620, 640, 660])
         let receipt = try await store.pointSink.commit(late, origin: watchOrigin(3), endOfStream: true)
@@ -57,6 +57,19 @@ import TrackexCore
         #expect(try await store.pendingPoints().allSatisfy { !$0.synthetic })
         // JSONEncoder does not fix key order, so the states are compared decoded.
         #expect(try decoded(store.filterStateBytes(watchOrigin(1))) == decoded(edge))
+    }
+
+    @Test func aLateBatchBreaksTheStoredSuccessorItsEdgeCrossesAZoneTo() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 1)
+        _ = try await store.pointSink.commit(batch(20, [700]), origin: watchOrigin(2), endOfStream: true)
+        #expect(try store.filterStateBytes(watchOrigin(2)) != nil)
+
+        _ = try await store.pointSink.commit(batch(10, [300]), origin: watchOrigin(1), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        let successor = try #require(pending.first { $0.timestamp == makePoint(20).timestamp })
+        #expect(successor.breakBefore)
     }
 
     @Test func eachTransferStillStoresItsLastPoint() async throws {

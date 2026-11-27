@@ -28,6 +28,8 @@ public struct ZoneFilter: ZoneFiltering {
             let pointNear = circles.contains { Self.gap(of: p.coordinate, to: $0) <= Contract.keepMarginMetres }
             var candidate = p
             candidate.keep = p.keep || pointNear
+            // A break owed with no position kept (`withoutInterior`, a dropped held fix): the next point emitted carries it.
+            if state.previousRaw == nil, state.previousRawInside, !inside { candidate.breakBefore = true }
             if let prev = state.previousRaw {
                 let edge = Self.analyse(from: prev.coordinate, to: p.coordinate, circles: circles)
                 // The zones may have changed since the previous call (an edit): the held point and the
@@ -96,9 +98,8 @@ public struct ZoneFilter: ZoneFiltering {
 
     // MARK: Geometry
 
-    /// What the state keeps of interior fix `p`: its time and source at `anchor`, with none of the fix's own
-    /// readings. An edge from an inside point yields only an entry rim point, which takes its fields from the
-    /// next point, so nothing else is needed.
+    /// What the state keeps of interior fix `p`: its time, offset, source and break at `anchor`, with altitude
+    /// nil and accuracy, speed and course -1 (unknown), so none of the fix's own readings are stored.
     static func anchored(_ p: Point, at anchor: Coordinate) -> Point {
         Point(timestamp: p.timestamp, utcOffsetMinutes: p.utcOffsetMinutes, latitude: anchor.latitude,
               longitude: anchor.longitude, altitude: nil, horizontalAccuracy: -1, speed: -1, course: -1,

@@ -102,7 +102,7 @@ extension PhoneStore {
         let ids = try pointIDs(inside: circle, db)
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
-        try FilterStateRows.dropInterior(areas: [circle], db)
+        try ZoneCoverage.scrub(areas: [circle], db)
         // Through `markBreak` also for a point in flight: its body may have gone out without the flag, and only an
         // acknowledged upload that carries it may count as the hub having it (#84), whatever this delete's fate.
         for id in plan.breaks + plan.gapBreaks {
