@@ -48,6 +48,21 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, notificationsAllowed: false).title == "4 points waiting")
     }
 
+    /// #161: an empty phone queue with a current history read says nothing about the watch, so points the watch
+    /// holds keep the headline from saying all is up to date.
+    @Test func pointsTheWatchHoldsAreNotCalledUpToDate() {
+        let quiet = OutboxStatus()
+        let held = StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: 2)
+        #expect(held.title == "Points waiting from the watch" && held.short == "Waiting" && held.tone == .pending)
+        #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: 0).title == "Nothing waiting to upload from this iPhone")
+        #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: nil).tone == .ok, "no watch, or unknown")
+        // The phone's own waiting, held-back and saved-history states keep their wording.
+        #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, watchBatchesWaiting: 2).title == "4 points waiting")
+        #expect(StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh, watchBatchesWaiting: 2).short == "Held back")
+        #expect(StatusHeadline(quiet, history: savedCopy, watchBatchesWaiting: 2).title == "Hub unreachable")
+        #expect(StatusHeadline(StatusInputs(outbox: quiet, history: hubFresh, location: nil, watchBatchesWaiting: 2)).cause == .waiting)
+    }
+
     /// Item 3: the Upload details row shows one or two words; the page header and VoiceOver keep the title.
     @Test func theUploadRowWordsAreShort() {
         let cases: [(StatusHeadline, String)] = [

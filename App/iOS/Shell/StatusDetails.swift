@@ -8,6 +8,7 @@ import TrackexUI
 struct StatusUploadDetail: View {
     let model: AppModel
     let history: HistoryFreshness?
+    var watchBatchesWaiting: Int?
 
     var body: some View {
         let status = model.outboxStatus
@@ -15,6 +16,7 @@ struct StatusUploadDetail: View {
             VStack(alignment: .leading, spacing: TTSpace.m) {
                 StatusGroup(notes: [
                     model.hubUnreachable ? SyncText.hubUnreachable : nil,
+                    (watchBatchesWaiting ?? 0) > 0 ? SyncText.watchWaitingNote : nil,
                     SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
                     SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 },
                     SyncText.deletionsNote(status)

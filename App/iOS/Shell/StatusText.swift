@@ -13,14 +13,17 @@ struct StatusInputs: Equatable {
     var location: LocationSetting?
     var pairingLoss: PairingLoss?
     var notificationsAllowed = true
+    /// Groups of points the watch has sent or sealed that this phone has not saved; nil when unknown.
+    var watchBatchesWaiting: Int?
 
     /// Why tracking is stopped, from the Location setting; nil while it runs or is unknown.
     var stopCause: MapStopCause? { location.flatMap(MapStopCause.init) }
 }
 
 /// The one Status priority (docs/design/DESIGN.md, "Status"): the first known condition wins. Tracking
-/// stopped, held-back uploads, a lost pairing, saved history, waiting points, deletions or operations,
-/// refused notifications, then the unknown states, and only then the empty phone queue.
+/// stopped, held-back uploads, a lost pairing, saved history, waiting points, deletions or operations, points
+/// the watch holds that this phone has not saved (#161), refused notifications, then the unknown states, and
+/// only then the empty phone queue.
 struct StatusHeadline: Equatable {
     enum Tone: Equatable { case ok, pending, error, neutral }
 
@@ -48,12 +51,13 @@ struct StatusHeadline: Equatable {
         self.init(
             inputs.outbox, history: inputs.history, stopped: inputs.stopCause,
             trackingKnown: inputs.location != nil, pairingLoss: inputs.pairingLoss,
-            notificationsAllowed: inputs.notificationsAllowed)
+            notificationsAllowed: inputs.notificationsAllowed, watchBatchesWaiting: inputs.watchBatchesWaiting)
     }
 
     init(
         _ status: OutboxStatus?, history: HistoryFreshness?, stopped: MapStopCause? = nil, trackingStopped: Bool = false,
-        trackingKnown: Bool = true, pairingLoss: PairingLoss? = nil, notificationsAllowed: Bool = true
+        trackingKnown: Bool = true, pairingLoss: PairingLoss? = nil, notificationsAllowed: Bool = true,
+        watchBatchesWaiting: Int? = nil
     ) {
         if stopped != nil || trackingStopped {
             (symbol, title, short, tone, cause) = ("location.slash.fill", "Tracking stopped", "Stopped", .error, .trackingStopped)
@@ -72,6 +76,9 @@ struct StatusHeadline: Equatable {
                 .savedHistory)
         } else if let waiting = Self.waiting(status) {
             self = waiting
+        } else if let count = watchBatchesWaiting, count > 0 {
+            // The phone queue is empty, but the hub cannot have what the phone has not saved yet.
+            (symbol, title, short, tone, cause) = ("applewatch", SyncText.watchWaiting, "Waiting", .pending, .waiting)
         } else if !notificationsAllowed {
             (symbol, title, short, tone, cause) = ("bell.slash", "Notifications are off", "Alerts off", .pending, .notificationsOff)
         } else {
@@ -152,6 +159,10 @@ enum SyncText {
     static func queue(_ status: OutboxStatus?) -> String {
         SettingsText.queue(status)
     }
+
+    /// The headline while the watch holds points this phone has not saved, and the Upload details note.
+    static let watchWaiting = "Points waiting from the watch"
+    static let watchWaitingNote = "The watch has points this iPhone has not saved yet."
 
     /// Shown under the headline when tracking cannot start because Location was never answered.
     static let notSetUp = "Location is not set up"

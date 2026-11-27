@@ -34,6 +34,8 @@ struct SettingsRoot: View {
     @State private var showPairing = false
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
+    @State private var watchBatchesWaiting: Int?
+    @State private var watchReads = 0
     @State private var zoneCount: Int?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -75,6 +77,7 @@ struct SettingsRoot: View {
             await model.refreshNotificationAnswer()
             await model.router.refresh()
             await readZoneCount()
+            await readWatchBatches()
         }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
@@ -83,7 +86,10 @@ struct SettingsRoot: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             watchSummary = StatusWatchSummary.load()
+            Task { await readWatchBatches() }
         }
+        // A commit of watch batches moves the phone's acknowledged sequence without a new watch context.
+        .onChange(of: model.outboxStatus) { Task { await readWatchBatches() } }
         .onAppear { Task { await readZoneCount() } }
     }
 
@@ -91,8 +97,18 @@ struct SettingsRoot: View {
 
     private func refresh() {
         watchSummary = StatusWatchSummary.load()
+        Task { await readWatchBatches() }
         model.refreshRuntimeStop()
         Task { await model.refreshRuntimeStopChecked() }
+    }
+
+    /// Only the latest read publishes, so one that waited on the store never overwrites a newer count.
+    private func readWatchBatches() async {
+        watchReads += 1
+        let read = watchReads
+        let count = await StatusWatchSummary.batchesWaiting(sink: model.environment.pointSink)
+        guard read == watchReads else { return }
+        watchBatchesWaiting = count
     }
 
     private func readZoneCount() async {
@@ -144,55 +160,6 @@ struct SettingsRoot: View {
         if !model.zonesSettled { return ZoneRestoreText.title }
         guard let zoneCount else { return "-" }
         return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
-    }
-
-    private var sync: some View {
-        let status = model.outboxStatus
-        let leading = StatusHeadline(
-            status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss)
-        return SettingsSection("Sync and hub") {
-            SettingsReading(
-                symbol: "arrow.up.circle", title: "Waiting", value: status.map { SyncText.points($0.pendingPoints) },
-                tint: (status?.pendingPoints ?? 0) > 0 ? .statusPending : nil, identifier: "settings.waiting")
-            SettingsDivider()
-            SettingsReading(
-                symbol: "exclamationmark.triangle", title: "Held back",
-                value: status.map { SyncText.points($0.quarantinedPoints) },
-                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil, identifier: "settings.heldBack")
-            SettingsDivider()
-            SettingsReading(
-                symbol: "trash", title: "Deletions",
-                value: status.map { $0.pendingDeletions == 1 ? "1 deletion" : "\($0.pendingDeletions) deletions" },
-                tint: (status?.pendingDeletions ?? 0) > 0 ? .statusPending : nil, identifier: "settings.deletions")
-            SettingsDivider()
-            SettingsReading(
-                symbol: "clock", title: "Last upload", value: status == nil ? nil : SyncText.lastUploadReading(status),
-                spoken: SyncText.lastUploadSpoken(status), identifier: "settings.lastUpload")
-            SettingsDivider()
-            SettingsRow(
-                symbol: "link", title: "Hub",
-                value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
-                symbolTint: model.router.pairingLoss == nil ? nil : .statusPending
-            ) { path.append(.hub) }
-            .accessibilityIdentifier("settings.hub")
-            if model.router.pairingLoss != nil {
-                Button("Pair") { showPairing = true }
-                    .font(TTType.rowTitle.weight(.semibold))
-                    .foregroundStyle(Color.trackexAccent)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                    .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("sync.pair")
-            }
-            SettingsDivider()
-            SettingsRow(
-                symbol: "arrow.triangle.2.circlepath", title: "Upload details",
-                value: leading.short, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
-                valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
-            ) { path.append(.upload) }
-            .accessibilityIdentifier("settings.upload")
-            if model.hubUnreachable { SettingsRowNote(text: SyncText.hubUnreachable, identifier: "settings.hubUnreachable") }
-        }
     }
 
     private var data: some View {
@@ -282,7 +249,7 @@ struct SettingsRoot: View {
 
     @ViewBuilder private func destination(_ page: SettingsPage) -> some View {
         switch page {
-        case .upload: StatusUploadDetail(model: model, history: history)
+        case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: watchBatchesWaiting)
         case .hub: StatusHubDetail(model: model)
         case .watch: FeatureHost.entry(WatchFeature.self, model.environment)
         case .zones:
@@ -302,6 +269,58 @@ struct SettingsRoot: View {
 }
 
 extension SettingsRoot {
+    // MARK: Sync and hub
+
+    private var sync: some View {
+        let status = model.outboxStatus
+        let leading = StatusHeadline(
+            status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss,
+            watchBatchesWaiting: watchBatchesWaiting)
+        return SettingsSection("Sync and hub") {
+            SettingsReading(
+                symbol: "arrow.up.circle", title: "Waiting", value: status.map { SyncText.points($0.pendingPoints) },
+                tint: (status?.pendingPoints ?? 0) > 0 ? .statusPending : nil, identifier: "settings.waiting")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "exclamationmark.triangle", title: "Held back",
+                value: status.map { SyncText.points($0.quarantinedPoints) },
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil, identifier: "settings.heldBack")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "trash", title: "Deletions",
+                value: status.map { $0.pendingDeletions == 1 ? "1 deletion" : "\($0.pendingDeletions) deletions" },
+                tint: (status?.pendingDeletions ?? 0) > 0 ? .statusPending : nil, identifier: "settings.deletions")
+            SettingsDivider()
+            SettingsReading(
+                symbol: "clock", title: "Last upload", value: status == nil ? nil : SyncText.lastUploadReading(status),
+                spoken: SyncText.lastUploadSpoken(status), identifier: "settings.lastUpload")
+            SettingsDivider()
+            SettingsRow(
+                symbol: "link", title: "Hub",
+                value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
+                symbolTint: model.router.pairingLoss == nil ? nil : .statusPending
+            ) { path.append(.hub) }
+            .accessibilityIdentifier("settings.hub")
+            if model.router.pairingLoss != nil {
+                Button("Pair") { showPairing = true }
+                    .font(TTType.rowTitle.weight(.semibold))
+                    .foregroundStyle(Color.trackexAccent)
+                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                    .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("sync.pair")
+            }
+            SettingsDivider()
+            SettingsRow(
+                symbol: "arrow.triangle.2.circlepath", title: "Upload details",
+                value: leading.short, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
+                valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
+            ) { path.append(.upload) }
+            .accessibilityIdentifier("settings.upload")
+            if model.hubUnreachable { SettingsRowNote(text: SyncText.hubUnreachable, identifier: "settings.hubUnreachable") }
+        }
+    }
+
     // MARK: Sample data
 
     /// Sample data's only Settings section besides About (docs/design/mockups/tabs.js, "sample-settings").
