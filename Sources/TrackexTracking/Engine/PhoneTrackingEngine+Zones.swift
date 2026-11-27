@@ -68,6 +68,7 @@ extension PhoneTrackingEngine {
     func apply(_ list: [Zone]) {
         snapshot = list
         zones = ZoneSet(circles: list.map(\.circle))
+        noteJournalZones(list)
         resumeSnapshotWaiters()
         probe?(.snapshotApplied(generation: generation))
         // A member edit ends a probe for good: restoring the record later cannot revive pre-edit evidence.

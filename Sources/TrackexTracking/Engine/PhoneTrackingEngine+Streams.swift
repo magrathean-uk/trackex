@@ -114,6 +114,7 @@ extension PhoneTrackingEngine {
     /// Runs one event through the pipeline; returns the commit it enqueued, if any.
     func handle(_ event: LocationEvent, in run: StreamRun) -> Task<Void, Never>? {
         pause.note(event)
+        pipelineUntouched = false
         let stayBefore = pipeline.stay
         let wasStationary = pipeline.isStationary
         let step = pipeline.handle(event, now: now(), zones: zones)

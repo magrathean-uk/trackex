@@ -36,7 +36,7 @@ struct WatchStatus: Equatable {
         var label: String {
             switch self {
             case .locationOff: "Location off"
-            case .whileUsing: "While Using"
+            case .whileUsing: "Location limited"
             case .preciseOff: "Precise off"
             }
         }
@@ -45,7 +45,7 @@ struct WatchStatus: Equatable {
         var fix: String {
             switch self {
             case .locationOff: "Allow location in Settings"
-            case .whileUsing: "Choose Always in Settings"
+            case .whileUsing: "Choose Always for background tracking"
             case .preciseOff: "Turn on Precise Location"
             }
         }

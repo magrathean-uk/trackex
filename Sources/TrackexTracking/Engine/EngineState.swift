@@ -20,7 +20,8 @@ public struct EngineSnapshot: Sendable, Hashable, Codable {
 
 /// One commit the engine accepted and the store has not confirmed. A later launch replays it through the
 /// sink, whose current zones and deletions apply and whose idempotency key drops a point it already holds.
-/// Fixes inside the zones the engine knew are left out, so no interior position is kept outside the store.
+/// The saved copy leaves out fixes inside the latest zones (the commit in memory keeps them), so no interior
+/// position is kept outside the store.
 public struct PendingCommit: Sendable, Hashable, Codable {
     public var id: Int
     public var points: [Point]
@@ -36,12 +37,54 @@ public struct PendingCommit: Sendable, Hashable, Codable {
 /// Synchronous storage for `EngineSnapshot`; the engine reads and writes it inside
 /// `didFinishLaunching`, so it must not block on anything slow.
 public protocol EngineStateStoring: Sendable {
-    /// Nil when nothing was stored or the store is unreadable (for example before first unlock).
-    func load() -> EngineSnapshot?
-    func save(_ snapshot: EngineSnapshot)
+    /// Nil when nothing is stored. Throws when a stored snapshot cannot be read now (before first unlock): the
+    /// engine then writes nothing until a later load succeeds, so it never replaces a journal it has not read.
+    func load() throws -> EngineSnapshot?
+    /// Replaces the stored snapshot in one step; throws when it was not written.
+    func save(_ snapshot: EngineSnapshot) throws
 }
 
-/// `EngineStateStoring` in `UserDefaults`, as JSON under one key.
+/// `EngineStateStoring` in one file, replaced atomically and readable from the first unlock on, so a background
+/// relaunch after it reads the journal (#143 review). A file that is present but cannot be decoded is set aside
+/// (`.damaged-<ms>`) and counts as missing. While the file does not exist yet, `legacy` (the store before the file) is
+/// read instead, and it is cleared once the file has been written.
+public struct FileEngineStateStore: EngineStateStoring {
+    public let url: URL
+    private let legacy: UserDefaultsEngineStateStore?
+
+    public init(url: URL, legacy: UserDefaultsEngineStateStore? = nil) {
+        self.url = url
+        self.legacy = legacy
+    }
+
+    public func load() throws -> EngineSnapshot? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return try legacy?.load() }
+        let data = try Data(contentsOf: url)
+        do {
+            return try JSONDecoder().decode(EngineSnapshot.self, from: data)
+        } catch {
+            // Each damaged copy is kept under its own name, so a second one never replaces the first. A copy that
+            // cannot be moved is written over: it cannot be read either way, and the engine must keep saving.
+            let aside = url.appendingPathExtension("damaged-\(Int64(Date().timeIntervalSince1970 * 1000))")
+            try? FileManager.default.moveItem(at: url, to: aside)
+            return nil
+        }
+    }
+
+    public func save(_ snapshot: EngineSnapshot) throws {
+        let data = try JSONEncoder().encode(snapshot)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS) || os(watchOS)
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: url, options: .atomic)
+        #endif
+        legacy?.clear()
+    }
+}
+
+/// `EngineStateStoring` in `UserDefaults`, as JSON under one key. A write is not known to be on disk when `save`
+/// returns, so the app keeps the state in `FileEngineStateStore` and reads this only to migrate.
 public struct UserDefaultsEngineStateStore: EngineStateStoring, @unchecked Sendable {
     public static let defaultKey = "trackex.engine.state"
 
@@ -54,13 +97,16 @@ public struct UserDefaultsEngineStateStore: EngineStateStoring, @unchecked Senda
         self.key = key
     }
 
-    public func load() -> EngineSnapshot? {
+    public func load() throws -> EngineSnapshot? {
         guard let data = defaults.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(EngineSnapshot.self, from: data)
     }
 
-    public func save(_ snapshot: EngineSnapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        defaults.set(data, forKey: key)
+    public func save(_ snapshot: EngineSnapshot) throws {
+        defaults.set(try JSONEncoder().encode(snapshot), forKey: key)
+    }
+
+    func clear() {
+        if defaults.object(forKey: key) != nil { defaults.removeObject(forKey: key) }
     }
 }

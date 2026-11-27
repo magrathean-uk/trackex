@@ -161,12 +161,17 @@ public actor PhoneWatchReceiver {
         try await receive(WatchPayloadCodec.decodeBatch(payload))
     }
 
+    /// Posted on the default centre, with the receiver as the object, after a watch batch was committed or a floor raised:
+    /// the stored acknowledgement may have moved although no point was stored (Upload details' watch count).
+    public static let didAcknowledge = Notification.Name("trackex.watch.batchAcknowledged")
+
     /// Commits the batch, then publishes the context with its acknowledgement.
     @discardableResult
     public func receive(_ batch: WatchBatch) async throws -> PointSinkReceipt {
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(batch.installID)
         let receipt = try await sink.commit(batch.points, origin: .watch(batch.key), endOfStream: true)
+        NotificationCenter.default.post(name: Self.didAcknowledge, object: self)
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: batch.installID) }
         var fields: [String: DiagnosticsValue] = [
@@ -225,6 +230,7 @@ public actor PhoneWatchReceiver {
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(installID)
         let receipt = try await sink.raiseFloor(installID: installID, ackedThrough: floor)
+        if receipt.floorRaised { NotificationCenter.default.post(name: Self.didAcknowledge, object: self) }
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: installID) }
         let held = await publisher.current().ack

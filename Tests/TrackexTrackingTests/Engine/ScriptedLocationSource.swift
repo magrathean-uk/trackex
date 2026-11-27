@@ -264,11 +264,33 @@ final class ScriptedZones: ZoneStoring {
 }
 
 /// `EngineStateStoring` in memory, shared between the engines of one test like `UserDefaults`.
+/// `locked` stands for the store before first unlock: a load throws and nothing is written until `unlock`.
 final class MemoryEngineState: EngineStateStoring {
+    struct Locked: Error {}
+
     private let value: Mutex<EngineSnapshot?>
-    init(_ snapshot: EngineSnapshot? = nil) { value = Mutex(snapshot) }
-    func load() -> EngineSnapshot? { value.withLock { $0 } }
-    func save(_ snapshot: EngineSnapshot) { value.withLock { $0 = snapshot } }
+    private let locked: Mutex<Bool>
+    private let lockedWrites = Mutex(0)
+    init(_ snapshot: EngineSnapshot? = nil, locked: Bool = false) {
+        value = Mutex(snapshot)
+        self.locked = Mutex(locked)
+    }
+    func load() throws -> EngineSnapshot? {
+        if locked.withLock({ $0 }) { throw Locked() }
+        return value.withLock { $0 }
+    }
+    func save(_ snapshot: EngineSnapshot) {
+        guard !locked.withLock({ $0 }) else {
+            lockedWrites.withLock { $0 += 1 }
+            return
+        }
+        value.withLock { $0 = snapshot }
+    }
+    func unlock() { locked.withLock { $0 = false } }
+    /// What is stored, read as the test (never locked).
+    var stored: EngineSnapshot? { value.withLock { $0 } }
+    /// Saves attempted while locked.
+    var writesWhileLocked: Int { lockedWrites.withLock { $0 } }
 }
 
 final class RecordingDiagnostics: DiagnosticsLog {

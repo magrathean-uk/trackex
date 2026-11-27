@@ -22,7 +22,7 @@ import TrackexCore
         #expect(second.sink.points.map(\.timestamp) == [0, 10, 20, 100].map(Fix.time), "replayed first, in order")
         #expect(second.sink.commits.prefix(4).map(\.endOfStream) == [false, false, false, true],
                 "the first process's end of stream still ends its stream")
-        #expect(state.load()?.pending == nil, "nothing is left once the store has it")
+        #expect(state.stored?.pending == nil, "nothing is left once the store has it")
         #expect(second.diagnostics.states().contains("replayed"))
     }
 
@@ -32,13 +32,13 @@ import TrackexCore
         // the next launch finds.
         let atExit = MemoryEngineState()
         let sink = InterruptingSink { points, _ in
-            if points.contains(where: { $0.event == .arrived }) { atExit.save(state.load() ?? EngineSnapshot()) }
+            if points.contains(where: { $0.event == .arrived }) { atExit.save(state.stored ?? EngineSnapshot()) }
         }
         let first = EngineRig(ScriptedLocationSource([
             Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
         ]), state: state, sink: sink)
         _ = await first.run()
-        #expect(atExit.load()?.stay != nil, "the stay checkpoint was saved")
+        #expect(atExit.stored?.stay != nil, "the stay checkpoint was saved")
 
         let second = EngineRig(ScriptedLocationSource([
             Fix.event(at: 4000, north: 45), .stationary(false), Fix.event(at: 5000, north: 300)
@@ -46,7 +46,7 @@ import TrackexCore
         _ = await second.run(launch: .location)
         let events = second.sink.points.filter { $0.timestamp > Fix.time(10) }.map(\.event)
         #expect(events == [.arrived, .left, nil], "the marker the checkpoint stands for is stored, once")
-        #expect(atExit.load()?.pending == nil)
+        #expect(atExit.stored?.pending == nil)
     }
 
     @Test func aCommitTheStoreKeptBeforeTheExitIsReplayedWithTheSameKeys() async {
@@ -54,7 +54,7 @@ import TrackexCore
         let atExit = MemoryEngineState()
         // The store commits, then the process ends before the engine hears back.
         let sink = InterruptingSink(after: { points, _ in
-            if points.first?.timestamp == Fix.time(10) { atExit.save(state.load() ?? EngineSnapshot()) }
+            if points.first?.timestamp == Fix.time(10) { atExit.save(state.stored ?? EngineSnapshot()) }
         })
         let first = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40)]),
                               state: state, sink: sink)
@@ -65,7 +65,7 @@ import TrackexCore
         let replayed = second.sink.points
         #expect(replayed.map(\.timestamp) == [Fix.time(10)])
         #expect(replayed.map(\.source) == [.phone], "the store's idempotency key (time, source) drops the repeat")
-        #expect(atExit.load()?.pending == nil)
+        #expect(atExit.stored?.pending == nil)
     }
 
     @Test func theJournalKeepsNoInteriorFixAndTheReplayUsesTheCurrentZones() async throws {
@@ -79,7 +79,7 @@ import TrackexCore
         await first.settle { first.source.isWaiting }
         first.engine.stop()
         await first.engine.finished()
-        let pending = try #require(state.load()?.pending).flatMap(\.points)
+        let pending = try #require(state.stored?.pending).flatMap(\.points)
         #expect(pending.map(\.timestamp) == [0, 10].map(Fix.time))
         #expect(!pending.contains { ZoneSet(circles: [home]).contains($0) })
 
