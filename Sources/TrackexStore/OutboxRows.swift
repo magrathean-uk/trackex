@@ -80,6 +80,7 @@ extension PhoneStore {
         _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
     ) throws -> T {
         try writer.write { db in
+            try Self.withdrawCovered(db)
             let result = try body(Self.batchUpload(id, db))
             try Self.markHandedOff(id, db)
             return result
@@ -90,6 +91,7 @@ extension PhoneStore {
     /// either withdraws a fix before it is read or finds the batch handed off and leaves it (round 3 blocker 2).
     public func claimBatchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
         try await writer.write { db in
+            try Self.withdrawCovered(db)
             let read = try Self.batchUpload(id, db)
             try Self.markHandedOff(id, db)
             return read
@@ -103,6 +105,13 @@ extension PhoneStore {
         try await writer.write { db in
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ? AND state = 'in_flight'", arguments: [id])
         }
+    }
+
+    /// Right before a handoff, in its transaction: a fix any active zone covers is withdrawn from every batch not yet
+    /// handed off. A fix a zone write spared while its batch was out, and that came back (a failed send, a refused
+    /// batch split or sent again), is caught here instead of by that zone write.
+    private static func withdrawCovered(_ db: Database) throws {
+        try ZoneCoverage.withdrawUploads(inside: try GRDBZoneStore.circles(db), db)
     }
 
     private static func markHandedOff(_ id: Int64, _ db: Database) throws {

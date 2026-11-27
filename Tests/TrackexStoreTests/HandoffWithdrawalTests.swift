@@ -19,3 +19,24 @@ import TrackexCore
         #expect(try await store.pendingPoints().isEmpty)
     }
 }
+
+/// A fix spared while its batch was out and back to be sent again is withdrawn at the next handoff (round 3
+/// pre-review).
+@Suite struct HandoffRecheckTests {
+    @Test func theNextHandoffWithdrawsAFixAZoneSparedWhileItsBatchWasOut() async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 150)
+        _ = try await store.pointSink.commit(
+            [makePoint(0, metresNorth: 500), makePoint(10, metresNorth: 1500)], origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        _ = try await store.claimBatchUpload(batch.id)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        #expect(try await store.batchPoints(batch.id).count == 2)
+
+        try await store.releaseHandoff(batch.id)
+        let resent = try await store.claimBatchUpload(batch.id).points
+        #expect(resent.count == 1)
+        #expect(resent.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+    }
+}
