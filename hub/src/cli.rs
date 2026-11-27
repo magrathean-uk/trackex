@@ -721,7 +721,10 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
         _ => PathBuf::from("pre-upgrade"),
     };
-    let path = backup::snapshot_file(&config.database, &dir, now_ms())?;
+    let made = backup::snapshot_file(&config.database, &dir, now_ms());
+    // Also after a failed snapshot: the directory may have been created by this process.
+    give_snapshots_to_database_owner(&dir, &config.database)?;
+    let path = made?;
     eprintln!(
         "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
         migrations::LATEST,
@@ -731,6 +734,104 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         eprintln!("trackex-hub: removed older snapshot {}", old.display());
     }
     Ok(())
+}
+
+/// A privileged offline `migrate` creates the snapshot directory and its files as root, which
+/// would leave the service (running as the database's owner) unable to stage the next required
+/// snapshot, so the hub would exit before migrating. Hands the directory and its snapshot files
+/// to the database's owner; modes stay private. Without privilege the owner is already this
+/// process or cannot be changed, so a refused change is ignored; a privileged one that fails is
+/// an error, since the next start would fail.
+fn give_snapshots_to_database_owner(dir: &Path, database: &Path) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, lchown};
+        let Ok(owner) = std::fs::metadata(database) else {
+            return Ok(());
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Ok(());
+        };
+        let mut paths = vec![dir.to_path_buf()];
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_file()) {
+                paths.push(entry.path());
+            }
+        }
+        for path in paths {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if (meta.uid(), meta.gid()) == (owner.uid(), owner.gid()) {
+                continue;
+            }
+            if let Err(e) = lchown(&path, Some(owner.uid()), Some(owner.gid()))
+                && is_root()
+            {
+                return Err(CliError(format!(
+                    "cannot give {} to the database's owner ({e}); the service could not make \
+                     its next snapshot",
+                    path.display()
+                )));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, database);
+    Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    /// The identity the database is given to: another user and group as root, otherwise another
+    /// group of the current user (the one change an ordinary user can make). `None` skips.
+    fn other_owner() -> Option<(u32, u32)> {
+        let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+        if is_root() {
+            return Some((4242, 4243));
+        }
+        let mut groups = [0 as libc::gid_t; 64];
+        let n = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+        let n = usize::try_from(n).ok()?;
+        groups[..n]
+            .iter()
+            .copied()
+            .find(|g| *g != gid)
+            .map(|g| (uid, g))
+    }
+
+    /// A snapshot directory made by a privileged `migrate` goes to the database's owner.
+    #[test]
+    fn privileged_migration_hands_snapshots_to_the_database_owner() {
+        let Some((uid, gid)) = other_owner() else {
+            eprintln!("skipped: no other group to give files to");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("trackex-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("pre-upgrade");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let database = root.join("trackex.sqlite");
+        std::fs::write(&database, b"db").unwrap();
+        let snapshot = dir.join("trackex-20260101T000000Z.sqlite");
+        std::fs::write(&snapshot, b"snapshot").unwrap();
+        std::fs::set_permissions(&snapshot, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::chown(&database, Some(uid), Some(gid)).unwrap();
+
+        give_snapshots_to_database_owner(&dir, &database).unwrap();
+
+        for path in [&dir, &snapshot] {
+            let meta = std::fs::metadata(path).unwrap();
+            assert_eq!((meta.uid(), meta.gid()), (uid, gid), "{}", path.display());
+        }
+        assert_eq!(std::fs::metadata(&dir).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&snapshot).unwrap().mode() & 0o777, 0o600);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
 
 /// Pre-upgrade snapshots kept: a start that keeps failing its migration never fills the disk.
