@@ -210,6 +210,18 @@ pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreEr
     day_points_page(conn, day, 0, i64::MAX)
 }
 
+/// Every point of `day` with its row id, in interface 3 rule 2 order.
+pub fn day_points_with_ids(
+    conn: &Connection,
+    day: &str,
+) -> Result<Vec<(i64, NewPoint)>, StoreError> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {POINT_COLUMNS}, id FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}"
+    ))?;
+    let rows = stmt.query_map(params![day], |r| Ok((r.get(14)?, point_from_row(r)?)))?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
 /// At most `limit` points of `day` after the first `offset`, in interface 3 rule 2 order.
 pub fn day_points_page(
     conn: &Connection,

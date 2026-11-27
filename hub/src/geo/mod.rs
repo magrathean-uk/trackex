@@ -20,6 +20,8 @@ pub const KEEP_MARGIN_M: f64 = TOLERANCES_M[3];
 pub const SEGMENT_GAP_MS: i64 = 600_000;
 /// A higher-priority point within this time hides a point, milliseconds.
 pub const OVERLAP_GAP_MS: i64 = 120_000;
+/// Largest radius of a zone or deleted circle, metres.
+pub const MAX_CIRCLE_RADIUS_M: f64 = 5000.0;
 /// `VISIT_RADIUS_M` for the `visits` count per line.
 pub const VISIT_RADIUS_M: f64 = 50.0;
 

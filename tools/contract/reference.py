@@ -133,7 +133,7 @@ def mark_keep(points, circles):
 
 def delete_area(points, circle):
     """Apply interface 5 delete-area: return (remaining points, deleted count)."""
-    remaining, deleted = [], 0
+    remaining, deleted, tombstones = [], 0, []
     for seq in source_sequences(points).values():
         removed_before = False
         prev = None
@@ -141,6 +141,7 @@ def delete_area(points, circle):
             if point_circle_gap(p, circle) < 0:
                 deleted += 1
                 removed_before = True
+                tombstones.append((p.get("device_id", ""), epoch_ms(p), p["source"]))
                 continue
             if removed_before or (prev is not None and edge_circle_gap(prev, p, circle) < 0):
                 p["break_before"] = True
@@ -148,7 +149,24 @@ def delete_area(points, circle):
             prev = p
             remaining.append(p)
     mark_keep(remaining, [circle])
+    guard_drawn_edges(remaining, circle, tombstones)
     return sorted(remaining, key=sort_key), deleted
+
+
+def guard_drawn_edges(points, circle, deleted_keys):
+    """The delete-area rule on the edges each local day draws: with mixed UTC offsets two points
+    of one day can be drawn joined although a point of another day lies between them in source
+    order. A drawn edge that enters the circle breaks before its later point; one within
+    KEEP_MARGIN_M keeps both ends."""
+    for day_points in by_day(points).values():
+        for seg in segments(day_points, deleted_keys):
+            for a, b in zip(seg, seg[1:]):
+                gap = edge_circle_gap(a, b, circle)
+                if gap < 0:
+                    b["break_before"] = True
+                elif gap <= KEEP_MARGIN_M:
+                    a["keep"] = True
+                    b["keep"] = True
 
 
 def delete_keys(points, source, run, timestamps):

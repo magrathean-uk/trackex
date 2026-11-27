@@ -239,6 +239,28 @@ class HistoryFixtureTests(unittest.TestCase):
         self.assertEqual({line["source"] for line in track["properties"]["lines"]}, {"phone"})
 
 
+class DeleteAreaTests(unittest.TestCase):
+    @staticmethod
+    def fix(ts, offset, x, y):
+        lat, lon = ref.unproject(50.0, 10.0, x, y)
+        return {"timestamp": ts, "utc_offset_min": offset, "lat": lat, "lon": lon, "source": "phone",
+                "device_id": "d", "event": None, "break_before": False, "keep": False}
+
+    def test_a_same_day_edge_split_by_another_days_fix_breaks(self):
+        """Issue #113: in source order a fix of the next local day lies between two fixes of
+        2026-06-14, so neither checked edge meets the circle, yet the day joins them through it."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-06-14T23:30:00Z", 0, -300, 0), self.fix("2026-06-14T23:30:10Z", 60, 0, 500),
+                  self.fix("2026-06-14T23:30:20Z", 0, 300, 0)]
+        remaining, deleted = ref.delete_area(points, circle)
+        self.assertEqual(deleted, 0)
+        day = ref.by_day(remaining)["2026-06-14"]
+        for seg in ref.segments(day):
+            for a, b in zip(seg, seg[1:]):
+                self.assertGreaterEqual(ref.edge_circle_gap(a, b, circle), 0)
+        self.assertEqual([p["break_before"] for p in day], [False, True])
+
+
 class WatchFixtureTests(unittest.TestCase):
     def acked(self, committed):
         n = 0
