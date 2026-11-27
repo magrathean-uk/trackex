@@ -7,6 +7,8 @@ public enum HealthImportTrigger: String, Sendable {
     case backgroundDelivery = "health-background-delivery"
     case protectedDataAvailable = "protected-data-available"
     case manual
+    /// A hub was paired: a catch-up the unpaired gate deferred runs now (review round 3).
+    case paired = "hub-paired"
 }
 
 public enum HealthImportOutcome: Sendable, Hashable {
@@ -151,6 +153,13 @@ public actor HealthImportCoordinator {
             return .imported(Self.notStarted)
         }
         return await run(.launch)
+    }
+
+    /// A hub was paired. Nil, running nothing, unless Health importing was already confirmed.
+    @discardableResult
+    public func hubPaired(healthConfirmed: Bool) async -> HealthImportOutcome? {
+        guard healthConfirmed else { return nil }
+        return await run(.paired)
     }
 
     /// Registers background delivery and watches for protected data, once per process, without running an

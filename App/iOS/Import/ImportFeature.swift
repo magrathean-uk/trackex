@@ -19,6 +19,15 @@ enum ImportFeature: FeatureEntry {
         }
     }
 
+    /// A hub was paired: the Health catch-up the unpaired gate deferred runs now, through the same gates, once Health
+    /// importing is confirmed (round 3). Nothing during sample data.
+    @MainActor static func hubPaired(_ environment: AppEnvironment) {
+        let runtime = ImportRuntime.shared(for: environment)
+        guard runtime.access.asked, !runtime.sampleOn else { return }
+        let confirmed = runtime.healthConfirmed
+        Task { await runtime.coordinator.hubPaired(healthConfirmed: confirmed) }
+    }
+
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {
         ImportView(model: ImportRuntime.shared(for: environment).model)
     }
