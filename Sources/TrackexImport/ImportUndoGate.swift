@@ -12,6 +12,8 @@ public final class ImportUndoGate: @unchecked Sendable {
         case hubTooOld
         /// The hub could not be asked, and has not passed the check before.
         case unchecked
+        /// No hub is paired: whichever is paired later may be one without undo.
+        case notPaired
 
         /// The line the import screen shows; nil when the import may start.
         public var message: String? {
@@ -19,6 +21,7 @@ public final class ImportUndoGate: @unchecked Sendable {
             case .allowed: nil
             case .hubTooOld: "Update the hub before importing. This hub cannot undo an import."
             case .unchecked: "Could not check the hub supports undo. Try again when it is reachable."
+            case .notPaired: "Pair your hub first."
             }
         }
     }
@@ -28,21 +31,37 @@ public final class ImportUndoGate: @unchecked Sendable {
     private let defaults: UserDefaults
     private let pin: @Sendable () async -> String?
     private let probe: @Sendable () async throws -> Bool
+    private let opens: Bool
 
     /// - Parameters:
-    ///   - pin: the paired hub's certificate pin; nil while unpaired, when nothing is uploaded to vouch for.
+    ///   - pin: the paired hub's certificate pin; nil while unpaired, when no import starts: the hub paired later may
+    ///     have no undo (review round 2, blocker 8).
     ///   - probe: asks the paired hub whether it has import undo; throws when it cannot be asked.
-    public init(
+    public convenience init(
         defaults: UserDefaults, pin: @escaping @Sendable () async -> String?,
         probe: @escaping @Sendable () async throws -> Bool
+    ) {
+        self.init(defaults: defaults, pin: pin, probe: probe, opens: false)
+    }
+
+    /// A gate for a stand-in hub (UI tests) that has nothing to check.
+    public static func open(defaults: UserDefaults) -> ImportUndoGate {
+        ImportUndoGate(defaults: defaults, pin: { nil }, probe: { true }, opens: true)
+    }
+
+    private init(
+        defaults: UserDefaults, pin: @escaping @Sendable () async -> String?,
+        probe: @escaping @Sendable () async throws -> Bool, opens: Bool
     ) {
         self.defaults = defaults
         self.pin = pin
         self.probe = probe
+        self.opens = opens
     }
 
     public func check() async -> Verdict {
-        guard let pin = await pin() else { return .allowed }
+        if opens { return .allowed }
+        guard let pin = await pin() else { return .notPaired }
         if defaults.string(forKey: Self.checkedPinKey) == pin { return .allowed }
         do {
             guard try await probe() else { return .hubTooOld }

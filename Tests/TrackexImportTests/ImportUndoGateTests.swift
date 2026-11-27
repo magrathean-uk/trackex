@@ -63,15 +63,23 @@ import Testing
         #expect(hub.probes.withLock { $0 } == 1, "b2 itself was asked again")
     }
 
-    @Test func anotherHubIsCheckedAgainAndAnUnpairedPhoneIsNotAsked() async throws {
+    @Test func anotherHubIsCheckedAgain() async throws {
         let hub = Hub()
         let store = try defaults()
         #expect(await hub.gate(store).check() == .allowed)
         hub.pin.withLock { $0 = "b2" }
         hub.answer.withLock { $0 = .success(false) }
         #expect(await hub.gate(store).check() == .hubTooOld)
-        hub.pin.withLock { $0 = nil }
-        #expect(await hub.gate(store).check() == .allowed)
         #expect(hub.probes.withLock { $0 } == 2)
+    }
+
+    /// Review round 2, blocker 8: an import made while unpaired could later go to an older hub, so none starts.
+    @Test func anUnpairedPhoneStartsNoImport() async throws {
+        let hub = Hub()
+        hub.pin.withLock { $0 = nil }
+        let verdict = await hub.gate(try defaults()).check()
+        #expect(verdict == .notPaired)
+        #expect(verdict.message == "Pair your hub first.")
+        #expect(hub.probes.withLock { $0 } == 0)
     }
 }
