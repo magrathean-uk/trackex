@@ -36,6 +36,26 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
         }
     }
 
+    @Test func zoneBoundaryFlagsSurviveDecodingAndEncoding() throws {
+        let data = try fixture("valid/overland-batch--zone-edge-and-break.json")
+        let records = try OverlandCodec.decode(data)
+        let expectedSynthetic = [false, false, true, true, false, false]
+        let expectedBreaks = [false, false, false, true, false, false]
+        let decodedSynthetic = records.map(\.point.synthetic)
+        let decodedBreaks = records.map(\.point.breakBefore)
+        #expect(decodedSynthetic == expectedSynthetic)
+        #expect(decodedBreaks == expectedBreaks)
+
+        let object = try JSONSerialization.jsonObject(with: OverlandCodec.encode(records))
+        let payload = try #require(object as? [String: Any])
+        let locations = try #require(payload["locations"] as? [[String: Any]])
+        let properties = locations.compactMap { $0["properties"] as? [String: Any] }
+        let encodedSynthetic = properties.map { $0["trackex_synthetic"] as? Bool ?? false }
+        let encodedBreaks = properties.map { $0["trackex_break"] as? Bool ?? false }
+        #expect(encodedSynthetic == expectedSynthetic)
+        #expect(encodedBreaks == expectedBreaks)
+    }
+
     @Test func everyInvalidFixtureIsRejected() throws {
         for url in try files("invalid") {
             #expect(throws: OverlandCodecError.self, "\(url.lastPathComponent)") {
