@@ -3,24 +3,39 @@ import Foundation
 extension ZoneFilterState {
     /// This state with no fix inside `zones`, for a sink to persist (#89). `ZoneFilter` already keeps interior
     /// fixes out of the state it returns; this covers a state saved before that, or one a zone added since now
-    /// covers. A hidden held point is dropped and an interior `previousRaw` moves to the centre of the zone
-    /// that holds it; either way `previousRawInside` is set, so the next point emitted starts a new segment.
+    /// covers. A hidden held point is dropped and an interior `previousRaw` becomes an anchor at the centre of the
+    /// zone that holds it; either way `previousRawInside` is set, so the next point emitted starts a new segment.
+    /// An anchor no current zone holds (its zone was removed) is dropped: nothing is hidden there any more, and
+    /// the removed zone's centre is not kept.
     public func withoutInterior(zones: [ZoneCircle]) -> ZoneFilterState {
         let circles = ZoneSet(circles: zones).circles
-        let centres = Set(circles.map(\.centre))
         var state = self
         if let held, ZoneFilter.anchor(for: held.coordinate, in: circles) != nil {
             state.held = nil
             state.previousRawInside = true
         }
-        if var raw = previousRaw, let anchor = ZoneFilter.anchor(for: raw.coordinate, in: circles) {
-            state.previousRawInside = true
-            if !centres.contains(raw.coordinate) {
-                raw.latitude = anchor.latitude
-                raw.longitude = anchor.longitude
-                state.previousRaw = raw
+        if let raw = previousRaw {
+            if let anchor = ZoneFilter.anchor(for: raw.coordinate, in: circles) {
+                state.previousRawInside = true
+                state.previousRaw = ZoneFilter.anchored(raw, at: anchor)
+            } else if previousRawInside, state.held == nil {
+                state = ZoneFilterState()
             }
         }
         return state
+    }
+}
+
+extension ZoneFiltering {
+    /// `finish` at the end of one delivery that the stream continues past, such as one watch transfer (#212): the
+    /// held point is released as `finish` would, but the last raw point stays in the state, so the raw edge to the
+    /// next delivery's first point is still judged against the zones and a crossing there gets its rim points and
+    /// break. A sampling gap or `breakBefore` at the next point starts a fresh stream as usual.
+    public func finishDelivery(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
+        let last = state.previousRaw
+        let lastInside = state.previousRawInside
+        let released = finish(zones: zones, state: &state)
+        state = ZoneFilterState(previousRaw: last, previousRawInside: lastInside)
+        return released
     }
 }

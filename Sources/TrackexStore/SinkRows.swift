@@ -42,15 +42,18 @@ enum FilterStateRows {
         return ZoneFilterState(previousRaw: s.previousRaw, previousRawInside: s.previousRawInside, held: s.held)
     }
 
-    /// Rewrites every stored state so none holds a fix inside the current zones (#89): states an older build
-    /// saved, and held points a zone saved since now covers. Runs at open and after each zone write.
-    static func dropInterior(_ db: Database) throws {
-        let zones = try GRDBZoneStore.circles(db)
-        guard !zones.isEmpty else { return }
-        let rows = try Row.fetchAll(db, sql: "SELECT stream, state FROM filter_state")
-        for row in rows {
-            let stream: String = row["stream"]
-            let state = try load(stream, db)
+    /// Rewrites every stored state so none holds a fix inside the current zones or `areas` (#89): states an older
+    /// build saved, held points a zone saved since now covers, and points an area delete removes. Runs at open,
+    /// after each zone write and in each area delete. A row that cannot be read is removed rather than left to
+    /// block the open or a zone save; its stream starts afresh.
+    static func dropInterior(areas: [ZoneCircle] = [], _ db: Database) throws {
+        let zones = try GRDBZoneStore.circles(db) + areas
+        let streams = try String.fetchAll(db, sql: "SELECT stream FROM filter_state")
+        for stream in streams {
+            guard let state = try? load(stream, db) else {
+                try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
+                continue
+            }
             let clean = state.withoutInterior(zones: zones)
             if clean != state { try save(clean, stream: stream, db) }
         }

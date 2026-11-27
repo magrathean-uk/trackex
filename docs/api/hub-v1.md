@@ -42,7 +42,7 @@ The Swift values are `Contract` in `Sources/TrackexCore/Seams/Contract.swift`; t
 - Distance between two points: haversine with the Earth radius above.
 - Local projection: equirectangular around an origin: `x = R * cos(lat0) * dlon`, `y = R * (lat - lat0)` (radians), where `dlon` is `lon - lon0` taken the short way round, brought into -180 to 180 degrees by adding or subtracting 360. Point-to-edge and chord distances are planar in this projection; for a circle the origin is the circle centre, for simplification it is the segment's first point.
 - A raw edge also runs the short way round: its second end is placed at the first end's `x` plus the short-way `dlon` from the first end to the second, so an edge across the antimeridian is as short as it was walked. Rim points on such an edge are interpolated the same way and their longitude brought back into -180 to 180.
-- Gap between a point or raw edge and a circle: the planar distance from the circle centre to the point or closed segment, minus the radius. A raw edge "crosses" a circle when its gap is negative; a point is "inside" when its gap is negative. A zone that reaches over the antimeridian therefore holds the fixes on both sides of it, for tracking, clipping, purging and display alike (#90).
+- Gap between a point or raw edge and a circle: the planar distance from the circle centre to the point or closed segment, minus the radius. A raw edge "crosses" a circle when its gap is negative; a point is "inside" when its gap is negative. A zone that reaches over the antimeridian therefore holds the fixes on both sides of it, for tracking, clipping and purging alike (#90).
 
 ## Interface 1: Point
 

@@ -65,6 +65,32 @@ import TrackexCore
         #expect(state.previousRawInside)
     }
 
+    @Test func anUnreadableCheckpointDoesNotBlockOpeningOrSavingAZone() async throws {
+        let database = try TempDatabase()
+        do {
+            let store = try database.open()
+            try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+            try await store.writer.write { db in
+                try db.execute(sql: "INSERT INTO filter_state (stream, state) VALUES ('phone', X'7B')")
+            }
+        }
+        let store = try database.open()
+        #expect(try store.filterStateBytes(.phone) == nil)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Work", circle: zone))
+    }
+
+    @Test func anAreaDeleteRemovesTheCheckpointsFixInsideIt() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 3), origin: .phone, endOfStream: false)
+        let held = try #require(try stored(store)?.held)
+        let area = ZoneCircle(centre: Coordinate(latitude: held.latitude + 0.0002, longitude: held.longitude), radiusMetres: 50)
+
+        _ = try await store.deleteLocally(.area(area))
+        let state = try #require(try stored(store))
+        #expect(state.held == nil)
+        #expect(state.previousRaw?.coordinate == area.centre)
+    }
+
     @Test func aZoneSavedOverTheHeldPointRemovesItFromTheCheckpoint() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(track(from: 0, count: 3), origin: .phone, endOfStream: false)

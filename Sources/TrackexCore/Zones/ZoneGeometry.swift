@@ -31,7 +31,9 @@ public enum ZoneGeometry {
     public static func edge(from a: Coordinate, to b: Coordinate, around origin: Coordinate)
         -> (a: (x: Double, y: Double), b: (x: Double, y: Double)) {
         let aLon = unwrapped(a.longitude, near: origin.longitude)
-        let bLon = unwrapped(b.longitude, near: aLon)
+        // `b` is unwrapped against `a` itself, as `point(at:)` does, so both agree on the way round even at
+        // exactly 180 degrees; the shift that moved `a` then moves `b` with it.
+        let bLon = unwrapped(b.longitude, near: a.longitude) + (aLon - a.longitude)
         return (x(longitude: aLon, latitude: a.latitude, around: origin),
                 x(longitude: bLon, latitude: b.latitude, around: origin))
     }

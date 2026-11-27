@@ -28,6 +28,7 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         #expect(raw.coordinate != interior.coordinate)
         #expect(raw.coordinate == zone.centre)
         #expect(raw.timestamp == interior.timestamp)
+        #expect(raw.altitude == nil && raw.speed < 0 && raw.course < 0 && raw.horizontalAccuracy < 0)
         #expect(state.previousRawInside)
         #expect(state.held == nil)
     }
@@ -69,5 +70,7 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         #expect(clean.previousRawInside)
         #expect(clean.withoutInterior(zones: [added]) == clean)
         #expect(state.withoutInterior(zones: [zone]) == state)
+        // Once that zone is removed its centre is not kept.
+        #expect(clean.withoutInterior(zones: []) == ZoneFilterState())
     }
 }

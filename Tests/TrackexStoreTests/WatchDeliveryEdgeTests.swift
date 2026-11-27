@@ -1,0 +1,57 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexStore
+
+/// A zone crossing between two watch transfers is judged by the phone's zones (#212).
+@Suite struct WatchDeliveryEdgeTests {
+    private let zone = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 100)
+
+    private func batch(_ start: TimeInterval, _ metres: [Double]) -> [Point] {
+        metres.enumerated().map { makePoint(start + Double($0.offset) * 10, metresNorth: $0.element, source: .watch) }
+    }
+
+    @Test func aCrossingBetweenTwoTransfersGetsABreakAndARetryAddsNothing() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        let first = batch(0, [300, 320, 340, 360, 380])
+        let second = batch(50, [620, 640, 660])
+        _ = try await store.pointSink.commit(first, origin: watchOrigin(1), endOfStream: true)
+        let afterFirst = try await store.pendingPoints()
+        #expect(afterFirst.count == first.count)
+
+        _ = try await store.pointSink.commit(second, origin: watchOrigin(2), endOfStream: true)
+        let all = try await store.pendingPoints()
+        let added = all.filter { $0.timestamp > first.last!.timestamp }
+        #expect(all.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+        let firstAfterGap = try #require(added.min { $0.timestamp < $1.timestamp })
+        #expect(firstAfterGap.synthetic)
+        #expect(added.contains { $0.breakBefore })
+        #expect(added.filter { !$0.synthetic }.count == second.count)
+
+        let retry = try await store.pointSink.commit(second, origin: watchOrigin(2), endOfStream: true)
+        #expect(retry.repeatedBatch)
+        #expect(try await store.pendingPoints().count == all.count)
+    }
+
+    @Test func aLateBatchBelowTheFloorIsNotJoinedToTheKeptEdge() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        _ = try await store.pointSink.commit(batch(200, [300, 320, 340, 360, 380]), origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 5)
+        let edge = try store.filterStateBytes(watchOrigin(1))
+
+        let late = batch(100, [620, 640, 660])
+        let receipt = try await store.pointSink.commit(late, origin: watchOrigin(3), endOfStream: true)
+        #expect(receipt.stored == late.count)
+        #expect(try await store.pendingPoints().allSatisfy { !$0.synthetic })
+        #expect(try store.filterStateBytes(watchOrigin(1)) == edge)
+    }
+
+    @Test func eachTransferStillStoresItsLastPoint() async throws {
+        let store = try PhoneStore.inMemory()
+        let points = batch(0, [0, 15, 30])
+        let receipt = try await store.pointSink.commit(points, origin: watchOrigin(1), endOfStream: true)
+        #expect(receipt.stored == points.count)
+    }
+}

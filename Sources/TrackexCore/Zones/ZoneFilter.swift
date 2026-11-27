@@ -37,24 +37,8 @@ public struct ZoneFilter: ZoneFiltering {
                     h.keep = h.keep || edge.near
                     out.append(h)
                 }
-                // A hidden point lies between the last emitted point and the next one, whichever zones hid
-                // it: the next point this edge emits carries the break.
-                var breakPending = prevInside
-                func emit(_ point: Point) {
-                    var point = point
-                    if breakPending { point.breakBefore = true }
-                    breakPending = false
-                    out.append(point)
-                }
-                for (start, end) in edge.intervals {
-                    if start > 0 {
-                        emit(Self.rimPoint(t: start, from: prev, to: p, circles: circles, entry: false))
-                    }
-                    breakPending = true
-                    if end < 1 {
-                        emit(Self.rimPoint(t: end, from: prev, to: p, circles: circles, entry: true))
-                    }
-                }
+                let breakPending = Self.emitRims(
+                    on: (prev, p), intervals: edge.intervals, circles: circles, breakOwed: prevInside, into: &out)
                 if !inside {
                     candidate.keep = candidate.keep || edge.near
                     if breakPending { candidate.breakBefore = true }
@@ -63,15 +47,43 @@ public struct ZoneFilter: ZoneFiltering {
             // An interior fix never enters the state, which sinks persist (#89): the next raw edge starts from
             // the centre of the zone that hid it, which is already stored with the zone, and still carries the break.
             var raw = p
-            if inside, let anchor = Self.anchor(for: p.coordinate, in: circles) {
-                raw.latitude = anchor.latitude
-                raw.longitude = anchor.longitude
-            }
+            if inside, let anchor = Self.anchor(for: p.coordinate, in: circles) { raw = Self.anchored(p, at: anchor) }
             state.previousRaw = raw
             state.previousRawInside = inside
             state.held = inside ? nil : candidate
         }
         return out
+    }
+
+    /// Appends the rim points of the raw edge `prev`-`p` to `out`; returns whether a break is still owed to the
+    /// next point emitted. A hidden point lies between the last emitted point and the next one, whichever zones
+    /// hid it: the next point this edge emits carries the break.
+    private static func emitRims(
+        on edge: (from: Point, to: Point), intervals: [(Double, Double)], circles: [ZoneCircle], breakOwed: Bool,
+        into out: inout [Point]
+    ) -> Bool {
+        let (prev, p) = edge
+        var breakPending = breakOwed
+        func emit(_ point: Point) {
+            var point = point
+            if breakPending { point.breakBefore = true }
+            // Sinks key a point by millisecond and source and keep the first: a rim point that shares the key of
+            // the point before it would be dropped with the break it carries, so the break passes to the next
+            // point emitted instead (#93).
+            if let last = out.last, last.source == point.source,
+               last.timestamp.epochMilliseconds == point.timestamp.epochMilliseconds {
+                breakPending = point.breakBefore
+                return
+            }
+            breakPending = false
+            out.append(point)
+        }
+        for (start, end) in intervals {
+            if start > 0 { emit(rimPoint(t: start, from: prev, to: p, circles: circles, entry: false)) }
+            breakPending = true
+            if end < 1 { emit(rimPoint(t: end, from: prev, to: p, circles: circles, entry: true)) }
+        }
+        return breakPending
     }
 
     public func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
@@ -83,6 +95,15 @@ public struct ZoneFilter: ZoneFiltering {
     }
 
     // MARK: Geometry
+
+    /// What the state keeps of interior fix `p`: its time and source at `anchor`, with none of the fix's own
+    /// readings. An edge from an inside point yields only an entry rim point, which takes its fields from the
+    /// next point, so nothing else is needed.
+    static func anchored(_ p: Point, at anchor: Coordinate) -> Point {
+        Point(timestamp: p.timestamp, utcOffsetMinutes: p.utcOffsetMinutes, latitude: anchor.latitude,
+              longitude: anchor.longitude, altitude: nil, horizontalAccuracy: -1, speed: -1, course: -1,
+              source: p.source, breakBefore: p.breakBefore)
+    }
 
     /// The centre of the circle `c` lies deepest in, or nil when it lies in none.
     static func anchor(for c: Coordinate, in circles: [ZoneCircle]) -> Coordinate? {

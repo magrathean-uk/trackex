@@ -150,7 +150,8 @@ public struct GRDBPointSink: PointSink {
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let (filtered, zoneState) = try zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+        let (filtered, zoneState) = try zoneFiltered(
+            points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
@@ -200,16 +201,30 @@ public struct GRDBPointSink: PointSink {
     }
 
     /// The stream's points through the stored zones with its persisted filter state: what is left, how
-    /// many raw points lay inside a zone, and the stream's new filter state. Reads only.
+    /// many raw points lay inside a zone, and the stream's new filter state. Reads only. A watch transfer ends
+    /// a delivery, not the route (`acrossDeliveries`): its held point is released but the last raw point is kept,
+    /// so a crossing of a phone-side zone between two transfers still gets its break (#212).
     private func zoneFiltered(
-        _ points: [Point], stream: String, endOfStream: Bool, _ db: Database
+        _ points: [Point], stream: String, endOfStream: Bool, acrossDeliveries: Bool = false, _ db: Database
     ) throws -> ((points: [Point], droppedInZone: Int), ZoneFilterState) {
         let zones = try GRDBZoneStore.circles(db)
         let zoneSet = ZoneSet(circles: zones)
         let inside = points.count { zoneSet.contains($0) }
-        var state = try FilterStateRows.load(stream, db)
+        let stored = try FilterStateRows.load(stream, db)
+        var state = stored
+        // A watch batch older than the kept edge (one below a floor this phone never committed) is no continuation
+        // of it: it is filtered on its own and leaves the stream's edge as it was.
+        let late = acrossDeliveries && stored.previousRaw.map { raw in
+            points.first.map { $0.timestamp <= raw.timestamp } ?? false
+        } ?? false
+        if late { state = ZoneFilterState() }
         var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
-        if endOfStream { filtered += store.zoneFilter.finish(zones: zones, state: &state) }
+        if endOfStream {
+            filtered += acrossDeliveries
+                ? store.zoneFilter.finishDelivery(zones: zones, state: &state)
+                : store.zoneFilter.finish(zones: zones, state: &state)
+        }
+        if late, endOfStream { state = stored }
         return ((filtered, inside), state)
     }
 
