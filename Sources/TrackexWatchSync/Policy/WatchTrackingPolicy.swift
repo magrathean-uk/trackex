@@ -308,8 +308,7 @@ extension WatchTrackingPolicy {
         return []
     }
 
-    /// Leaving the zone a takeover waited in takes over at the exit itself. The unanswered ping stays active, so
-    /// its late answer is still matched; the phone's heartbeat that comes with it ends the stretch.
+    /// Start tracking at a held zone exit. Ignore heartbeats that would end the outing while its ping can be answered.
     private mutating func leftZoneWhileHeld(at now: Date) {
         let waitExpired = pendingTakeoverSince.map { now.timeIntervalSince($0) >= Self.presenceWait } ?? false
         guard heldInZoneSince != nil || waitExpired else { return }

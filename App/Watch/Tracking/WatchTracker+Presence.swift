@@ -53,8 +53,7 @@ extension WatchTracker {
         }
     }
 
-    /// At activation: the ping held since before it goes out, while its answer can still count. A context
-    /// that activation handed over has already been applied.
+    /// At activation, send the held ping after any saved heartbeat, while its answer window is still open.
     func sendHeldPing() {
         guard let ping = unsentPing else { return }
         guard policy.acceptsAnswer(to: ping.id, at: Date()) else {
