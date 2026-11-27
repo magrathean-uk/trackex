@@ -183,6 +183,11 @@ def placeholder(text):
 
 
 ios_bundle = targets.get("Trackex", {}).get("bundle")
+def declared_reasons(manifest):
+    return {entry.get("NSPrivacyAccessedAPIType"): set(entry.get("NSPrivacyAccessedAPITypeReasons", []))
+            for entry in manifest.get("NSPrivacyAccessedAPITypes", [])}
+
+
 manifests = {}
 for name, t in sorted(targets.items()):
     code = code_of(t)
@@ -254,9 +259,7 @@ for name, t in sorted(targets.items()):
         fail(f"{mw}: NSPrivacyTrackingDomains must be empty")
     if man.get("NSPrivacyCollectedDataTypes") != []:
         fail(f"{mw}: NSPrivacyCollectedDataTypes must be an empty array (App Privacy: Data Not Collected)")
-    declared = {}
-    for entry in man.get("NSPrivacyAccessedAPITypes", []):
-        declared[entry.get("NSPrivacyAccessedAPIType")] = set(entry.get("NSPrivacyAccessedAPITypeReasons", []))
+    declared = declared_reasons(man)
     for category, pattern in REASON_APIS.items():
         used = re.search(pattern, code) is not None
         if used and category not in declared:
@@ -328,8 +331,12 @@ if archive:
         if "PrivacyInfo.xcprivacy" in names:
             found.append(os.path.join(dirpath, "PrivacyInfo.xcprivacy"))
     bundles = sorted({os.path.relpath(os.path.dirname(p), apps) for p in found})
-    for need in ("Trackex.app", "Trackex.app/Watch/TrackexWatch.app",
-                 "Trackex.app/Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"):
+    product_bundles = {
+        "Trackex.app": "Trackex",
+        "Trackex.app/Watch/TrackexWatch.app": "TrackexWatch",
+        "Trackex.app/Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex": "TrackexWatchWidget",
+    }
+    for need in product_bundles:
         if need not in bundles:
             fail(f"archive: {need} has no PrivacyInfo.xcprivacy")
     app_info = load_plist(os.path.join(apps, "Trackex.app/Info.plist")) or {}
@@ -342,12 +349,16 @@ if archive:
              "| Bundle | Tracking | Collected data types | Required-reason APIs |", "|---|---|---|---|"]
     for path in sorted(found):
         man = load_plist(path) or {}
+        bundle = os.path.relpath(os.path.dirname(path), apps)
+        target = product_bundles.get(bundle)
+        if target in manifests and declared_reasons(man) != declared_reasons(manifests[target]):
+            fail(f"archive: {bundle} required-reason API declarations differ from the source manifest")
         apis = "; ".join(
             f"{e.get('NSPrivacyAccessedAPIType', '?').replace('NSPrivacyAccessedAPICategory', '')} "
             f"({', '.join(e.get('NSPrivacyAccessedAPITypeReasons', []))})"
             for e in man.get("NSPrivacyAccessedAPITypes", [])) or "none"
         collected = ", ".join(c.get("NSPrivacyCollectedDataType", "?") for c in man.get("NSPrivacyCollectedDataTypes", []))
-        lines.append(f"| {os.path.relpath(os.path.dirname(path), apps)} | "
+        lines.append(f"| {bundle} | "
                      f"{'yes' if man.get('NSPrivacyTracking') else 'no'} | {collected or 'none'} | {apis} |")
         if man.get("NSPrivacyTracking") or man.get("NSPrivacyCollectedDataTypes"):
             fail(f"archive: {os.path.relpath(path, apps)} declares tracking or collected data")
