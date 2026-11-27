@@ -6,7 +6,7 @@ import TrackexCore
 ///
 /// The tiles are those the map draws for the tap's zoom (`RouteTileGeometry.drawable`): the tile at the
 /// zoom whose pixels match the screen, its z12 ancestor when that tile is saturated, or a cached ancestor
-/// up to two zooms up while it loads. Rules as `MapHitTest`: nothing inside a clip circle, the nearest
+/// up to two zooms up or all four cached children while it loads. Rules as `MapHitTest`: nothing inside a clip circle, the nearest
 /// segment within the tolerance, and of days equally near (within the tie slack) the newest.
 public enum RouteTileHitTest {
     /// The tap tolerance in screen points (`GlowMapView.tapTolerancePoints`), which also gives the zoom:
@@ -74,28 +74,40 @@ public enum RouteTileHitTest {
     ) -> [RouteTile] {
         let last = Double((Int64(1) << zoom) - 1)
         func index(_ v: Double) -> Int32 { Int32(min(last, max(0, (v / RouteTilePayload.tilePixels).rounded(.down)))) }
+        let wanted = (index(point.y - tolerance)...index(point.y + tolerance)).flatMap { y in
+            (index(point.x - tolerance)...index(point.x + tolerance)).compactMap { x in
+                RouteTileKey(z: zoom, x: x, y: y)
+            }
+        }
+        return drawable(wanted, from: cache)
+    }
+
+    /// Each wanted tile, its saturated fallback, or the cached placeholder used by the renderer.
+    static func drawable(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTile] {
         var seen = Set<RouteTileKey>()
         var result: [RouteTile] = []
         func add(_ tile: RouteTile) { if seen.insert(tile.key).inserted { result.append(tile) } }
-        for y in index(point.y - tolerance)...index(point.y + tolerance) {
-            for x in index(point.x - tolerance)...index(point.x + tolerance) {
-                guard let key = RouteTileKey(z: zoom, x: x, y: y) else { continue }
-                if let tile = cache(key) {
-                    let fallback = saturatedFallbackZoom
-                    if tile.isSaturated, key.z > fallback,
-                       let coarse = key.ancestor(levels: key.z - fallback), let coarseTile = cache(coarse) {
-                        add(coarseTile)
-                    } else {
-                        add(tile)
-                    }
-                    continue
+        for key in wanted {
+            if let tile = cache(key) {
+                if tile.isSaturated, key.z > saturatedFallbackZoom,
+                   let coarse = key.ancestor(levels: key.z - saturatedFallbackZoom), let coarseTile = cache(coarse) {
+                    add(coarseTile)
+                } else {
+                    add(tile)
                 }
-                for level in 1...placeholderLevels {
-                    if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) {
-                        add(tile)
-                        break
-                    }
+                continue
+            }
+            var placed = false
+            for level in 1...placeholderLevels {
+                if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) {
+                    add(tile)
+                    placed = true
+                    break
                 }
+            }
+            if !placed {
+                let children = key.children.compactMap(cache)
+                if children.count == 4 { children.forEach(add) }
             }
         }
         return result
