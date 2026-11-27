@@ -34,9 +34,11 @@ public enum MapTileMode {
         return false
     }
 
-    /// The phone's calendar day at `now`.
+    /// The Gregorian hub date at `now` in the phone's time zone.
     public static func today(now: Date = Date(), calendar: Calendar = .current) -> LocalDay? {
-        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        let parts = gregorian.dateComponents([.year, .month, .day], from: now)
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
         return LocalDay(year: year, month: month, day: day)
     }
