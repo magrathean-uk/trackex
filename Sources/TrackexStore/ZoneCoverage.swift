@@ -20,16 +20,21 @@ enum ZoneCoverage {
     /// The fixes withdrawn are those inside `circles` (the zones just written); the walk that places breaks judges
     /// every fix under all active zones, and treats a fix withdrawn earlier as covered, so a second zone never makes
     /// a fix the first one withdrew a break carrier that `markBreak` would queue again (round 3 blocker 1).
-    static func withdrawUploads(inside circles: [ZoneCircle], _ db: Database) throws {
+    ///
+    /// `batch` limits the fixes looked at to one batch: a handoff rechecks only the batch it hands off, through the
+    /// `pending_upload_batch` index, so draining a large backlog never scans the whole of it once per batch. The
+    /// sweep over every upload not yet handed off runs on zone writes only (round 4 medium 2).
+    static func withdrawUploads(inside circles: [ZoneCircle], batch: Int64? = nil, _ db: Database) throws {
         let zones = ZoneSet(circles: circles)
         guard !zones.isEmpty else { return }
         let active = ZoneSet(circles: try GRDBZoneStore.circles(db) + circles)
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
-            JOIN pending_upload u ON u.point_id = p.id
-            LEFT JOIN outbox_operation o ON o.id = u.batch_id
-            WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0)
-            """)
+        let rows = try batch.map { try Row.fetchAll(db, sql: Self.batchCandidates, arguments: [$0]) }
+            ?? Row.fetchAll(db, sql: """
+                SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
+                JOIN pending_upload u ON u.point_id = p.id
+                LEFT JOIN outbox_operation o ON o.id = u.batch_id
+                WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0)
+                """)
         let covered = rows.filter { zones.contains(Coordinate(latitude: $0["lat"], longitude: $0["lon"])) }
         guard !covered.isEmpty else { return }
         for id in Set(covered.map { $0["id"] as Int64 }) {
@@ -72,6 +77,13 @@ enum ZoneCoverage {
               AND NOT EXISTS (SELECT 1 FROM outbox_operation r WHERE r.root_id = outbox_operation.id)
             """)
     }
+
+    /// The fixes of one batch, for the recheck at its handoff.
+    static let batchCandidates = """
+        SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM pending_upload u
+        JOIN point p ON p.id = u.point_id
+        WHERE u.batch_id = ?
+        """
 
     /// The live stream a source's next fix arrives on, for a break owed past its last stored fix.
     static func stream(source: String, watchInstall: String?) -> String? {
