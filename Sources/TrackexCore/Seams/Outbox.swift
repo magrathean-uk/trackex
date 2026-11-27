@@ -8,7 +8,7 @@ public struct OutboxStatus: Sendable, Hashable {
     /// Operations the hub refused as invalid; kept with their points, never deleted.
     public var quarantinedOperations: Int
     public var quarantinedPoints: Int
-    /// Deletions not yet confirmed with `{"deleted": n}`.
+    /// Queued and in-flight deletions.
     public var pendingDeletions: Int
     public var lastUploadAt: Date?
     /// The hub's error codes of the quarantined operations, each once, in the order they were refused.

@@ -44,6 +44,6 @@ public protocol DeletionCoordinator: Sendable {
     func state(of id: DeletionID) async throws -> DeletionState
     /// Emits the current state, then every change, finishing after `.confirmed` or `.quarantined`.
     func updates(for id: DeletionID) -> AsyncStream<DeletionState>
-    /// Deletions not yet confirmed, oldest first.
+    /// Queued and in-flight deletions, oldest first.
     func pending() async throws -> [DeletionTicket]
 }
