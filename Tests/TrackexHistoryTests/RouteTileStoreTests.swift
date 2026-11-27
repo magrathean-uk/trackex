@@ -309,6 +309,27 @@ private actor GatedTileHub: HubTileFetching {
         #expect(tiles.cachedTile(keyA) == nil)
     }
 
+    @Test(arguments: [true, false])
+    func aPurgeDuringRefreshDiscardsEarlierPendingLines(purged: Bool) async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/history/valid/overland-batch--zone-day.json")
+        let raw = try OverlandCodec.decodePoints(Data(contentsOf: fixture))
+        let points = Array(raw.filter { $0.source == .phone }.prefix(4))
+        let first = try #require(points.first)
+        let circle = ZoneCircle(centre: first.coordinate, radiusMetres: 20)
+        let rig = try Rig()
+        rig.clock.set(try #require(points.last).timestamp.timeIntervalSince1970 + 1)
+        _ = try await rig.store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        let hub = ScriptedHub {
+            if purged { _ = try? await rig.store.deleteLocally(.area(circle)) }
+        }
+        let tiles = RouteTileStore(tiles: TileHub(), hub: hub, store: rig.store, directory: rig.directory.url)
+
+        let refresh = await tiles.refresh()
+        #expect(try await rig.store.routeTileDeletionState().hasUnconfirmed == purged)
+        #expect(refresh.pending.isEmpty == purged)
+    }
+
     @Test func anAreaDeletionDropsTheCacheAndHoldsTilesBackUntilConfirmed() async throws {
         let rig = try Rig()
         let before = try await rig.store.routeTileDeletionState()

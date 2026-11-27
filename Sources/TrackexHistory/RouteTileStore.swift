@@ -230,10 +230,10 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         guard let settled = await readDeletions() else { return .none }
         if settled.fingerprint != deletions.fingerprint { summary = nil }
         let unsupported = state.withLock { $0.tilesUnsupported }
-        let diskBytes = countedDiskBytes()
-        let hasCache = diskBytes > 0 || state.withLock { !$0.memory.isEmpty }
+        let hasCache = countedDiskBytes() > 0 || state.withLock { !$0.memory.isEmpty }
         return RouteTileRefresh(
-            tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported, pending: pending, hasCache: hasCache,
+            tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported,
+            pending: settled.fingerprint == deletions.fingerprint ? pending : [], hasCache: hasCache,
             deletionSequence: read?.deletionSequence ?? 0, summary: summary)
     }
 

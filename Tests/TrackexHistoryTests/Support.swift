@@ -117,6 +117,12 @@ actor ScriptedHub: HubAPI {
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
+    private let onPairingRead: @Sendable () async -> Void
+
+    init(onPairingRead: @escaping @Sendable () async -> Void = {}) {
+        self.onPairingRead = onPairingRead
+    }
+
     // MARK: Scripting
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
@@ -234,7 +240,10 @@ actor ScriptedHub: HubAPI {
 
     // MARK: Not used by history
 
-    func pairingState() async -> PairingState { .unpaired }
+    func pairingState() async -> PairingState {
+        await onPairingRead()
+        return .unpaired
+    }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }
     func revoke() async throws { throw HubError.notPaired }
