@@ -24,22 +24,62 @@ func sameJSON(_ a: Data, _ b: Data) throws -> Bool {
 
 struct ScriptedFailure: Error {}
 
-/// In-memory persistence; a test "restarts" the watch by building a new queue on the same value.
+/// In-memory persistence; a test "restarts" the watch by building a new queue on the same values. It counts the
+/// writes and can fail every write after a number of them, to stand for a process exit at that point.
 final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private let lock = NSLock()
     private var data: Data?
+    private var batches: [Int: Data] = [:]
     private var failSaves = false
+    private var writesLeft: Int?
+    private(set) var mainWrites = 0
+    private(set) var batchWrites = 0
 
     func load() throws -> Data? { lock.withLock { data } }
 
     func save(_ data: Data) throws {
         try lock.withLock {
-            if failSaves { throw ScriptedFailure() }
+            try allowWrite()
+            mainWrites += 1
             self.data = data
         }
     }
 
+    func loadBatches() throws -> [Int: Data] { lock.withLock { batches } }
+
+    func saveBatch(_ data: Data, seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            batchWrites += 1
+            batches[seq] = data
+        }
+    }
+
+    func removeBatch(seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            batches[seq] = nil
+        }
+    }
+
+    /// The stored batch sequences, ascending.
+    var storedBatchSeqs: [Int] { lock.withLock { batches.keys.sorted() } }
+
+    /// Replaces the main value as an older build would have written it.
+    func setMain(_ data: Data) { lock.withLock { self.data = data } }
+
     func setFailSaves(_ value: Bool) { lock.withLock { failSaves = value } }
+
+    /// Lets `count` more writes or removals through, then fails every one until reset with nil.
+    func failWrites(after count: Int?) { lock.withLock { writesLeft = count } }
+
+    private func allowWrite() throws {
+        if failSaves { throw ScriptedFailure() }
+        if let left = writesLeft {
+            guard left > 0 else { throw ScriptedFailure() }
+            writesLeft = left - 1
+        }
+    }
 }
 
 func watchPoint(_ second: Int, lat: Double = 50.0) -> Point {
