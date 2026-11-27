@@ -63,7 +63,9 @@ private actor Maker {
     }
 
     private func contents(_ file: GPXTempFile?) throws -> String {
-        try #require(String(bytes: try Data(contentsOf: try #require(file).url), encoding: .utf8))
+        let url = try #require(file).url
+        let data = try Data(contentsOf: url)
+        return try #require(String(bytes: data, encoding: .utf8))
     }
 
     @Test func aZoneCommittedAfterTheLastReadIsNeverPublishedUnder() async throws {
