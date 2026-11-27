@@ -209,7 +209,7 @@ extension PhoneStore {
     }
 
     /// Claims a queued operation for sending. A batch in flight is no longer an unsent batch, but its points can reach
-    /// the hub only once they are handed to a transport (`claimBatchUpload`, `withCurrentBatch`). Only the head of the FIFO
+    /// the hub only once they are handed to a transport (`withCurrentBatch`). Only the head of the FIFO
     /// can be claimed: when an earlier operation became sendable after the caller read the queue (Send again put a
     /// batch back in its old place), this throws `operationNotAvailable` and the caller reads the queue again (#28).
     public func markInFlight(_ id: Int64) async throws {

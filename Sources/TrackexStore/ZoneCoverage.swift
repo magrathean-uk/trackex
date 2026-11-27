@@ -14,16 +14,18 @@ enum ZoneCoverage {
     /// A zone saved or moved over stored fixes: those not yet handed to the hub are never uploaded. Their pending
     /// uploads (unbatched, or in a queued or refused batch) are removed and the next uploaded fix of the same
     /// source carries a break, so the hub never joins a line across them. The fixes stay in local history, as the
-    /// owner chose; a fix already handed to a transport (`handed_off`) or acknowledged is not chased. A batch only
-    /// claimed in flight still loses it (round 3 blocker 2).
+    /// owner chose; a fix a transport holds now (`handed_off`, from its task's submission until it finishes without
+    /// the hub confirming) or one acknowledged is not chased. A batch in flight that no transport holds still loses it
+    /// (round 4 blocker 1).
     ///
     /// The fixes withdrawn are those inside `circles` (the zones just written); the walk that places breaks judges
     /// every fix under all active zones, and treats a fix withdrawn earlier as covered, so a second zone never makes
     /// a fix the first one withdrew a break carrier that `markBreak` would queue again (round 3 blocker 1).
     ///
-    /// `batch` limits the fixes looked at to one batch: a handoff rechecks only the batch it hands off, through the
-    /// `pending_upload_batch` index, so draining a large backlog never scans the whole of it once per batch. The
-    /// sweep over every upload not yet handed off runs on zone writes only (round 4 medium 2).
+    /// `batch` limits the fixes looked at to one batch, whatever its state: a handoff rechecks only the batch it hands
+    /// off, after clearing that batch's mark (`PhoneStore.withCurrentBatch`), through the `pending_upload_batch`
+    /// index, so draining a large backlog never scans the whole of it once per batch. The sweep over every upload not
+    /// yet handed off runs on zone writes only (round 4 medium 2).
     static func withdrawUploads(inside circles: [ZoneCircle], batch: Int64? = nil, _ db: Database) throws {
         let zones = ZoneSet(circles: circles)
         guard !zones.isEmpty else { return }
