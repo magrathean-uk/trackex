@@ -29,11 +29,12 @@ extension GRDBPointSink {
         return ((filtered, inside), state)
     }
 
-    /// Whether a watch batch starts at or before the raw fix its stream's kept edge ends at: one below a floor
-    /// this phone never committed, older than batches already stored.
+    /// Whether a watch batch starts at or before the latest raw fix its stream has taken in: one below a floor
+    /// this phone never committed, older than batches already stored. Judged by the stream's watermark, which
+    /// outlives a checkpoint scrubbed down to an owed break (round 3 medium 2).
     static func isLate(_ points: [Point], stream: String, _ db: Database) throws -> Bool {
-        guard let raw = try FilterStateRows.load(stream, db).previousRaw, let first = points.first else { return false }
-        return first.timestamp <= raw.timestamp
+        guard let watermark = try FilterStateRows.watermark(stream, db), let first = points.first else { return false }
+        return first.timestamp.storeMilliseconds <= watermark
     }
 
     /// A late watch batch was filtered on its own, but it lies between stored points of its source: an edge from

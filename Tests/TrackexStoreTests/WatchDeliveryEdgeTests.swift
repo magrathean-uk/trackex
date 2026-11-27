@@ -88,6 +88,25 @@ import TrackexCore
         #expect(pending.first { $0.timestamp == makePoint(20).timestamp }?.breakBefore == true)
     }
 
+    /// Round 3 medium 2: a checkpoint scrubbed down to an owed break still knows how far the stream has got, so a
+    /// late batch is handled as late and the live owed break stays for the next live fix.
+    @Test func aLateBatchAfterTheCheckpointLostItsPositionIsStillLate() async throws {
+        let store = try PhoneStore.inMemory()
+        let east = Zone(id: UUID(), name: "East", circle: ZoneCircle(
+            centre: Coordinate(latitude: north(1000), longitude: baseLon), radiusMetres: 100))
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        try await store.zoneStore.save(east)
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 1)
+        _ = try await store.pointSink.commit(batch(20, [700, 1000]), origin: watchOrigin(2), endOfStream: true)
+        try await store.zoneStore.remove(id: east.id)
+
+        _ = try await store.pointSink.commit(batch(10, [300]), origin: watchOrigin(1), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(pending.first { $0.timestamp == makePoint(20).timestamp }?.breakBefore == true)
+        let state = try #require(try decoded(store.filterStateBytes(watchOrigin(1))))
+        #expect(state.previousRaw == nil && state.previousRawInside)
+    }
+
     @Test func eachTransferStillStoresItsLastPoint() async throws {
         let store = try PhoneStore.inMemory()
         let points = batch(0, [0, 15, 30])

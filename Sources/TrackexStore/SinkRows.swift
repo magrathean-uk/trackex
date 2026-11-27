@@ -89,6 +89,19 @@ enum FilterStateRows {
         var previousRaw: Point?
         var previousRawInside: Bool
         var held: Point?
+        /// A watch stream's latest raw fix time taken in, in store milliseconds: no position, and kept when a scrub
+        /// leaves the state with nothing but an owed break, so a late batch is still known to be late (round 3
+        /// medium 2). Absent in rows an older build wrote.
+        var latestRawMs: Int64?
+    }
+
+    /// The latest raw fix time the stream has taken in, for lateness; nil when nothing is known.
+    static func watermark(_ stream: String, _ db: Database) throws -> Int64? {
+        guard let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]),
+              let s = try? JSONDecoder().decode(Stored.self, from: data)
+        else { return nil }
+        return [s.latestRawMs, s.previousRaw?.timestamp.storeMilliseconds, s.held?.timestamp.storeMilliseconds]
+            .compactMap { $0 }.max()
     }
 
     static func load(_ stream: String, _ db: Database) throws -> ZoneFilterState {
@@ -123,14 +136,18 @@ enum FilterStateRows {
         try save(state, stream: stream, db)
     }
 
-    /// A fresh state (after `finish`) removes the row.
+    /// A fresh state (after `finish`) removes the row, unless a watch stream has a watermark to keep.
     static func save(_ state: ZoneFilterState, stream: String, _ db: Database) throws {
-        if state == ZoneFilterState() {
+        let mark: Int64? = stream.hasPrefix("watch:")
+            ? [try watermark(stream, db), state.previousRaw?.timestamp.storeMilliseconds, state.held?.timestamp.storeMilliseconds]
+                .compactMap { $0 }.max()
+            : nil
+        if state == ZoneFilterState(), mark == nil {
             try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
             return
         }
-        let data = try JSONEncoder().encode(
-            Stored(previousRaw: state.previousRaw, previousRawInside: state.previousRawInside, held: state.held))
+        let data = try JSONEncoder().encode(Stored(
+            previousRaw: state.previousRaw, previousRawInside: state.previousRawInside, held: state.held, latestRawMs: mark))
         try db.execute(
             sql: """
                 INSERT INTO filter_state (stream, state) VALUES (?, ?)
