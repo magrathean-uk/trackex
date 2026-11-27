@@ -71,15 +71,19 @@ extension PhoneStore {
         try await writer.read { db in try Self.batchUpload(id, db).points }
     }
 
-    /// Runs `body` with the batch's points as they stand (and the watch install of each watch point, as
-    /// `batchUpload`), holding the store's write lock, so no deletion or import undo commits between the read and
-    /// what `body` does with them (DEC-060: the background uploader creates its upload task in `body`, so a point
-    /// an undo removed is never submitted). Synchronous on purpose: nothing can suspend between the read and the
-    /// upload task.
+    /// The one handoff of a batch to a transport (round 4 blocker 1). Runs `body` with the batch's points as they
+    /// stand (and the watch install of each watch point, as `batchUpload`) holding the store's write lock; `body`
+    /// creates the transport's task (the in-process request or the background upload) with them, and the batch is
+    /// marked handed off in the same transaction. A zone write therefore either commits first, and the recheck here
+    /// withdraws a fix it covers before the read, or commits after, and finds the batch handed off with its transport
+    /// already holding the points. Whatever held the batch before has finished (a failed send, a lost task, an earlier
+    /// process), so its mark is cleared before the recheck. No deletion or import undo commits between the read and
+    /// the task either (DEC-060). Synchronous on purpose: nothing can suspend between the read and the task.
     public func withCurrentBatch<T>(
         _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
     ) throws -> T {
         try writer.write { db in
+            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(db)
             let result = try body(Self.batchUpload(id, db))
             try Self.markHandedOff(id, db)
@@ -87,23 +91,25 @@ extension PhoneStore {
         }
     }
 
-    /// `batchUpload` for a send in this process: the read and the handoff mark are one transaction, so a zone write
-    /// either withdraws a fix before it is read or finds the batch handed off and leaves it (round 3 blocker 2).
-    public func claimBatchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
-        try await writer.write { db in
-            try Self.withdrawCovered(db)
-            let read = try Self.batchUpload(id, db)
-            try Self.markHandedOff(id, db)
-            return read
-        }
-    }
-
-    /// An in-process send that failed: whatever it reached, the batch goes back to not handed off, so a zone written
-    /// before the retry withdraws a covered fix from it. A fix the failed send did deliver stays on the hub, as one
-    /// acknowledged before the zone would; the retry never sends it again.
+    /// A transport that finished without the hub confirming the batch (a failed in-process send, a background task that
+    /// failed or got no reply, a failed unverified resend): no transport holds it now, so a zone written before the
+    /// retry withdraws a covered fix from it. A fix the transport did deliver stays on the hub, as one acknowledged
+    /// before the zone would.
     public func releaseHandoff(_ id: Int64) async throws {
         try await writer.write { db in
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ? AND state = 'in_flight'", arguments: [id])
+        }
+    }
+
+    /// At the start of a process: an in-flight batch counts as handed off only while a background task of `live`
+    /// holds it. An earlier process's in-process request ended with that process, and a background task that is
+    /// gone delivered nothing this process can still be told about.
+    public func settleHandoffs(live: Set<Int64>) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE state = 'in_flight'")
+            for id in live {
+                try db.execute(sql: "UPDATE outbox_operation SET handed_off = 1 WHERE id = ? AND state = 'in_flight'", arguments: [id])
+            }
         }
     }
 

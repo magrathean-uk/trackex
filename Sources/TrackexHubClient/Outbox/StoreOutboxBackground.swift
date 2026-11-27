@@ -64,6 +64,7 @@ extension StoreOutbox {
             } else if try await store.countUnverifiedRefusal(operation) >= Self.maxUnverifiedRefusals {
                 try await refused(operation, code: Self.unverifiedRefusalCode)
             } else {
+                try? await store.releaseHandoff(operation)
                 failed()
                 return false
             }
@@ -79,6 +80,8 @@ extension StoreOutbox {
     /// task gone (`sendBatch`).
     private func settleUnlanded(_ operation: Int64, lost: Bool, refusedInProcess: String?) async throws -> Bool {
         guard let refusedInProcess else {
+            // The task is over and the hub confirmed nothing: no transport holds the batch until the retry's handoff.
+            try? await store.releaseHandoff(operation)
             failed()
             return false
         }
@@ -101,21 +104,25 @@ extension StoreOutbox {
     /// `HubAPI.ingest`, a freshly pinned connection, and acknowledged on its success. A failure backs
     /// off; a refusal quarantines, since the background task has already finished.
     func sendUnverified(_ operation: Int64) async throws {
-        let (points, watchInstalls) = try await store.claimBatchUpload(operation)
-        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
         diagnostics.record("unverified_reply", operation: operation)
         do {
-            if points.isEmpty {
-                // A deletion emptied it while the task ran; that task has now finished.
-                try await store.acknowledgeEmptyBatch(operation)
-            } else {
-                try await runWithBackgroundTime { [self] in try await foregroundUpload(operation, points: points, identity: identity) }
+            try await runWithBackgroundTime { [self] in
+                // Read and submitted as one step with zone writes, as every handoff is (round 4 blocker 1).
+                guard let upload = try await submitInProcess(operation) else {
+                    // A deletion emptied it while the task ran; that task has now finished.
+                    try await store.acknowledgeEmptyBatch(operation)
+                    return
+                }
+                try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
                 try await step(.replied(operation))
                 try await store.acknowledgeBatch(operation)
             }
             diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             try await refused(operation, code: code)
+        } catch {
+            try? await store.releaseHandoff(operation)
+            throw error
         }
     }
 

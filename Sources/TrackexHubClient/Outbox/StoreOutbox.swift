@@ -79,6 +79,8 @@ public actor StoreOutbox: Outbox {
     /// acknowledged once, then the task cancelled.
     static let staleUploadAge: TimeInterval = 30
     var attached = false
+    /// Set once this process has settled which in-flight batches a transport still holds (`settleHandoffs`).
+    var handoffsSettled = false
 
     var running: Task<Void, Never>?
     var rerun = false
@@ -177,6 +179,10 @@ public actor StoreOutbox: Outbox {
 
     // MARK: Flush
     private func drain() async {
+        if !handoffsSettled {
+            handoffsSettled = true
+            await settleHandoffs()
+        }
         repeat {
             rerun = false
             if await !pass(), !takeRerunAfterFailure() { break }
@@ -266,26 +272,18 @@ public actor StoreOutbox: Outbox {
             try await sendStaleUpload(operation.id, uploader: uploader)
             return
         }
-        // Asked before the points are read, so nothing read here is used across this wait.
-        let inProcess = uploader == nil ? true : await sendsInProcess()
-        // In process the read is the handoff; a background handover marks it when its task is created.
-        let (points, watchInstalls) = inProcess
-            ? try await store.claimBatchUpload(operation.id) : try await store.batchUpload(operation.id)
-        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
-        if points.isEmpty {
-            try await store.acknowledgeEmptyBatch(operation.id)
-            diagnostics.record("acknowledged", operation: operation.id)
-        } else if let uploader, !inProcess {
+        // Either path reads the points only where it creates its transport's task (`PhoneStore.withCurrentBatch`).
+        if let uploader, !(await sendsInProcess()) {
             try await handOver(operation.id, to: uploader, reason: "not_running")
-        } else {
-            do {
-                try await sendInProcess(operation.id, points: points, identity: identity)
-            } catch is OutboxWaiting {
-                throw OutboxWaiting()  // handed to a background task, which holds the points now
-            } catch {
-                try? await store.releaseHandoff(operation.id)
-                throw error
-            }
+            return
+        }
+        do {
+            try await sendInProcess(operation.id)
+        } catch is OutboxWaiting {
+            throw OutboxWaiting()  // handed to a background task, which holds the points now
+        } catch {
+            try? await store.releaseHandoff(operation.id)
+            throw error
         }
     }
 

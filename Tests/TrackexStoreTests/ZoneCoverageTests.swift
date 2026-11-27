@@ -46,7 +46,7 @@ private func coordinates(in data: Data) throws -> [Coordinate] {
         _ = try await store.pointSink.commit(track(from: 0, count: 2, startMetres: 470), origin: .phone, endOfStream: false)
         let batch = try #require(try await store.formBatch())
         try await store.markInFlight(batch.id)
-        _ = try await store.claimBatchUpload(batch.id)
+        _ = try store.withCurrentBatch(batch.id) { $0 }
         _ = try await store.pointSink.commit(
             [makePoint(20, metresNorth: 495), makePoint(30, metresNorth: 900)], origin: .phone, endOfStream: true)
         let inFlightBefore = try await store.batchPoints(batch.id).count

@@ -8,14 +8,18 @@ extension StoreOutbox {
     /// background session, the request is cancelled and the batch is handed to that session before the
     /// time is given back; it stays in flight and the task's completion settles it. A request that reached
     /// the hub before the cancellation lands again from the task, which ingest's idempotency absorbs.
-    func sendInProcess(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
+    func sendInProcess(_ operation: Int64) async throws {
         let uploader = uploader
         try await runWithBackgroundTime { [self] in
             let expiry = BackgroundTimeExpiry.current
             if let uploader, expiry?.hasExpired == true {
                 return try await handOver(operation, to: uploader, reason: "suspension")
             }
-            let upload = Task { try await self.foregroundUpload(operation, points: points, identity: identity) }
+            guard let upload = try await submitInProcess(operation) else {
+                try await store.acknowledgeEmptyBatch(operation)
+                diagnostics.record("acknowledged", operation: operation)
+                return
+            }
             expiry?.onExpiry { upload.cancel() }
             do {
                 try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
@@ -25,6 +29,29 @@ extension StoreOutbox {
             }
             try await acknowledgeSent(operation)
         }
+    }
+
+    /// Creates the in-process request task with the batch's points as they stand, in the same store transaction as the
+    /// zone recheck and the handoff mark (`PhoneStore.withCurrentBatch`): only after the background time is granted, so
+    /// a zone saved while the grant was awaited still withdraws its fix (round 4 blocker 1). Nil when nothing is left.
+    func submitInProcess(_ operation: Int64) throws -> Task<Void, any Error>? {
+        let deviceID = deviceID
+        return try store.withCurrentBatch(operation) { current in
+            guard !current.points.isEmpty else { return nil }
+            let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
+            return Task { try await self.foregroundUpload(operation, points: current.points, identity: identity) }
+        }
+    }
+
+    /// At the first pass of a process: an in-flight batch is handed off only while a background task holds it.
+    func settleHandoffs() async {
+        var live: Set<Int64> = []
+        if let uploader, let operations = try? await store.operations() {
+            for operation in operations where operation.state == .inFlight {
+                if await uploader.isUploading(operation.id) { live.insert(operation.id) }
+            }
+        }
+        try? await store.settleHandoffs(live: live)
     }
 
     func acknowledgeSent(_ operation: Int64) async throws {

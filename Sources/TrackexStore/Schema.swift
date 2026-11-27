@@ -286,12 +286,13 @@ enum Schema {
             try db.execute(sql: "ALTER TABLE point ADD COLUMN upload_withdrawn INTEGER NOT NULL DEFAULT 0")
         }
         m.registerMigration("0020-outbox-handed-off") { db in
-            // Set when a batch's points are read for a transport (round 3 blocker 2): only from then can they reach the
-            // hub. A batch claimed in flight but not yet handed off still loses a fix a zone write covers. Batches
-            // already in flight or acknowledged count as handed off.
+            // Set while a transport holds the batch (round 4 blocker 1): from its task's submission until it finishes
+            // without the hub confirming. A batch in flight but not handed off still loses a fix a zone write covers.
+            // An earlier build's batch left in flight is not handed off: the first flush marks the ones a live
+            // background task still holds (`settleHandoffs`).
             try db.execute(sql: """
                 ALTER TABLE outbox_operation ADD COLUMN handed_off INTEGER NOT NULL DEFAULT 0;
-                UPDATE outbox_operation SET handed_off = 1 WHERE state IN ('in_flight', 'acknowledged');
+                UPDATE outbox_operation SET handed_off = 1 WHERE state = 'acknowledged';
                 """)
         }
         return m

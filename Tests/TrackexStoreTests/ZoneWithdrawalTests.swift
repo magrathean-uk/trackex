@@ -54,7 +54,7 @@ import TrackexCore
         _ = try await store.pointSink.commit([c, d], origin: .phone, endOfStream: true)
         let batch = try #require(try await store.formBatch())
         try await store.markInFlight(batch.id)
-        _ = try await store.claimBatchUpload(batch.id)
+        _ = try store.withCurrentBatch(batch.id) { $0 }
         try await store.acknowledgeBatch(batch.id)
         _ = try await store.pointSink.commit(
             [makePoint(0, metresNorth: 0), makePoint(10, metresNorth: 500)], origin: .phone, endOfStream: true)
