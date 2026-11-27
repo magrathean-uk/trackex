@@ -57,33 +57,7 @@ enum RouteTileGeometry {
     /// saturated), and for a missing one its nearest cached ancestor or, without one, its four children
     /// when all are cached (the last good drawing after zooming out), each tile once.
     static func drawable(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTile] {
-        var seen = Set<RouteTileKey>()
-        var result: [RouteTile] = []
-        func add(_ tile: RouteTile) { if seen.insert(tile.key).inserted { result.append(tile) } }
-        for key in wanted {
-            if let tile = cache(key) {
-                if tile.isSaturated, key.z > saturatedFallbackZoom,
-                   let coarse = key.ancestor(levels: key.z - saturatedFallbackZoom), let coarseTile = cache(coarse) {
-                    add(coarseTile)
-                } else {
-                    add(tile)
-                }
-                continue
-            }
-            var placed = false
-            for level in 1...placeholderLevels {
-                if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) {
-                    add(tile)
-                    placed = true
-                    break
-                }
-            }
-            if !placed {
-                let children = key.children.compactMap(cache)
-                if children.count == 4 { children.forEach(add) }
-            }
-        }
-        return result
+        RouteTileHitTest.drawable(wanted, from: cache)
     }
 
     /// The keys to load for `wanted`: each wanted tile, plus the z12 ancestor of a saturated one, then the

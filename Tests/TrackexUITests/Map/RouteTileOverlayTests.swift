@@ -93,15 +93,24 @@ import TrackexCore
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         var cache: [RouteTileKey: RouteTile] = [:]
         for child in key.children { cache[child] = plainTile(child, [[1, 1, 2, 2]]) }
+        let pixels = RouteTileGeometry.tilePixels
+        let centre = (x: (Double(key.x) + 0.5) * pixels, y: (Double(key.y) + 0.5) * pixels)
+        func hittableKeys() -> Set<RouteTileKey> {
+            let tiles = RouteTileHitTest.tiles(around: centre, tolerance: 0, zoom: key.z, cache: { cache[$0] })
+            return Set(tiles.map(\.key))
+        }
         #expect(Set(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key)) == Set(key.children))
+        #expect(hittableKeys() == Set(key.children))
         // Three of four would leave a hole: nothing is drawn from them.
         cache[key.children[0]] = nil
         #expect(RouteTileGeometry.drawable([key], from: { cache[$0] }).isEmpty)
+        #expect(hittableKeys().isEmpty)
         // An ancestor wins over children.
         cache[key.children[0]] = plainTile(key.children[0], [[1, 1, 2, 2]])
         let parent = key.ancestor(levels: 1)!
         cache[parent] = plainTile(parent, [[1, 1, 2, 2]])
         #expect(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key) == [parent])
+        #expect(hittableKeys() == [parent])
     }
 
     @Test func parentsOfWantedTilesArePrefetched() {
