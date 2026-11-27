@@ -78,7 +78,14 @@ struct DayMapView: UIViewRepresentable {
         /// a newly settled sheet, and back to the earlier camera when the sheet closes.
         func show(_ content: DayOverlayContent, insets: UIEdgeInsets, sheetHeight: CGFloat?, on mapView: MKMapView) {
             if renderer.show(content) {
-                routeBounds = content.bounds
+                // Only drawn route may move the camera (#172). When a zone now hides all of it, the earlier fit
+                // and the camera kept for the sheet both frame hidden route: drop them for the whole world.
+                let visible = DayRouteFraming.visibleBounds(of: content.lines, clipCircles: content.clipCircles)
+                if visible.isNull, !routeBounds.isNull {
+                    cameraBeforeSheet = nil
+                    mapView.setVisibleMapRect(.world, animated: false)
+                }
+                routeBounds = visible
                 fittedInsets = nil
             }
             self.insets = insets
@@ -142,14 +149,6 @@ struct DayOverlayContent: Sendable, Hashable {
     var clipCircles: [ZoneCircle]
 
     static let empty = DayOverlayContent(day: nil, lines: [], clipCircles: [])
-
-    /// The map-point bounds of every line, or `MKMapRect.null` without lines.
-    var bounds: MKMapRect {
-        lines.flatMap(\.coordinates).reduce(MKMapRect.null) { rect, coordinate in
-            let point = MKMapPoint(CLLocationCoordinate2D(latitude: coordinate.latitude, longitude: coordinate.longitude))
-            return rect.union(MKMapRect(origin: point, size: MKMapSize(width: 0, height: 0)))
-        }
-    }
 }
 
 /// Draws the day's route into the world-sized `GlowOverlay` with the day style.
@@ -179,26 +178,9 @@ final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
         guard let day = content.day, !content.lines.isEmpty else { return }
         renderer.draw(
             [DayTrack(date: day, lines: content.lines)], in: context,
-            projection: DayMapPointProjection(origin: overlay.boundingMapRect.origin),
+            projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
             clipCircles: content.clipCircles,
             style: GlowStyle(
                 lineWidth: TTRoute.dayLineWidth / zoomScale, baseAlpha: TTRoute.dayBaseAlpha))
     }
-}
-
-/// Projects the Day route into MapKit map points relative to the overlay origin.
-struct DayMapPointProjection: GlowProjection {
-    let origin: MKMapPoint
-
-    func point(for coordinate: Coordinate) -> CGPoint {
-        let point = MKMapPoint(CLLocationCoordinate2D(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
-    }
-
-    func unitsPerMetre(at coordinate: Coordinate) -> CGFloat {
-        let cosine = max(cos(coordinate.latitude * .pi / 180), 1e-6)
-        return CGFloat(MKMapSize.world.width / (2 * .pi * Contract.earthRadiusMetres * cosine) * Self.clipSafety)
-    }
-
-    static let clipSafety = 1.0025
 }

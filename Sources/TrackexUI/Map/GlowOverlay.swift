@@ -143,11 +143,14 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     }
 }
 
-/// The overlay renderer's drawing space: MapKit map points relative to the overlay's origin.
-struct MapPointProjection: GlowProjection {
+/// The overlay renderer's drawing space: MapKit map points relative to the overlay's origin. The main map and
+/// Day both draw through it, so a zone's clip is sized the same way on each (#171).
+public struct MapPointProjection: GlowProjection {
     let origin: MKMapPoint
 
-    func point(for coordinate: Coordinate) -> CGPoint {
+    public init(origin: MKMapPoint) { self.origin = origin }
+
+    public func point(for coordinate: Coordinate) -> CGPoint {
         let point = MKMapPoint(CLLocationCoordinate2D(latitude: coordinate.latitude, longitude: coordinate.longitude))
         return CGPoint(x: point.x - origin.x, y: point.y - origin.y)
     }
@@ -155,7 +158,7 @@ struct MapPointProjection: GlowProjection {
     /// Mercator scale on the contract's sphere, the one the hub and the zone filter measure metres
     /// on, raised by `clipSafety` to cover the scale change across a 5 km circle, so a clip circle
     /// is never drawn smaller than the zone it stands for.
-    func unitsPerMetre(at coordinate: Coordinate) -> CGFloat {
+    public func unitsPerMetre(at coordinate: Coordinate) -> CGFloat {
         let cosine = max(cos(coordinate.latitude * .pi / 180), 1e-6)
         return CGFloat(MKMapSize.world.width / (2 * .pi * Contract.earthRadiusMetres * cosine) * Self.clipSafety)
     }
@@ -163,7 +166,7 @@ struct MapPointProjection: GlowProjection {
     /// The scale at the zone's poleward edge, the largest across it (Mercator's scale grows with latitude), raised
     /// by `clipSafety`: a point of the zone projects at most its distance times that scale from the centre, so
     /// the drawn circle holds the whole zone also near the latitude limit, where the centre's scale falls short.
-    func unitsPerMetre(across circle: ZoneCircle) -> CGFloat {
+    public func unitsPerMetre(across circle: ZoneCircle) -> CGFloat {
         let reach = abs(circle.radiusMetres) / Contract.earthRadiusMetres * 180 / .pi
         let edge = min(abs(circle.centre.latitude) + reach, 89.999)
         return unitsPerMetre(at: Coordinate(latitude: edge, longitude: circle.centre.longitude))
