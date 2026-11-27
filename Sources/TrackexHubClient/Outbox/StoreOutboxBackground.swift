@@ -47,11 +47,6 @@ extension StoreOutbox {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
-        // A task for the hub paired before settles nothing once the queue is held for another (#219).
-        guard try await queueGoesToPairedHub() else {
-            try? await store.releaseHandoff(operation)
-            return false
-        }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
         // A task with no reply at all is what an unreachable hub looks like on the background path.
@@ -64,11 +59,7 @@ extension StoreOutbox {
         case .rejected(let code):
             try await refused(operation, code: code)
         case .unverified:
-            do {
-                try await sendUnverified(operation)
-            } catch is OutboxWaiting {
-                return false  // held for another hub: a choice, not a failure to back off from
-            }
+            try await sendUnverified(operation)
         case .unverifiedRefusal:
             if let refusedInProcess {
                 try await refused(operation, code: refusedInProcess)
@@ -126,7 +117,6 @@ extension StoreOutbox {
                 }
                 try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
                 try await step(.replied(operation))
-                try await confirmSameHub(releasing: operation)
                 try await store.acknowledgeBatch(operation)
             }
             diagnostics.record("acknowledged", operation: operation)
@@ -215,7 +205,6 @@ extension StoreOutbox {
         }
         rescueAttempts[operation] = nil
         try await step(.replied(operation))
-        try await confirmSameHub()
         try await store.acknowledgeBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
         await uploader.cancelUploads(operation)

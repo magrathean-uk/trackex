@@ -140,14 +140,14 @@ final class ImportRuntime {
 
     /// The paired hub's import undo, asked through the app's hub client; a stand-in hub (UI tests) is not asked.
     nonisolated static func undoGate(for environment: AppEnvironment, defaults: UserDefaults) -> ImportUndoGate {
-        let client = environment.hub as? HubClient
+        guard let client = environment.hub as? HubClient else { return .open(defaults: defaults) }
         return ImportUndoGate(
             defaults: defaults,
             pin: {
-                guard let client, case let .paired(credential) = await client.pairingState() else { return nil }
+                guard case let .paired(credential) = await client.pairingState() else { return nil }
                 return credential.tlsPin
             },
-            probe: { try await client?.supportsImportUndo() ?? true })
+            probe: { try await client.supportsImportUndo() })
     }
 
     /// The switch the app's environment carries on its outbox (`AppServices.switched`), if any.

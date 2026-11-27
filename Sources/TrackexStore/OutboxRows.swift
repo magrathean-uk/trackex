@@ -113,6 +113,7 @@ extension PhoneStore {
     public func settleHandoffs(live: Set<Int64>) async throws {
         let nowMs = clock().storeMilliseconds
         try await writer.write { db in
+            try Self.openLegacyWindows(nowMs: nowMs, db)
             let ended = try Int64.fetchAll(db, sql: "SELECT id FROM outbox_operation WHERE state = 'in_flight' AND handed_off = 1")
             for id in ended where !live.contains(id) {
                 try Self.openLandingWindow(id, nowMs: nowMs, db)
@@ -145,6 +146,14 @@ extension PhoneStore {
             UPDATE outbox_operation SET landing_until_ms = MAX(COALESCE(landing_until_ms, 0), ?)
             WHERE id = ? AND kind = 'batch' AND handed_off = 1
             """, arguments: [until, id])
+    }
+
+    /// A batch an earlier build left in flight (marked -1 by migration 0021) may have been submitted with no record of
+    /// it: its window opens now, whether or not a task or a zone write later touches it.
+    static func openLegacyWindows(nowMs: Int64, _ db: Database) throws {
+        try db.execute(
+            sql: "UPDATE outbox_operation SET landing_until_ms = ? WHERE landing_until_ms = -1",
+            arguments: [nowMs + Int64(landingWindow * 1000)])
     }
 
     /// A background task the outbox cancelled after an in-process rescue confirmed its batch: its own request may

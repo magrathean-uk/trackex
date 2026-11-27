@@ -168,8 +168,7 @@ public final class MapModel {
         } while refreshQueued
     }
 
-    /// One more reload after the running read. A deletion may be what asks: it leaves the drawing now, not when that
-    /// read ends (#170).
+    /// One more reload after the running read; a deletion asking for it leaves the drawing now (#170).
     private func queueReload() async {
         refreshQueued = true
         await loadDayDeletions()
@@ -371,9 +370,11 @@ extension MapModel {
         contentRevision += 1
     }
 
+    /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
     private func loadDayDeletions() async {
-        guard let deletions = try? await history.dayDeletions(), deletions != dayDeletions else { return }
-        dayDeletions = deletions
+        guard let read = try? await history.dayDeletions(), case let merged = dayDeletions.merging(read, uniquingKeysWith: max),
+              merged != dayDeletions else { return }
+        dayDeletions = merged
         updateHistoryIsLarge()
         contentRevision += 1
     }

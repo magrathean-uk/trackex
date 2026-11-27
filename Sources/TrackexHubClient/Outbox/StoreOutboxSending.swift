@@ -1,6 +1,5 @@
 import Foundation
 import TrackexCore
-import TrackexStore
 
 // In-process sending first, the hand-over to the background session, and the unreachable-hub record.
 extension StoreOutbox {
@@ -75,7 +74,6 @@ extension StoreOutbox {
 
     func acknowledgeSent(_ operation: Int64) async throws {
         try await step(.replied(operation))
-        try await confirmSameHub(releasing: operation)
         try await store.acknowledgeBatch(operation)
         diagnostics.record("acknowledged", operation: operation)
     }
@@ -138,40 +136,5 @@ public enum HubReachNotice {
     /// When the notice first shows, for a screen that has to look again then; nil when no failure is running.
     public static func showsAt(unreachableSince: Date?) -> Date? {
         unreachableSince?.addingTimeInterval(delay)
-    }
-}
-
-/// The hub the queue belongs to (#210, #219, #220; `PhoneStore.bindQueue(to:)`).
-extension StoreOutbox {
-    /// Whether the queue may go to the hub paired now: true while unpaired (every send then fails as not paired), or
-    /// when the queue is that hub's or takes it now; false while it waits for the owner's choice. The pairing is read
-    /// before the store transaction, never inside it.
-    func queueGoesToPairedHub() async throws -> Bool {
-        guard case .paired(let credential) = await hub.pairingState() else { return true }
-        return try await store.bindQueue(to: credential.tlsPin) == .ready
-    }
-
-    /// Before a reply settles anything: a reply that came while the pairing moved to another hub settles nothing, and
-    /// the operation waits with the queue. `releasing` names a batch whose transport has finished with that reply, so
-    /// no transport holds it any more and a zone written meanwhile still withdraws its fixes.
-    func confirmSameHub(releasing batch: Int64? = nil) async throws {
-        guard try await queueGoesToPairedHub() else {
-            if let batch { try? await store.releaseHandoff(batch, mayLand: false) }
-            throw OutboxWaiting()
-        }
-    }
-
-    /// Work queued for a hub paired earlier, waiting for the owner's choice; nil when there is none.
-    public func previousHubWork() async -> PreviousHubWork? {
-        try? await store.previousHubWork()
-    }
-
-    /// The owner's choice for work queued for a hub paired earlier: `send` moves the waiting points to the hub paired
-    /// now, otherwise they leave the queue. That hub's queued deletes are dropped either way. Then the queue flushes.
-    public func resolvePreviousHub(send: Bool) async throws {
-        try await store.resolvePreviousHub(send: send)
-        diagnostics.record("previous_hub_resolved", fields: ["send": .bool(send)])
-        signals.send()
-        await flush(trigger: .relaunch)
     }
 }

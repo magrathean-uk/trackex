@@ -45,6 +45,7 @@ extension PhoneStore {
     public func acknowledgeDelete(_ id: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws -> Date? {
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
+            try Self.openLegacyWindows(nowMs: nowMs, db)
             let landing = try Int64.fetchOne(db, sql: """
                 SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
                 WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
