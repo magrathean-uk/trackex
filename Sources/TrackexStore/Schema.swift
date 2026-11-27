@@ -10,7 +10,7 @@ enum Schema {
         "0006-watch-ack", "0007-filter-state", "0008-imports", "0009-outbox-acks",
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
-        "0018-point-watch-install"
+        "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off"
     ]
 
     static var migrator: DatabaseMigrator {
