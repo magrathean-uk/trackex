@@ -37,13 +37,16 @@ private func armedA() -> WatchTrackingPolicy {
     /// A heartbeat carries no ping id: while the held exit's ping can be answered, a heartbeat outside the reply
     /// window (it may be the phone waking for the ping far away) leaves the outing running. A far answer settles
     /// the ping, and the next heartbeat ends the outing as usual.
-    @Test func aHeartbeatDoesNotEndAHeldExitOutingWhileItsPingCanBeAnswered() throws {
+    @Test(arguments: [true, false])
+    func aHeartbeatDoesNotEndAHeldExitOutingWhileItsPingCanBeAnswered(timeoutDelivered: Bool) throws {
         var policy = armedA()
         _ = policy.handle(.enteredZone, at: at(10))
         _ = policy.handle(.tick, at: at(181))
         _ = policy.handle(.moving, at: at(190))
         let ping = try #require(policy.activePing)
-        _ = policy.handle(.presenceTimeout, at: at(220))
+        if timeoutDelivered {
+            _ = policy.handle(.presenceTimeout, at: at(220))
+        }
         _ = policy.handle(.leftZone, at: at(250))
         #expect(policy.handle(.heartbeat, at: at(400)) == [])
         #expect(policy.state == .full && policy.phoneAbsent)
