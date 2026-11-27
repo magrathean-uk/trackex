@@ -93,14 +93,22 @@ extension PhoneTrackingEngine {
     }
 
     /// Saves the stay and the journal together, in one write, with every fix inside the latest zones removed from
-    /// both. Writes nothing while the stored state has not been read. Returns whether the write succeeded.
+    /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
+    /// before the store's first zone list has arrived: one read from an older build may lie inside a zone, and the
+    /// first write also clears the legacy copy (round 3 high 1). A write held back is owed (`journalWrites.dirty`)
+    /// and made when the list comes. Returns whether the write succeeded.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
+        guard journalZones != nil || (pipeline.stay == nil && journal.isEmpty) else {
+            journalWrites.dirty = true
+            return false
+        }
         scrubJournal()
         let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal)
         do {
             try state.save(snapshot)
+            journalWrites.dirty = false
             if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
             journalWriteFailing = false
             return true
@@ -152,9 +160,9 @@ extension PhoneTrackingEngine {
         return true
     }
 
-    /// The zones every write is scrubbed against: the latest list the store published, or the recording's own
-    /// before the engine's observer has heard one.
-    var writeZones: ZoneSet { journalZones ?? zones }
+    /// The zones every write is scrubbed against: the latest list the store published (to either observer). No
+    /// write with a stay or a fix happens before the first one.
+    var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
     /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
     var savedStay: Stay? {
@@ -193,6 +201,12 @@ extension PhoneTrackingEngine {
         journalZones = ZoneSet(circles: list.map(\.circle))
         guard recoverState() else { return }
         scrubJournal()
-        if unread || journal != before.0 || savedStay != before.1 { persist() }
+        if unread || journalWrites.dirty || journal != before.0 || savedStay != before.1 { persist() }
     }
+}
+
+/// What the engine still owes the state file.
+struct JournalWrites {
+    /// A write was held back and has not been made since.
+    var dirty = false
 }

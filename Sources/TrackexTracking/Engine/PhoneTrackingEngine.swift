@@ -214,6 +214,8 @@ public final class PhoneTrackingEngine {
     /// the journal and the stay are scrubbed against it before every write (#143 review).
     var journalZones: ZoneSet?
     var journalZoneObserver: Task<Void, Never>?
+    /// Writes of the stay and journal still owed, and their retry (round 3).
+    var journalWrites = JournalWrites()
 
     /// Points handed to the sink since this engine was made.
     public internal(set) var emittedCount = 0
