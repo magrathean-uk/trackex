@@ -122,6 +122,23 @@ private actor Maker {
         #expect(!FileManager.default.fileExists(atPath: file.url.path))
     }
 
+    @Test func aRevisionAnnouncedWhileTheExportRunsLetsItFinishUnderTheNewRules() async throws {
+        let maker = Maker()
+        let store = Store()
+        let job = job(maker, store)
+        start(job, store)
+        await maker.waitForCall(1)
+        store.save([zone])
+        job.rulesChanged(to: store.revision)
+        try #require(job.busy)
+        await maker.release()
+        await maker.waitForCall(2)
+        await maker.release()
+        await job.finished()
+        #expect(try contents(job.file) == "call 2")
+        job.close()
+    }
+
     @Test func rulesThatCannotBeReadFailTheExport() async throws {
         struct Unreadable: Error {}
         let job = GPXExportJob(maker: { _, _, _, _ in Data("x".utf8) })

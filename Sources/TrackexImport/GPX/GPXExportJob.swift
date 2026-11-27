@@ -128,13 +128,10 @@ public final class GPXExportJob {
         }
     }
 
-    /// A rules revision the screen was told of: an open share or a pending export made under another one is closed.
+    /// A rules revision the screen was told of: an open share made under another one is closed. A pending export
+    /// is left to run: it publishes only under the revision current at that moment, and runs again otherwise.
     public func rulesChanged(to revision: Int64?) {
-        if busy {
-            cancel()
-        } else if file != nil, fileRevision != revision {
-            close()
-        }
+        if file != nil, fileRevision != revision { close() }
     }
 
     /// Closes the share sheet and deletes its file.
