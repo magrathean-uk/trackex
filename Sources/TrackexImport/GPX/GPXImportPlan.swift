@@ -69,7 +69,7 @@ extension GPXImporter {
         _ plan: GPXImportPlan, checkingWith previewer: any ImportPreviewing,
         progress: (@Sendable (GPXImportProgress) -> Void)? = nil
     ) async throws -> GPXImportSummary {
-        try await commit(plan.parsed, fileID: plan.fileID, progress: progress) {
+        try await commit(plan.parsed, fileID: plan.fileID, progress: progress, rules: plan.revision) {
             try await previewer.rulesRevision() == plan.revision
         }
     }

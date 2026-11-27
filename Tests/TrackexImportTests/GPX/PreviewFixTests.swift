@@ -27,6 +27,19 @@ import TrackexStore
         #expect(summary.receipt == fresh.preview.receipt)
     }
 
+    @Test func aDeletionBeforeTheGpxWriteInvalidatesThePreview() async throws {
+        let store = try PhoneStore.inMemory()
+        let importer = GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 0 })
+        let plan = try await importer.prepare(gpxFixture("two-segments-1.1.gpx"), fileID: "track", previewer: store.pointSink)
+        let day = try #require(plan.preview.firstDay)
+        let previewer = DeletingGPXPreviewer(store: store, day: day)
+
+        let result = try await importer.importPlan(plan, checkingWith: previewer)
+        #expect(result.rulesChanged)
+        #expect(result.tracksImported == 0)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
     /// Finding 3: two files with the same points share one duplicate set, so the previews add up to the
     /// commits.
     @Test func overlappingFilesShareOneDuplicateSet() async throws {
@@ -117,6 +130,23 @@ import TrackexStore
         await coordinator.registerBackgroundDelivery()
         await coordinator.registerBackgroundDelivery()
         #expect(health.registrations == 2)
+    }
+}
+
+private struct DeletingGPXPreviewer: ImportPreviewing {
+    let store: PhoneStore
+    let day: LocalDay
+
+    func preview(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, excluding seen: Set<StoredPointKey>
+    ) async throws -> CommitPreview {
+        try await store.pointSink.preview(points, origin: origin, endOfStream: endOfStream, excluding: seen)
+    }
+
+    func rulesRevision() async throws -> StoreRulesRevision {
+        let revision = try await store.pointSink.rulesRevision()
+        _ = try await store.deleteLocally(.day(day))
+        return revision
     }
 }
 
