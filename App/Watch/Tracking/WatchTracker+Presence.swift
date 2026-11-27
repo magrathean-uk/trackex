@@ -93,7 +93,8 @@ extension WatchTracker {
         start()
         let now = Date()
         let watch = currentFix(at: now)?.presenceFix
-        let verdict = answer.verdict(watch: watch, at: now)
+        let event = answer.policyEvent(watch: watch, at: now)
+        guard case let .presenceAnswer(_, verdict, _) = event else { return }
         let matched = policy.acceptsAnswer(to: answer.pingID, at: now)
         var fields: [String: DiagnosticsValue] = [
             "event": .string("presence_answer"), "id": .string(answer.pingID.uuidString.lowercased()),
@@ -113,8 +114,7 @@ extension WatchTracker {
         record(.session, fields)
         if matched {
             let reason = verdict == .near ? "phone_near" : PresenceOutcome.farReason
-            let proven = answer.provesNear(watch: watch, at: now)
-            dispatch(.presenceAnswer(pingID: answer.pingID, verdict: verdict, proven: proven), at: now, reason: reason)
+            dispatch(event, at: now, reason: reason)
         }
         completeConnectivityTasksIfIdle()
     }
