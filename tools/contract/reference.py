@@ -322,9 +322,10 @@ def day_summary(day, day_points):
 
 def window_xy(seg, lo, hi):
     """{index: (x, y)}, the planar metres a Douglas-Peucker step measures seg[lo..hi] in: equirectangular around
-    seg[lo], east-west metres scaled at the latitude nearest the equator that a circle the stretch
-    can enter may lie at (MAX_CIRCLE_RADIUS_M beyond its latitudes), so no distance is shorter than
-    in the projection around such a circle (interface 3 rule 6)."""
+    seg[lo], east-west metres scaled at the stretch's smallest absolute latitude moved
+    MAX_CIRCLE_RADIUS_M towards the equator; the centre of a circle the stretch can enter is no
+    closer to the equator than that, so no distance is shorter than around such a circle
+    (interface 3 rule 6)."""
     lats = [p["lat"] for p in seg[lo:hi + 1]]
     south, north = min(lats), max(lats)
     nearest = 0.0 if south <= 0.0 <= north else math.radians(min(abs(south), abs(north)))

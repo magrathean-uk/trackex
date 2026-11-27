@@ -95,10 +95,10 @@ fn crosses_antimeridian(a: &NewPoint, b: &NewPoint) -> bool {
 }
 
 /// The planar metres one Douglas-Peucker step measures a stretch of a segment in: equirectangular
-/// around its first point, with east-west metres scaled at the latitude nearest the equator that a
-/// circle the stretch can enter may lie at (`MAX_CIRCLE_RADIUS_M` beyond the stretch's latitudes).
-/// Projections centred elsewhere differ only in that east-west scale, so distances here are never
-/// shorter than in the projection around such a circle.
+/// around its first point, with east-west metres scaled at the stretch's smallest absolute
+/// latitude moved `MAX_CIRCLE_RADIUS_M` towards the equator. The centre of a circle the stretch can
+/// enter is no closer to the equator than that bound, and projections centred elsewhere differ
+/// only in that east-west scale, so distances here are never shorter than around such a circle.
 pub fn window_projection(points: &[NewPoint], window: &[usize]) -> Vec<(f64, f64)> {
     let (mut south, mut north) = (f64::INFINITY, f64::NEG_INFINITY);
     for &i in window {
