@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use crate::store::StoreError;
 use crate::store::geometry;
@@ -161,6 +161,9 @@ impl VisitIndex {
 #[derive(Default)]
 pub struct VisitCache {
     slot: Mutex<Slot>,
+    /// Held by the one request bringing the index up to date day by day, so a second request
+    /// waits for that refresh instead of reading the same days again.
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -170,9 +173,37 @@ struct Slot {
 }
 
 impl VisitCache {
-    /// The index for the points now stored, re-indexing only the days that changed.
+    /// The index for the points now stored, re-indexing only the days that changed, all in one
+    /// call on `conn`. The API refreshes it a day at a time instead ([`VisitCache::stale`] and
+    /// [`VisitCache::apply`]), so the store lock is never held for the whole history.
     pub fn index(&self, conn: &Connection) -> Result<Arc<VisitIndex>, StoreError> {
-        let days = geometry::day_generations(conn)?;
+        for day in self.stale(&geometry::day_generations(conn)?) {
+            let (generation, points) = read_day(conn, &day)?;
+            self.apply(&day, generation, &points);
+        }
+        Ok(self.current())
+    }
+
+    /// Waits for any other refresh of this cache to end; the guard keeps others out until dropped.
+    pub async fn exclusive(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.refreshing.lock().await
+    }
+
+    /// The index as it stands.
+    pub fn current(&self) -> Arc<VisitIndex> {
+        Arc::clone(
+            &self
+                .slot
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .index,
+        )
+    }
+
+    /// Given every day row with its generation and point count ([`geometry::day_generations`]),
+    /// takes out the days no longer listed and returns the days whose generation moved since
+    /// they were indexed.
+    pub fn stale(&self, days: &[(String, i64, i64)]) -> Vec<String> {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = &mut *slot;
         let listed: HashSet<&str> = days.iter().map(|(d, _, _)| d.as_str()).collect();
@@ -188,21 +219,45 @@ impl VisitCache {
             }
             slot.generations.remove(&day);
         }
-        for (day, generation, count) in &days {
-            if slot.generations.get(day) == Some(generation) {
-                continue;
-            }
-            // The schema checks the date's shape. The parser also checks calendar validity.
-            let Some(n) = parse_date(day) else { continue };
-            let index = Arc::make_mut(&mut slot.index);
-            index.remove_day(n);
-            if *count > 0 {
-                index.add_day(&geometry::day_points(conn, day)?, n);
-            }
-            slot.generations.insert(day.clone(), *generation);
-        }
-        Ok(Arc::clone(&slot.index))
+        days.iter()
+            .filter(|(day, generation, _)| slot.generations.get(day) != Some(generation))
+            .map(|(day, _, _)| day.clone())
+            .collect()
     }
+
+    /// Indexes `day` as read at `generation` (`None`: its row is gone) with its `points`, in
+    /// interface 3 rule 2 order, all read in one hold of the store lock.
+    pub fn apply(&self, day: &str, generation: Option<i64>, points: &[NewPoint]) {
+        // The schema checks the date's shape. The parser also checks calendar validity.
+        let Some(n) = parse_date(day) else { return };
+        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let slot = &mut *slot;
+        if generation.is_some() && slot.generations.get(day) == generation.as_ref() {
+            return;
+        }
+        let index = Arc::make_mut(&mut slot.index);
+        index.remove_day(n);
+        if !points.is_empty() {
+            index.add_day(points, n);
+        }
+        match generation {
+            Some(g) => slot.generations.insert(day.to_owned(), g),
+            None => slot.generations.remove(day),
+        };
+    }
+}
+
+/// The generation of `day` and its points, read together: what [`VisitCache::apply`] takes.
+pub fn read_day(conn: &Connection, day: &str) -> Result<(Option<i64>, Vec<NewPoint>), StoreError> {
+    let row: Option<(i64, i64)> = conn
+        .prepare_cached("SELECT generation, point_count FROM day_index WHERE day = ?1")?
+        .query_row([day], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    let points = match row {
+        Some((_, count)) if count > 0 => geometry::day_points(conn, day)?,
+        _ => Vec::new(),
+    };
+    Ok((row.map(|(generation, _)| generation), points))
 }
 
 #[cfg(test)]

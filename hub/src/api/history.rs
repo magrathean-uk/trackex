@@ -13,10 +13,12 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::{ApiError, ApiState, log_stderr};
 use crate::auth::token;
-use crate::geo::day::{Line, push_coordinates, rebuild_day, warm_lines};
+use crate::geo::day::{
+    DayRead, Line, build_levels, push_coordinates, read_day, warm_lines, write_built,
+};
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::summary;
-use crate::geo::visits::VisitCache;
+use crate::geo::visits::{self, VisitIndex};
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
 use crate::store::StoreError;
 use crate::store::geometry::{self, StoredSummary};
@@ -122,20 +124,15 @@ pub async fn tracks(
         };
         let key = format!("tracks|{period}|{}|{level}", at.as_deref().unwrap_or(""));
         let after = q.cursor(&key, |p| parse_date(p).is_some())?;
-        let cache = state.visit_cache();
-        state
-            .with_store(move |store| {
-                let page = TracksQuery {
-                    period: &period,
-                    at: at.as_deref(),
-                    lo: &lo,
-                    hi: &hi,
-                    level,
-                    key: &key,
-                };
-                tracks_page(store.conn(), &cache, &page, after.as_deref())
-            })
-            .await
+        let q = TracksQuery {
+            period,
+            at,
+            lo,
+            hi,
+            level,
+            key,
+        };
+        tracks_reply(&state, q, after).await
     }
     .await;
     match reply {
@@ -154,6 +151,72 @@ pub async fn tracks(
         Ok(page) => respond(Ok(page.body), &headers),
         Err(e) => respond(Err(e), &headers),
     }
+}
+
+/// One `GET /v1/tracks` page. The store lock is held only for bounded steps: the walk over the
+/// page's days (reading, never building, the cold days that fit the point budget), each cold
+/// day's write-back and each changed day of the visit index. Cold days are built outside the
+/// lock and written only when their generation has not moved (the warmer's rule), so a dense
+/// cold day never stalls ingest or a second request.
+async fn tracks_reply(
+    state: &ApiState,
+    q: TracksQuery,
+    after: Option<String>,
+) -> Result<TracksReply, ApiError> {
+    let q = std::sync::Arc::new(q);
+    let mut budget = SYNC_BUILD_POINTS;
+    let walk = loop {
+        let (qq, from) = (std::sync::Arc::clone(&q), after.clone());
+        let (walk, left) = state
+            .with_store(move |store| {
+                let mut budget = budget;
+                let walk = walk_tracks(store.conn(), &qq, from.as_deref(), &mut budget)?;
+                Ok((walk, budget))
+            })
+            .await?;
+        budget = left;
+        if walk.cold.is_empty() {
+            break walk;
+        }
+        // Each read took its points off the budget, so the walk ends within it.
+        for read in walk.cold {
+            let built = tokio::task::spawn_blocking(move || build_levels(read))
+                .await
+                .map_err(|_| {
+                    ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed")
+                })?;
+            state
+                .with_store(move |store| write_built(store.conn(), &built))
+                .await?;
+        }
+    };
+    let index = if walk.features.is_empty() {
+        None
+    } else {
+        Some(visit_index(state).await?)
+    };
+    tokio::task::spawn_blocking(move || format_tracks(&q, walk, index.as_deref()))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))
+}
+
+/// The visit index brought up to date one changed day per hold of the store lock: after a
+/// restart the first request reads every day, but ingest gets the lock between them. Each day's
+/// points and generation are read together, so the index holds every day at a generation it had.
+async fn visit_index(state: &ApiState) -> Result<std::sync::Arc<VisitIndex>, ApiError> {
+    let cache = state.visit_cache();
+    let _refresh = cache.exclusive().await;
+    let days = state
+        .with_store(|store| geometry::day_generations(store.conn()))
+        .await?;
+    for day in cache.stale(&days) {
+        let read_from = day.clone();
+        let (generation, points) = state
+            .with_store(move |store| visits::read_day(store.conn(), &read_from))
+            .await?;
+        cache.apply(&day, generation, &points);
+    }
+    Ok(cache.current())
 }
 
 fn days_page(
@@ -341,13 +404,13 @@ fn push_point(s: &mut String, p: &NewPoint) {
     ));
 }
 
-struct TracksQuery<'a> {
-    period: &'a str,
-    at: Option<&'a str>,
-    lo: &'a str,
-    hi: &'a str,
+struct TracksQuery {
+    period: String,
+    at: Option<String>,
+    lo: String,
+    hi: String,
     level: u8,
-    key: &'a str,
+    key: String,
 }
 
 /// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out.
@@ -358,81 +421,95 @@ struct TracksReply {
     unreadable: Vec<String>,
 }
 
-/// Rebuilds the cold `day` when its points fit the rest of the request's `budget` (and takes
-/// them off it); false, with nothing built, when they do not.
-fn build_within(conn: &Connection, day: &str, budget: &mut i64) -> Result<bool, StoreError> {
+/// What one walk over a tracks page found, under the store lock.
+struct TracksWalk {
+    features: Vec<(String, Vec<Line>)>,
+    next: Option<String>,
+    partial: bool,
+    unreadable: Vec<String>,
+    /// Cold days within the point budget, read for a build outside the lock; the walk counted
+    /// them as empty, so it went at least as far as the page will once they are built.
+    cold: Vec<DayRead>,
+}
+
+/// Reads the cold `day` for a build when its points fit the rest of the request's `budget` (and
+/// takes them off it); `None`, with nothing read, when they do not.
+fn read_within(
+    conn: &Connection,
+    day: &str,
+    budget: &mut i64,
+) -> Result<Option<DayRead>, StoreError> {
     let points: i64 = conn
         .prepare_cached("SELECT point_count FROM day_index WHERE day = ?1")?
         .query_row([day], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
     if points > *budget {
-        return Ok(false);
+        return Ok(None);
     }
-    *budget -= points;
-    rebuild_day(conn, day)?;
-    Ok(true)
+    *budget -= points.max(1);
+    Ok(Some(read_day(conn, day)?))
 }
 
-fn tracks_page(
+fn walk_tracks(
     conn: &Connection,
-    cache: &VisitCache,
-    q: &TracksQuery<'_>,
+    q: &TracksQuery,
     cursor: Option<&str>,
-) -> Result<TracksReply, StoreError> {
+    budget: &mut i64,
+) -> Result<TracksWalk, StoreError> {
+    let mut walk = TracksWalk {
+        features: Vec::new(),
+        next: None,
+        partial: false,
+        unreadable: Vec::new(),
+        cold: Vec::new(),
+    };
     let mut after = cursor.map(str::to_owned);
-    let mut features: Vec<(String, Vec<Line>)> = Vec::new();
     let mut total = 0u64;
-    let mut next = None;
-    let mut budget = SYNC_BUILD_POINTS;
-    let mut unreadable = Vec::new();
-    let mut partial = false;
-    while let Some(day) = geometry::next_day(conn, q.lo, q.hi, after.as_deref())? {
-        let mut count = geometry::vertex_count(conn, &day, q.level)?;
-        if count.is_none() {
-            // Cold: built here only within the request's point budget.
-            if !build_within(conn, &day, &mut budget)? {
-                partial = true;
-                after = Some(day);
-                continue;
+    while let Some(day) = geometry::next_day(conn, &q.lo, &q.hi, after.as_deref())? {
+        let Some(count) = geometry::vertex_count(conn, &day, q.level)? else {
+            // Cold: read here for a build outside the lock, only within the point budget.
+            match read_within(conn, &day, budget)? {
+                Some(read) => walk.cold.push(read),
+                None => walk.partial = true,
             }
-            count = Some(geometry::vertex_count(conn, &day, q.level)?.unwrap_or(0));
-        }
-        let count = u64::from(count.unwrap_or(0));
+            after = Some(day);
+            continue;
+        };
+        let count = u64::from(count);
         if count > 0 {
-            if !features.is_empty() && total + count > VERTICES_PER_PAGE {
-                next = after;
+            if !walk.features.is_empty() && total + count > VERTICES_PER_PAGE {
+                walk.next = after;
                 break;
             }
-            let lines = match warm_lines(conn, &day, q.level)? {
-                Some(lines) => lines,
-                None if build_within(conn, &day, &mut budget)? => {
-                    warm_lines(conn, &day, q.level)?.unwrap_or_default()
+            let Some(lines) = warm_lines(conn, &day, q.level)? else {
+                match read_within(conn, &day, budget)? {
+                    Some(read) => walk.cold.push(read),
+                    None => {
+                        walk.partial = true;
+                        walk.unreadable.push(day.clone());
+                    }
                 }
-                None => {
-                    partial = true;
-                    unreadable.push(day.clone());
-                    after = Some(day);
-                    continue;
-                }
+                after = Some(day);
+                continue;
             };
-            features.push((day.clone(), lines));
+            walk.features.push((day.clone(), lines));
             total += count;
         }
         after = Some(day);
     }
-    let index = if features.is_empty() {
-        None
-    } else {
-        Some(cache.index(conn)?)
-    };
+    Ok(walk)
+}
+
+fn format_tracks(q: &TracksQuery, walk: TracksWalk, index: Option<&VisitIndex>) -> TracksReply {
     let mut s = format!(
         r#"{{"type":"FeatureCollection","period":"{}","at":{},"level":{},"features":["#,
         q.period,
-        q.at.map_or("null".to_owned(), |a| format!("\"{a}\"")),
+        q.at.as_deref()
+            .map_or("null".to_owned(), |a| format!("\"{a}\"")),
         q.level,
     );
-    for (i, (day, lines)) in features.iter().enumerate() {
+    for (i, (day, lines)) in walk.features.iter().enumerate() {
         if i > 0 {
             s.push(',');
         }
@@ -443,11 +520,7 @@ fn tracks_page(
             if j > 0 {
                 s.push(',');
             }
-            let visits = match (
-                index.as_ref(),
-                line.coordinates.first(),
-                line.coordinates.last(),
-            ) {
+            let visits = match (index, line.coordinates.first(), line.coordinates.last()) {
                 (Some(ix), Some(a), Some(b)) => ix.visits((a[1], a[0]), (b[1], b[0])),
                 _ => 1,
             };
@@ -460,13 +533,13 @@ fn tracks_page(
         s.push_str("]}}");
     }
     s.push_str("],\"cursor\":");
-    push_cursor(&mut s, q.key, next);
+    push_cursor(&mut s, &q.key, walk.next);
     s.push('}');
-    Ok(TracksReply {
+    TracksReply {
         body: s,
-        partial,
-        unreadable,
-    })
+        partial: walk.partial,
+        unreadable: walk.unreadable,
+    }
 }
 
 /// A 200 JSON reply with a strong `ETag`, or 304 when `If-None-Match` holds that tag.
