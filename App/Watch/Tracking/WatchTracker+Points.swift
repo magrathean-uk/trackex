@@ -46,10 +46,12 @@ extension WatchTracker {
         let kept = keep != nil
         if kept {
             var fields: [String: DiagnosticsValue] = [
-                "ts": .int64(fix.epochMilliseconds), "lat": .double(fix.latitude), "lon": .double(fix.longitude),
+                "ts": .int64(fix.epochMilliseconds),
                 "speed": .double(fix.speed), "accuracy": .double(fix.horizontalAccuracy), "source": .string(fix.source),
                 "kept": .bool(true), "full_accuracy": .bool(true), "demand": .string(takenUnder.name)
             ]
+            // Inside a zone the line carries the depth, not the position (`ZoneLogFields`).
+            fields.merge(ZoneLogFields.position(fix.coordinate, zones: snapshot.zones)) { _, new in new }
             if keep == .held { fields["held"] = .bool(true) }
             record(.fix, fields)
         }
@@ -194,10 +196,9 @@ extension WatchTracker {
         case let .exit(zone): (entering, circle) = (false, zone)
         }
         let name = entering ? "enter" : "exit"
-        record(.zone, [
-            "transition": .string(name), "lat": .double(circle.centre.latitude), "lon": .double(circle.centre.longitude),
-            "radius_m": .double(circle.radiusMetres)
-        ])
+        var fields = ZoneLogFields.transition(circle)
+        fields["transition"] = .string(name)
+        record(.zone, fields)
         dispatch(entering ? .enteredZone : .leftZone, reason: "zone_\(name)")
     }
 
@@ -205,6 +206,15 @@ extension WatchTracker {
     func zonesChanged() {
         if let transition = snapshot.zoneSleep.zonesChanged(snapshot.zones) { apply(transition) }
         save()
+        // In the tracker's chain, so it runs after any write already under way and before the next seal.
+        let zones = snapshot.phoneZones
+        enqueue { tracker in
+            do {
+                try await tracker.openedQueue()?.reconcile(zones: zones)
+            } catch {
+                tracker.record(.alert, ["type": .string("queue_reconcile_failed"), "error": .string("\(error)")])
+            }
+        }
     }
 
     // MARK: Background refresh

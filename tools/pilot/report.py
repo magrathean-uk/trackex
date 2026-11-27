@@ -226,8 +226,16 @@ def zone_without_centre(start):
     return number(start.f("zone_radius_m")) is not None and coords(start.fields, "zone_lat", "zone_lon") is None
 
 
+def logged_edge(fields):
+    """The distance to the nearest zone edge a fix line carries (builds from round 2 on), at least 0."""
+    edge = number(fields.get("zone_edge_m"))
+    return None if edge is None else max(0.0, edge)
+
+
 def first_point_distance(start, first):
     """Distance from the first point to where the phone was left, or to that zone's edge."""
+    if number(start.f("zone_radius_m")) is not None and logged_edge(first.fields) is not None:
+        return logged_edge(first.fields)
     point = coords(first.fields)
     if point is None:
         return None
@@ -310,8 +318,9 @@ def check_outing(name, start, end, events, delivered):
     if mechanism == "A":
         distance = first_point_distance(start, points[0])
         facts["first_point_m"] = distance
-        if distance is None and zone_without_centre(start):
-            # Builds from #213 on log a zone start as its radius alone, so this distance is not measured.
+        if distance is None and (zone_without_centre(start) or points[0].f("zone_edge_m") is not None):
+            # Builds from #213 on log a zone start as its radius alone, and a fix inside a zone without its
+            # position, so this distance is not measured.
             pass
         elif distance is None:
             failures.append("first point: phone position or zone of the outing missing")
@@ -377,8 +386,9 @@ def check_stay(stay, events):
     enter, exit_ = stay.enter, stay.exit
     centre = coords(enter.fields)
     radius = number(enter.f("radius_m"))
-    if centre is None or radius is None:
-        return ["zone: enter line has no lat, lon or radius_m"], facts
+    # Builds from round 2 on log a zone's radius alone; the centre is needed only for logs without fix_summary.
+    if radius is None or (centre is None and not fix_summaries(events)):
+        return ["zone: enter line has no radius_m, or no lat and lon for a log without fix_summary"], facts
     if fix_summaries(events):
         # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
         covering = [e for e in fix_summaries(events)
@@ -413,10 +423,12 @@ def check_stay(stay, events):
         failures.append("recovery: no kept point after leaving")
         return failures, facts
     point = coords(after[0].fields)
-    if point is None:
+    distance = logged_edge(after[0].fields)
+    if distance is None and (point is None or centre is None):
         failures.append("recovery: first point after leaving has no position")
         return failures, facts
-    distance = edge_distance(point, enter.fields, "")
+    if distance is None:
+        distance = edge_distance(point, enter.fields, "")
     facts["exit_edge_m"] = distance
     if distance > ZONE_EXIT_BAR_M:
         failures.append(f"recovery: first point after leaving {fmt_m(distance)} from the zone edge, "

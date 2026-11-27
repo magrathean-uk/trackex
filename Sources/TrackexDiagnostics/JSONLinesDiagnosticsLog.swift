@@ -57,8 +57,11 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
         writer.sync { state in state.files(maxRotatedFiles: maxRotatedFiles) }
     }
 
-    /// Writes one file for the share sheet holding every retained line, oldest first, and returns its URL.
-    public func exportFile(into exportDirectory: URL = FileManager.default.temporaryDirectory) throws -> URL {
+    /// Writes one file for the share sheet holding every retained line, oldest first, and returns its URL. With
+    /// `zones`, every line is redacted (`ZoneRedaction`), also those an older build wrote.
+    public func exportFile(
+        into exportDirectory: URL = FileManager.default.temporaryDirectory, redacting zones: ZoneSet? = nil
+    ) throws -> URL {
         let name = "trackex-diagnostics-\(identity.device.rawValue)-\(identity.buildNumber)-\(identity.commit).jsonl"
         let target = exportDirectory.appendingPathComponent(DiagnosticsLine.safeFileName(name))
         try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
@@ -71,6 +74,7 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
                     data.append(contentsOf: contents[...lastNewline])
                 }
             }
+            if let zones { data = ZoneRedaction.redactLines(data, zones: zones) }
             try data.write(to: target, options: .atomic)
             return target
         }

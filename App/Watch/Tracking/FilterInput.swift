@@ -18,7 +18,7 @@ extension [FilterInput] {
         for input in self {
             switch input {
             case let .points(raw): released += filter.filterLater(raw, zones: zones, state: &state)
-            case .finish: released += filter.finish(zones: zones, state: &state)
+            case .finish: released += filter.finishStretch(zones: zones, state: &state)
             }
         }
         return released

@@ -43,9 +43,32 @@ struct TrackerSnapshot: Codable {
         zoneSleep = try c.decodeIfPresent(ZoneSleepTracker.self, forKey: .zoneSleep) ?? zoneSleep
         filterState = try c.decodeIfPresent(StoredFilterState.self, forKey: .filterState) ?? filterState
         reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
-        motionAnchor = try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor)
-        phonePosition = try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition)
+        // A file an older build wrote may hold positions inside a zone: they are dropped on open.
+        motionAnchor = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor), phoneZones)
+        phonePosition = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition), phoneZones)
+        filterState = StoredFilterState(filterState.state.withoutInterior(zones: phoneZones))
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
+    }
+
+    /// Positions inside a zone stay in memory only (round 2 review): the motion anchor and where the phone was
+    /// left are written to the file only when no zone covers them.
+    func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(policy, forKey: .policy)
+        try c.encode(phoneZones, forKey: .phoneZones)
+        try c.encodeIfPresent(appliedConfigVersion, forKey: .appliedConfigVersion)
+        try c.encodeIfPresent(boot, forKey: .boot)
+        try c.encode(zoneSleep, forKey: .zoneSleep)
+        try c.encode(StoredFilterState(filterState.state.withoutInterior(zones: phoneZones)), forKey: .filterState)
+        try c.encode(reArm, forKey: .reArm)
+        try c.encodeIfPresent(Self.persistable(motionAnchor, phoneZones), forKey: .motionAnchor)
+        try c.encodeIfPresent(Self.persistable(phonePosition, phoneZones), forKey: .phonePosition)
+        try c.encodeIfPresent(outingID, forKey: .outingID)
+    }
+
+    private static func persistable(_ anchor: MotionAnchor?, _ zones: [ZoneCircle]) -> MotionAnchor? {
+        guard let anchor, !ZoneSet(circles: zones).contains(anchor.coordinate) else { return nil }
+        return anchor
     }
 }
 

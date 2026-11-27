@@ -47,6 +47,9 @@ public actor WatchBatchQueue {
         /// The zone filter's state after the points in `pending` and the batches, written in the same save as the
         /// points it released (issue 80). Absent from files written before it existed.
         var filter: FilterCheckpoint?
+        /// A queued point a zone covers was removed after the last point kept: the next point appended starts a
+        /// new segment. Absent (false) from files written before it existed.
+        var owedBreak: Bool?
     }
 
     /// `ZoneFilterState` as stored, with the latest raw fix time it has taken in.
@@ -89,6 +92,8 @@ public actor WatchBatchQueue {
 
     private let persistence: any WatchSyncPersistence
     private var snapshot: Snapshot
+    /// The zones the queue last reconciled against (`reconcile`); every append drops the points they cover.
+    private var zones = ZoneSet(circles: [])
     /// The zone filter checkpoint the queue file held when it was opened; nil for a file without one.
     private nonisolated let openedCheckpoint: FilterCheckpoint?
     /// The latest raw fix time of a tracker state that won over this queue's checkpoint (`filterState(orStored:)`);
@@ -134,8 +139,60 @@ public actor WatchBatchQueue {
         guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
         guard !points.isEmpty else { return }
         var next = snapshot
-        next.pending += points
+        next.pending += admitted(points, into: &next)
         try commit(next)
+    }
+
+    /// Removes every queued point the zones cover (round 2 review): from the pending points and from each sealed
+    /// batch that keeps at least one point, so no sequence is lost or reused. The next point kept after a removed
+    /// one carries `breakBefore`; when none follows yet, the next point appended does. A sealed batch the zones
+    /// cover entirely stays as it is: a batch cannot be empty, and the phone, whose zones these are, drops its
+    /// points on commit. Later appends drop covered points as well, so points the tracker filtered with older
+    /// zones while this ran never enter the queue. The filter checkpoint loses an interior anchor, also that of a
+    /// zone since removed. The tracker calls it before every seal and on every zone change.
+    public func reconcile(zones circles: [ZoneCircle]) throws {
+        zones = ZoneSet(circles: circles)
+        var next = snapshot
+        var owed = false
+        for index in next.unacknowledged.indices {
+            let (kept, stillOwed) = Self.strip(next.unacknowledged[index].points, zones: zones, owed: owed)
+            guard !kept.isEmpty else {
+                // Left whole (see above); the batch after it still starts a new segment.
+                owed = true
+                continue
+            }
+            next.unacknowledged[index].points = kept
+            owed = stillOwed
+        }
+        let (pending, stillOwed) = Self.strip(next.pending, zones: zones, owed: owed)
+        next.pending = pending
+        if stillOwed { next.owedBreak = true }
+        if let filter = next.filter {
+            next.filter = FilterCheckpoint(filter.state.withoutInterior(zones: circles), consumedThrough: filter.consumedThrough)
+        }
+        if next != snapshot { try commit(next) }
+    }
+
+    /// `points` without those the queue's zones cover, a break owed from before applied to the first one kept.
+    private func admitted(_ points: [Point], into next: inout Snapshot) -> [Point] {
+        let (kept, owed) = Self.strip(points, zones: zones, owed: next.owedBreak ?? false)
+        next.owedBreak = owed ? true : nil
+        return kept
+    }
+
+    private static func strip(_ points: [Point], zones: ZoneSet, owed: Bool) -> (kept: [Point], owed: Bool) {
+        var owed = owed
+        var kept: [Point] = []
+        for var p in points {
+            if !zones.isEmpty, zones.contains(p) {
+                owed = true
+                continue
+            }
+            if owed { p.breakBefore = true }
+            owed = false
+            kept.append(p)
+        }
+        return (kept, owed)
     }
 
     /// Persists the points the zone filter released together with the filter state after them, in one save, so a
@@ -147,7 +204,7 @@ public actor WatchBatchQueue {
         let checkpoint = FilterCheckpoint(filterState, consumedThrough: through)
         guard !points.isEmpty || snapshot.filter != checkpoint else { return }
         var next = snapshot
-        next.pending += points
+        next.pending += admitted(points, into: &next)
         next.filter = checkpoint
         try commit(next)
     }

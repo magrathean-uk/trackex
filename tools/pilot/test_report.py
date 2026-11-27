@@ -143,6 +143,17 @@ class OutingTests(LogDirTest):
         self.assertIn("PASS outing inside", out)
         self.assertIn("FAIL outing far: first point: 301.0 m", out)
 
+    def test_a_zone_start_measures_the_first_point_from_its_fix_line(self):
+        log = Log()
+        log.outing("near", T0, self.walk(), first_m=900, zone=200, zone_centre=False)
+        log.outing("far", T0 + 1000, [T0 + 1010 + i * 20 for i in range(4)], first_m=900, zone=200, zone_centre=False)
+        first_fixes = [line for line in log.lines if line["kind"] == "fix"]
+        first_fixes[0]["fields"]["zone_edge_m"] = 250.0
+        first_fixes[len(self.walk())]["fields"]["zone_edge_m"] = 301.0
+        code, out = self.check(log)
+        self.assertIn("PASS outing near", out)
+        self.assertIn("FAIL outing far: first point: 301.0 m", out)
+
     def test_a_zone_start_without_coordinates_is_not_failed_on_the_first_point(self):
         log = Log()
         log.outing("inside", T0, self.walk(), first_m=900, zone=200, zone_centre=False)
@@ -795,6 +806,21 @@ class SummaryLineZoneSleepTests(LogDirTest):
 
         self.assertEqual(code, 0, out)
         self.assertIn("worst first point after leaving none from the edge, bar 150 m: fail", out)
+
+    def test_zone_lines_without_a_centre_measure_recovery_from_the_fix_line(self):
+        # What builds from round 2 on write: radius only on zone lines, the distance to the edge on fix lines.
+        for edge, verdict in ((100.0, "PASS stay 1"), (200.0, "FAIL stay 1: recovery: first point after leaving 200.0 m")):
+            with self.subTest(edge=edge), tempfile.TemporaryDirectory() as directory:
+                log = Log()
+                log.add(T0 + 1, "watch", "zone", transition="enter", radius_m=200.0)
+                log.summary(T0 + 60, gps=3, full_in_zone=0, window_s=59.0)
+                log.add(T0 + 100, "watch", "zone", transition="exit", radius_m=200.0)
+                log.fix(T0 + 110, north(PHONE, 200 + edge))
+                fields = log.lines[-1]["fields"]
+                fields["zone_edge_m"] = edge
+                log.write(directory)
+                code, out = run(["zone-sleep", "--logs", directory])
+                self.assertIn(verdict, out)
 
     def test_summary_of_another_stay_is_not_counted(self):
         log = Log()

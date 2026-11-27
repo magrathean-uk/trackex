@@ -89,6 +89,8 @@ extension WatchTracker {
         await persist(nil)
         guard let queue = openedQueue() else { return }
         do {
+            // Nothing a zone covers is sealed, also points queued before the zone arrived or by an older build.
+            try await queue.reconcile(zones: snapshot.phoneZones)
             try await queue.seal()
         } catch {
             record(.transfer, ["direction": .string("seal_failed"), "error": .string("\(error)")])
@@ -101,6 +103,14 @@ extension WatchTracker {
     /// the throttle allows.
     func resend(reason: String = "resend", after reply: PhoneContextAck? = nil) async {
         guard let queue = openedQueue() else { return }
+        // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build;
+        // when that cannot be saved, nothing is sent.
+        do {
+            try await queue.reconcile(zones: snapshot.phoneZones)
+        } catch {
+            record(.transfer, ["direction": .string("reconcile_failed"), "error": .string("\(error)")])
+            return
+        }
         let now = Date()
         var batches = await queue.batchesToSend(outstanding: link.outstandingSeqs())
         if let reply { batches = syncThrottle.resendable(batches, ackDeleted: reply.deleted, now: now) }
@@ -179,7 +189,7 @@ extension WatchTracker {
             try PilotLogTransfer.sendPending(&pending, snapshot: {
                 let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
                 do {
-                    return try log.exportFile(into: directory)
+                    return try log.exportFile(into: directory, redacting: snapshot.zones)
                 } catch {
                     // exportFile creates the directory before it can fail; do not leave it behind.
                     try? FileManager.default.removeItem(at: directory)
