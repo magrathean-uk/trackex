@@ -1,6 +1,7 @@
 import CoreGPX
 import Foundation
 import TrackexCore
+import TrackexStore
 
 /// Why a GPX file was refused. Nothing is committed when one is thrown.
 public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
@@ -152,7 +153,7 @@ public struct GPXImporter: Sendable {
 
     func commit(
         _ parsed: Parsed, fileID: String, progress: (@Sendable (GPXImportProgress) -> Void)?,
-        rulesUnchanged: (() async throws -> Bool)? = nil
+        rules: StoreRulesRevision? = nil, rulesUnchanged: (() async throws -> Bool)? = nil
     ) async throws -> GPXImportSummary {
         let totalPoints = parsed.tracks.reduce(0) { $0 + $1.count }
         var total = PointSinkReceipt()
@@ -173,7 +174,18 @@ public struct GPXImporter: Sendable {
             // A task of its own, which a cancel does not reach: a track is committed whole or not started.
             let sink = sink
             let origin = Self.origin(fileID, index)
-            let r = try await Task { try await sink.commit(points, origin: origin, endOfStream: true) }.value
+            let r: PointSinkReceipt
+            do {
+                r = try await Task {
+                    if let rules, let checked = sink as? any RulesCheckedSink {
+                        return try await checked.commit(points, origin: origin, endOfStream: true, rules: rules)
+                    }
+                    return try await sink.commit(points, origin: origin, endOfStream: true)
+                }.value
+            } catch StoreError.rulesChanged where rules != nil {
+                rulesChanged = true
+                break
+            }
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone
             total.droppedByTombstone += r.droppedByTombstone
