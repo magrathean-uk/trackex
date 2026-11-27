@@ -111,8 +111,7 @@ public protocol LocationSampleSource: Sendable {
     func beginSessions() -> any LocationSessionHandle
     /// Live updates plus significant-change and visit events, as one closeable subscription.
     func updates() -> LocationSubscription
-    /// Returns once the device has left every given zone (region exit or significant change). Each call
-    /// owns its own conditions and waiter: cancelling it removes only what it registered and resolves only
-    /// its own wait. Throws `CancellationError` when cancelled.
+    /// Returns once the device has left every given zone. A newer registration cancels the previous wait.
+    /// Cancelling a wait removes its own conditions and throws `CancellationError`.
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws
 }
