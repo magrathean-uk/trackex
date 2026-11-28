@@ -15,4 +15,13 @@ public enum DayRangeWindows {
         }
         return result
     }
+
+    /// An older hub's index windows (it refuses more than 3660 days): whole decades from 1970 through the decade
+    /// of `year + 1`. Each is a fixed decade, so a saved copy keeps its key when the year changes (#178).
+    public static func olderHubDecades(through year: Int) -> [(LocalDay, LocalDay)] {
+        let decadeEnd = 1970 + ((year + 1 - 1970) / 10) * 10 + 9
+        guard let first = LocalDay(year: 1970, month: 1, day: 1), let last = LocalDay(year: decadeEnd, month: 12, day: 31)
+        else { return [] }
+        return windows(from: first, to: last)
+    }
 }

@@ -7,12 +7,11 @@ extension DaysModel {
     /// that was not saved. Every `LocalDay` lies in it.
     static let wholeIndex = (LocalDay(year: 1, month: 1, day: 1)!, LocalDay(year: 9999, month: 12, day: 31)!)
 
-    /// For a hub from before whole-range reads (it refuses more than 3660 days): ten-year windows from 1970
-    /// through the end of next year.
+    /// For a hub from before whole-range reads (it refuses more than 3660 days): whole decades from 1970 through
+    /// the decade of next year. Each window is a fixed decade, so its saved copy keeps its key when the year
+    /// changes (#178); a new window appears only when next year starts a decade, and it holds no day yet.
     static func olderHubWindows(today: LocalDay) -> [(LocalDay, LocalDay)] {
-        guard let first = LocalDay(year: 1970, month: 1, day: 1), let last = LocalDay(year: today.year + 1, month: 12, day: 31)
-        else { return [] }
-        return DayRangeWindows.windows(from: first, to: last)
+        DayRangeWindows.olderHubDecades(through: today.year)
     }
 }
 
@@ -55,17 +54,35 @@ struct DaysIndexReader {
     }
 
     /// The saved copy of the index read `read` would make, without asking the hub: the whole range, else an
-    /// older hub's windows; nil when any part is not saved.
+    /// older hub's windows; nil when any part is not saved. A window not saved under its own key falls back to
+    /// the shorter windows earlier builds saved (they ended with the then next year, #178); one that starts after
+    /// today holds no day and needs no copy.
     func readSaved() async -> HistoryValue<[DaySummary]>? {
         if let whole = await history.savedDays(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1) {
             return whole
         }
+        let today = today()
         var parts: [HistoryValue<[DaySummary]>] = []
-        for (start, end) in DaysModel.olderHubWindows(today: today()) {
-            guard let part = await history.savedDays(from: start, to: end) else { return nil }
-            parts.append(part)
+        for (start, end) in DaysModel.olderHubWindows(today: today) {
+            if let part = await savedWindow(from: start, to: end) {
+                parts.append(part)
+            } else if start > today {
+                continue
+            } else {
+                return nil
+            }
         }
-        return Self.joined(parts)
+        return parts.isEmpty ? nil : Self.joined(parts)
+    }
+
+    /// The window's saved copy, or the longest earlier one from the same start.
+    private func savedWindow(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? {
+        if let exact = await history.savedDays(from: start, to: end) { return exact }
+        for year in stride(from: end.year - 1, through: start.year, by: -1) {
+            guard let legacyEnd = LocalDay(year: year, month: 12, day: 31) else { continue }
+            if let part = await history.savedDays(from: start, to: legacyEnd) { return part }
+        }
+        return nil
     }
 
     /// Windows' replies as one: saved when any part was, fetched when the oldest part was.

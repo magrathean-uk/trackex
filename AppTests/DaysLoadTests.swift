@@ -93,7 +93,7 @@ import TrackexUI
         let log = RecordingLog()
         let days = model(history, log: log)
         await days.load()
-        #expect(days.days.map(\.date) == [old, d1], "the windows end with next year")
+        #expect(days.days.map(\.date) == [old, d1], "the windows end with the decade of next year")
         #expect(log.events.last?.fields["windows"] == .bool(true))
         let asked = history.windows.count
         await days.load()
@@ -103,6 +103,25 @@ import TrackexUI
         await days.load()
         #expect(days.days.map(\.date) == [old, d1, future], "the updated hub is read whole")
         #expect(log.events.last?.fields["windows"] == .bool(false))
+    }
+
+    /// #178: an older hub's index saved before New Year still opens offline after it: the windows are fixed
+    /// decades, and a copy saved by an earlier build under its shorter last window is still found.
+    @Test func anOlderHubsSavedIndexOpensOfflineAfterNewYear() async {
+        let before = LocalDay(year: 2026, month: 12, day: 31)!, after = LocalDay(year: 2027, month: 1, day: 2)!
+        #expect(DaysModel.olderHubWindows(today: before).map(\.1) == DaysModel.olderHubWindows(today: after).map(\.1))
+        // An earlier build's windows in 2026: the last one ended with 2027.
+        let earlier = DayRangeWindows.windows(from: LocalDay(year: 1970, month: 1, day: 1)!, to: LocalDay(year: 2027, month: 12, day: 31)!)
+        for saved in [DaysModel.olderHubWindows(today: before), earlier] {
+            let history = FakeDaysHistory()
+            history.saved = [summary(old), summary(d1)]
+            history.savedRanges = saved
+            history.daysFail = true
+            let days = DaysModel(history: history, zones: nil, deletions: nil, isOffline: { true }, today: { after })
+            await days.load()
+            #expect(days.days.map(\.date) == [old, d1])
+            #expect(days.isSaved)
+        }
     }
 
     /// A failed index read leaves the saved rows, and the tracks that did arrive still give them thumbnails.

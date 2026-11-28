@@ -133,7 +133,10 @@ public final class DayModel {
               let start = LocalDay(year: min(1970, day.year), month: 1, day: 1),
               let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
         else { return }
-        let windows = DayRangeWindows.windows(from: start, to: end)
+        // The fixed decades Days saves an older hub's index under (#178), so the saved neighbours are found offline
+        // after a new year; a day before 1970 needs the earlier windows as well.
+        let windows = day.year >= 1970 ? DayRangeWindows.olderHubDecades(through: max(day.year, thisYear))
+            : DayRangeWindows.windows(from: start, to: end)
         let saved: [DaySummary]?
         if let whole = await history.savedDays(from: first, to: last) {
             saved = whole.value

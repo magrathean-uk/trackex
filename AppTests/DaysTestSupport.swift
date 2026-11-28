@@ -11,6 +11,8 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     private struct State {
         var index: [DaySummary] = []
         var saved: [DaySummary]?
+        /// When set, only these exact ranges have a saved copy (the cache's keys).
+        var savedRanges: [(LocalDay, LocalDay)]?
         var tracks: [DayTrack] = []
         var daysFail = false
         var tracksFail = false
@@ -27,6 +29,9 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
 
     var index: [DaySummary] { get { lock.withLock { state.index } } set { lock.withLock { state.index = newValue } } }
     var saved: [DaySummary]? { get { lock.withLock { state.saved } } set { lock.withLock { state.saved = newValue } } }
+    var savedRanges: [(LocalDay, LocalDay)]? {
+        get { lock.withLock { state.savedRanges } } set { lock.withLock { state.savedRanges = newValue } }
+    }
     var tracks: [DayTrack] { get { lock.withLock { state.tracks } } set { lock.withLock { state.tracks = newValue } } }
     var daysFail: Bool { get { lock.withLock { state.daysFail } } set { lock.withLock { state.daysFail = newValue } } }
     var tracksFail: Bool { get { lock.withLock { state.tracksFail } } set { lock.withLock { state.tracksFail = newValue } } }
@@ -77,6 +82,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
 
     func savedDays(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? {
         guard let saved = lock.withLock({ state.saved }) else { return nil }
+        if let ranges = lock.withLock({ state.savedRanges }), !ranges.contains(where: { $0 == start && $1 == end }) { return nil }
         return HistoryValue(value: saved.filter { start <= $0.date && $0.date <= end }, origin: .cache, fetchedAt: Date())
     }
 
