@@ -54,12 +54,48 @@ import TrackexUI
         #expect(days.tracks.isEmpty, "no thumbnail yet; the rows show without it")
         history.release()
         await load.value
+        await days.thumbnailsSettled()
         #expect(days.tracks[d1] != nil)
         let line = log.events.last { $0.fields["event"] == .string("days_load") }
         #expect(line?.kind == .session)
         #expect(line?.fields["rows"] == .int(2))
         #expect(line?.fields["index_from"] == .string("hub"))
-        #expect(line?.fields["index_ms"] != nil && line?.fields["tracks_ms"] != nil)
+        #expect(line?.fields["index_ms"] != nil)
+        #expect(log.events.last { $0.fields["event"] == .string("days_tracks") }?.fields["tracks_ms"] != nil)
+    }
+
+    /// #179: thumbnail geometry is read one year at a time, only for the years whose rows need it, never the
+    /// whole history in one request; and a held geometry read never holds the index refreshes behind it.
+    @Test func thumbnailGeometryIsBoundedAndNeverHoldsTheIndex() async {
+        let history = FakeDaysHistory()
+        // Ten years of synthetic days, one a month.
+        let rows = (2017...2026).flatMap { year in (1...11).map { LocalDay(year: year, month: $0, day: 1)! } }
+        history.index = rows.map(summary)
+        history.tracks = rows.map(track) + [track(d2), track(d3)]
+        let days = model(history)
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(Set(history.trackPeriods) == Set((2017...2026).map { TrackPeriod.year($0) }))
+        #expect(history.trackPeriods.count == 10, "one request a year, none for the whole history")
+        #expect(days.tracks.count == rows.count)
+
+        history.clearTrackPeriods()
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(history.trackPeriods.isEmpty, "nothing changed, so no geometry is read")
+
+        history.index = rows.map(summary) + [summary(d3)]
+        history.holdNextLoad()
+        await days.load()
+        await until("the geometry read to park") { history.parked }
+        #expect(days.days.last?.date == d3, "the index refresh finished while the geometry is held")
+        history.index = rows.map(summary) + [summary(d2), summary(d3)]
+        await days.load()
+        #expect(days.days.suffix(2).map(\.date) == [d2, d3], "a second refresh is not held either")
+        history.release()
+        await days.thumbnailsSettled()
+        #expect(history.trackPeriods.allSatisfy { $0 == .year(2026) })
+        #expect(days.tracks[d2] != nil && days.tracks[d3] != nil)
     }
 
     /// A saved copy shows at once while the hub is asked, then the hub's answer replaces it; a day

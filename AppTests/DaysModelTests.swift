@@ -128,7 +128,8 @@ import TrackexUI
     @Test func aRefreshAskedDuringALoadRunsAfterIt() async {
         let history = FakeDaysHistory()
         history.index = [summary(d1)]
-        history.holdNextLoad()
+        // The index read: the tracks no longer hold a load (#179).
+        history.holdNextIndex()
         let days = model(history)
         let first = Task { await days.load() }
         await until("the first read to park") { history.parked }
@@ -188,12 +189,12 @@ import TrackexUI
         history.index = [summary(d1), summary(d2, speed: 40)]
         let days = model(history, deletions: FakeDeletions())
         await days.load()
-        history.holdNextLoad()
+        history.holdNextIndexAfterRead()
         let refresh = Task { await days.load() }
         await until("the refresh to park after its index read") { history.parked }
         // Deleted from Map and confirmed at once: nothing is pending any more.
         history.index = [summary(d1)]
-        history.holdNextLoad()  // parks the queued reread too, so the first read's publish can be seen
+        history.holdNextIndexAfterRead()  // parks the queued reread too, so the first read's publish can be seen
         await days.historyChanged(deletion: .day(d2))
         history.release()
         await until("the queued reread to park") { history.parked }

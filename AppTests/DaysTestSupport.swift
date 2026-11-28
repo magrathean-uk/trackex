@@ -20,8 +20,10 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         var circles: [ZoneCircle] = []
         var purged: [PurgedArea] = []
         var windows: [(LocalDay, LocalDay)] = []
+        var trackPeriods: [TrackPeriod] = []
         var refuseLongRanges = false
         var holdIndex = false
+        var holdIndexAfterRead = false
         var hold = false
         var parked = false
         var held: CheckedContinuation<Void, Never>?
@@ -41,12 +43,17 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     }
     var purged: [PurgedArea] { get { lock.withLock { state.purged } } set { lock.withLock { state.purged = newValue } } }
     var windows: [(LocalDay, LocalDay)] { lock.withLock { state.windows } }
+    /// The period of every tracks read, in order.
+    var trackPeriods: [TrackPeriod] { lock.withLock { state.trackPeriods } }
+    func clearTrackPeriods() { lock.withLock { state.trackPeriods = [] } }
     var parked: Bool { lock.withLock { state.parked } }
 
     /// Parks the next tracks read (a load whose index is already read).
     func holdNextLoad() { lock.withLock { state.hold = true } }
     /// Parks the next index read.
     func holdNextIndex() { lock.withLock { state.holdIndex = true } }
+    /// Parks the next index read after it took its reply, so a change made meanwhile is not in it.
+    func holdNextIndexAfterRead() { lock.withLock { state.holdIndexAfterRead = true } }
     func release() {
         let held = lock.withLock {
             defer {
@@ -75,7 +82,11 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         }
         if hold { await park() }
         if refuse { throw HubError.rejected(status: 400, code: "invalid_query", message: "at most 3660 days") }
-        let (fail, index) = lock.withLock { (state.daysFail, state.index) }
+        let (fail, index, holdAfter) = lock.withLock {
+            defer { state.holdIndexAfterRead = false }
+            return (state.daysFail, state.index, state.holdIndexAfterRead)
+        }
+        if holdAfter { await park() }
         if fail { throw Failed() }
         return HistoryValue(value: index.filter { start <= $0.date && $0.date <= end }, origin: .hub, fetchedAt: Date())
     }
@@ -90,13 +101,16 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
 
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> {
         let hold = lock.withLock {
+            state.trackPeriods.append(period)
             defer { state.hold = false }
             return state.hold
         }
         if hold { await park() }
         let (fail, tracks) = lock.withLock { (state.tracksFail, state.tracks) }
         if fail { throw Failed() }
-        return HistoryValue(value: TrackSet(period: period, level: level, days: tracks), origin: .hub, fetchedAt: Date())
+        // As the hub: a year's read holds that year's days only.
+        let inPeriod = tracks.filter { if case let .year(year) = period { $0.date.year == year } else { true } }
+        return HistoryValue(value: TrackSet(period: period, level: level, days: inPeriod), origin: .hub, fetchedAt: Date())
     }
 
     func clipCircles() async throws -> [ZoneCircle] {
