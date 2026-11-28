@@ -98,22 +98,6 @@ public actor HubClient: HubAPI {
         record("pairing_forgotten", ["source": .string(source)])
     }
 
-    /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
-    /// the bearer stay: a hub at the new address must present the same certificate.
-    public func updateHubURL(_ url: URL) throws -> HubCredential {
-        guard url.scheme == "https", url.host() != nil else { throw HubError.pinMismatch }
-        guard let stored = try credential() else { throw HubError.notPaired }
-        var moved = stored
-        let written = try persist(ifStill: stored) { current in
-            var current = current
-            current.hubURL = url
-            moved = current
-            return current
-        }
-        guard written else { throw HubError.notPaired }
-        return moved.publicCredential
-    }
-
     // MARK: Interface 6
 
     /// Redeems `invitation` and stores the pairing. When another `pair` call started while this one waited for
@@ -138,26 +122,45 @@ public actor HubClient: HubAPI {
                     hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
                     expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
             }
-            // Checked and written with no suspension in between, so no newer call can slip in. The pairing
-            // it replaces is read in the same stretch, so it is exactly the one this write overwrites.
+            // Checked and written with no suspension in between, so no newer call can slip in.
             guard generation == pairingGeneration else { throw HubPairingSuperseded() }
-            let replaced = try? store.load()
-            do {
-                try persist(credential)
-            } catch {
-                unsaved = (invitation.code, credential)
-                throw HubPairingNotSaved()
-            }
-            unsaved = nil
-            record("paired")
-            if let replaced, Self.revokesOnReplace(replaced, with: credential) {
-                Task { await self.revokeReplaced(replaced) }
-            }
-            return credential.publicCredential
+            return try storePairing(credential, code: invitation.code)
         } catch {
             record("pair_failed", Self.pairFailureFields(error))
             throw error
         }
+    }
+
+    /// "Retry save" after `HubPairingNotSaved`: stores the held grant without the invitation, so its expiry no
+    /// longer matters and nothing is redeemed again. `HubError.notPaired` when no grant is held.
+    public func retryUnsavedPairing() throws -> HubCredential {
+        guard let held = unsaved else { throw HubError.notPaired }
+        // A pair call still waiting for its hub must not replace the pairing stored here.
+        pairingGeneration &+= 1
+        do {
+            return try storePairing(held.credential, code: held.code)
+        } catch {
+            record("pair_failed", Self.pairFailureFields(error))
+            throw error
+        }
+    }
+
+    /// Writes a granted pairing; on a failed write it is held under its invitation code (`HubPairingNotSaved`). The
+    /// pairing it replaces is read in the same synchronous stretch, so it is exactly the one this write overwrites.
+    private func storePairing(_ credential: HubDeviceCredential, code: String) throws -> HubCredential {
+        let replaced = try? store.load()
+        do {
+            try persist(credential)
+        } catch {
+            unsaved = (code, credential)
+            throw HubPairingNotSaved()
+        }
+        unsaved = nil
+        record("paired")
+        if let replaced, Self.revokesOnReplace(replaced, with: credential) {
+            Task { await self.revokeReplaced(replaced) }
+        }
+        return credential.publicCredential
     }
 
     /// Replaces the bearer and stores the new expiry, or with `reason: max_lifetime` the same bearer
@@ -342,6 +345,22 @@ public actor HubClient: HubAPI {
 }
 
 extension HubClient {
+    /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
+    /// the bearer stay: a hub at the new address must present the same certificate.
+    public func updateHubURL(_ url: URL) throws -> HubCredential {
+        guard url.scheme == "https", url.host() != nil else { throw HubError.pinMismatch }
+        guard let stored = try credential() else { throw HubError.notPaired }
+        var moved = stored
+        let written = try persist(ifStill: stored) { current in
+            var current = current
+            current.hubURL = url
+            moved = current
+            return current
+        }
+        guard written else { throw HubError.notPaired }
+        return moved.publicCredential
+    }
+
     static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
         switch error {
         case let HubError.rejected(status, _, _): ["http_status": .int(status)]

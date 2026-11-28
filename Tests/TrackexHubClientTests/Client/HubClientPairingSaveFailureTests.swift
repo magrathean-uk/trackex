@@ -61,4 +61,25 @@ struct HubClientPairingSaveFailureTests {
         #expect(paired.deviceID == UUID(uuidString: "0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30"))
         #expect(await HubClient(secureStore: store).pairingState() == .paired(paired))
     }
+
+    /// Review rv-r3 medium 8: Retry save stores the held grant without the invitation, so an invitation that
+    /// expired meanwhile does not matter, and nothing is redeemed again; with no grant held it fails.
+    @Test func retrySaveStoresTheHeldGrantWithoutTheInvitation() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, pairReply) }
+        let store = RefusingSecureItemStore()
+        let client = HubClient(secureStore: store, requestTimeout: 15)
+        let invitation = HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
+                                       expiresAt: Date(timeIntervalSinceNow: 1))
+        store.failing = true
+        await #expect(throws: HubPairingNotSaved.self) { _ = try await client.pair(invitation, deviceName: "G iPhone") }
+
+        await #expect(throws: HubPairingNotSaved.self) { _ = try await client.retryUnsavedPairing() }
+        store.failing = false
+        let paired = try await client.retryUnsavedPairing()
+        #expect(paired.deviceID == UUID(uuidString: "0b8f7d52-6a3c-4e19-b7d4-2c5e8f1a9b30"))
+        #expect(pairRequests(stub) == 1, "nothing is redeemed again")
+        #expect(await HubClient(secureStore: store).pairingState() == .paired(paired))
+        await #expect(throws: HubError.notPaired) { _ = try await client.retryUnsavedPairing() }
+    }
 }

@@ -252,13 +252,32 @@ final class AppModel {
         } catch {
             return error
         }
+        await didPair()
+        return nil
+    }
+
+    /// "Retry save" after `HubPairingNotSaved`: stores the pairing the hub already granted, whatever the
+    /// invitation's expiry, since the grant no longer needs it. Nil on success, else the error.
+    func retryPairingSave() async -> (any Error)? {
+        changingPairing = true
+        defer { changingPairing = false }
+        await rotation?.value
+        do {
+            _ = try await services.hub.retryUnsavedPairing()
+        } catch {
+            return error
+        }
+        await didPair()
+        return nil
+    }
+
+    private func didPair() async {
         BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
         await router.refresh()
         let outbox = services.outbox
         Task { await outbox.flush(trigger: .relaunch) }
         ImportFeature.hubPaired(environment)
-        return nil
     }
 
     /// "Pair again": removes the pairing from this phone only, without contacting the hub. The app stays

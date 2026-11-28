@@ -90,46 +90,6 @@ enum InvitationInput {
     }
 }
 
-/// What the pairing screen says when pairing fails: plain words, never a raw code or Swift error text.
-enum PairingMessage {
-    static func text(for error: any Error) -> String {
-        switch error {
-        case let HubError.rejected(status, code, _) where status == 401 && code == "invitation_invalid":
-            "This invitation was already used or has expired. Create a new one on your hub."
-        case let HubError.rejected(status, code, _) where status == 429 || code == "too_many_attempts":
-            tooManyAttempts
-        case is HubPairingSuperseded:
-            "A newer pairing replaced this one."
-        case is HubPairingNotSaved:
-            "This iPhone could not save the pairing. Try again; if it still fails after restarting Trackex, "
-                + "create a new invitation on your hub."
-        case HubError.rejected, HubError.unauthorized, HubError.notPaired:
-            "The hub did not accept the invitation. Create a new one on your hub."
-        case HubError.pinMismatch:
-            "The hub's certificate does not match the invitation. Create a new invitation on your hub."
-        case HubError.unreachable:
-            "The hub cannot be reached. Check that it is on and on the same network as this iPhone. "
-                + "Away from home, connect with Tailscale or WireGuard first."
-        case HubError.server, HubError.malformedReply:
-            "The hub answered unexpectedly. Try again."
-        default:
-            "Pairing did not work. Try again."
-        }
-    }
-
-    /// The hub's pairing back-off (429 `too_many_attempts`).
-    static let tooManyAttempts = "Too many attempts. Wait a minute and try again."
-
-    static let cameraRestricted =
-        "The camera is restricted on this iPhone, so Trackex cannot scan. Paste the invitation or choose a photo of its QR code."
-
-    /// Why the live scanner could not start.
-    static func cameraText(for error: any Error) -> String {
-        if (error as? DataScannerViewController.ScanningUnavailable) == .cameraRestricted { return cameraRestricted }
-        return "The camera could not start. Paste the invitation or choose a photo of its QR code."
-    }
-}
-
 extension PairingLoss {
     /// The line on the card over the map.
     var cardText: String {
@@ -174,6 +134,8 @@ struct PairingView: View {
     @State private var scanIgnoredOther = false
     @State private var busy = false
     @State private var inputTurn = InvitationInputTurn()
+    /// The hub granted the pairing but this iPhone could not save it: Retry save stores that grant.
+    @State private var retrySave = false
 
     init(model: AppModel, reason: PairingLoss? = nil, notNow: (() -> Void)? = nil, paired: @escaping () async -> Void) {
         self.model = model
@@ -214,6 +176,12 @@ struct PairingView: View {
                         .font(TTType.bodyText)
                         .foregroundStyle(Color.statusError)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if retrySave {
+                    Button("Retry save") { retry() }
+                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .disabled(busy)
+                        .accessibilityIdentifier("pairing.retrySave")
                 }
                 if cameraBlocked {
                     Button("Open Settings") { PermissionRequester.openSystemSettings() }
@@ -366,14 +334,28 @@ struct PairingView: View {
         }
         busy = true
         Task {
-            if let failure = await model.pair(invitation) {
-                error = failure
-            } else {
-                error = nil
-                await paired()
-            }
+            settle(await model.pairFailure(invitation))
             busy = false
         }
+    }
+
+    /// Stores the grant the hub already gave, without the invitation (it may have expired since).
+    private func retry() {
+        busy = true
+        Task {
+            settle(await model.retryPairingSave())
+            busy = false
+        }
+    }
+
+    private func settle(_ failure: (any Error)?) {
+        retrySave = failure is HubPairingNotSaved
+        guard let failure else {
+            error = nil
+            Task { await paired() }
+            return
+        }
+        error = AppModel.message(for: failure)
     }
 }
 

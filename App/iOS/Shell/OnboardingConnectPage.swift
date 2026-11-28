@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import TrackexCore
+import TrackexHubClient
 import TrackexUI
 import UIKit
 import VisionKit
@@ -41,6 +42,8 @@ struct OnboardingConnectPage: View {
     @State private var inputTurn = InvitationInputTurn()
     /// Pairing failed because Local Network access is refused: the confirmation card offers Open Settings.
     @State private var localNetworkBlocked = false
+    /// The hub granted the pairing but this iPhone could not save it: Retry save stores that grant.
+    @State private var retrySave = false
 
     init(model: AppModel, alreadyPaired: Bool, onContinue: @escaping @MainActor () async -> Void,
          onSetUpLater: @escaping @MainActor () async -> Void) {
@@ -285,7 +288,25 @@ extension OnboardingConnectPage {
                         PermissionRequester.openSystemSettings()
                     }
                 }
+                if retrySave {
+                    OnboardingTextButton("Retry save", identifier: "onboarding.connect.retrySave") {
+                        Task { await retry() }
+                    }
+                }
             }
+    }
+
+    /// Stores the grant the hub already gave, whatever the invitation's expiry: no new redemption is made.
+    private func retry() async {
+        if let failure = await model.retryPairingSave() {
+            retrySave = failure is HubPairingNotSaved
+            error = PairingMessage.text(for: failure)
+            return
+        }
+        retrySave = false
+        error = nil
+        justPaired = true
+        await onContinue()
     }
 
     private func pair(_ invitation: HubInvitation) async {
@@ -296,7 +317,9 @@ extension OnboardingConnectPage {
             return
         }
         localNetworkBlocked = false
+        retrySave = false
         if let failure = await model.pairFailure(invitation) {
+            retrySave = failure is HubPairingNotSaved
             let advice = await PairingFailureAdvice.resolve(
                 failure, hubHost: invitation.hubURL.host(), localNetworkDenied: { await LocalNetworkProbe.isDenied() })
             error = advice.message
