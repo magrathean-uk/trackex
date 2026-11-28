@@ -3,7 +3,7 @@ import Testing
 import TrackexCore
 @testable import TrackexUI
 
-/// The open Day reading again (#177).
+/// The open Day reading again (#177) and a purge landing during a detail read (#181).
 @MainActor
 @Suite("Charts day refresh")
 struct ChartsDayRefreshTests {
@@ -38,5 +38,21 @@ struct ChartsDayRefreshTests {
         await slow.value
         #expect(model.points.count == 13, "the older reply was dropped")
         #expect(model.phase == .ready)
+    }
+
+    /// #181: a purge reported while the detail is read applies to the points returned: the scrub runs on them,
+    /// with the deleted areas read after the detail.
+    @Test("A purge that lands while the detail is read is applied before the day shows")
+    func purgeDuringRead() async {
+        let rig = make()
+        // Covers the points at 0 m and 100 m east, all recorded before the deletion.
+        let area = PurgedArea(
+            circle: ZoneCircle(centre: Coordinate(latitude: 51, longitude: 0), radiusMetres: 150),
+            deletedAt: ChartsFixture.start.addingTimeInterval(1000), confirmedAt: nil)
+        await rig.history.purgeWhileReadingDay([area])
+        await rig.model.load()
+        #expect(rig.model.purgedAreas == [area])
+        #expect(rig.model.points.count == ChartsFixture.steady.count - 2)
+        #expect(!rig.model.points.contains { area.covers($0) })
     }
 }
