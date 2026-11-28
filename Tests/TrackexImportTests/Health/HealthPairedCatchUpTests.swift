@@ -21,12 +21,18 @@ import TrackexStore
     @Test func pairingRunsTheDeferredCatchUpWhenHealthWasConfirmed() async throws {
         let paired = PairedFlag()
         let (store, coordinator) = try rig(paired: { paired.value })
-        guard case .deferred = await coordinator.run(.launch) else { return Issue.record("not deferred while unpaired") }
+        guard case .deferred = await coordinator.run(.launch) else {
+            Issue.record("not deferred while unpaired")
+            return
+        }
         #expect(try await store.pendingPoints().isEmpty)
 
         paired.value = true
         let outcome = await coordinator.hubPaired(healthConfirmed: true)
-        guard case .imported(let report)? = outcome else { return Issue.record("no run after pairing: \(String(describing: outcome))") }
+        guard case .imported(let report)? = outcome else {
+            Issue.record("no run after pairing: \(String(describing: outcome))")
+            return
+        }
         #expect(report.routesImported == 1)
         #expect(try await store.pendingPoints().count == 6)
     }
