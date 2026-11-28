@@ -35,6 +35,13 @@ actor ChartsHistory: HistoryReading {
     func setFailing(_ value: Bool) { failing = value }
     func setFailClip(_ value: Bool) { failClip = value }
     func setFailDays(_ value: Bool) { failDays = value }
+    /// The ranges with a saved copy of the index, by exact key (as the history cache keeps them).
+    private var savedRanges: [(LocalDay, LocalDay)] = []
+    func setSavedRanges(_ value: [(LocalDay, LocalDay)]) { savedRanges = value }
+    func savedDays(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? {
+        guard savedRanges.contains(where: { $0 == start && $1 == end }) else { return nil }
+        return HistoryValue(value: dayList.filter { $0.date >= start && $0.date <= end }, origin: .cache, fetchedAt: Date())
+    }
     func serveOnlyTheWholeIndex() { wholeIndexOnly = true }
     func setDayList(_ value: [DaySummary]) { dayList = value }
     func setOrigin(_ value: HistoryOrigin) { origin = value }

@@ -24,4 +24,33 @@ public enum DayRangeWindows {
         else { return [] }
         return windows(from: first, to: last)
     }
+
+    /// An older hub's saved index, window by window, without asking the hub (#178): each fixed decade's saved copy,
+    /// or else the longest shorter one from the same start that earlier builds saved (Days ended its last window
+    /// with the then next year, a Day's neighbours with the then current year). A window starting after `today`
+    /// holds no day and needs no copy. Nil when any other window has none.
+    public static func savedOlderHubIndex(
+        today: LocalDay, through year: Int, history: any HistoryReading
+    ) async -> [HistoryValue<[DaySummary]>]? {
+        var parts: [HistoryValue<[DaySummary]>] = []
+        for (start, end) in olderHubDecades(through: year) {
+            if let part = await savedWindow(from: start, to: end, history: history) {
+                parts.append(part)
+            } else if start <= today {
+                return nil
+            }
+        }
+        return parts
+    }
+
+    private static func savedWindow(
+        from start: LocalDay, to end: LocalDay, history: any HistoryReading
+    ) async -> HistoryValue<[DaySummary]>? {
+        if let exact = await history.savedDays(from: start, to: end) { return exact }
+        for year in stride(from: end.year - 1, through: start.year, by: -1) {
+            guard let shorter = LocalDay(year: year, month: 12, day: 31) else { continue }
+            if let part = await history.savedDays(from: start, to: shorter) { return part }
+        }
+        return nil
+    }
 }

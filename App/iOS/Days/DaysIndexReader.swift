@@ -54,35 +54,16 @@ struct DaysIndexReader {
     }
 
     /// The saved copy of the index read `read` would make, without asking the hub: the whole range, else an
-    /// older hub's windows; nil when any part is not saved. A window not saved under its own key falls back to
-    /// the shorter windows earlier builds saved (they ended with the then next year, #178); one that starts after
-    /// today holds no day and needs no copy.
+    /// older hub's windows (`DayRangeWindows.savedOlderHubIndex`, shared with a Day's neighbours); nil when any
+    /// part is not saved.
     func readSaved() async -> HistoryValue<[DaySummary]>? {
         if let whole = await history.savedDays(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1) {
             return whole
         }
         let today = today()
-        var parts: [HistoryValue<[DaySummary]>] = []
-        for (start, end) in DaysModel.olderHubWindows(today: today) {
-            if let part = await savedWindow(from: start, to: end) {
-                parts.append(part)
-            } else if start > today {
-                continue
-            } else {
-                return nil
-            }
-        }
-        return parts.isEmpty ? nil : Self.joined(parts)
-    }
-
-    /// The window's saved copy, or the longest earlier one from the same start.
-    private func savedWindow(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? {
-        if let exact = await history.savedDays(from: start, to: end) { return exact }
-        for year in stride(from: end.year - 1, through: start.year, by: -1) {
-            guard let legacyEnd = LocalDay(year: year, month: 12, day: 31) else { continue }
-            if let part = await history.savedDays(from: start, to: legacyEnd) { return part }
-        }
-        return nil
+        guard let parts = await DayRangeWindows.savedOlderHubIndex(today: today, through: today.year, history: history),
+              !parts.isEmpty else { return nil }
+        return Self.joined(parts)
     }
 
     /// Windows' replies as one: saved when any part was, fetched when the oldest part was.

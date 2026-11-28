@@ -138,8 +138,15 @@ public final class DayModel {
         let windows = day.year >= 1970 ? DayRangeWindows.olderHubDecades(through: max(day.year, thisYear))
             : DayRangeWindows.windows(from: start, to: end)
         let saved: [DaySummary]?
+        let calendar = Calendar.current
+        let now = calendar.dateComponents([.year, .month, .day], from: Date())
         if let whole = await history.savedDays(from: first, to: last) {
             saved = whole.value
+        } else if day.year >= 1970, let year = now.year, let month = now.month, let date = now.day,
+                  let today = LocalDay(year: year, month: month, day: date) {
+            // The same lookup as Days, including the shorter windows build 17 saved (#178).
+            saved = await DayRangeWindows.savedOlderHubIndex(
+                today: today, through: max(day.year, thisYear), history: history)?.flatMap(\.value)
         } else {
             saved = await neighbourIndex(in: windows) { await history.savedDays(from: $0, to: $1) }
         }

@@ -55,4 +55,22 @@ struct ChartsDayRefreshTests {
         #expect(rig.model.points.count == ChartsFixture.steady.count - 2)
         #expect(!rig.model.points.contains { area.covers($0) })
     }
+
+    /// #178: offline on an older hub, Day finds its neighbours in the index windows build 17 saved (its own last
+    /// window ended with this year), not only in the fixed decades.
+    @Test("Day finds its neighbours offline in the windows build 17 saved")
+    func neighboursFromBuild17Windows() async {
+        let rig = make()
+        func summary(_ text: String) -> DaySummary {
+            DaySummary(date: LocalDay(text)!, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: 10)
+        }
+        await rig.history.setDayList([summary("2003-05-01"), summary("2026-11-13"), summary("2026-11-20")])
+        let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
+        await rig.history.setSavedRanges(DayRangeWindows.windows(
+            from: LocalDay("1970-01-01")!, to: LocalDay(year: thisYear, month: 12, day: 31)!))
+        await rig.history.setFailDays(true)
+        await rig.model.loadNeighbours()
+        #expect(rig.model.previousDay == LocalDay("2003-05-01"))
+        #expect(rig.model.nextDay == LocalDay("2026-11-20"))
+    }
 }
