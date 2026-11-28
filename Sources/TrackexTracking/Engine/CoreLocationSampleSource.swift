@@ -278,12 +278,7 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
         let (open, epoch) = subscribers.withLock { (Array($0.open.values), $0.epoch) }
         for continuation in open { continuation.yield(event) }
         guard open.isEmpty, let handler = unheardHandler.withLock({ $0 }) else { return }
-        let sample: LocationSample?
-        switch event {
-        case .sample(let fix), .visit(_, let fix): sample = fix
-        case .stationary, .blocked: sample = nil
-        }
-        handler(UnheardLocationEvent(sample: sample, epoch: epoch))
+        handler(UnheardLocationEvent(event: event, epoch: epoch))
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

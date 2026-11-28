@@ -39,7 +39,8 @@ extension PhoneTrackingEngine {
 
     /// A significant-change or visit event no subscription heard (the shell forwards `LocationRelay`'s
     /// callback). Never an authorised start: blocked after an explicit stop. Idle: starts recording, and the
-    /// new stream's consumer handles the event's fix first, after the recording's first zone snapshot.
+    /// new stream's consumer handles the event first (a visit as a visit), after the recording's first zone
+    /// snapshot.
     /// Streaming: the producer ended on its own (an open stream always has a relay subscriber), so the
     /// stream reopens after its tail, unless the event was observed before this stream subscribed (its
     /// epoch is older), when it says nothing about it. Draining towards or asleep in zones: nothing was
@@ -49,8 +50,8 @@ extension PhoneTrackingEngine {
         switch phase {
         case .idle:
             start(launch: .location)
-            // The new stream does not replay the fix that woke the engine: its first run handles it.
-            if let sample = event.sample, case .streaming(let run) = phase { run.recoverySample = sample }
+            // The new stream does not replay the event that woke the engine: its first run handles it.
+            if let woke = event.event, case .streaming(let run) = phase { run.recoveryEvent = woke }
         case .streaming(let run):
             guard run.subscription.epoch <= event.epoch else { return }
             requestReopen(cause: RecoveryTrigger.unheardEvent.rawValue)

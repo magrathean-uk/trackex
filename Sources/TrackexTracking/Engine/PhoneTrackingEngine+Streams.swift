@@ -93,9 +93,9 @@ extension PhoneTrackingEngine {
     func consume(_ run: StreamRun) async {
         await awaitSnapshot()
         guard owns(run) else { return }
-        if let sample = run.recoverySample {
-            run.recoverySample = nil
-            if let commit = handle(.sample(sample), in: run) {
+        if let event = run.recoveryEvent {
+            run.recoveryEvent = nil
+            if let commit = handle(event, in: run) {
                 await commit.value
                 guard owns(run) else { return }
             }

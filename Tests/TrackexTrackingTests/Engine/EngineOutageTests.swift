@@ -74,6 +74,22 @@ import TrackexCore
         #expect(rig.sink.points.map(\.timestamp) == [0, 100].map(Fix.time))
     }
 
+    /// #97: a visit arrival that wakes an idle engine (monitoring still on after the stream gave up) opens
+    /// the stay and saves its arrival marker, as it would during a stream.
+    @Test func anIdleRecoveryByAVisitArrivalOpensTheStayWithItsMarker() async {
+        let rig = EngineRig(ScriptedLocationSource(
+            segments: [[Fix.event(at: 0, north: 0)], []], endsEachStream: true))
+        _ = await rig.run()
+        #expect(!rig.engine.isRunning)
+        rig.engine.recover(unheard: UnheardLocationEvent(
+            event: .visit(.arrived, Fix.sample(at: 100, north: 500)), epoch: rig.source.epoch))
+        #expect(rig.engine.isRunning)
+        await rig.engine.finished()
+        #expect(rig.sink.points.map(\.event) == [nil, .arrived])
+        #expect(rig.sink.points.map(\.timestamp) == [0, 100].map(Fix.time))
+        #expect(rig.engine.stay?.arrivedAt == Fix.time(100))
+    }
+
     /// Issue #40: a run superseded before it consumed its recovery fix does not commit it.
     @Test func aSupersededRecoveryRunDoesNotCommitItsFix() async {
         let rig = EngineRig(ScriptedLocationSource(

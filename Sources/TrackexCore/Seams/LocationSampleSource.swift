@@ -88,15 +88,32 @@ public struct LocationSubscription: Sendable {
     }
 }
 
-/// A significant-change or visit event that no open subscription heard: its fix, if it carried one, and
-/// the source's subscription count when it arrived. The shell hands it to the engine.
+/// A significant-change or visit event that no open subscription heard: the event itself when it carried a
+/// fix (a visit keeps its kind, so recovery can open the stay and save its marker), and the source's
+/// subscription count when it arrived. The shell hands it to the engine.
 public struct UnheardLocationEvent: Sendable, Hashable {
-    public var sample: LocationSample?
+    /// `.sample` or `.visit`; nil for an event without a fix.
+    public var event: LocationEvent?
     public var epoch: Int
 
-    public init(sample: LocationSample?, epoch: Int) {
-        self.sample = sample
+    /// The event's fix, if it carried one.
+    public var sample: LocationSample? {
+        switch event {
+        case .sample(let fix), .visit(_, let fix): fix
+        case .stationary, .blocked, nil: nil
+        }
+    }
+
+    public init(event: LocationEvent?, epoch: Int) {
+        switch event {
+        case .sample, .visit: self.event = event
+        case .stationary, .blocked, nil: self.event = nil
+        }
         self.epoch = epoch
+    }
+
+    public init(sample: LocationSample?, epoch: Int) {
+        self.init(event: sample.map(LocationEvent.sample), epoch: epoch)
     }
 }
 
