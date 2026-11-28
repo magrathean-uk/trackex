@@ -118,14 +118,14 @@ struct HistoryCacheReadOrder {
     }
 
     mutating func save<Item>(
-        _ entry: CacheEntry<Item>, origin: HistoryOrigin, sequence: Int, cache: HistoryDiskCache,
+        _ entry: CacheEntry<Item>, origin: HistoryOrigin, sequence: Int, cache: HistoryDiskCache, keep: Bool = true,
         scrub: ([PageRecord<Item>]) -> [PageRecord<Item>]
     ) -> CacheEntry<Item> {
         let key = entry.key
         // A fallback uses the saved reply at completion, which may have changed during the request.
         var entry = origin == .cache ? cache.load(key) ?? entry : entry
         entry.pages = scrub(entry.pages)
-        if origin == .cache || sequence > (reads[key]?.saved ?? 0) {
+        if keep, origin == .cache || sequence > (reads[key]?.saved ?? 0) {
             let saved = cache.save(entry)
             if origin == .hub && saved { reads[key]?.saved = sequence }
         }

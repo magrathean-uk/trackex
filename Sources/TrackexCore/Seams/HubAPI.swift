@@ -144,12 +144,15 @@ public struct TracksPage: Sendable, Hashable {
     public var level: Int
     public var days: [DayTrack]
     public var cursor: String?
+    /// The hub left out cold days past its build budget (`Cache-Control: no-store`, no `ETag`); never final.
+    public var partial: Bool
 
-    public init(period: TrackPeriod, level: Int, days: [DayTrack], cursor: String?) {
+    public init(period: TrackPeriod, level: Int, days: [DayTrack], cursor: String?, partial: Bool = false) {
         self.period = period
         self.level = level
         self.days = days
         self.cursor = cursor
+        self.partial = partial
     }
 }
 

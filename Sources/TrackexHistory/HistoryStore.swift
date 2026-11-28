@@ -114,14 +114,17 @@ public actor HistoryStore: HistoryReading {
         let fetch: PageFetch<DayTrackRecord> = { cursor, tag in
             switch try await hub.tracks(period: period, level: level, cursor: cursor, ifNoneMatch: tag) {
             case .notModified: .notModified
-            case let .fresh(page, etag): .fresh(Fetched(items: page.days.map(DayTrackRecord.init), next: page.cursor), etag: etag)
+            case let .fresh(page, etag):
+                .fresh(Fetched(items: page.days.map(DayTrackRecord.init), next: page.cursor, partial: page.partial), etag: etag)
             }
         }
         let (entry, served) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
+        var (days, fetchedAt) = (entry.items.map(\.value), entry.fetchedAt)
+        if served.incomplete { (days, fetchedAt) = try await filledFromSaved(days, fetchedAt: fetchedAt, key: key) }
         return HistoryValue(
-            value: TrackSet(period: period, level: level, days: entry.items.map(\.value)),
-            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
-            deletionSequence: served.deletionSequence)
+            value: TrackSet(period: period, level: level, days: days),
+            origin: served.origin, fetchedAt: fetchedAt, cacheCause: served.cause,
+            deletionSequence: served.deletionSequence, incomplete: served.incomplete)
     }
 
     /// The stored zones. Area tombstones are not among them: every history value already has them applied up to
@@ -154,6 +157,14 @@ public actor HistoryStore: HistoryReading {
     struct Fetched<Item: Sendable>: Sendable {
         var items: [Item]
         var next: String?
+        /// The hub left out part of the answer (`TracksPage.partial`).
+        var partial = false
+    }
+
+    /// Every page of one read; `partial` when any fresh page was, so the read is not saved.
+    struct FetchedPages<Item: Codable & Sendable>: Sendable {
+        var pages: [PageRecord<Item>]
+        var partial = false
     }
 
     /// Where a read came from and, when from the cache, why.
@@ -162,6 +173,8 @@ public actor HistoryStore: HistoryReading {
         var cause: HistoryCacheCause?
         /// The newest tombstone sequence the value was scrubbed with.
         var deletionSequence: Int64 = 0
+        /// The hub's reply was partial: served, not saved.
+        var incomplete = false
     }
 
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
@@ -183,6 +196,7 @@ public actor HistoryStore: HistoryReading {
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
         var cause: HistoryCacheCause?
+        var incomplete = false
         do {
             if let cached {
                 // Task-local, so it follows this read's requests only: an upload's connection never marks it.
@@ -190,9 +204,10 @@ public actor HistoryStore: HistoryReading {
                 let fetched = try await HubReach.$current.withValue(reach) {
                     try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline)
                 }
-                if let pages = fetched {
-                    entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
+                if let fetched {
+                    entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
                     origin = .hub
+                    incomplete = fetched.partial
                 } else {
                     entry = cached
                     origin = .cache
@@ -201,9 +216,10 @@ public actor HistoryStore: HistoryReading {
                     cause = reach.hasReached ? .slow : .unreachable
                 }
             } else {
-                let pages = try await fetchAll(cached: [], fetch: fetch)
-                entry = CacheEntry(key: key, fetchedAt: clock(), pages: pages)
+                let fetched = try await fetchAll(cached: [], fetch: fetch)
+                entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
                 origin = .hub
+                incomplete = fetched.partial
             }
         } catch let error as HubError where Self.isServedFromCache(error) {
             guard let cached else { throw error }
@@ -214,7 +230,8 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
-        entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache) {
+        // A partial reply is never saved: the saved complete reply stays the offline copy.
+        entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: !incomplete) {
             scrubAll(TombstoneScrub(tombstones: tombstones), $0)
         }
         // Undone import keys (DEC-060) are applied to what is served, not to the cache: once the hub has
@@ -224,7 +241,7 @@ public actor HistoryStore: HistoryReading {
             if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
         }
         let deletionSequence = tombstones.map(\.sequence).max() ?? 0
-        return (entry, Served(origin: origin, cause: cause, deletionSequence: deletionSequence))
+        return (entry, Served(origin: origin, cause: cause, deletionSequence: deletionSequence, incomplete: incomplete))
     }
 
     /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with
@@ -232,9 +249,9 @@ public actor HistoryStore: HistoryReading {
     /// arrived the deadline no longer applies and the rest is awaited. Cancelling the caller cancels both.
     private func fetchAllRacing<Item>(
         cached: [PageRecord<Item>], fetch: @escaping PageFetch<Item>, within deadline: Duration
-    ) async throws -> [PageRecord<Item>]? {
+    ) async throws -> FetchedPages<Item>? {
         let reply = FirstReply()
-        return try await withThrowingTaskGroup(of: [PageRecord<Item>]?.self) { group in
+        return try await withThrowingTaskGroup(of: FetchedPages<Item>?.self) { group in
             group.addTask { try await self.fetchAll(cached: cached, fetch: fetch, reply: reply) }
             group.addTask {
                 try await Task.sleep(for: deadline)
@@ -259,8 +276,9 @@ public actor HistoryStore: HistoryReading {
     /// data changed between pages) restarts once from the first page without cached tags.
     private func fetchAll<Item>(
         cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true, reply: FirstReply? = nil
-    ) async throws -> [PageRecord<Item>] {
+    ) async throws -> FetchedPages<Item> {
         var pages: [PageRecord<Item>] = []
+        var partial = false
         var cursor: String?
         repeat {
             guard pages.count < Self.maxPages else { throw HubError.malformedReply }
@@ -282,11 +300,12 @@ public actor HistoryStore: HistoryReading {
                 pages.append(page)
             case let .fresh(fetched, etag):
                 pages.append(PageRecord(cursor: cursor, etag: etag, requestedAt: requestedAt, items: fetched.items, next: fetched.next))
+                partial = partial || fetched.partial
             }
             if index == 0 { await reply?.mark() }
             cursor = pages[index].next
         } while cursor != nil
-        return pages
+        return FetchedPages(pages: pages, partial: partial)
     }
 
     /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
@@ -307,91 +326,4 @@ public actor HistoryStore: HistoryReading {
         default: .unreachable
         }
     }
-}
-
-// MARK: Day detail merge
-
-extension HistoryStore {
-    /// Day detail from hub, cached and pending points with breaks across undone keys (DEC-060). A hub
-    /// `break_before` that an undone key between that point and its previous hub point of the same source
-    /// may explain is cleared first and derived again on the merged sequence, so a hub break derived from a
-    /// tombstone moves to the first point after the gap when a pending point now sits inside it.
-    static func dayPoints(hub: [Point], pending: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        let gaps = UndoneGaps(undone)
-        guard !gaps.isEmpty else { return merge(hub, pending: pending) }
-        var previous: [PointSource: Int64] = [:]
-        let cleared = hub.map { point in
-            var point = point
-            let now = point.milliseconds
-            if point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
-                point.breakBefore = false
-            }
-            previous[point.source] = now
-            return point
-        }
-        return breakAcrossUndone(merge(cleared, pending: pending), gaps: gaps)
-    }
-
-    /// Sets `break_before` on a point when a key an import undo removed (DEC-060) lies strictly between it
-    /// and the previous point of its source, so no line is drawn or counted across the undone span. Derived
-    /// after cached, fresh and pending points are merged, so the rule holds whichever of them arrived first.
-    static func breakAcrossUndone(_ points: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        breakAcrossUndone(points, gaps: UndoneGaps(undone))
-    }
-
-    private static func breakAcrossUndone(_ points: [Point], gaps: UndoneGaps) -> [Point] {
-        guard !gaps.isEmpty else { return points }
-        var previous: [PointSource: Int64] = [:]
-        return points.map { point in
-            var point = point
-            let now = point.milliseconds
-            if !point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
-                point.breakBefore = true
-            }
-            previous[point.source] = now
-            return point
-        }
-    }
-
-    /// Undone keys per source, ascending.
-    struct UndoneGaps {
-        private var keys: [PointSource: [Int64]] = [:]
-
-        init(_ undone: [HistoryUndoneKey]) {
-            for key in undone { keys[key.source, default: []].append(key.milliseconds) }
-            for source in keys.keys { keys[source]!.sort() }
-        }
-
-        var isEmpty: Bool { keys.isEmpty }
-
-        /// Whether an undone key of `source` lies strictly between `after` and `before`.
-        func between(_ source: PointSource, _ after: Int64, _ before: Int64) -> Bool {
-            guard let times = keys[source] else { return false }
-            // First key after `after` (binary search); true when it is also before `before`.
-            var low = 0
-            var high = times.count
-            while low < high {
-                let mid = (low + high) / 2
-                if times[mid] <= after { low = mid + 1 } else { high = mid }
-            }
-            return low < times.count && times[low] < before
-        }
-    }
-
-    /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
-    /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
-    static func merge(_ hubPoints: [Point], pending: [Point]) -> [Point] {
-        struct Key: Hashable { let ms: Int64; let source: PointSource }
-        func key(_ p: Point) -> Key { Key(ms: Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()), source: p.source) }
-        let known = Set(hubPoints.map(key))
-        let extra = pending.filter { !known.contains(key($0)) }
-        guard !extra.isEmpty else { return hubPoints }
-        return (hubPoints + extra).sorted { a, b in
-            a.timestamp != b.timestamp ? a.timestamp < b.timestamp : a.source.priority < b.source.priority
-        }
-    }
-}
-
-private extension Point {
-    var milliseconds: Int64 { Int64((timestamp.timeIntervalSince1970 * 1000).rounded()) }
 }

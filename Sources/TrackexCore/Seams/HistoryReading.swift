@@ -14,16 +14,20 @@ public struct HistoryValue<Value: Sendable>: Sendable {
     public var cacheCause: HistoryCacheCause?
     /// True when the hub could not be asked and nothing was cached, so only the phone's own points are shown.
     public var partial: Bool
+    /// True when the hub answered without days it has not built yet (a partial tracks reply). The value is
+    /// shown but not saved, so the saved complete reply stays the offline copy and the next read asks again.
+    public var incomplete: Bool
     /// The newest local deletion (tombstone row id, store order) applied to the value; 0 when none was.
     /// A deletion with a higher sequence was made after the value was scrubbed, whatever the clock says.
     public var deletionSequence: Int64
 
     public init(
         value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil, partial: Bool = false,
-        deletionSequence: Int64 = 0
+        deletionSequence: Int64 = 0, incomplete: Bool = false
     ) {
         self.cacheCause = cacheCause
         self.partial = partial
+        self.incomplete = incomplete
         self.deletionSequence = deletionSequence
         self.value = value
         self.origin = origin

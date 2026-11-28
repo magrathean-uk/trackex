@@ -137,9 +137,10 @@ actor ScriptedHub: HubAPI {
         })
     }
 
-    func setTracks(_ period: TrackPeriod, level: Int, _ pages: [Scripted<DayTrack>]) {
+    /// `partial` scripts the hub's over-budget reply: `TracksPage.partial`, and no tag when `etag` is empty.
+    func setTracks(_ period: TrackPeriod, level: Int, _ pages: [Scripted<DayTrack>], partial: Bool = false) {
         tracks[Self.trackKey(period, level)] = Dictionary(uniqueKeysWithValues: pages.map {
-            ($0.cursor, (TracksPage(period: period, level: level, days: $0.items, cursor: $0.next), $0.etag))
+            ($0.cursor, (TracksPage(period: period, level: level, days: $0.items, cursor: $0.next, partial: partial), $0.etag))
         })
     }
 
@@ -235,7 +236,8 @@ actor ScriptedHub: HubAPI {
         guard let reply = script[cursor] else {
             throw HubError.rejected(status: 400, code: "invalid_cursor", message: "unknown cursor")
         }
-        return notModifiedAlways || reply.etag == ifNoneMatch ? .notModified : .fresh(reply.page, etag: reply.etag)
+        if notModifiedAlways || reply.etag == ifNoneMatch { return .notModified }
+        return .fresh(reply.page, etag: reply.etag.isEmpty ? nil : reply.etag)
     }
 
     // MARK: Not used by history

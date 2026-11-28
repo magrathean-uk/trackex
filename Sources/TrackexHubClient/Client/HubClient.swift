@@ -160,19 +160,6 @@ public actor HubClient: HubAPI {
         }
     }
 
-    static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
-        switch error {
-        case let HubError.rejected(status, _, _): ["http_status": .int(status)]
-        case let HubError.server(status, _): ["http_status": .int(status)]
-        case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
-        case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
-        case is HubPairingSuperseded: ["error_kind": .string("superseded")]
-        case is HubPairingNotSaved: ["error_kind": .string("not_saved")]
-        case HubError.unauthorized: ["http_status": .int(401)]
-        default: ["error_kind": .string("transport")]
-        }
-    }
-
     /// Replaces the bearer and stores the new expiry, or with `reason: max_lifetime` the same bearer
     /// with `atMaxLifetime` set. Any failure (offline, 5xx, a malformed reply) leaves the stored
     /// pairing as it was; a 401 marks it as needing a re-pair. The replaced bearer stays valid on the
@@ -237,7 +224,8 @@ public actor HubClient: HubAPI {
         let values = period.query
         let query = [("period", values.period)] + (values.at.map { [("at", $0)] } ?? []) + [("level", String(level))]
             + Self.cursorItem(cursor)
-        return try await history(HubRequest(method: "GET", path: "/v1/tracks", query: query), ifNoneMatch, HubWire.tracksPage)
+        let request = HubRequest(method: "GET", path: "/v1/tracks", query: query)
+        return try await history(request, ifNoneMatch, HubWire.tracksPage) { page, response in page.partial = response.noStore }
     }
 
     // MARK: Interface 5
@@ -273,13 +261,16 @@ public actor HubClient: HubAPI {
         cursor.map { [("cursor", $0)] } ?? []
     }
 
-    private func history<Value: Sendable>(_ request: HubRequest, _ ifNoneMatch: String?,
-                                          _ decoder: (Data) throws -> Value) async throws -> HubResult<Value> {
+    private func history<Value: Sendable>(
+        _ request: HubRequest, _ ifNoneMatch: String?, _ decoder: (Data) throws -> Value,
+        marking: (inout Value, HubTransportResponse) -> Void = { _, _ in }
+    ) async throws -> HubResult<Value> {
         var request = request
         request.ifNoneMatch = ifNoneMatch
         let (_, response) = try await authorised(request, accepting: ifNoneMatch == nil ? [] : [304])
         if response.status == 304 { return .notModified }
-        let value = try decode { try decoder(response.body) }
+        var value = try decode { try decoder(response.body) }
+        marking(&value, response)
         return .fresh(value, etag: response.etag)
     }
 
@@ -350,6 +341,21 @@ public actor HubClient: HubAPI {
     }
 }
 
+extension HubClient {
+    static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
+        switch error {
+        case let HubError.rejected(status, _, _): ["http_status": .int(status)]
+        case let HubError.server(status, _): ["http_status": .int(status)]
+        case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
+        case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
+        case is HubPairingSuperseded: ["error_kind": .string("superseded")]
+        case is HubPairingNotSaved: ["error_kind": .string("not_saved")]
+        case HubError.unauthorized: ["http_status": .int(401)]
+        default: ["error_kind": .string("transport")]
+        }
+    }
+}
+
 /// A pairing reply that arrived after a newer pairing was started on this device; it was not stored.
 public struct HubPairingSuperseded: Error, Equatable, Sendable {
     public init() {}
@@ -359,52 +365,4 @@ public struct HubPairingSuperseded: Error, Equatable, Sendable {
 /// again with the same invitation in this app session stores the held grant without redeeming it.
 public struct HubPairingNotSaved: Error, Equatable, Sendable {
     public init() {}
-}
-
-/// One hub request relative to the hub URL.
-struct HubRequest: Sendable {
-    var method: String
-    var path: String
-    var query: [(String, String)] = []
-    var body: Data?
-    var ifNoneMatch: String?
-    /// The longest body accepted, or nil for any (`HubTransport.send`).
-    var maxBodyBytes: Int?
-
-    /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
-    static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
-
-    func urlRequest(base: URL) -> URLRequest? {
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
-        let prefix = components.percentEncodedPath.hasSuffix("/") ? String(components.percentEncodedPath.dropLast())
-            : components.percentEncodedPath
-        components.percentEncodedPath = prefix + path
-        components.percentEncodedQuery = query.isEmpty ? nil : query.map { name, value in
-            "\(name)=\(value.addingPercentEncoding(withAllowedCharacters: Self.unreserved) ?? "")"
-        }.joined(separator: "&")
-        components.fragment = nil
-        guard let url = components.url else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let body {
-            request.httpBody = body
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
-        return request
-    }
-}
-
-extension OverlandCodec {
-    /// The interface 2 body of an upload: each point under `identity.deviceID(for:)`, so imports go out as `import`
-    /// (DEC-054) and watch points under their watch install (DEC-059).
-    static func encodeUpload(_ points: [Point], identity: UploadIdentity) throws -> Data {
-        try encode(points.map { OverlandRecord(deviceID: identity.deviceID(for: $0), point: $0) })
-    }
-
-    /// `encodeUpload` from the phone install `install`, with no recorded watch installs.
-    static func encodeUpload(_ points: [Point], install: String) throws -> Data {
-        try encodeUpload(points, identity: UploadIdentity(install: install))
-    }
 }

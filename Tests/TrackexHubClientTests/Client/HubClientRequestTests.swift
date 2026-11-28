@@ -120,6 +120,19 @@ struct HubClientRequestTests {
 
         _ = try await client.tracks(period: .all, level: 0, cursor: "c1", ifNoneMatch: nil)
         #expect(stub.requests.last?.target == "/v1/tracks?period=all&level=0&cursor=c1")
+        #expect(!tracks.partial)
+    }
+
+    /// #96: a tracks reply past the hub's cold-day build budget (`no-store`, no tag) comes back marked partial.
+    @Test func aNoStoreTracksReplyIsMarkedPartial() async throws {
+        let (client, stub) = try await paired { _ in
+            .file(200, fixture("history/valid/tracks--zone-day-level3.json"), headers: ["Cache-Control": "no-store"])
+        }
+        guard case let .fresh(tracks, etag) = try await client.tracks(period: .day(june14), level: 3, cursor: nil, ifNoneMatch: nil)
+        else { Issue.record("expected fresh tracks"); return }
+        #expect(tracks.partial)
+        #expect(etag == nil)
+        #expect(stub.requests.last?.path == "/v1/tracks")
     }
 
     @Test func deletionsSendTheirRequestsAndReturnTheCount() async throws {

@@ -289,8 +289,8 @@ extension MapModel {
         do {
             let value = try await history.tracks(period: period, level: level)
             // A day the hub no longer lists drops the tile cache before the new days are drawn. With the tile
-            // summary the tile source follows the summary's day list itself.
-            if period == .all, value.origin == .hub, tileRefresh.summary == nil, let routeTiles {
+            // summary the tile source follows its day list itself. A partial reply says nothing about gone days.
+            if period == .all, value.origin == .hub, !value.incomplete, tileRefresh.summary == nil, let routeTiles {
                 await routeTiles.noteHubDays(Set(value.value.days.map(\.date)))
             }
             let previous = drawn[level]

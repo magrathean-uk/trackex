@@ -284,3 +284,37 @@ import TrackexStore
         #expect(CircleClip.outside(away, circle: deletedCircle) == [away])
     }
 }
+
+@Suite struct HistoryPartialTracksTests {
+    /// #96: a partial tracks reply is shown marked incomplete, with the days it left out filled in from the saved
+    /// complete reply, and never replaces it, so offline (also after a relaunch) the complete history is still
+    /// there; the next read asks again.
+    @Test func aPartialTracksReplyNeverReplacesTheSavedCompleteReply() async throws {
+        let rig = try Rig()
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day1)], "c2", "t-1"),
+                                                 .init("c2", [straightTrack(day10)], nil, "t-2")])
+        let complete = try await rig.history.tracks(period: .all, level: 3)
+        #expect(complete.value.days.map(\.date) == [day1, day10])
+        #expect(!complete.incomplete)
+
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day2), straightTrack(day10)], nil, "")], partial: true)
+        let partial = try await rig.history.tracks(period: .all, level: 3)
+        #expect(partial.origin == .hub)
+        #expect(partial.incomplete)
+        #expect(partial.value.days.map(\.date) == [day1, day2, day10], "day 1 comes from the saved reply")
+
+        await rig.hub.setFailure(.unreachable)
+        let offline = try await rig.history.tracks(period: .all, level: 3)
+        #expect(offline.origin == .cache)
+        #expect(!offline.incomplete)
+        #expect(offline.value.days.map(\.date) == [day1, day10])
+        #expect(try await rig.relaunched().tracks(period: .all, level: 3).value.days.map(\.date) == [day1, day10])
+
+        // Retried on the next read; a complete reply is saved again.
+        await rig.hub.setFailure(nil)
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day1), straightTrack(day2), straightTrack(day10)], nil, "t-3")])
+        let retried = try await rig.history.tracks(period: .all, level: 3)
+        #expect(!retried.incomplete)
+        #expect(retried.value.days.map(\.date) == [day1, day2, day10])
+    }
+}
