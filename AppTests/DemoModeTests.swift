@@ -8,7 +8,7 @@ import TrackexHistory
 @MainActor @Suite struct DemoModeTests {
     private final class Calls {
         var freshChecks = 0, changes = 0, handOvers = 0
-        var fresh = true
+        var fresh = true, armed = false
     }
 
     private func make(_ defaults: UserDefaults, _ calls: Calls, sampleData: SampleDataSwitch = SampleDataSwitch(),
@@ -27,6 +27,20 @@ import TrackexHistory
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
         return defaults
+    }
+
+    /// #159: an armed watch (by its last context) keeps sample data off, with its own reason, until it stops.
+    @Test func entryIsRefusedWhileTheWatchIsArmed() async {
+        let defaults = freshDefaults(), calls = Calls(), sampleData = SampleDataSwitch()
+        calls.armed = true
+        let demo = DemoMode(defaults: defaults, sampleData: sampleData, isFresh: { true },
+                            watchMayRecord: { calls.armed }, changed: { calls.changes += 1 }, arguments: [])
+        #expect(await demo.enter() == false)
+        #expect(demo.refusal == .watchArmed && !demo.isOn && !sampleData.isOn)
+        #expect(defaults.object(forKey: DemoMode.key) == nil && calls.changes == 0)
+        calls.armed = false
+        #expect(await demo.enter())
+        #expect(demo.refusal == nil && demo.isOn)
     }
 
     @Test func entryIsRefusedOnAPhoneThatIsPairedRecordingOrHoldsData() async {

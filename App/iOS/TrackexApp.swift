@@ -269,7 +269,7 @@ struct AppServices {
                 if let point = await tracking.lastFix { return point }
                 return await location.lastKnownPoint()
             }, hasLiveFix: { await tracking.lastFix != nil },
-            demo: DemoMode(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
+            demo: .shell(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
     }
 }
 

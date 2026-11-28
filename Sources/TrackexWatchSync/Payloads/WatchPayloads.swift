@@ -16,6 +16,15 @@ public enum WatchState: String, Sendable, Hashable, Codable, CaseIterable {
     case stopped
     /// After a watch restart: the session is gone until the user re-arms.
     case needsReArm = "needs-re-arm"
+
+    /// Armed: the watch records, or starts to on its own (the phone leaving, a zone exit). Sample data stays
+    /// refused while the watch's last word is one of these, so it never records real history meanwhile.
+    public var mayRecord: Bool {
+        switch self {
+        case .dormant, .full, .zoneSleep: true
+        case .idle, .stopped, .needsReArm: false
+        }
+    }
 }
 
 /// The acknowledgement the phone publishes: every batch `1...ackedSeq` of `installID` is committed.

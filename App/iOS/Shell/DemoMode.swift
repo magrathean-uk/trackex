@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import TrackexCore
 import TrackexHistory
+import TrackexWatchSync
 
 /// Sample data (item 12G, docs/design/DESIGN.md "First run"): a persisted flag that makes the map, Days and a
 /// Day read a fictional history (`DemoHistory`). It exists only on a fresh phone: `enter()` is refused unless
@@ -11,9 +12,14 @@ import TrackexHistory
 /// Leaving clears the flag and hands over to onboarding page 4 (`returnToHubSetup`); the sample lived in memory
 /// only, so nothing is left behind. A relaunch with the flag saved shows the sample again under the same rules.
 ///
+/// The Watch is gated too (#159): sample data never starts while the watch's last context says it is armed, since
+/// an armed watch can record a real outing that would commit once sample data ends. The owner stops tracking on
+/// the watch first; its earlier history is untouched.
+///
 /// The onboarding's "Try with sample data" (page 1, and the App Review path) runs
 /// `if await model.services.demo.enter() { model.finishOnboarding() }`; a false result means this phone already
-/// holds data or a pairing, and onboarding carries on. Settings' "Connect your own hub" calls `leave()`.
+/// holds data or a pairing, or the watch is armed (`refusal` says which), and onboarding carries on. Settings'
+/// "Connect your own hub" calls `leave()`.
 @MainActor @Observable
 final class DemoMode {
     static let key = "shell.sampleData"
@@ -27,20 +33,33 @@ final class DemoMode {
     @ObservationIgnored var returnToHubSetup: (@MainActor () -> Void)?
     @ObservationIgnored nonisolated(unsafe) private let defaults: UserDefaults
     @ObservationIgnored private let isFresh: @MainActor () async -> Bool
+    @ObservationIgnored private let watchMayRecord: @MainActor () -> Bool
     @ObservationIgnored private let changed: @MainActor () -> Void
     @ObservationIgnored private var entering = false
+    /// Why the last `enter()` was refused; nil after an entry.
+    private(set) var refusal: Refusal?
+
+    enum Refusal: Equatable {
+        /// Paired, recording or holding history.
+        case notFresh
+        /// The watch's last context says it is armed.
+        case watchArmed
+    }
 
     /// `isFresh` answers whether this phone may show the sample (`AppServices.sampleEntryAllowed`); `changed`
-    /// tells every mounted history reader to read again (`HistoryChanges`).
+    /// tells every mounted history reader to read again (`HistoryChanges`); `watchMayRecord` whether the watch's
+    /// last context says it is armed (`watchArmed(_:)`).
     init(
         defaults: UserDefaults, sampleData: SampleDataSwitch = SampleDataSwitch(),
         isFresh: @escaping @MainActor () async -> Bool,
+        watchMayRecord: @escaping @MainActor () -> Bool = { false },
         changed: @escaping @MainActor () -> Void = { HistoryChanges.post() },
         arguments: [String] = ProcessInfo.processInfo.arguments
     ) {
         self.defaults = defaults
         self.sampleData = sampleData
         self.isFresh = isFresh
+        self.watchMayRecord = watchMayRecord
         self.changed = changed
         isOn = defaults.bool(forKey: Self.key) || UITestArguments.value(of: Self.uiTestArgument, in: arguments) == "on"
         sampleData.set(isOn)
@@ -56,7 +75,18 @@ final class DemoMode {
         defer { entering = false }
         let fresh = await isFresh()
         // Read again after the await: a second tap may not enter twice.
-        guard fresh, !isOn else { return isOn }
+        guard !isOn else { return true }
+        guard fresh else {
+            refusal = .notFresh
+            return false
+        }
+        // Checked after the await, with no suspension before the flag is set, so a context saying the watch was
+        // armed while the store was read still refuses.
+        guard !watchMayRecord() else {
+            refusal = .watchArmed
+            return false
+        }
+        refusal = nil
         defaults.set(true, forKey: Self.key)
         sampleData.set(true)
         isOn = true
@@ -77,6 +107,16 @@ final class DemoMode {
         guard let returnToHubSetup else { return false }
         returnToHubSetup()
         return true
+    }
+
+    /// The shell's sample data, gated on the watch's last context as well (`watchArmed()`).
+    static func shell(defaults: UserDefaults, sampleData: SampleDataSwitch, isFresh: @escaping @MainActor () async -> Bool) -> DemoMode {
+        DemoMode(defaults: defaults, sampleData: sampleData, isFresh: isFresh, watchMayRecord: watchArmed())
+    }
+
+    /// The shell's `watchMayRecord`: the last context the watch sent says it is armed.
+    static func watchArmed(_ store: ReceivedWatchContextStore = ReceivedWatchContextStore()) -> @MainActor () -> Bool {
+        { store.load()?.state.mayRecord == true }
     }
 
     /// Whether sample data is on in this process, for screens without the model at hand.

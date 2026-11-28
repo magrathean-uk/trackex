@@ -39,7 +39,8 @@ struct WelcomePage: View {
                     }
                 }
                 if sampleRefused {
-                    OnboardingNoteCard(text: OnboardingCopy.Welcome.sampleRefused)
+                    OnboardingNoteCard(text: model.services.demo.refusal == .watchArmed
+                        ? OnboardingCopy.Welcome.sampleRefusedWatch : OnboardingCopy.Welcome.sampleRefused)
                         .accessibilityIdentifier("onboarding.sampleRefused")
                 }
             })
