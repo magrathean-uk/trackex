@@ -233,7 +233,11 @@ import TrackexStore
         #expect(batch.state == .inFlight)
         _ = try await rig.coordinator().delete(.day(outboxDay1))
 
+        // The failed send may still land, so the delete waits out the batch's landing window (round 3).
         rig.clock.advance(5)
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(3)])
+        rig.clock.advance(PhoneStore.landingWindow)
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
         #expect(try await rig.store.operation(batch.id)?.state == .acknowledged)
