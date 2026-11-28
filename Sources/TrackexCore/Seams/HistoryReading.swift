@@ -17,14 +17,18 @@ public struct HistoryValue<Value: Sendable>: Sendable {
     /// True when the hub answered without days it has not built yet (a partial tracks reply). The value is
     /// shown but not saved, so the saved complete reply stays the offline copy and the next read asks again.
     public var incomplete: Bool
+    /// Days read earlier than `fetchedAt` (left out of a partial reply and filled in from the saved one), each with
+    /// its own read time, so clipping cuts a deleted area from each day by when that day was read.
+    public var dayFetchedAt: [LocalDay: Date]
     /// The newest local deletion (tombstone row id, store order) applied to the value; 0 when none was.
     /// A deletion with a higher sequence was made after the value was scrubbed, whatever the clock says.
     public var deletionSequence: Int64
 
     public init(
         value: Value, origin: HistoryOrigin, fetchedAt: Date, cacheCause: HistoryCacheCause? = nil, partial: Bool = false,
-        deletionSequence: Int64 = 0, incomplete: Bool = false
+        deletionSequence: Int64 = 0, incomplete: Bool = false, dayFetchedAt: [LocalDay: Date] = [:]
     ) {
+        self.dayFetchedAt = dayFetchedAt
         self.cacheCause = cacheCause
         self.partial = partial
         self.incomplete = incomplete

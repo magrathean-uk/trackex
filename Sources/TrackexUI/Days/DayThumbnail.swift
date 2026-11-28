@@ -66,13 +66,14 @@ public struct ThumbnailFragment: Sendable, Hashable {
         }
     }
 
-    /// As `build(_:clipCircles:)`, with every deleted area that applies to tracks read at `fetchedAt` cut out of
-    /// the days that can hold points recorded before it (`PurgedArea.clip`), so tracks read before a purge never
-    /// show its interior, even after the area's zone is removed.
+    /// As `build(_:clipCircles:)`, with every deleted area that applies to tracks read at `fetchedAt` (or a day's
+    /// own time in `dayFetchedAt`) cut out of the days that can hold points recorded before it (`PurgedArea.clip`),
+    /// so tracks read before a purge never show its interior, even after the area's zone is removed.
     public static func build(
-        _ tracks: [LocalDay: DayTrack], fetchedAt: Date, clipCircles: [ZoneCircle], purgedAreas: [PurgedArea]
+        _ tracks: [LocalDay: DayTrack], fetchedAt: Date, dayFetchedAt: [LocalDay: Date] = [:], clipCircles: [ZoneCircle],
+        purgedAreas: [PurgedArea]
     ) -> [LocalDay: [ThumbnailFragment]] {
-        let clipped = PurgedArea.clip(Array(tracks.values), fetchedAt: fetchedAt, areas: purgedAreas)
+        let clipped = PurgedArea.clip(Array(tracks.values), fetchedAt: fetchedAt, dayFetchedAt: dayFetchedAt, areas: purgedAreas)
         return build(Dictionary(clipped.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last }), clipCircles: clipCircles)
     }
 

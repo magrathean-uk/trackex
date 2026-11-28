@@ -34,5 +34,21 @@ import TrackexCore
         let built = ThumbnailFragment.build(tracks, fetchedAt: deleted.addingTimeInterval(120), clipCircles: [], purgedAreas: [area])
         #expect(built[date]?.count == 1)
     }
+
+    /// Review rv-r3 medium 3: each day is clipped by its own read time, so a day read before the confirmation is
+    /// cut while a fresh day read after it stays whole, whatever the oldest read time of the set.
+    @Test func eachDayIsClippedByItsOwnReadTime() {
+        let deleted = Date(timeIntervalSince1970: 1_800_000_000)
+        let area = PurgedArea(circle: circle, deletedAt: deleted, confirmedAt: deleted.addingTimeInterval(60))
+        let earlier = LocalDay(year: 2026, month: 11, day: 22)!
+        var both = tracks
+        both[earlier] = DayTrack(date: earlier, lines: tracks[date]!.lines)
+        let built = ThumbnailFragment.build(
+            both, fetchedAt: .distantPast,
+            dayFetchedAt: [earlier: deleted.addingTimeInterval(-60), date: deleted.addingTimeInterval(120)],
+            clipCircles: [], purgedAreas: [area])
+        #expect(built[earlier]?.count == 2, "read before the purge: cut")
+        #expect(built[date]?.count == 1, "read after the confirmation: whole")
+    }
 }
 #endif

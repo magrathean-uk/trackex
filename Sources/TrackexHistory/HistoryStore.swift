@@ -119,12 +119,12 @@ public actor HistoryStore: HistoryReading {
             }
         }
         let (entry, served) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
-        var (days, fetchedAt) = (entry.items.map(\.value), entry.fetchedAt)
-        if served.incomplete { (days, fetchedAt) = try await filledFromSaved(days, fetchedAt: fetchedAt, key: key) }
+        var (days, dayFetchedAt) = (entry.items.map(\.value), [LocalDay: Date]())
+        if served.incomplete { (days, dayFetchedAt) = try await filledFromSaved(days, key: key) }
         return HistoryValue(
             value: TrackSet(period: period, level: level, days: days),
-            origin: served.origin, fetchedAt: fetchedAt, cacheCause: served.cause,
-            deletionSequence: served.deletionSequence, incomplete: served.incomplete)
+            origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
+            deletionSequence: served.deletionSequence, incomplete: served.incomplete, dayFetchedAt: dayFetchedAt)
     }
 
     /// The stored zones. Area tombstones are not among them: every history value already has them applied up to

@@ -385,7 +385,7 @@ extension MapModel {
             drawn[level] = nil
             return
         }
-        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, areas: purgedAreas)
+        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: purgedAreas)
             .sorted { $0.date < $1.date }
         if level == MapSimplification.coarsest { updateHistoryIsLarge() }
     }

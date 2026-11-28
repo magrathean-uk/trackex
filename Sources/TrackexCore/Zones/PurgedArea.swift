@@ -43,12 +43,16 @@ public struct PurgedArea: Sendable, Hashable {
 
     /// Track days of a value read at `fetchedAt` (lines carry no timestamps) with every area that applies to the
     /// value cut out of each day that can hold points recorded before it. Geometry read before a purge thus loses
-    /// the purged interior even after the area's zone is removed; days and replies after it are left alone.
-    public static func clip(_ days: [DayTrack], fetchedAt: Date, areas: [PurgedArea]) -> [DayTrack] {
-        let applying = areas.filter { $0.applies(toValueFetchedAt: fetchedAt) }
-        guard !applying.isEmpty else { return days }
+    /// the purged interior even after the area's zone is removed; days and replies after it are left alone. A day in
+    /// `dayFetchedAt` was read at that time instead (a saved day merged into a fresher value).
+    public static func clip(
+        _ days: [DayTrack], fetchedAt: Date, dayFetchedAt: [LocalDay: Date] = [:], areas: [PurgedArea]
+    ) -> [DayTrack] {
+        guard !areas.isEmpty else { return days }
         return days.compactMap { day in
-            let circles = applying.filter { $0.mayHoldEarlierPoints(day.date) }.map(\.circle)
+            let read = dayFetchedAt[day.date] ?? fetchedAt
+            let circles = areas.filter { $0.applies(toValueFetchedAt: read) && $0.mayHoldEarlierPoints(day.date) }
+                .map(\.circle)
             guard !circles.isEmpty else { return day }
             var clipped = day
             clipped.lines = day.lines.flatMap { line in

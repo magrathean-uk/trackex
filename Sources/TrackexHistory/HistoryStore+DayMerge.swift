@@ -5,14 +5,16 @@ import TrackexStore
 // MARK: Partial tracks
 
 extension HistoryStore {
-    /// A partial reply leaves cold days out (#96): the saved complete reply fills them in, scrubbed as now, and the
-    /// value counts as read when that reply was, so a deleted area still cuts what it adds.
-    func filledFromSaved(_ days: [DayTrack], fetchedAt: Date, key: CacheKey) async throws -> ([DayTrack], Date) {
-        guard let saved = cache.load(key, as: DayTrackRecord.self) else { return (days, fetchedAt) }
+    /// A partial reply leaves cold days out (#96): the saved complete reply fills them in, scrubbed as now. Each
+    /// filled day keeps the saved reply's read time (`HistoryValue.dayFetchedAt`), so a deleted area still cuts what
+    /// it adds while the fresh days keep their own, later read time.
+    func filledFromSaved(_ days: [DayTrack], key: CacheKey) async throws -> ([DayTrack], [LocalDay: Date]) {
+        guard let saved = cache.load(key, as: DayTrackRecord.self) else { return (days, [:]) }
         let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
         let fresh = Set(days.map(\.date))
         let filled = saved.pages.map { scrub.tracks($0) }.flatMap(\.items).map(\.value).filter { !fresh.contains($0.date) }
-        return ((days + filled).sorted { $0.date < $1.date }, min(fetchedAt, saved.fetchedAt))
+        let readAt = Dictionary(filled.map { ($0.date, saved.fetchedAt) }, uniquingKeysWith: { first, _ in first })
+        return ((days + filled).sorted { $0.date < $1.date }, readAt)
     }
 }
 

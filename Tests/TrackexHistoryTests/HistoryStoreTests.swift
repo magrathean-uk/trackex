@@ -317,4 +317,22 @@ import TrackexStore
         #expect(!retried.incomplete)
         #expect(retried.value.days.map(\.date) == [day1, day2, day10])
     }
+
+    /// Review rv-r3 medium 3: days filled in from the saved reply keep its read time and fresh days keep theirs,
+    /// so a purge confirmed between the two cuts the saved day's crossing but not a crossing recorded since.
+    @Test func filledDaysKeepTheirOwnReadTime() async throws {
+        let rig = try Rig()
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day1)], nil, "t-1")])
+        let savedAt = try await rig.history.tracks(period: .all, level: 3).fetchedAt
+        let area = PurgedArea(circle: deletedCircle, deletedAt: savedAt.addingTimeInterval(60),
+                              confirmedAt: savedAt.addingTimeInterval(60))
+        rig.clock.advance(120)
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day2)], nil, "")], partial: true)
+        let value = try await rig.history.tracks(period: .all, level: 3)
+        #expect(value.value.days.map(\.date) == [day1, day2])
+        let drawn = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: [area])
+        let lines = Dictionary(uniqueKeysWithValues: drawn.map { ($0.date, $0.lines) })
+        #expect(lines[day1]?.count == 2, "the saved crossing is cut by the purge confirmed after it was read")
+        #expect(lines[day2]?.count == 1, "the fresh crossing is left whole")
+    }
 }
