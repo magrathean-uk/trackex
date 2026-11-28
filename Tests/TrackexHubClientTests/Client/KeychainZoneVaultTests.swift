@@ -77,6 +77,19 @@ import TrackexCore
         #expect(try vault.load() == ZoneSnapshotMerge.merge(arrived, local))
         #expect(try items.load(account: KeychainZoneVault.replacementAccount) == nil)
     }
+
+    /// #94: while the main item stays unreadable, a save merges into the replacement another phone wrote meanwhile.
+    @Test func aSaveWhileUnreadableMergesAnotherPhonesReplacement() throws {
+        let items = SyncingItems()
+        let vault = KeychainZoneVault(items: items)
+        try items.save(Data("damaged".utf8), account: KeychainZoneVault.account)
+        let local = ZoneSnapshot(records: [Self.record("Local")])
+        #expect(try vault.replaceUnreadable(with: local))
+        let other = ZoneSnapshot(records: [Self.record("Other phone")])
+        try items.save(other.encoded(), account: KeychainZoneVault.replacementAccount)
+        try vault.save(local)
+        #expect(try vault.load() == ZoneSnapshotMerge.merge(other, local))
+    }
 }
 
 /// `InMemorySecureItemStore` with a hook that runs once right after the next load of one account: a Keychain

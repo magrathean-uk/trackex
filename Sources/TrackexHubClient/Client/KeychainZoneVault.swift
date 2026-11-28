@@ -42,9 +42,12 @@ public struct KeychainZoneVault: ZoneSnapshotVault {
             // merged from the replacement alone, so its current records are merged in, never written over.
             let main = try loadMain()
             try items.save(ZoneSnapshotMerge.merge(main ?? .empty, snapshot).encoded(), account: Self.account)
-            try items.delete(account: Self.replacementAccount)
+            // Left behind only when this fails: the next read merges it again, which changes nothing.
+            try? items.delete(account: Self.replacementAccount)
         } catch ZoneSnapshotError.unreadable {
-            try items.save(snapshot.encoded(), account: Self.replacementAccount)
+            // Another phone's replacement may have synchronised in since `snapshot` was read: merged, not replaced.
+            let current = try loadReplacement() ?? .empty
+            try items.save(ZoneSnapshotMerge.merge(current, snapshot).encoded(), account: Self.replacementAccount)
         }
     }
 
