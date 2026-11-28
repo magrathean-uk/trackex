@@ -120,7 +120,8 @@ final class ZoneEditorModel {
     }
 
     func saveDraft() async {
-        guard !isSaving, var zone = draft else { return }
+        guard !isSaving, let started = draft else { return }
+        var zone = started
         isSaving = true
         defer { isSaving = false }
         zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
@@ -142,9 +143,16 @@ final class ZoneEditorModel {
             return
         }
         if draftGeneration == generation {
-            draft = nil
-            selection = nil
             errorMessage = nil
+            if draft == started {
+                draft = nil
+                selection = nil
+            } else {
+                // Edited while the write ran (the name and radius stay live): the zone is saved as it was when
+                // Save was tapped, and the newer draft stays open as an edit of it, for a second save.
+                isNewDraft = false
+                selection = zone.id
+            }
         }
         if wasNew {
             offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)

@@ -207,6 +207,30 @@ private struct NoDeletions: DeletionCoordinator {
         #expect(model.offer == nil)
     }
 
+    /// #160: a radius or name change made while the store write is pending is not discarded: the draft stays
+    /// open with it, and the second save stores it.
+    @Test func anEditMadeDuringASaveStaysOpenForASecondSave() async throws {
+        let store = HeldZones()
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginNew(at: here)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        model.setRadius(400)
+        model.draft?.name = "Garden"
+        store.release()
+        await save.value
+        let open = try #require(model.draft)
+        #expect(open.circle.radiusMetres == 400 && open.name == "Garden")
+        #expect(try await store.zones().first?.circle.radiusMetres == ZoneEditorModel.defaultRadiusMetres)
+        #expect(model.offer?.id == open.id, "the first save still offers its purge")
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        #expect(model.draft == open, "the open draft is now an edit of a saved zone, not moved by a long press")
+        await model.saveDraft()
+        let stored = try await store.zones()
+        #expect(stored.count == 1 && stored.first?.circle.radiusMetres == 400 && stored.first?.name == "Garden")
+        #expect(model.draft == nil)
+    }
+
     @Test func aLateSaveOfANewZoneStillOffersItsPurge() async throws {
         let store = HeldZones()
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
