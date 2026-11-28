@@ -101,8 +101,8 @@ enum PairingMessage {
         case is HubPairingSuperseded:
             "A newer pairing replaced this one."
         case is HubPairingNotSaved:
-            "The hub accepted this invitation but this iPhone could not save the pairing. Try again to save it. "
-                + "If that fails after restarting Trackex, create a new invitation on your hub."
+            "This iPhone could not save the pairing. Try again; if it still fails after restarting Trackex, "
+                + "create a new invitation on your hub."
         case HubError.rejected, HubError.unauthorized, HubError.notPaired:
             "The hub did not accept the invitation. Create a new one on your hub."
         case HubError.pinMismatch:
