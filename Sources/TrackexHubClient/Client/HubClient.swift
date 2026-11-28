@@ -26,6 +26,10 @@ public actor HubClient: HubAPI {
     /// Bumped by every `pair(_:deviceName:)` call. A reply is stored only while its call is still the latest,
     /// so a slow reply to an older pairing never replaces a newer one. UInt64, never Int (arm64_32 watch).
     private var pairingGeneration: UInt64 = 0
+    /// A pairing the hub granted whose Keychain write failed, under the invitation code it spent. The code is
+    /// single use, so pairing again with the same invitation retries the write instead of redeeming it again.
+    /// Memory only: after a relaunch the hub answers "already used" and the owner creates a new invitation.
+    private var unsaved: (code: String, credential: HubDeviceCredential)?
 
     public init(secureStore: any SecureItemStore = KeychainStore(), requestTimeout: TimeInterval = 30,
                 diagnostics: (any DiagnosticsLog)? = nil) {
@@ -113,25 +117,38 @@ public actor HubClient: HubAPI {
     // MARK: Interface 6
 
     /// Redeems `invitation` and stores the pairing. When another `pair` call started while this one waited for
-    /// the hub, this reply is dropped before the Keychain write and `HubPairingSuperseded` is thrown.
+    /// the hub, this reply is dropped before the Keychain write and `HubPairingSuperseded` is thrown. When the hub
+    /// granted the pairing but the Keychain write failed, this throws `HubPairingNotSaved` and keeps the grant, so
+    /// a retry with the same invitation stores it without contacting the hub; any previous pairing stays.
     public func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential {
         pairingGeneration &+= 1
         let generation = pairingGeneration
-        let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
-                                              options: [.sortedKeys])
-        let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
         do {
-            let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
-            guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
-            let reply = try decode { try HubWire.pairReply(response.body) }
-            let credential = HubDeviceCredential(
-                hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
-                expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+            let credential: HubDeviceCredential
+            if let held = unsaved, held.code == invitation.code {
+                credential = held.credential
+            } else {
+                let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
+                                                      options: [.sortedKeys])
+                let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
+                let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
+                guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
+                let reply = try decode { try HubWire.pairReply(response.body) }
+                credential = HubDeviceCredential(
+                    hubURL: invitation.hubURL, tlsPin: invitation.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
+                    expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
+            }
             // Checked and written with no suspension in between, so no newer call can slip in. The pairing
             // it replaces is read in the same stretch, so it is exactly the one this write overwrites.
             guard generation == pairingGeneration else { throw HubPairingSuperseded() }
             let replaced = try? store.load()
-            try persist(credential)
+            do {
+                try persist(credential)
+            } catch {
+                unsaved = (invitation.code, credential)
+                throw HubPairingNotSaved()
+            }
+            unsaved = nil
             record("paired")
             if let replaced, Self.revokesOnReplace(replaced, with: credential) {
                 Task { await self.revokeReplaced(replaced) }
@@ -150,6 +167,7 @@ public actor HubClient: HubAPI {
         case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
         case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
         case is HubPairingSuperseded: ["error_kind": .string("superseded")]
+        case is HubPairingNotSaved: ["error_kind": .string("not_saved")]
         case HubError.unauthorized: ["http_status": .int(401)]
         default: ["error_kind": .string("transport")]
         }
@@ -334,6 +352,12 @@ public actor HubClient: HubAPI {
 
 /// A pairing reply that arrived after a newer pairing was started on this device; it was not stored.
 public struct HubPairingSuperseded: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// The hub granted a pairing but this device could not store it. The invitation is spent on the hub; pairing
+/// again with the same invitation in this app session stores the held grant without redeeming it.
+public struct HubPairingNotSaved: Error, Equatable, Sendable {
     public init() {}
 }
 
