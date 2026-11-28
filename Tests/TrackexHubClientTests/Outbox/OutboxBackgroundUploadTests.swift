@@ -29,7 +29,8 @@ struct UploadRig {
          deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
          sendsInProcess: @escaping @Sendable () async -> Bool = { false },
          runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
-         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil
+         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil,
+         paused: @escaping @Sendable () -> Bool = { false }
     ) throws {
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
@@ -43,7 +44,8 @@ struct UploadRig {
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: clock.function, sleep: retries.sleep, fault: fault, uploader: uploader, diagnostics: log,
-            runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, sendsInProcess: sendsInProcess)
+            runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, paused: paused,
+            sendsInProcess: sendsInProcess)
     }
 
     func commit(_ points: [Point]) async throws {
