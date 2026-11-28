@@ -209,25 +209,43 @@ private struct NoDeletions: DeletionCoordinator {
 
     /// #160: a radius or name change made while the store write is pending is not discarded: the draft stays
     /// open with it, and the second save stores it.
-    @Test func anEditMadeDuringASaveStaysOpenForASecondSave() async throws {
+    /// #160, review rv-r3 blocker 2: while a new zone's first save is pending its name, radius and place cannot
+    /// change, so the purge offer uses exactly the circle on screen.
+    @Test func aNewZonesFirstSaveLocksItsEditsSoThePurgeUsesTheCircleShown() async throws {
         let store = HeldZones()
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginNew(at: here)
+        let shown = try #require(model.draft)
         let save = Task { await model.saveDraft() }
         for await _ in store.entered { break }
+        #expect(model.editsLocked)
         model.setRadius(400)
-        model.draft?.name = "Garden"
+        model.setName("Garden")
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        #expect(model.draft == shown, "nothing changed while the first save is pending")
         store.release()
         await save.value
-        let open = try #require(model.draft)
-        #expect(open.circle.radiusMetres == 400 && open.name == "Garden")
-        #expect(try await store.zones().first?.circle.radiusMetres == ZoneEditorModel.defaultRadiusMetres)
-        #expect(model.offer?.id == open.id, "the first save still offers its purge")
-        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
-        #expect(model.draft == open, "the open draft is now an edit of a saved zone, not moved by a long press")
+        #expect(!model.editsLocked && model.draft == nil)
+        #expect(model.offer?.circle == shown.circle)
+        #expect(try await store.zones().first?.circle == shown.circle)
+    }
+
+    /// An existing zone edited while its save is pending keeps the newer edit open for a second save.
+    @Test func anEditOfAnExistingZoneDuringASaveStaysOpenForASecondSave() async throws {
+        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
+        let store = HeldZones([zone])
+        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
+        model.beginEdit(zone)
+        let save = Task { await model.saveDraft() }
+        for await _ in store.entered { break }
+        #expect(!model.editsLocked)
+        model.setRadius(400)
+        store.release()
+        await save.value
+        #expect(model.draft?.circle.radiusMetres == 400)
+        #expect(model.offer == nil)
         await model.saveDraft()
-        let stored = try await store.zones()
-        #expect(stored.count == 1 && stored.first?.circle.radiusMetres == 400 && stored.first?.name == "Garden")
+        #expect(try await store.zones().first?.circle.radiusMetres == 400)
         #expect(model.draft == nil)
     }
 

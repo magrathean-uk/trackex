@@ -79,8 +79,9 @@ extension ZoneEditorView {
         VStack(alignment: .leading, spacing: TTSpace.s) {
             TextField("Name", text: Binding(
                 get: { model.draft?.name ?? "" },
-                set: { model.draft?.name = $0 }
+                set: { model.setName($0) }
             ))
+            .disabled(model.editsLocked)
             .font(TTType.rowTitle)
             .padding(.horizontal, TTSpace.m)
             .frame(minHeight: TTLayout.minimumTapTarget)
@@ -120,6 +121,7 @@ extension ZoneEditorView {
                 step: 10
             )
             .tint(Color.trackexAccent)
+            .disabled(model.editsLocked)
             .frame(minHeight: TTLayout.minimumTapTarget)
             .accessibilityLabel("Radius")
             .accessibilityValue("\(Int(model.draft?.circle.radiusMetres ?? 0)) metres")

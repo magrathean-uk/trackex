@@ -50,6 +50,9 @@ final class ZoneEditorModel {
     var errorMessage: String?
     /// True while a save is in flight: Save is disabled, so saves of one draft never overlap (N22 fix 3).
     private(set) var isSaving = false
+    /// A new zone's first save is in flight: its name, radius and place cannot change, so the purge offer that
+    /// follows always uses the circle the owner sees (#160).
+    var editsLocked: Bool { isSaving && isNewDraft }
     /// The zone G asked to delete, until he confirms or cancels.
     var pendingDelete: Zone?
     /// Changes whenever a draft is opened, replaced or closed; a save applies its result to the draft only
@@ -94,7 +97,7 @@ final class ZoneEditorModel {
     /// existing zone is being edited it does nothing, so its changes are not lost silently; a new,
     /// unsaved draft is simply moved.
     func beginNew(at coordinate: Coordinate) {
-        if draft != nil, !isNewDraft { return }
+        if editsLocked || (draft != nil && !isNewDraft) { return }
         let circle = ZoneCircle(centre: coordinate, radiusMetres: Self.defaultRadiusMetres)
         draft = Zone(id: UUID(), name: Self.defaultName(existing: zones), circle: circle)
         draftGeneration += 1
@@ -110,7 +113,13 @@ final class ZoneEditorModel {
     }
 
     func setRadius(_ radius: Double) {
+        guard !editsLocked else { return }
         draft?.circle.radiusMetres = Self.clamp(radius)
+    }
+
+    func setName(_ name: String) {
+        guard !editsLocked else { return }
+        draft?.name = name
     }
 
     func cancelDraft() {
@@ -148,8 +157,8 @@ final class ZoneEditorModel {
                 draft = nil
                 selection = nil
             } else {
-                // Edited while the write ran (the name and radius stay live): the zone is saved as it was when
-                // Save was tapped, and the newer draft stays open as an edit of it, for a second save.
+                // An existing zone edited while the write ran (only a new zone's first save locks edits): the
+                // zone is saved as it was when Save was tapped, and the newer draft stays open for a second save.
                 isNewDraft = false
                 selection = zone.id
             }
