@@ -106,8 +106,15 @@ func hubDayCounts(_ hub: any HubAPI) async throws -> [String: Int] {
     return counts
 }
 
-/// Every line of `GET /v1/tracks?period=day` at one level, following the cursor.
-func hubTrackLines(_ hub: any HubAPI, _ day: LocalDay, level: Int) async throws -> [TrackLine] {
+/// One day's lines at one level as the hub answered them: complete, or partial (a cold day past the hub's build
+/// budget is left out of a `no-store` reply, `TracksPage.partial`), which says nothing about the day's geometry.
+enum DayTrackLines: Equatable {
+    case complete([TrackLine])
+    case partial
+}
+
+/// Every line of `GET /v1/tracks?period=day` at one level, following the cursor; `.partial` as soon as a page is.
+func hubTrackLines(_ hub: any HubAPI, _ day: LocalDay, level: Int) async throws -> DayTrackLines {
     var lines: [TrackLine] = []
     var cursor: String?
     repeat {
@@ -115,10 +122,25 @@ func hubTrackLines(_ hub: any HubAPI, _ day: LocalDay, level: Int) async throws 
             period: .day(day), level: level, cursor: cursor, ifNoneMatch: nil) else {
             throw E2EFailure("GET /v1/tracks answered 304 without If-None-Match")
         }
+        if page.partial { return .partial }
         lines += page.days.filter { $0.date == day }.flatMap(\.lines)
         cursor = page.cursor
     } while cursor != nil
-    return lines
+    return .complete(lines)
+}
+
+/// `hubTrackLines` asked again while the hub builds the day, every `pause`, until `deadline` has passed; nil
+/// when the reply is still partial then.
+func completeTrackLines(
+    _ hub: any HubAPI, _ day: LocalDay, level: Int, deadline: Duration = .seconds(120), pause: Duration = .seconds(5)
+) async throws -> [TrackLine]? {
+    let clock = ContinuousClock()
+    let end = clock.now.advanced(by: deadline)
+    while true {
+        if case let .complete(lines) = try await hubTrackLines(hub, day, level: level) { return lines }
+        guard clock.now.advanced(by: pause) <= end else { return nil }
+        try await Task.sleep(for: pause)
+    }
 }
 
 /// Plane geometry around a circle centre (local equirectangular projection, contract earth radius).

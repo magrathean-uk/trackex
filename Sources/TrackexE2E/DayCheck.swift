@@ -3,8 +3,9 @@ import TrackexCore
 import TrackexHubClient
 
 /// Reads one day from a live hub with a tool bearer and fails when the day has no points, a point lies
-/// inside a zone, or a line at any level enters a zone. It only reads: GET requests, the credential kept
-/// in memory. Output names counts and levels, never coordinates.
+/// inside a zone, or a line at any level enters a zone. A level whose tracks reply stays partial (the hub has
+/// not built the day yet) leaves the day unjudged, which fails too (#187). It only reads: GET requests, the
+/// credential kept in memory. Output names counts and levels, never coordinates.
 func dayCheck(day: LocalDay, zonesFile: URL, environment: [String: String]) async throws {
     let zones = try loadZones(zonesFile)
     guard let urlText = environment["TRACKEX_HUB_URL"], let url = URL(string: urlText), url.scheme == "https",
@@ -21,16 +22,29 @@ func dayCheck(day: LocalDay, zonesFile: URL, environment: [String: String]) asyn
     let hub = HubClient(secureStore: secure, requestTimeout: 20)
     guard case .paired = await hub.pairingState() else { throw UsageError("TRACKEX_HUB_PIN is not a SHA-256 pin") }
 
-    var failures: [String] = []
     let points = try await hubDayPoints(hub, day)
+    var levels: [(level: Int, lines: [TrackLine]?)] = []
+    for level in 0...3 { levels.append((level, try await completeTrackLines(hub, day, level: level))) }
+    print(try dayVerdict(day: day, points: points, zones: zones, levels: levels))
+}
+
+/// The day check's verdict: the line to print when every point and every line at every level stays outside
+/// every zone. Throws with every failure found, and when a level's lines are missing (nil: the hub's reply
+/// stayed partial) the day is unjudged and never passes.
+func dayVerdict(day: LocalDay, points: [Point], zones: [ZoneCircle], levels: [(level: Int, lines: [TrackLine]?)]) throws
+    -> String {
+    var failures: [String] = []
     if points.isEmpty { failures.append("day \(day) has no points") }
     for (index, zone) in zones.enumerated() {
         let inside = points.filter { Plane.inside($0.coordinate, zone) }.count
         if inside > 0 { failures.append("\(inside) point(s) lie inside zone \(index + 1)") }
     }
     var lineCount = 0
-    for level in 0...3 {
-        let lines = try await hubTrackLines(hub, day, level: level)
+    for (level, lines) in levels {
+        guard let lines else {
+            failures.append("unjudged: the hub's level \(level) tracks stayed partial")
+            continue
+        }
         lineCount += lines.count
         for (index, zone) in zones.enumerated() {
             let entering = lines.filter { Plane.enters($0.coordinates, zone) }.count
@@ -38,7 +52,7 @@ func dayCheck(day: LocalDay, zonesFile: URL, environment: [String: String]) asyn
         }
     }
     guard failures.isEmpty else { throw E2EFailure("day-check \(day): " + failures.joined(separator: "; ")) }
-    print("day-check \(day): \(points.count) points and \(lineCount) lines at levels 0-3 stay outside \(zones.count) zone(s)")
+    return "day-check \(day): \(points.count) points and \(lineCount) lines at levels 0-3 stay outside \(zones.count) zone(s)"
 }
 
 struct UsageError: Error, CustomStringConvertible {
