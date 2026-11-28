@@ -53,6 +53,7 @@ struct DayMapScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     let step: (LocalDay) -> Void
 
     init(day: LocalDay, environment: AppEnvironment, step: @escaping (LocalDay) -> Void) {
@@ -136,6 +137,15 @@ struct DayMapScreen: View {
         }
         // A zone or deletion written while the day is open redraws it under the new rules.
         .task { await model.followRules() }
+        // Tracking goes on in the background: back in the foreground, or after a history change, the figures
+        // and the points a new export takes are read again (#177).
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task { await model.refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: HistoryChanges.didChange)) { _ in
+            Task { await model.refresh() }
+        }
         // The chart follows the Distance units picker (the shell's locale) at once.
         .onChange(of: locale, initial: true) { _, current in model.unitsLocale = current }
         .onChange(of: model.phase) { _, phase in

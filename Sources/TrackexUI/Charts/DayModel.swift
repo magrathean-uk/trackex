@@ -64,6 +64,9 @@ public final class DayModel {
     private let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
+    /// Bumped by every read of the day; a read publishes only while it is still the latest, so an earlier reply
+    /// never replaces a later one. UInt64, never Int (arm64_32 watch).
+    @ObservationIgnored private var readGeneration: UInt64 = 0
 
     public init(
         day: LocalDay, history: any HistoryReading, deletions: any DeletionCoordinator,
@@ -77,38 +80,7 @@ public final class DayModel {
 
     public func load() async {
         phase = .loading
-        // A day already deleted on this phone and waiting for the hub (opened again from the map, the
-        // period pill or a day arrow) shows as pending and offers no second delete, unless points were
-        // recorded on it since: the read still runs (tombstones hide the deleted points, local points
-        // recorded later stay), and those show and can be deleted (R1-ALERTS round 4).
-        let pendingTicket = deletion == .idle
-            ? try? await deletions.pending().first(where: { $0.target == .day(day) }) : nil
-        do {
-            let value = try await history.day(day)
-            if let pendingTicket, value.value.points.isEmpty {
-                showPending(pendingTicket)
-                return
-            }
-            // Read after the day, so a purge made while it was read still applies to its points. A newer revision
-            // announced while this ran is read before anything is shown (round 3 medium 4).
-            var rules = try await history.clipRules()
-            for _ in 0..<3 {
-                guard let latest = latestRulesRevision, let read = rules.revision, read < latest else { break }
-                rules = try await history.clipRules()
-            }
-            note(rules.revision)
-            fromCache = value.origin == .cache
-            cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
-            partial = value.partial
-            show(value.value.points, under: rules)
-            phase = .ready
-        } catch {
-            if let pendingTicket {
-                showPending(pendingTicket)
-                return
-            }
-            phase = .failed("The day could not be read: \(error.localizedDescription)")
-        }
+        await read(refreshing: false)
     }
 
     /// The day's points under `rules`. Hidden points stay in `points` and the count, never in the route or the figures.
@@ -331,5 +303,61 @@ public final class DayModel {
 public enum DayNeighbours {
     public static func around(_ day: LocalDay, in days: [LocalDay]) -> (previous: LocalDay?, next: LocalDay?) {
         (days.filter { $0 < day }.max(), days.filter { $0 > day }.min())
+    }
+}
+
+// MARK: Reading
+
+extension DayModel {
+    /// Reads the open day again without hiding what it shows (#177): back in the foreground, or after a history
+    /// change, the figures and the points a new export takes include what was recorded meanwhile. A day being
+    /// deleted or gone from this phone stays as it is.
+    public func refresh() async {
+        guard phase != .loading, !dayIsGone, deletion != .running else { return }
+        await read(refreshing: true)
+    }
+
+    private func read(refreshing: Bool) async {
+        readGeneration &+= 1
+        let generation = readGeneration
+        // After each await: a newer read, or for a refresh a deletion started meanwhile, owns the screen.
+        func current() -> Bool { generation == readGeneration && (!refreshing || (!dayIsGone && deletion != .running)) }
+        // A day already deleted on this phone and waiting for the hub (opened again from the map, the
+        // period pill or a day arrow) shows as pending and offers no second delete, unless points were
+        // recorded on it since: the read still runs (tombstones hide the deleted points, local points
+        // recorded later stay), and those show and can be deleted (R1-ALERTS round 4).
+        let pendingTicket = deletion == .idle
+            ? try? await deletions.pending().first(where: { $0.target == .day(day) }) : nil
+        do {
+            let value = try await history.day(day)
+            guard current() else { return }
+            if let pendingTicket, value.value.points.isEmpty {
+                showPending(pendingTicket)
+                return
+            }
+            // Read after the day, so a purge made while it was read still applies to its points. A newer revision
+            // announced while this ran is read before anything is shown (round 3 medium 4).
+            var rules = try await history.clipRules()
+            for _ in 0..<3 {
+                guard let latest = latestRulesRevision, let read = rules.revision, read < latest else { break }
+                rules = try await history.clipRules()
+            }
+            guard current() else { return }
+            note(rules.revision)
+            fromCache = value.origin == .cache
+            cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
+            partial = value.partial
+            show(value.value.points, under: rules)
+            phase = .ready
+        } catch {
+            guard current() else { return }
+            if let pendingTicket {
+                showPending(pendingTicket)
+                return
+            }
+            // A refresh that fails keeps the figures already shown.
+            if refreshing, phase == .ready { return }
+            phase = .failed("The day could not be read: \(error.localizedDescription)")
+        }
     }
 }
