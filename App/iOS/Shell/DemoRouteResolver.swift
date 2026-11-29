@@ -26,7 +26,8 @@ struct MapKitDemoRouteResolver: DemoRouteResolving {
             guard let polyline = response.routes.first?.polyline, polyline.pointCount >= 2 else { throw NoRoute() }
             var points = [CLLocationCoordinate2D](repeating: kCLLocationCoordinate2DInvalid, count: polyline.pointCount)
             polyline.getCoordinates(&points, range: NSRange(location: 0, length: polyline.pointCount))
-            line += points.map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
+            // Filled per polyline, before the join, so a gap between two stretches is still judged as it is.
+            line += DemoRoute.filledIn(points.map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) })
         }
         return line
     }

@@ -116,10 +116,24 @@ import TrackexCore
         #expect(await routes.resolve(with: far, stagger: .zero) == 0)
         #expect(routes.resolvedNames.isEmpty)
         #expect(!DemoRouteBook.accepts([DemoHistory.centre]))
-        let near = Coordinate(latitude: DemoHistory.centre.latitude + 0.003, longitude: DemoHistory.centre.longitude)
+        let near = Coordinate(latitude: DemoHistory.centre.latitude + 0.0035, longitude: DemoHistory.centre.longitude)
         let apart = Coordinate(latitude: DemoHistory.centre.latitude + 0.004, longitude: DemoHistory.centre.longitude)
         #expect(DemoRouteBook.accepts([DemoHistory.centre, near]))
         #expect(!DemoRouteBook.accepts([DemoHistory.centre, apart]))
+    }
+
+    /// Apple Maps thins straight roads to vertices up to about 900 m apart: filled in, they pass; a longer gap
+    /// stays and is refused as a chord.
+    @Test func aThinnedPolylineIsFilledInButALongGapIsNot() {
+        let start = DemoHistory.centre
+        let road = Coordinate(latitude: start.latitude + 0.0078, longitude: start.longitude)
+        let jump = Coordinate(latitude: start.latitude + 0.0220, longitude: start.longitude)
+        #expect(!DemoRouteBook.accepts([start, road]))
+        let filled = DemoRoute.filledIn([start, road])
+        #expect(DemoRouteBook.accepts(filled))
+        #expect(filled.first == start && filled.last == road && filled.count == 6)
+        #expect(!DemoRouteBook.accepts(DemoRoute.filledIn([start, road, jump])))
+        #expect(DemoRoute.filledIn([]).isEmpty && DemoRoute.filledIn([start]) == [start])
     }
 
     @Test func theWaitIsBoundedAndALateAnswerIsDropped() async throws {

@@ -199,13 +199,16 @@ public struct DemoHistory: HistoryReading {
     }
 
     /// A point every 10 s along each of the day's legs, in the order they start; each leg starts a new segment.
-    /// A per-day start shift and a gentle speed wave keep the days apart without leaving their speed band; the
-    /// lines themselves stay on the road, as a real routine does.
+    /// A per-day start shift and a gentle speed wave keep the days apart while each leg's mean speed stays in its
+    /// band; the lines themselves stay on the road, as a real routine does.
     static func points(on date: LocalDay, index: Int, utcOffsetMinutes: Int, lines: [String: [Coordinate]]) -> [Point] {
         let base = midnight(date) - Double(utcOffsetMinutes) * 60
         var result: [Point] = []
         for leg in legIndices(day: index).map({ legs[$0] }).sorted(by: { $0.startHour < $1.startHour }) {
-            let route = (lines[leg.route.name] ?? leg.route.bakedLine).map(local)
+            let route = (lines[leg.route.name] ?? leg.route.bakedLine).map {
+                let local = ZoneGeometry.offset(of: $0, from: centre)
+                return (east: local.x, north: local.y)
+            }
             var time = base + (leg.startHour + Double(index % 3) * 0.25) * 3600
             var first = true
             var step = 0
@@ -253,14 +256,6 @@ public struct DemoHistory: HistoryReading {
         }
         if let end = route.last, carried > 1 { result.append(Spot(east: end.east, north: end.north, course: lastCourse)) }
         return result
-    }
-
-    /// `coordinate` in metres east and north of `centre`; the inverse of `offset(east:north:)`.
-    static func local(_ coordinate: Coordinate) -> (east: Double, north: Double) {
-        let radius = Contract.earthRadiusMetres
-        let north = (coordinate.latitude - centre.latitude) * .pi / 180 * radius
-        let east = (coordinate.longitude - centre.longitude) * .pi / 180 * radius * cos(centre.latitude * .pi / 180)
-        return (east, north)
     }
 
     static func offset(east: Double, north: Double) -> Coordinate {

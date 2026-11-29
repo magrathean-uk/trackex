@@ -27,6 +27,35 @@ public struct DemoRoute: Sendable {
     }
 }
 
+extension DemoRoute {
+    /// The longest gap between two vertices of one map-service polyline that `filledIn` fills.
+    public static let trustedGapMetres = 1_000.0
+
+    /// `line`, one polyline as a map service returned it, with points added every `spacing` metres or less along
+    /// each gap of up to `trustedGapMetres`. Apple Maps thins its lines: on a straight road two vertices can lie
+    /// 900 m apart, which is the road, not a chord. Longer gaps are left as they are for `DemoRouteBook.accepts`
+    /// to refuse, and so are the joins between polylines, which the caller makes after filling.
+    public static func filledIn(_ line: [Coordinate], every spacing: Double = 200) -> [Coordinate] {
+        guard var previous = line.first else { return [] }
+        var result = [previous]
+        for point in line.dropFirst() {
+            let gap = ZoneGeometry.distance(from: previous, to: point)
+            if gap <= trustedGapMetres {
+                let pieces = Int((gap / spacing).rounded(.up))
+                for step in stride(from: 1, to: pieces, by: 1) {
+                    let t = Double(step) / Double(pieces)
+                    result.append(Coordinate(
+                        latitude: previous.latitude + (point.latitude - previous.latitude) * t,
+                        longitude: previous.longitude + (point.longitude - previous.longitude) * t))
+                }
+            }
+            result.append(point)
+            previous = point
+        }
+        return result
+    }
+}
+
 /// Routes a sample trip through its waypoints with live map data (the app's Apple Maps resolver). Nothing it
 /// returns is stored: the line lives in memory for this process only.
 public protocol DemoRouteResolving: Sendable {
@@ -64,7 +93,7 @@ public final class DemoRouteBook: Sendable {
         return routes.map(\.name).filter { resolved[$0] != nil }
     }
 
-    /// The line `route` is drawn along now, with the generation it belongs to.
+    /// Every route's line by name as drawn now, with the generation it belongs to.
     func lines() -> (generation: UInt64, byName: [String: [Coordinate]]) {
         state.withLock { state in
             var lines = Dictionary(uniqueKeysWithValues: routes.map { ($0.name, $0.bakedLine) })
@@ -90,6 +119,10 @@ public final class DemoRouteBook: Sendable {
         let run = ResolveRun()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             run.hold(continuation)
+            let timer = Task {
+                try? await Task.sleep(for: budget)
+                run.close()
+            }
             let work = Task {
                 await withTaskGroup(of: Void.self) { group in
                     for (index, route) in pending.enumerated() {
@@ -103,12 +136,13 @@ public final class DemoRouteBook: Sendable {
                         }
                     }
                 }
+                timer.cancel()
                 run.close()
             }
+            // Past the budget no further request starts; one already on the wire is answered and dropped.
             Task {
-                try? await Task.sleep(for: budget)
+                await timer.value
                 work.cancel()
-                run.close()
             }
         }
         state.withLock { $0.resolving = false }
