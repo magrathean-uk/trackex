@@ -11,7 +11,7 @@ Before a new version changes the database, the hub saves a copy of it in `pre-up
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
 | Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
-Read `RELEASE.txt` for the version. There are no automatic updates; check the downloads page now and then.
+Read `RELEASE.txt` for the version. There are no automatic updates; to find out about a new version, watch the release list for the repository and see [Downloads](README.md#downloads) for what each release contains.
 
 ## Back up
 
