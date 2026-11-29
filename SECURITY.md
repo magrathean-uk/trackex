@@ -1,21 +1,86 @@
 # Security policy
 
+## Supported versions
+
+| Version | Supported |
+| --- | --- |
+| 1.0.x (app and hub) | yes |
+| Older builds | no |
+
+Trackex is maintained by one person. Fixes go into the latest 1.0.x release; there are no backports.
+
 ## Reporting a vulnerability
 
-Email <contact+trackex@magrathean.uk> with the subject `SECURITY: Trackex`. Do not open a public issue.
+Email <contact+trackex@magrathean.uk> with the subject `SECURITY: Trackex`. Do not open a public issue or pull request for a vulnerability.
 
-Describe the problem, the version (Settings > About > Build in the app; for the hub, the release you installed) and the steps to reproduce it. Use synthetic data. Never send real coordinates, location history, hub databases, bearer tokens, pairing QR codes or invitation codes, certificate private keys or unredacted logs.
+Include:
+- what is affected (iPhone app, Watch app, hub, a package, the pairing flow) and the version: Settings > About > Build in the app, `trackex-hub --version` for the hub;
+- what an attacker needs (network position, a paired phone, a copy of the database) and what they gain;
+- steps to reproduce, using synthetic data;
+- whether you intend to publish, and when.
+
+Never send real coordinates, location history, hub databases or backups, bearer tokens, pairing QR codes or invitation codes, certificate private keys, zones or unredacted logs. A reproduction never needs them.
+
+### What to expect
+
+Reports are read by the maintainer, who replies when they can; there is no service level. The aim is to acknowledge a report within a week and to say within a month whether it is accepted. A fix ships as a new release, and the report is credited in [CHANGELOG.md](CHANGELOG.md) unless you ask not to be named. Please allow a reasonable time before publishing details; if a fix is slow, say so and agree a date.
+
+### Safe harbour
+
+Testing your own hub and your own phone, in good faith, within this policy, and reporting what you find is welcome. Do not test hubs or devices that are not yours.
 
 ## Scope
 
-- The Trackex iPhone and Watch apps.
-- The Trackex hub and its packaging.
-- The hub API and pairing (`docs/api/hub-v1.md`).
+In scope:
+- the iPhone and Watch apps;
+- the hub and its packages (PyPI wheels, Mac app, Debian packages, Docker kit);
+- pairing, the bearer and certificate-pin handling, and the hub API ([docs/api/hub-v1.md](docs/api/hub-v1.md)).
 
-## Design
+Out of scope:
+- a hub deliberately exposed to the internet, behind a reverse proxy, tunnel or forwarded port: the hub is documented as private-network only;
+- anything that needs physical access to an unlocked phone or computer the attacker already controls, or a jailbroken device;
+- a person who already holds a valid bearer token or the hub database doing what that token or database allows (see the threat model);
+- denial of service from a device on your own private network;
+- vulnerabilities in dependencies with no reachable path in Trackex (report those upstream);
+- findings from automated scanners without a demonstrated impact.
 
-- The hub serves HTTPS only, with a self-signed certificate that the phone pins by SHA-256 when it pairs. Background uploads use the same pin.
-- Pairing uses a single-use invitation that expires. The hub stores only hashes of bearer tokens.
-- On the phone the bearer token is kept in the Keychain for this device only and is never synchronised.
-- The hub is meant for a private network: your LAN, or a VPN such as WireGuard or Tailscale when away from home. Do not expose it to the internet.
-- The app has no third-party SDKs; Swift and Rust dependencies are pinned exactly and audited by `scripts/audit-deps.sh`.
+## Threat model
+
+Trackex assumes the hub runs on a computer you control, on a network you control (your LAN, or a VPN such as WireGuard or Tailscale), and that the people who can reach that network are not all trusted. It stores a complete location history, so the design limits who can reach it and keeps copies small in number.
+
+### Where data is and is not
+
+- **Phone**: points, an outbox, and the history read back from the hub are in a local database protected by iOS data protection (available after the first unlock since boot). The hub bearer token is in the Keychain, accessible after first unlock and this device only, never synchronised.
+- **Zones**: the circles never go to the hub. Points inside a zone are removed on the device before upload. The phone keeps a copy of the zone circles (centre and radius) in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, and encrypts it end to end. The watch receives the zones from the phone.
+- **Hub**: a SQLite database holding every uploaded point (time, coordinates, altitude, accuracy, speed, direction, source, an install identifier), the routes and map tiles built from them, deletion records, paired devices (name and a hash of the bearer, never the bearer itself), unused invitations (hashed) and a random secret used when rotating bearers. The database is not encrypted at rest; the hub creates its folder 0700 and the files 0600 and refuses to start if they are readable by others.
+- **Backups**: `trackex-hub backup` writes a plain SQLite snapshot with the same contents. Where you keep it, and who can read it, is up to you. Anyone with a snapshot has the history and should be treated as able to impersonate a paired phone.
+- **Telemetry**: none. The apps have no analytics, advertising, crash reporting or third-party SDKs, and the hub sends nothing to any other host. The hub's log has one line per request with the route, status and the first 8 characters of a device id; it never logs coordinates, bodies, bearers or invitation codes. Diagnostic logs on the phone are not uploaded.
+
+### What the certificate pin protects against
+
+The hub creates a self-signed certificate on first start. The invitation (the QR code) carries the SHA-256 of that certificate, and the phone checks it before it sends the pairing code and on every later connection, including background uploads. A device on the network that is not your hub, or that sits between your phone and the hub, cannot present a certificate that matches, so it cannot read or alter traffic or collect the bearer token.
+
+The pin is only as good as the invitation: it arrives with the code, so someone who obtains the QR code before your phone uses it can pair a device of their own. A code works once and expires after 15 minutes (a pasted line after an hour; at most a day). Treat it like a password until it is used. After repeated wrong codes from one address the hub makes that address wait.
+
+### What the hub checks
+
+- Every request except pairing and the health checks needs a bearer token. Tokens are random, stored by the hub only as hashes, and each phone has its own. A token expires 30 days after its last use at the latest and never lives past 180 days from pairing; the app rotates it. `trackex-hub revoke <device-id>` ends one at once, and pairing a phone again revokes its previous token.
+- The hub refuses to bind a public address. In LAN mode (the default for a public install) it closes any connection from outside the private ranges (RFC 1918, 100.64.0.0/10, loopback, IPv6 unique-local and link-local) before the TLS handshake. That check sees only the immediate peer: it is a second line of defence, not the boundary. A proxy in front of the hub makes every request look local and removes it.
+
+### What a stolen bearer token gives
+
+A token is not tied to a device by anything the hub can verify. Whoever holds one and can reach the hub over the private network can read the whole history, upload points, delete days or areas and rotate or revoke that device's token. It cannot pair other devices, read other devices' tokens or reach the hub from the public internet. It stops working when revoked or expired. Revoke it, and pair again.
+
+### What a stolen or unlocked phone gives
+
+An unlocked phone shows the map and days and, through the app, can delete history. Trackex has no app lock of its own; it relies on the iOS passcode. A locked phone keeps the local database under iOS data protection and the token in the Keychain. Remove a lost phone with `trackex-hub revoke <device-id>` (find it with `trackex-hub devices`); that cuts it off from the hub, but points already on the phone stay there.
+
+### What it does not protect against
+
+- Anyone who can read the hub's data folder, a snapshot or the machine's disk: nothing is encrypted at rest. Use full-disk encryption on the hub computer and treat backups as private.
+- A hub on an untrusted network or exposed to the internet.
+- Someone with the hub machine's administrator access, who can change the hub.
+- A compromised phone or iOS itself.
+- Traffic analysis: a network observer can see that the phone talks to the hub and how much.
+
+More: [docs/api/hub-v1.md](docs/api/hub-v1.md) (the API and pairing contract), [PRIVACY.md](PRIVACY.md) (what the app reads and where it goes) and [docs/hub/](docs/hub/README.md) (installing, pairing, backup).

@@ -1,0 +1,37 @@
+name: Feature request
+description: Suggest a change to the app or the hub
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Trackex sends location only to your own hub and has no cloud, accounts or analytics; requests that need any of those will not be accepted.
+        Do not paste or attach coordinates, location history, tokens or pairing codes.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - iPhone app
+        - Watch app
+        - Hub
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do and what stops you.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

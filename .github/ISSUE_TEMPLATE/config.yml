@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and help
+    url: https://github.com/magrathean-uk/trackex/blob/main/SUPPORT.md
+    about: Setup help, common questions and how to reach the maintainer. Security problems go through SECURITY.md, never an issue.

@@ -1,14 +1,25 @@
 # Support
 
-Email <contact+trackex@magrathean.uk> with a short description of the problem.
+## Where to ask
 
-Please include:
-- the app build (Settings > About > Build) and, if it concerns the hub, its version and platform;
-- what you did, what you expected and what happened;
-- screenshots with the map cropped out or blurred if location matters.
+- Bug reports and feature requests: the issue forms in this repository, if it is public, otherwise email.
+- Anything else, or if you would rather not use GitHub: <contact+trackex@magrathean.uk>.
+- Security problems: [SECURITY.md](SECURITY.md). Do not open an issue.
 
-Never send coordinates, location history, hub databases, bearer tokens, pairing QR codes, invitation codes, certificate keys or zone details. We never ask for them.
+Trackex is maintained by one person. Replies come when they can; there is no service level.
 
-Security problems: see [SECURITY.md](SECURITY.md).
+Setup help is in [docs/hub/](docs/hub/README.md) (install, pairing, away from home, backup, upgrade) and the answers to common questions are on the published [support page](docs/legal/support.md).
 
-The public support page is generated from [docs/legal/support.md](docs/legal/support.md).
+## What to include in a bug report
+
+- Whether it concerns the app or the hub.
+- The app build (Settings > About > Build) or the hub version (`trackex-hub --version`) and how you installed it (pipx, Mac app, Debian package, Docker).
+- The iOS and watchOS versions and the iPhone and Watch models.
+- What you did, what you expected and what happened.
+- For the hub, the relevant lines of its log with anything that identifies a place or a device removed.
+
+## What never to attach
+
+Coordinates, location history, hub databases or backups, bearer tokens, pairing QR codes, invitation codes, certificate keys, zones or screenshots of the map that show where you have been. Crop or blur the map. A bug never needs them, and issues may be public.
+
+The published support page is generated from [docs/legal/support.md](docs/legal/support.md).

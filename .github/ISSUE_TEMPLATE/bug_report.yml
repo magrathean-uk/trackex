@@ -1,0 +1,59 @@
+name: Bug report
+description: Something in the app or the hub does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste or attach coordinates, location history, hub databases, tokens, pairing QR codes or invitation codes, and crop the map out of screenshots. A report never needs them.
+        Security problems: follow SECURITY.md, do not open an issue.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - iPhone app
+        - Watch app
+        - Hub
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or build
+      description: App build from Settings > About > Build; hub version from `trackex-hub --version` and how you installed it (pipx, Mac app, Debian, Docker).
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: iOS and watchOS version
+      description: Also the iPhone and Watch models, or the hub computer's operating system.
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. ...\n2. ..."
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs
+      description: Relevant lines only, with places, device names and ids removed. Leave empty if there are none.
+      render: text
