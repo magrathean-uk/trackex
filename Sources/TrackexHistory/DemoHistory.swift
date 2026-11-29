@@ -27,62 +27,73 @@ public enum SampleDataError: Error, Sendable, Equatable {
     case sampleDataActive
 }
 
-/// A fictional history for App Review and "Try with sample data": two weeks of days ending yesterday in a
-/// made-up town laid out procedurally around `centre` (a park loop, a river crossing by bike, a street grid, a
-/// ring road and a motorway). The shapes are generated here, not traced from any recorded route, and cover all
-/// five speed bands (7, 15, 35 and 90 km/h boundaries). Held in memory only; nothing is stored or sent.
+/// A fictional history for App Review and "Try with sample data": two weeks of days ending yesterday around
+/// downtown San Jose, a routine of walks, a run, a bike commute, town drives and a trip out on I-280. The trips
+/// follow real streets and paths through public places: baked from OpenStreetMap (`DemoRoutes.swift`) and, once
+/// the app has routed them with Apple Maps, along those lines instead (`DemoRouteBook`). They cover all five speed
+/// bands (7, 15, 35 and 90 km/h boundaries). Held in memory only; nothing is stored or sent.
 public struct DemoHistory: HistoryReading {
     /// The town's centre. Every sample point lies within `maximumReachMetres` of it.
     public static let centre = Coordinate(latitude: 37.3300, longitude: -121.8900)
     public static let maximumReachMetres = 20_000.0
     public static let dayCount = 14
 
-    /// One kind of trip: its route in metres east and north of `centre`, and its speed in metres per second.
+    /// One kind of trip: its route, its speed in metres per second and when it starts, in local hours.
     struct Leg: Sendable {
-        let name: String
-        let route: [(east: Double, north: Double)]
+        let route: DemoRoute
         let speed: Double
         let startHour: Double
     }
 
     static let legs: [Leg] = [
-        Leg(name: "park", route: circle(east: -800, north: 600, radius: 300, steps: 24), speed: 1.4, startHour: 7.5),
-        Leg(name: "river", route: [(-800, 300), (-300, 150), (200, -50), (700, -120), (1200, -200)], speed: 3.4,
-            startHour: 8.5),
-        Leg(name: "streets", route: [(1200, -200), (1200, 400), (1800, 400), (1800, 1000), (2400, 1000), (2400, 1600)],
-            speed: 7.0, startHour: 12.25),
-        Leg(name: "ring", route: arc(radius: 3000, from: 200, to: 320, steps: 16), speed: 17.0, startHour: 17.0),
-        Leg(name: "motorway", route: [(3000, -1500), (7000, -3000), (11000, -4500), (15000, -6000)], speed: 31.0,
-            startHour: 18.5)
+        Leg(route: .roseGardenWalk, speed: 1.4, startHour: 7.5),
+        Leg(route: .downtownWalk, speed: 1.3, startHour: 12.25),
+        Leg(route: .riverRun, speed: 3.0, startHour: 6.5),
+        Leg(route: .commuteIn, speed: 5.5, startHour: 8.5),
+        Leg(route: .commuteHome, speed: 5.2, startHour: 17.5),
+        Leg(route: .creekRide, speed: 5.0, startHour: 9.0),
+        Leg(route: .santanaRowDrive, speed: 12.0, startHour: 18.75),
+        Leg(route: .eastsideDrive, speed: 11.5, startHour: 19.5),
+        Leg(route: .cupertinoDrive, speed: 26.5, startHour: 10.5)
     ]
 
-    /// Which legs each day uses, by day index: every day walks, the others rotate so all five bands appear.
+    /// Which legs each day uses, by day index: a bike commute on most days, a run, walks and drives around it, and
+    /// two days out (5 and 13). Day 12 is the walk, run and bike day the screenshots open.
     static func legIndices(day index: Int) -> [Int] {
-        switch index % 4 {
-        case 0: [0, 1, 2]
-        case 1: [0, 3]
-        case 2: [1, 2, 4]
-        default: [0, 2, 3, 4]
-        }
+        [
+            [2, 3, 4], [0, 3, 1, 4], [3, 4, 6], [2, 3, 1, 4], [3, 4, 7], [0, 8], [5, 6], [2, 3, 4], [3, 1, 4, 6],
+            [0, 3, 4], [3, 4, 7], [2, 3, 1, 4], [0, 2, 5], [8, 1]
+        ][index % dayCount]
     }
 
     public let days: [LocalDay]
-    private let points: [LocalDay: [Point]]
+    private let utcOffsetMinutes: Int
+    private let routes: DemoRouteBook
+    private let built = BuiltPoints()
     private let clock: @Sendable () -> Date
 
-    /// `today` is excluded: the sample ends yesterday. `utcOffsetMinutes` places the trips at local hours.
-    public init(today: LocalDay, utcOffsetMinutes: Int = 0, clock: @escaping @Sendable () -> Date = { Date() }) {
+    /// `today` is excluded: the sample ends yesterday. `utcOffsetMinutes` places the trips at local hours. `routes`
+    /// holds the lines the trips follow; the app resolves it with Apple Maps while sample data is on.
+    public init(
+        today: LocalDay, utcOffsetMinutes: Int = 0, routes: DemoRouteBook = DemoRouteBook(),
+        clock: @escaping @Sendable () -> Date = { Date() }
+    ) {
         self.clock = clock
+        self.utcOffsetMinutes = utcOffsetMinutes
+        self.routes = routes
+        days = stride(from: Self.dayCount, through: 1, by: -1).compactMap { Self.day(today, minus: $0) }
+    }
+
+    /// Every day's points, built again only after the route book swapped a line.
+    private var points: [LocalDay: [Point]] {
+        let lines = routes.lines()
+        if let points = built.points(for: lines.generation) { return points }
         var points: [LocalDay: [Point]] = [:]
-        var days: [LocalDay] = []
-        for back in stride(from: Self.dayCount, through: 1, by: -1) {
-            guard let date = Self.day(today, minus: back) else { continue }
-            let index = Self.dayCount - back
-            points[date] = Self.points(on: date, index: index, utcOffsetMinutes: utcOffsetMinutes)
-            days.append(date)
+        for (index, date) in days.enumerated() {
+            points[date] = Self.points(on: date, index: index, utcOffsetMinutes: utcOffsetMinutes, lines: lines.byName)
         }
-        self.days = days
-        self.points = points
+        built.keep(points, for: lines.generation)
+        return points
     }
 
     /// Today in the phone's time zone, for the app.
@@ -187,15 +198,14 @@ public struct DemoHistory: HistoryReading {
         return calendar.date(from: parts)?.timeIntervalSince1970 ?? 0
     }
 
-    /// A point every 10 s along each of the day's legs; each leg starts a new segment. A small per-day shift
-    /// and a gentle speed wave keep the days apart without leaving their speed band.
-    static func points(on date: LocalDay, index: Int, utcOffsetMinutes: Int) -> [Point] {
-        let shift = Double(index % 5) * 40 - 80
+    /// A point every 10 s along each of the day's legs, in the order they start; each leg starts a new segment.
+    /// A per-day start shift and a gentle speed wave keep the days apart without leaving their speed band; the
+    /// lines themselves stay on the road, as a real routine does.
+    static func points(on date: LocalDay, index: Int, utcOffsetMinutes: Int, lines: [String: [Coordinate]]) -> [Point] {
         let base = midnight(date) - Double(utcOffsetMinutes) * 60
         var result: [Point] = []
-        for legIndex in legIndices(day: index) {
-            let leg = legs[legIndex]
-            let route = leg.route.map { (east: $0.east + shift, north: $0.north + shift / 2) }
+        for leg in legIndices(day: index).map({ legs[$0] }).sorted(by: { $0.startHour < $1.startHour }) {
+            let route = (lines[leg.route.name] ?? leg.route.bakedLine).map(local)
             var time = base + (leg.startHour + Double(index % 3) * 0.25) * 3600
             var first = true
             var step = 0
@@ -245,24 +255,31 @@ public struct DemoHistory: HistoryReading {
         return result
     }
 
+    /// `coordinate` in metres east and north of `centre`; the inverse of `offset(east:north:)`.
+    static func local(_ coordinate: Coordinate) -> (east: Double, north: Double) {
+        let radius = Contract.earthRadiusMetres
+        let north = (coordinate.latitude - centre.latitude) * .pi / 180 * radius
+        let east = (coordinate.longitude - centre.longitude) * .pi / 180 * radius * cos(centre.latitude * .pi / 180)
+        return (east, north)
+    }
+
     static func offset(east: Double, north: Double) -> Coordinate {
         let radius = Contract.earthRadiusMetres
         let latitude = centre.latitude + north / radius * 180 / .pi
         let longitude = centre.longitude + east / (radius * cos(centre.latitude * .pi / 180)) * 180 / .pi
         return Coordinate(latitude: latitude, longitude: longitude)
     }
+}
 
-    static func circle(east: Double, north: Double, radius: Double, steps: Int) -> [(east: Double, north: Double)] {
-        (0...steps).map { step in
-            let angle = Double(step) / Double(steps) * 2 * .pi
-            return (east + radius * sin(angle), north + radius * cos(angle))
-        }
+/// The points built from one generation of the route book, shared by every copy of a `DemoHistory`.
+private final class BuiltPoints: Sendable {
+    private let state = Mutex<(generation: UInt64, points: [LocalDay: [Point]])?>(nil)
+
+    func points(for generation: UInt64) -> [LocalDay: [Point]]? {
+        state.withLock { $0?.generation == generation ? $0?.points : nil }
     }
 
-    static func arc(radius: Double, from: Double, to: Double, steps: Int) -> [(east: Double, north: Double)] {
-        (0...steps).map { step in
-            let degrees = from + (to - from) * Double(step) / Double(steps)
-            return (radius * sin(degrees * .pi / 180), radius * cos(degrees * .pi / 180))
-        }
+    func keep(_ points: [LocalDay: [Point]], for generation: UInt64) {
+        state.withLock { $0 = (generation, points) }
     }
 }

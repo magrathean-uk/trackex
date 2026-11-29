@@ -4,7 +4,7 @@ import Testing
 import TrackexCore
 @testable import TrackexHistory
 
-/// Sample data (item 12G): a fictional history across all five speed bands, swapped in per call, and no write
+/// Sample data (item 12G): a fictional history along real roads across all five speed bands, swapped in per call, and no write
 /// reaching the store, the outbox or the zones while it is on.
 @Suite struct DemoHistoryTests {
     private let today = LocalDay("2026-11-25")!
@@ -38,7 +38,33 @@ import TrackexCore
         #expect(bands == [0, 1, 2, 3, 4])
     }
 
-    @Test func everyPointIsSyntheticAndNearTheMadeUpTown() async throws {
+    /// The lines follow roads: no two consecutive points of a leg, and no two vertices of a route it is drawn
+    /// along, are more than 400 m apart, so nothing cuts straight across the map.
+    @Test func noLegJumpsAcrossTheMap() async throws {
+        for date in sample.days {
+            let points = try await sample.day(date).value.points
+            for (previous, point) in zip(points, points.dropFirst()) where !point.breakBefore {
+                #expect(previous.distance(to: point) <= DemoRouteBook.maximumGapMetres, "\(date)")
+            }
+        }
+        for leg in DemoHistory.legs {
+            let line = leg.route.bakedLine
+            let longest = zip(line, line.dropFirst()).map { ZoneGeometry.distance(from: $0, to: $1) }.max() ?? 0
+            #expect(longest <= DemoRouteBook.maximumGapMetres, "\(leg.route.name)")
+        }
+    }
+
+    /// A routine, not five lines: at least eight trips, most days different, the commute on several days.
+    @Test func theDaysLookLikeARoutine() {
+        let plans = (0..<DemoHistory.dayCount).map(DemoHistory.legIndices(day:))
+        #expect(Set(plans.joined()).count >= 8)
+        #expect(Set(plans).count >= DemoHistory.dayCount - 4)
+        let commuteIn = DemoHistory.legs.firstIndex { $0.route.name == "commuteIn" }
+        #expect(plans.filter { $0.contains(commuteIn ?? -1) }.count >= 5)
+        #expect(Set(DemoHistory.legs.map(\.route.travel)) == [.walking, .cycling, .driving])
+    }
+
+    @Test func everyPointIsSyntheticAndNearTheTown() async throws {
         let centre = Point(
             timestamp: Date(), utcOffsetMinutes: 0, latitude: DemoHistory.centre.latitude,
             longitude: DemoHistory.centre.longitude, altitude: nil, horizontalAccuracy: 5, speed: -1, course: -1,

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Regenerates Sources/TrackexHistory/DemoRoutes.swift, the sample data's baked routes (docs/appstore/screenshots.md).
+
+  python3 -I tools/appstore/demo-routes.py [--check]
+
+Each leg is a few public places in San Jose and a way of travelling. The script asks public OSRM servers for a
+route through them (OpenStreetMap data, ODbL: see NOTICE): router.project-osrm.org for driving, and
+routing.openstreetmap.de's foot and bike instances, since the first one routes only cars. The line is thinned with
+Douglas-Peucker at 5 m and long straight runs are split so no two consecutive points are more than 300 m apart
+(the app rejects anything over 400 m as a chord). The waypoints go into the Swift file too: in sample-data mode the
+app routes the same legs with Apple Maps and falls back to these lines. Raw responses are not kept.
+--check fetches again and fails when the file would change. Only the standard library.
+"""
+import json
+import math
+import sys
+import time
+import urllib.request
+
+OUTPUT = "Sources/TrackexHistory/DemoRoutes.swift"
+CENTRE = (37.3300, -121.8900)
+REACH_METRES = 20_000.0
+TOLERANCE_METRES = 5.0
+MAX_GAP_METRES = 300.0
+SERVERS = {
+    "walking": "https://routing.openstreetmap.de/routed-foot/route/v1/driving/",
+    "cycling": "https://routing.openstreetmap.de/routed-bike/route/v1/driving/",
+    "driving": "https://router.project-osrm.org/route/v1/driving/",
+}
+
+# name, travel, waypoints (latitude, longitude): public places only.
+LEGS = [
+    ("roseGardenWalk", "walking", [(37.33175, -121.92835), (37.33610, -121.92330), (37.32935, -121.91960),
+                                   (37.33175, -121.92835)]),
+    ("downtownWalk", "walking", [(37.33630, -121.89425), (37.33250, -121.88990), (37.33520, -121.88130),
+                                 (37.33630, -121.89425)]),
+    ("riverRun", "walking", [(37.32660, -121.89370), (37.33430, -121.89870), (37.34620, -121.90620),
+                             (37.33430, -121.89870), (37.32660, -121.89370)]),
+    ("commuteIn", "cycling", [(37.30440, -121.89960), (37.31610, -121.89120), (37.33520, -121.88130)]),
+    ("commuteHome", "cycling", [(37.33520, -121.88130), (37.32250, -121.88570), (37.30440, -121.89960)]),
+    ("creekRide", "cycling", [(37.30440, -121.89960), (37.30360, -121.91780), (37.28710, -121.94450)]),
+    ("santanaRowDrive", "driving", [(37.30440, -121.89960), (37.32130, -121.94790)]),
+    ("eastsideDrive", "driving", [(37.30440, -121.89960), (37.32550, -121.86100), (37.34830, -121.89450)]),
+    ("cupertinoDrive", "driving", [(37.30440, -121.89960), (37.33270, -122.00530)]),
+]
+
+
+def distance(a, b):
+    radius = 6_371_008.8
+    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * radius * math.asin(math.sqrt(h))
+
+
+def local(p):
+    """Metres east and north of CENTRE, good enough for thinning at city scale."""
+    east = math.radians(p[1] - CENTRE[1]) * 6_371_008.8 * math.cos(math.radians(CENTRE[0]))
+    return east, math.radians(p[0] - CENTRE[0]) * 6_371_008.8
+
+
+def thin(points):
+    if len(points) < 3:
+        return points
+    xy = [local(p) for p in points]
+    keep = [False] * len(points)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(points) - 1)]
+    while stack:
+        first, last = stack.pop()
+        (ax, ay), (bx, by) = xy[first], xy[last]
+        length = math.hypot(bx - ax, by - ay)
+        best, index = 0.0, None
+        for i in range(first + 1, last):
+            px, py = xy[i]
+            gap = (abs((bx - ax) * (ay - py) - (ax - px) * (by - ay)) / length if length else math.hypot(px - ax, py - ay))
+            if gap > best:
+                best, index = gap, i
+        if index is not None and best > TOLERANCE_METRES:
+            keep[index] = True
+            stack += [(first, index), (index, last)]
+    return [p for p, k in zip(points, keep) if k]
+
+
+def split_long(points):
+    result = [points[0]]
+    for a, b in zip(points, points[1:]):
+        pieces = math.ceil(distance(a, b) / MAX_GAP_METRES)
+        for step in range(1, pieces):
+            t = step / pieces
+            result.append((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t))
+        result.append(b)
+    return result
+
+
+def fetch(travel, waypoints):
+    path = ";".join(f"{lon:.5f},{lat:.5f}" for lat, lon in waypoints)
+    url = SERVERS[travel] + path + "?overview=full&geometries=geojson&steps=false"
+    request = urllib.request.Request(url, headers={"User-Agent": "trackex-demo-routes/1"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        body = json.load(response)
+    if body.get("code") != "Ok":
+        raise SystemExit(f"{travel} route failed: {body.get('code')} {body.get('message', '')}")
+    route = body["routes"][0]
+    return [(lat, lon) for lon, lat in route["geometry"]["coordinates"]], route["distance"]
+
+
+def swift(legs):
+    lines = [
+        "// Generated by tools/appstore/demo-routes.py; do not edit. Route geometry (C) OpenStreetMap contributors,",
+        "// ODbL 1.0 (NOTICE), routed by OSRM. Waypoints are public places in San Jose.",
+        "",
+        "import TrackexCore",
+        "",
+        "extension DemoRoute {",
+    ]
+    for name, travel, waypoints, line in legs:
+        lines.append(f"    static let {name} = DemoRoute(")
+        lines.append(f"        name: \"{name}\", travel: .{travel},")
+        lines.append("        waypoints: [")
+        wps = [f"Coordinate(latitude: {lat:.5f}, longitude: {lon:.5f})" for lat, lon in waypoints]
+        lines += [f"            {w}," for w in wps[:-1]] + [f"            {wps[-1]}", "        ],"]
+        lines.append("        baked: [")
+        flat = [f"{v:.5f}" for p in line for v in p]
+        rows = [", ".join(flat[i:i + 8]) for i in range(0, len(flat), 8)]
+        lines += [f"            {r}," for r in rows[:-1]] + [f"            {rows[-1]}", "        ])"]
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    check = "--check" in sys.argv[1:]
+    legs = []
+    for name, travel, waypoints in LEGS:
+        raw, metres = fetch(travel, waypoints)
+        line = split_long(thin(raw))
+        far = max(distance(CENTRE, p) for p in line)
+        if far > REACH_METRES:
+            raise SystemExit(f"{name}: a point lies {far:.0f} m from the centre")
+        print(f"{name}: {travel}, {metres / 1000:.1f} km, {len(raw)} -> {len(line)} points", file=sys.stderr)
+        legs.append((name, travel, waypoints, line))
+        time.sleep(1.1)
+    text = swift(legs)
+    if check:
+        with open(OUTPUT, encoding="utf-8") as f:
+            if f.read() != text:
+                raise SystemExit(f"{OUTPUT} is out of date")
+        return
+    with open(OUTPUT, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+if __name__ == "__main__":
+    main()
