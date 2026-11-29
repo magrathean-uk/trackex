@@ -17,6 +17,10 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.descendants(matching: .any)["map.sampleChip"].firstMatch.waitForExistence(timeout: 20),
                       "a fresh phone enters sample data and lands on the map")
         XCTAssertFalse(app.descendants(matching: .any)["onboarding.sampleRefused"].exists, "entry was not refused")
+        // Location is not granted on a fresh phone, but sample data records nothing: no stop badge on Settings.
+        let settingsTab = tabButton(app, "tab.settings", "Settings")
+        XCTAssertFalse((settingsTab.value as? String ?? "").contains("Tracking stopped") || settingsTab.label.contains("1"),
+                       "no stop badge in sample data (\(settingsTab.label), \(settingsTab.value as? String ?? ""))")
 
         selectTab(app, "tab.settings", "Settings")
         let connect = app.descendants(matching: .any)["settings.connectHub"].firstMatch
