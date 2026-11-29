@@ -1,0 +1,100 @@
+# App Store screenshots
+
+The screenshots are native simulator captures of the sample data a customer reaches with "Try with sample data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The pictures are binary output and stay out of git.
+
+## Scenes
+
+Order is the storefront order; the map comes first.
+
+| # | File stem | Screen | Caption (en-GB) |
+|---|---|---|---|
+| 1 | `appstore-01-map` | Map tab, all-time map in speed colours | Everywhere you have been / Every day on one map, coloured by speed |
+| 2 | `appstore-02-map-area` | The same map after two double taps on the routes | Zoom into any area / Routes stay drawn from street to country |
+| 3 | `appstore-03-days` | Days tab, newest first | Every day, newest first / Distance and time for each day |
+| 4 | `appstore-04-day` | The second newest day (walk, run and bike) | One day's route / Where you went and how fast |
+| 5 | `appstore-05-day-details` | Day details: readings and speed chart | The day in numbers / Distance, time and a speed chart |
+| 6 | `appstore-06-settings` | Settings while sample data is on | No account / Your history goes to your own hub |
+| 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Try it with sample data / Look around before you set up a hub |
+| W1 | `appstore-watch-01-status` | Watch status screen | none (unframed) |
+
+Captions live in `tools/appstore/copy.json`; change them there.
+
+## Sizes
+
+Checked against Apple's [screenshot specifications](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/) on 29 November 2026.
+
+| Set | Size | Apple slot |
+|---|---|---|
+| `framed/iphone-6.9/` | 1320 x 2868 | iPhone with Dynamic Island, large display (iPhone 17 Pro Max) |
+| `framed/iphone-6.3/` | 1206 x 2622 | iPhone with Dynamic Island, medium display (iPhone 17 Pro); the slot Apple requires |
+| `originals/iphone/` | 1320 x 2868 | raw captures from the iPhone 17 Pro Max simulator |
+| `originals/watch/` | 422 x 514 | Apple Watch Ultra 3 and Ultra 4; upload these as they are |
+
+The 6.3-inch set is the 6.9-inch framed picture scaled down (the two aspect ratios differ by 0.07 %). Watch screenshots are not framed: App Store Connect accepts only the watch's own screen size. `complications/` holds the complication views rendered by the app on a dark stand-in; they are design references, not a store size.
+
+## Re-running
+
+Run the capture inside a host slot; it builds, creates its own simulators and deletes them at the end.
+
+```sh
+~/dev/planner/manager/slot --label trackex-shots --wait 3600 -- nice -n 15 \
+  tools/appstore/export-screenshots.sh ~/dev/records/trackex/appstore/screenshots        # iphone, watch or all (default)
+tools/appstore/frame-screenshots.sh ~/dev/records/trackex/appstore/screenshots
+```
+
+- `export-screenshots.sh` builds the app and UI tests under `$CLEAN_DEV_BUILDS/trackex`, creates an iPhone 17 Pro Max simulator, sets the 9:41 status bar, runs only `TrackexAppStoreScreenshotTests` (`AppUITests/AppStoreScreenshotTests.swift`) with `TRACKEX_APPSTORE_SHOTS=1` and exports its `appstore-*` attachments from the result bundle. For the Watch it builds the Watch app, creates an Apple Watch Ultra simulator and runs `tools/e2e/watch-shots.sh` on it; watchOS refuses the status bar override, so the watch shows the real time. The load gate and warm-up follow `tools/e2e/ui-test.sh`.
+- Without `TRACKEX_APPSTORE_SHOTS=1` the test skips, so the normal UI suite is unchanged.
+- `frame-screenshots.sh` runs `asc-screens --kind iphone-latest --template title-top` once per scene (it takes one caption per locale per run), on a gradient from `surfaceBase` through `surfaceControl` to the amber accent (`#08090B,#1C1F23,#FFA845`), then `asc-screens --check` and its own size and alpha check of both sets.
+- Look at every picture before using it. Nothing uploads: sending them to App Store Connect needs G's yes.
+
+## Where the pictures live
+
+`~/dev/records/trackex/appstore/screenshots/`:
+
+```
+originals/iphone/appstore-0N-<scene>.png
+originals/watch/appstore-watch-01-status.png
+complications/design-complication-<family>.png
+framed/iphone-6.9/<scene>.png
+framed/iphone-6.3/<scene>.png
+framed/manifest.json
+copy.json
+receipts.json
+```
+
+## Receipts
+
+`receipts.json` (written by `tools/appstore/receipts.py`) holds one entry per original:
+
+```json
+{
+  "format": 1,
+  "screenshots": [
+    {
+      "file": "/abs/path/originals/iphone/appstore-01-map.png",
+      "kind": "iphone",
+      "scene": "appstore-01-map",
+      "width": 1320, "height": 2868, "bytes": 1234567,
+      "sha256": "...",
+      "exported_at": "2026-11-29T14:00:00Z",
+      "build": "1.0 (18), Debug",
+      "commit": "e8a4539",
+      "simulator": {"device": "iPhone 17 Pro Max", "runtime": "iOS-27-2"},
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    }
+  ]
+}
+```
+
+A commit ending in `+changes` means the app, sources or UI tests had uncommitted changes at capture time. `framed/manifest.json` links each framed picture to its original by SHA-256.
+
+## Honesty notes
+
+- Simulator captures of a Debug build, not a physical device. The UI is the real app; the 9:41 status bar is a simulator override.
+- The history is the fictional sample (`DemoHistory`): two weeks of made-up trips laid out procedurally. Its routes sit over Apple's basemap around downtown San Jose (Apple's default simulator area), so public street names of that area show; it is not the owner's location and holds no recorded data.
+- Settings no longer shows the red stop badge in sample data (fixed in `App/iOS/Shell/RootView.swift`): a fresh phone has no Location permission, but sample data records nothing and its tracking card shows the sample, not a stop.
+- The "Sample data" label stays visible on the map, Days and Day screens, as customers see it.
+- Trackex is dark only, so there are no light and dark variants.
+- Speeds and distances follow the en-GB locale (miles and mph).
+- The Watch status screen shows the watch app's own idle state ("Not armed", "No word from phone"), launched with the Debug-only `-trackex-skip-permission-prompts` so no permission prompt covers it; the watch simulator is not paired with a phone. It is the only Watch scene: the tracking state needs Location and Motion permissions that a simulator run cannot grant without a Watch UI test, and the complication renders are not a store size.
+- A failed run stops with `FAIL` and leaves the previous pictures and receipts in place; check `receipts.json` (`exported_at`, `commit`) before framing.

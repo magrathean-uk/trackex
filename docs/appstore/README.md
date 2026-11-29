@@ -8,4 +8,4 @@ The App Store Connect inputs for Trackex, kept beside the code they describe. `s
 | `privacy-answers.md` | App Privacy |
 | `review-notes.md` | App Review Information, notes |
 
-Screenshots come from the design track once onboarding and the map are final; they are not in this folder.
+Screenshots: `screenshots.md` lists the scenes, sizes and how to capture and frame them from the sample data; the pictures live outside git in `~/dev/records/trackex/appstore/screenshots/`.
