@@ -1,0 +1,48 @@
+{
+  "format": 1,
+  "note": "One caption per scene for tools/appstore/frame-screenshots.sh. Plain en-GB: what the screen does.",
+  "scenes": {
+    "appstore-01-map": {
+      "en-GB": {
+        "title": "Everywhere you have been",
+        "subtitle": "Every day on one map, coloured by speed"
+      }
+    },
+    "appstore-02-map-area": {
+      "en-GB": {
+        "title": "Zoom into any area",
+        "subtitle": "Routes stay drawn from street to country"
+      }
+    },
+    "appstore-03-days": {
+      "en-GB": {
+        "title": "Every day, newest first",
+        "subtitle": "Distance and time for each day"
+      }
+    },
+    "appstore-04-day": {
+      "en-GB": {
+        "title": "One day's route",
+        "subtitle": "Where you went and how fast"
+      }
+    },
+    "appstore-05-day-details": {
+      "en-GB": {
+        "title": "The day in numbers",
+        "subtitle": "Distance, time and a speed chart"
+      }
+    },
+    "appstore-06-settings": {
+      "en-GB": {
+        "title": "No account",
+        "subtitle": "Your history goes to your own hub"
+      }
+    },
+    "appstore-07-welcome": {
+      "en-GB": {
+        "title": "Try it with sample data",
+        "subtitle": "Look around before you set up a hub"
+      }
+    }
+  }
+}

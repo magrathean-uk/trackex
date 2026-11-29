@@ -1,0 +1,131 @@
+import XCTest
+
+/// App Store screenshots (docs/appstore/screenshots.md), taken from the sample data a customer reaches with
+/// "Try with sample data" on Welcome; nothing is seeded. Runs only when the runner has
+/// TRACKEX_APPSTORE_SHOTS=1 (tools/appstore/export-screenshots.sh passes it as TEST_RUNNER_TRACKEX_APPSTORE_SHOTS),
+/// so the normal UI suite skips it. Each scene is a keep-always PNG attachment named `appstore-<nn>-<scene>`,
+/// exported from the result bundle untouched.
+@MainActor
+final class TrackexAppStoreScreenshotTests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["TRACKEX_APPSTORE_SHOTS"] == "1",
+                          "App Store screenshots run only with TRACKEX_APPSTORE_SHOTS=1")
+    }
+
+    func testCaptureAppStoreScenes() throws {
+        executionTimeAllowance = 600
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en-GB)", "-AppleLocale", "en_GB"]
+        app.launch()
+
+        // The visible entry on a fresh phone. A device that already shows the tabs is refused rather than
+        // reused, so a stale state never ends up in the store pictures.
+        let sample = app.buttons["onboarding.sample"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 60), "a fresh phone shows Welcome with Try with sample data")
+        // 7. Welcome, taken first but placed last in the store order.
+        sleep(2)
+        shot(app, "appstore-07-welcome")
+        sample.tap()
+        let chip = app.descendants(matching: .any)["map.sampleChip"].firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 30), "sample data opens on the map")
+
+        captureMapScenes(app)
+
+        // 3. Days, newest first.
+        tab(app, "tab.days", "Days").tap()
+        let rows = app.buttons.matching(identifier: "days.row")
+        XCTAssertTrue(rows.element(boundBy: 0).waitForExistence(timeout: 30), "sample days are listed")
+        sleep(2)
+        shot(app, "appstore-03-days")
+
+        // The second row is the walk, run and bike day (DemoHistory day index 12), the most colourful one.
+        captureDayScenes(app, row: rows.element(boundBy: 1))
+
+        // 6. Settings while sample data is on: no account, connect your own hub.
+        let settingsTab = tab(app, "tab.settings", "Settings")
+        XCTAssertFalse((settingsTab.value as? String ?? "").contains("Tracking stopped") || settingsTab.label.contains("1"),
+                       "no stop badge in sample data (\(settingsTab.label))")
+        settingsTab.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.connectHub"].firstMatch.waitForExistence(timeout: 15),
+                      "Settings offers Connect your own hub")
+        sleep(1)
+        shot(app, "appstore-06-settings")
+    }
+
+    /// Scenes 1 and 2: the fitted all-time map, then the town up close.
+    private func captureMapScenes(_ app: XCUIApplication) {
+        // 1. The all-time map in speed colours.
+        let map = app.descendants(matching: .any)["map.view"]
+        XCTAssertTrue(map.waitForExistence(timeout: 30), "map view")
+        waitForMap(map)
+        shot(app, "appstore-01-map")
+
+        // 2. A closer look at the town: its loops and streets dragged to the middle, then two double taps.
+        // The sample's layout is fixed (DemoHistory): on the fitted map the town sits left of the motorway line.
+        let window = app.windows.firstMatch
+        let town = window.coordinate(withNormalizedOffset: Self.townOffset)
+        let middle = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        // The drag and the zoom leave the town right of where the drag ends, so it aims left of the middle.
+        town.press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.45)))
+        sleep(2)
+        for _ in 0..<2 {
+            middle.doubleTap()
+            sleep(2)
+        }
+        sleep(4)
+        shot(app, "appstore-02-map-area")
+    }
+
+    /// Scenes 4 and 5 from a Days row, back on Days afterwards.
+    private func captureDayScenes(_ app: XCUIApplication, row: XCUIElement) {
+        // 4 and 5. One day's route in speed colours, then its readings and speed chart.
+        row.tap()
+        let pill = app.staticTexts["day.pill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 20), "a Days row opens its day")
+        sleep(4)
+        shot(app, "appstore-04-day")
+        let details = app.buttons["day.details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 10), "the day offers its details")
+        details.tap()
+        let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "Day details opens")
+        sleep(2)
+        shot(app, "appstore-05-day-details")
+        app.buttons["day.detailsDone"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "Day details closes")
+        app.buttons["day.back"].tap()
+        XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back returns to Days")
+    }
+
+    /// Where the town's loops and streets fall on the fitted all-time map, as a fraction of the window.
+    private static let townOffset = CGVector(dx: 0.26, dy: 0.415)
+
+    /// Waits until the map reports its loaded days, then gives the tiles and the glow a moment to settle.
+    private func waitForMap(_ map: XCUIElement) {
+        let loaded = NSPredicate(format: "value MATCHES %@", "[0-9]+ recorded days?.*")
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: loaded, evaluatedWith: map)], timeout: 45), .completed,
+                       "the map holds the sample days (saw \(map.value as? String ?? "nil"))")
+        sleep(5)
+    }
+
+    private func tab(_ app: XCUIApplication, _ identifier: String, _ title: String) -> XCUIElement {
+        let byIdentifier = app.buttons[identifier]
+        let button = byIdentifier.exists ? byIdentifier : app.tabBars.buttons[title]
+        XCTAssertTrue(button.waitForExistence(timeout: 15), "the \(title) tab shows")
+        return button
+    }
+
+    /// A keep-always PNG of the app's screen; fails when a system alert covers it.
+    private func shot(_ app: XCUIApplication, _ name: String) {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        XCTAssertFalse(springboard.alerts.firstMatch.exists, "no system alert covers \(name)")
+        XCTAssertFalse(app.alerts.firstMatch.exists, "no app alert covers \(name)")
+        let attachment = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation,
+                                       uniformTypeIdentifier: "public.png")
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
