@@ -9,7 +9,7 @@ Order is the storefront order; the map comes first.
 | # | File stem | Screen | Caption (en-GB) |
 |---|---|---|---|
 | 1 | `appstore-01-map` | Map tab, all-time map in speed colours | Everywhere you have been / Every day on one map, coloured by speed |
-| 2 | `appstore-02-map-area` | The same map after two double taps on the routes | Zoom into any area / Routes stay drawn from street to country |
+| 2 | `appstore-02-map-area` | The same map with downtown dragged to the middle, then two double taps (Willow Glen to Japantown) | Zoom into any area / Routes stay drawn from street to country |
 | 3 | `appstore-03-days` | Days tab, newest first | Every day, newest first / Distance and time for each day |
 | 4 | `appstore-04-day` | The second newest day (walk, run and bike) | One day's route / Where you went and how fast |
 | 5 | `appstore-05-day-details` | Day details: readings and speed chart | The day in numbers / Distance, time and a speed chart |
@@ -60,6 +60,7 @@ framed/iphone-6.3/<scene>.png
 framed/manifest.json
 copy.json
 receipts.json
+sample-routes.txt
 ```
 
 ## Receipts
@@ -91,7 +92,8 @@ A commit ending in `+changes` means the app, sources or UI tests had uncommitted
 ## Honesty notes
 
 - Simulator captures of a Debug build, not a physical device. The UI is the real app; the 9:41 status bar is a simulator override.
-- The history is the fictional sample (`DemoHistory`): two weeks of made-up trips laid out procedurally. Its routes sit over Apple's basemap around downtown San Jose (Apple's default simulator area), so public street names of that area show; it is not the owner's location and holds no recorded data.
+- The history is the fictional sample (`DemoHistory`): two weeks of made-up trips between public places around downtown San Jose (Apple's default simulator area): two walks, a run on the Guadalupe River Trail, a bike commute, a ride on the Los Gatos Creek Trail, two town drives and a drive out on I-280. It is not the owner's location and holds no recorded data.
+- The trips follow real streets. On entry the app routes them with Apple Maps (`MapKitDemoRouteResolver`, in memory only, at most 8 s); any trip that cannot be routed keeps its built-in line, baked from OpenStreetMap by `tools/appstore/demo-routes.py` (ODbL, see `NOTICE`). The capture waits 12 s after entering sample data so the Apple Maps lines are drawn, and `export-screenshots.sh` writes the app's log line naming the trips Apple Maps routed to `sample-routes.txt`.
 - Settings no longer shows the red stop badge in sample data (fixed in `App/iOS/Shell/RootView.swift`): a fresh phone has no Location permission, but sample data records nothing and its tracking card shows the sample, not a stop.
 - The "Sample data" label stays visible on the map, Days and Day screens, as customers see it.
 - Trackex is dark only, so there are no light and dark variants.

@@ -4,7 +4,8 @@
 # iphone: builds the app and its UI test bundle under $CLEAN_DEV_BUILDS/trackex, creates a dedicated iPhone 17
 #   Pro Max simulator (1320x2868), boots it once, sets the 9:41 status bar, runs only
 #   TrackexAppStoreScreenshotTests with TRACKEX_APPSTORE_SHOTS=1 and exports its appstore-* attachments untouched
-#   to <out>/originals/iphone/.
+#   to <out>/originals/iphone/, and the app's "sample routes" log line (which trips Apple Maps routed) to
+#   <out>/sample-routes.txt.
 # watch: builds the Watch app, creates a dedicated Apple Watch Ultra simulator (422x514) and runs
 #   tools/e2e/watch-shots.sh on it (watchOS refuses a status bar override, so the watch shows the real time); the status screen goes to <out>/originals/watch/appstore-watch-01-status.png
 #   and the complication renders (not a store size) to <out>/complications/.
@@ -131,6 +132,11 @@ capture_iphone() {
   mkdir -p "$work/attachments"
   xcrun xcresulttool export attachments --path "$work/run.xcresult" --output-path "$work/attachments" >"$work/xcresulttool.log" 2>&1 \
     || { tail -n 20 "$work/xcresulttool.log" >&2; fail "xcresulttool export attachments"; }
+  # Which trips were routed by Apple Maps in this capture (the rest used the baked OpenStreetMap lines).
+  xcrun simctl spawn "$udid" log show --last 1h --style compact \
+    --predicate 'subsystem == "com.magrathean.trackex" AND category == "sample"' >"$work/sample-routes.log" 2>&1 || true
+  grep -h "sample routes:" "$work/sample-routes.log" | tail -n 1 >"$OUT/sample-routes.txt" || true
+  say "$(cat "$OUT/sample-routes.txt" 2>/dev/null || echo "no sample routes line in the log")"
   rm -rf "$OUT/originals/iphone"
   python3 -I "$ROOT/tools/appstore/receipts.py" export "$work/attachments" "$OUT/originals/iphone"
   python3 -I "$ROOT/tools/appstore/receipts.py" receipts "$OUT/originals/iphone" "$RECEIPTS" --kind iphone \

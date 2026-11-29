@@ -30,6 +30,8 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         sample.tap()
         let chip = app.descendants(matching: .any)["map.sampleChip"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 30), "sample data opens on the map")
+        // Entering starts routing the trips with Apple Maps (at most 8 s); the map reads them again once they land.
+        sleep(Self.routeSettleSeconds)
 
         captureMapScenes(app)
 
@@ -62,13 +64,13 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         waitForMap(map)
         shot(app, "appstore-01-map")
 
-        // 2. A closer look at the town: its loops and streets dragged to the middle, then two double taps.
-        // The sample's layout is fixed (DemoHistory): on the fitted map the town sits left of the motorway line.
+        // 2. A closer look at the town: downtown dragged to the middle, then two double taps.
+        // The sample's layout is fixed (DemoHistory): on the fitted map downtown sits right of the I-280 drive west.
         let window = app.windows.firstMatch
         let town = window.coordinate(withNormalizedOffset: Self.townOffset)
         let middle = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        // The drag and the zoom leave the town right of where the drag ends, so it aims left of the middle.
-        town.press(forDuration: 0.1, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.43, dy: 0.45)))
+        // Held at the end so the map does not glide on, then zoomed where it was dropped.
+        town.press(forDuration: 0.1, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 0.5)
         sleep(2)
         for _ in 0..<2 {
             middle.doubleTap()
@@ -99,8 +101,11 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back returns to Days")
     }
 
+    /// The routing budget (`DemoRouteBook.resolve`) plus time for the map to read and draw the new lines.
+    private static let routeSettleSeconds: UInt32 = 12
+
     /// Where the town's loops and streets fall on the fitted all-time map, as a fraction of the window.
-    private static let townOffset = CGVector(dx: 0.26, dy: 0.415)
+    private static let townOffset = CGVector(dx: 0.71, dy: 0.43)
 
     /// Waits until the map reports its loaded days, then gives the tiles and the glow a moment to settle.
     private func waitForMap(_ map: XCUIElement) {
