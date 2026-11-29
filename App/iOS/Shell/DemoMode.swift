@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TrackexCore
 import TrackexHistory
 import TrackexWatchSync
@@ -35,6 +36,7 @@ final class DemoMode {
     @ObservationIgnored private let isFresh: @MainActor () async -> Bool
     @ObservationIgnored private let watchMayRecord: @MainActor () -> Bool
     @ObservationIgnored private let changed: @MainActor () -> Void
+    @ObservationIgnored private let resolveRoutes: @MainActor () -> Void
     @ObservationIgnored private var entering = false
     /// Why the last `enter()` was refused; nil after an entry.
     private(set) var refusal: Refusal?
@@ -48,12 +50,14 @@ final class DemoMode {
 
     /// `isFresh` answers whether this phone may show the sample (`AppServices.sampleEntryAllowed`); `changed`
     /// tells every mounted history reader to read again (`HistoryChanges`); `watchMayRecord` whether the watch's
-    /// last context says it is armed (`watchArmed(_:)`).
+    /// last context says it is armed (`watchArmed(_:)`); `resolveRoutes` starts routing the sample's trips with
+    /// Apple Maps (`routing(_:)`), at launch with the flag on and on every entry.
     init(
         defaults: UserDefaults, sampleData: SampleDataSwitch = SampleDataSwitch(),
         isFresh: @escaping @MainActor () async -> Bool,
         watchMayRecord: @escaping @MainActor () -> Bool = { false },
         changed: @escaping @MainActor () -> Void = { HistoryChanges.post() },
+        resolveRoutes: @escaping @MainActor () -> Void = {},
         arguments: [String] = ProcessInfo.processInfo.arguments
     ) {
         self.defaults = defaults
@@ -61,8 +65,10 @@ final class DemoMode {
         self.isFresh = isFresh
         self.watchMayRecord = watchMayRecord
         self.changed = changed
+        self.resolveRoutes = resolveRoutes
         isOn = defaults.bool(forKey: Self.key) || UITestArguments.value(of: Self.uiTestArgument, in: arguments) == "on"
         sampleData.set(isOn)
+        if isOn { resolveRoutes() }
     }
 
     /// "Try with sample data": true once sample data is on. Refused (false) when the phone is paired, records
@@ -91,6 +97,7 @@ final class DemoMode {
         sampleData.set(true)
         isOn = true
         changed()
+        resolveRoutes()
         return true
     }
 
@@ -110,8 +117,30 @@ final class DemoMode {
     }
 
     /// The shell's sample data, gated on the watch's last context as well (`watchArmed()`).
-    static func shell(defaults: UserDefaults, sampleData: SampleDataSwitch, isFresh: @escaping @MainActor () async -> Bool) -> DemoMode {
-        DemoMode(defaults: defaults, sampleData: sampleData, isFresh: isFresh, watchMayRecord: watchArmed())
+    static func shell(
+        defaults: UserDefaults, sampleData: SampleDataSwitch, routes: DemoRouteBook = AppServices.demoRoutes,
+        isFresh: @escaping @MainActor () async -> Bool
+    ) -> DemoMode {
+        DemoMode(defaults: defaults, sampleData: sampleData, isFresh: isFresh, watchMayRecord: watchArmed(),
+                 resolveRoutes: routing(routes))
+    }
+
+    /// The shell's `resolveRoutes`: routes the sample's trips with Apple Maps in the background (at most 8 s) and,
+    /// when a line changed, tells every reader to read the sample again. A trip it cannot route keeps its baked
+    /// line, so a phone without network still shows the full sample.
+    static func routing(
+        _ routes: DemoRouteBook, resolver: some DemoRouteResolving = MapKitDemoRouteResolver(),
+        changed: @escaping @MainActor () -> Void = { HistoryChanges.post() }
+    ) -> @MainActor () -> Void {
+        {
+            Task {
+                let swapped = await routes.resolve(with: resolver)
+                // Names only: which trips the screenshots and App Review see along Apple Maps routes.
+                let names = routes.resolvedNames.joined(separator: ",")
+                sampleLog.notice("sample routes: \(swapped) swapped; from Apple Maps: \(names, privacy: .public)")
+                if swapped > 0 { changed() }
+            }
+        }
     }
 
     /// The shell's `watchMayRecord`: the last context the watch sent says it is armed.
@@ -122,6 +151,8 @@ final class DemoMode {
     /// Whether sample data is on in this process, for screens without the model at hand.
     static var isOnNow: Bool { ShellLauncher.shared.model?.services.demo.isOn == true }
 }
+
+private let sampleLog = Logger(subsystem: "com.magrathean.trackex", category: "sample")
 
 /// The zones the history screens (map, Days) draw and clip with: none while sample data is on, so a real zone
 /// never clips the sample (`SampleSwitchedZones.forReaders`).

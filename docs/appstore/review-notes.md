@@ -10,7 +10,7 @@ Trackex records the owner's location history and shows it as an all-time map. Hi
 To review without a hub (recommended):
 1. Install and open the app on a fresh device. The first page is "Welcome to Trackex".
 2. Tap "Try with sample data".
-3. The app opens on the Map tab with a "Sample data" label: two weeks of fictional walks, runs, bike rides and drives in a made-up town. Open the Days tab and any day to see its route, distance and speed.
+3. The app opens on the Map tab with a "Sample data" label: two weeks of fictional walks, a run, bike rides and drives along real streets in San Jose; no real person's data. With a network connection the trips are routed by Apple Maps; offline they use built-in routes. Open the Days tab and any day to see its route, distance and speed.
 4. While sample data is on, nothing is recorded or uploaded and Health and GPX imports are off. To leave it, open Settings and tap "Connect your own hub", which returns to the hub setup step.
 
 The sample is offered only on a fresh install that has never been paired or recorded anything.

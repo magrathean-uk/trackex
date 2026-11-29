@@ -100,6 +100,34 @@ import TrackexHistory
     }
 }
 
+/// The sample's trips are routed with Apple Maps when sample data starts: on entry and at a launch with the flag
+/// saved, never on a refused entry or with sample data off.
+@MainActor @Suite struct DemoModeRoutingTests {
+    private final class Count {
+        var value = 0
+    }
+
+    @Test func routesAreResolvedOnEntryAndAtALaunchWithTheFlagOn() async {
+        let name = "trackex.demo-routing.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        let routing = Count()
+        var fresh = false
+        let demo = DemoMode(defaults: defaults, isFresh: { fresh }, changed: {},
+                            resolveRoutes: { routing.value += 1 }, arguments: [])
+        #expect(routing.value == 0)
+        #expect(await demo.enter() == false)
+        #expect(routing.value == 0)
+        fresh = true
+        #expect(await demo.enter())
+        #expect(routing.value == 1)
+
+        let relaunched = DemoMode(defaults: defaults, isFresh: { true }, changed: {},
+                                  resolveRoutes: { routing.value += 1 }, arguments: [])
+        #expect(relaunched.isOn && routing.value == 2)
+    }
+}
+
 /// The shell's wiring of sample data (B6-WIRE): leaving reopens onboarding at Hub setup (page 4) on the fresh
 /// phone sample data needs, and a relaunch resumes there too.
 @MainActor @Suite struct DemoModeShellTests {

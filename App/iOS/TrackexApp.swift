@@ -181,24 +181,32 @@ struct AppServices {
         { !sampleData.isOn && zonesSettled() }
     }
 
+    /// The sample's trips for this process: baked lines at once, Apple Maps routes once `DemoMode` resolved them.
+    static let demoRoutes = DemoRouteBook()
+
     /// The features' environment with every seam sample data affects switched (`DemoMode`), and deletions
     /// announced to every reader (`BroadcastingDeletions`). The import sink stays the store's own: imports cast
     /// it to its preview and undo seams; `ImportRuntime` refuses every import while sample data is on.
-    static func switched(by sampleData: SampleDataSwitch, _ base: AppEnvironment) -> AppEnvironment {
+    static func switched(
+        by sampleData: SampleDataSwitch, routes: DemoRouteBook = demoRoutes, _ base: AppEnvironment
+    ) -> AppEnvironment {
         var environment = base
         environment.pointSink = SampleSwitchedSink(real: base.pointSink, sampleData: sampleData)
         environment.zones = SampleSwitchedZones(real: base.zones, sampleData: sampleData)
         environment.outbox = SampleSwitchedOutbox(real: base.outbox, sampleData: sampleData)
         environment.deletions = BroadcastingDeletions(
             base: SampleSwitchedDeletions(real: base.deletions, sampleData: sampleData))
-        environment.history = switchedHistory(base.history, sampleData: sampleData)
+        environment.history = switchedHistory(base.history, sampleData: sampleData, routes: routes)
         environment.routeTiles = base.routeTiles.map { SampleSwitchedRouteTiles(real: $0, sampleData: sampleData) }
         return environment
     }
 
     /// The history the features read: the owner's, or the in-memory sample while sample data is on.
-    static func switchedHistory(_ history: any HistoryReading, sampleData: SampleDataSwitch) -> any HistoryReading {
-        let sample = DemoHistory(today: DemoHistory.today(), utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60)
+    static func switchedHistory(
+        _ history: any HistoryReading, sampleData: SampleDataSwitch, routes: DemoRouteBook
+    ) -> any HistoryReading {
+        let sample = DemoHistory(
+            today: DemoHistory.today(), utcOffsetMinutes: TimeZone.current.secondsFromGMT() / 60, routes: routes)
         return SampleSwitchedHistory(real: history, sample: sample, sampleData: sampleData)
     }
 
