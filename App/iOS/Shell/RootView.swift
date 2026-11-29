@@ -40,8 +40,10 @@ private struct MainTabs: View {
     @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Never in sample data: nothing records there, and its tracking card shows the sample, not a stop.
     private var stopCause: MapStopCause? {
-        MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
+        guard !model.services.demo.isOn else { return nil }
+        return MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
     }
 
     private var selection: Binding<AppTab> {
