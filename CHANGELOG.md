@@ -2,9 +2,7 @@
 
 All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The app and the hub share one version number.
 
-## [1.0.0] - Unreleased
-
-The date is set by the release tag.
+## [1.0.0] - 2026-11-29
 
 ### Added
 
