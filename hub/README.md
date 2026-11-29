@@ -13,7 +13,7 @@ The Trackex hub: one Rust binary with a SQLite database that receives the phone'
 | `packaging/macos/` | the app's Info.plist template |
 | `pyproject.toml`, `packaging/pypi/` | the PyPI package (maturin) and its readme |
 | `packaging/linux/` | the Debian package (unit, `/usr/bin` wrapper, maintainer scripts) and the Docker entrypoint |
-| `packaging/trackex-hub.service` | the unit of the private WireGuard deployment |
+| `packaging/trackex-hub.service` | a systemd unit for a native install under its own `trackex` user, with the sandboxing options and the config in `/etc/trackex-hub/config.toml` (the Debian package ships its own unit) |
 | `Dockerfile`, `compose.yaml`, `.dockerignore` | the Docker image and its compose file |
 | `scripts/` | build, release and smoke scripts; `scripts/tests/` tests them |
 
