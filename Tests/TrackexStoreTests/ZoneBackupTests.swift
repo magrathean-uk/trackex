@@ -260,16 +260,17 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
     @Test func aSyncBetweenReadAndWriteConvergesOnTheNextWrite() async throws {
         let vault = MemoryVault()
         let (storeA, backupA) = try phone(vault)
-        let (storeB, backupB) = try phone(vault)
         let a = backupZone("A"), b = backupZone("B", metresNorth: 900)
-        let other = vault.kept
+        let storeB = try PhoneStore.inMemory()
+        try await storeB.zoneStore.save(b)
+        let backupB = ZoneBackup(store: storeB, vault: vault, noZonesConfirmed: { false })
+        backupB.attach()
         vault.afterNextLoad {
-            // B's edit reaches the item just after A read it.
-            Task { try? await storeB.zoneStore.save(b) }
-            for _ in 0..<500 where vault.kept == other { usleep(1000) }
+            // B's pending local edit reaches the item after A's read, before A can write.
+            #expect(backupB.sync().backup == .saved)
+            #expect(vault.kept?.zones == [b])
         }
         try await storeA.zoneStore.save(a)
-        for _ in 0..<500 where try await storeB.zoneStore.zones().isEmpty { try await Task.sleep(for: .milliseconds(2)) }
         #expect(try await storeB.zoneStore.zones() == [b])
         #expect(vault.kept?.zones == [a])
         backupB.sync()
