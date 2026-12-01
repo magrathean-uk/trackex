@@ -22,9 +22,9 @@ import TrackexCore
 
         _ = try await store.pointSink.commit(track(from: 600, count: 3), origin: .phone, endOfStream: true)
         let second = try #require(try await store.formBatch())
-        #expect(try store.withCurrentBatch(second.id) { $0.points }.count == 3)
+        #expect(try store.withCurrentBatch(second.id) { $0 }.count == 3)
         #expect(try await store.pendingPoints().count == 4, "batch A is not this handoff's to read")
-        #expect(try store.withCurrentBatch(first.id) { $0.points }.isEmpty, "A's own handoff withdraws it")
+        #expect(try store.withCurrentBatch(first.id) { $0 }.isEmpty, "A's own handoff withdraws it")
     }
 
     @Test func theHandoffRecheckReadsOneBatchThroughItsIndex() async throws {

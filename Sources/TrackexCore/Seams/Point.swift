@@ -58,6 +58,8 @@ public struct Point: Sendable, Hashable {
     /// undo on the hub removes only rows its own run wrote; nil for tracking points and for imports read
     /// back from anywhere but an upload batch.
     public var importRun: String?
+    /// Stored upload ownership, or the original device ID when replaying a submitted body.
+    public var uploadDeviceID: String?
 
     public init(
         timestamp: Date,
@@ -73,7 +75,8 @@ public struct Point: Sendable, Hashable {
         synthetic: Bool = false,
         breakBefore: Bool = false,
         keep: Bool = false,
-        importRun: String? = nil
+        importRun: String? = nil,
+        uploadDeviceID: String? = nil
     ) {
         self.timestamp = timestamp
         self.utcOffsetMinutes = utcOffsetMinutes
@@ -89,6 +92,7 @@ public struct Point: Sendable, Hashable {
         self.breakBefore = breakBefore
         self.keep = keep
         self.importRun = importRun
+        self.uploadDeviceID = uploadDeviceID
     }
 
     public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }

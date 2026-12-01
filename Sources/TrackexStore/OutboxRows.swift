@@ -68,7 +68,7 @@ extension PhoneStore {
 
     /// The points of one batch operation, in commit order, each import point with its run's token.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
-        try await writer.read { db in try Self.batchUpload(id, db).points }
+        try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
     /// The one handoff of a batch to a transport (round 4 blocker 1). Runs `body` with the batch's points as they
@@ -80,7 +80,7 @@ extension PhoneStore {
     /// process), so its mark is cleared before the recheck. No deletion or import undo commits between the read and
     /// the task either (DEC-060). Synchronous on purpose: nothing can suspend between the read and the task.
     public func withCurrentBatch<T>(
-        _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
+        _ id: Int64, _ body: ([Point]) throws -> T
     ) throws -> T {
         let nowMs = clock().storeMilliseconds
         return try writer.write { db in
@@ -168,29 +168,24 @@ extension PhoneStore {
     }
 
     /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
-    /// install each watch point came from (by timestamp, which names one watch point in the store), so each goes out
+    /// install each watch point came from on the point itself, so each goes out
     /// under its own `device_id` (DEC-059). A watch point stored before that has none and goes out under the phone
     /// install.
-    public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
+    public func batchUpload(_ id: Int64) async throws -> [Point] {
         try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
-    private static func batchUpload(_ id: Int64, _ db: Database) throws -> (points: [Point], watchInstalls: [Date: String]) {
-        var watchInstalls: [Date: String] = [:]
-        let points = try Row.fetchAll(db, sql: """
-            SELECT \(PointRows.columns), point.watch_install, import_run.token AS import_token
+    private static func batchUpload(_ id: Int64, _ db: Database) throws -> [Point] {
+        try Row.fetchAll(db, sql: """
+            SELECT \(PointRows.columns), import_run.token AS import_token
             FROM point JOIN pending_upload ON pending_upload.point_id = point.id
             LEFT JOIN import_run ON import_run.id = point.import_id
             WHERE pending_upload.batch_id = ? ORDER BY point.id
             """, arguments: [id]).map { row in
             var point = PointRows.point(row)
             point.importRun = row["import_token"]
-            if point.source == .watch, let install: String = row["watch_install"] {
-                watchInstalls[point.timestamp] = install
-            }
             return point
         }
-        return (points, watchInstalls)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.

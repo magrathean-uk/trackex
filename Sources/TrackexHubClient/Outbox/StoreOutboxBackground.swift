@@ -157,7 +157,7 @@ extension StoreOutbox {
     /// The head batch is with the background uploader. While its task is young or its completion is
     /// being settled this throws `OutboxWaiting` (a young task gets a check at its stale age). Once
     /// the task is older than `staleUploadAge` and the body file it submitted can be read and decoded,
-    /// that exact body is sent once through `HubAPI.ingest` (a freshly pinned connection), even when
+    /// the records are sent once through `HubAPI.ingest` (a freshly pinned connection), even when
     /// a deletion has since emptied the batch, so a following hub delete covers every point the task
     /// could still deliver. On success the batch is acknowledged, and only then is the stale task
     /// cancelled. A permanent refusal does not settle what the task itself will do, so the refusal's
@@ -183,11 +183,13 @@ extension StoreOutbox {
         guard let body = await uploader.submittedBody(operation), let records = try? OverlandCodec.decode(body) else {
             throw OutboxWaiting()
         }
-        // The exact body again, each point under the device_id it carried (a watch point's is its watch install).
-        let points = records.map(\.point)
-        var watchInstalls: [Date: String] = [:]
-        for record in records where record.point.source == .watch { watchInstalls[record.point.timestamp] = record.deviceID }
-        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
+        // Each record goes out under the device_id carried by the submitted body.
+        let points = records.map { record in
+            var point = record.point
+            point.uploadDeviceID = record.deviceID
+            return point
+        }
+        let identity = UploadIdentity(install: deviceID)
         rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {

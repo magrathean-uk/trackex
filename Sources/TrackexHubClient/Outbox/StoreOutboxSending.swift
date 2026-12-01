@@ -37,9 +37,9 @@ extension StoreOutbox {
     func submitInProcess(_ operation: Int64) throws -> Task<Void, any Error>? {
         let deviceID = deviceID
         return try store.withCurrentBatch(operation) { current in
-            guard !current.points.isEmpty else { return nil }
-            let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
-            return Task { try await self.foregroundUpload(operation, points: current.points, identity: identity) }
+            guard !current.isEmpty else { return nil }
+            let identity = UploadIdentity(install: deviceID)
+            return Task { try await self.foregroundUpload(operation, points: current, identity: identity) }
         }
     }
 
@@ -87,9 +87,9 @@ extension StoreOutbox {
         let prepared = try await uploader.prepare(operation)
         let deviceID = deviceID
         let started = try store.withCurrentBatch(operation) { current -> Bool in
-            guard !current.points.isEmpty else { return false }
-            let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
-            try uploader.start(prepared, operation: operation, points: current.points, identity: identity)
+            guard !current.isEmpty else { return false }
+            let identity = UploadIdentity(install: deviceID)
+            try uploader.start(prepared, operation: operation, points: current, identity: identity)
             return true
         }
         guard started else {

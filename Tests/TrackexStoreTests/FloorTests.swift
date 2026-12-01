@@ -174,14 +174,14 @@ import TrackexCore
 
         let batch = try #require(try await store.formBatch())
         let upload = try await store.batchUpload(batch.id)
-        #expect(upload.points == (try await store.batchPoints(batch.id)))
-        #expect(upload.points.count == 6)
-        for point in upload.points {
+        #expect(upload == (try await store.batchPoints(batch.id)))
+        #expect(upload.count == 6)
+        for point in upload {
             let expected: String? = switch point.source {
-            case .watch: first.contains(point) ? watchInstall.uuidString : other.uuidString
+            case .watch: first.contains { $0.timestamp == point.timestamp } ? watchInstall.uuidString : other.uuidString
             default: nil
             }
-            #expect(upload.watchInstalls[point.timestamp] == expected)
+            #expect(point.uploadDeviceID == expected)
         }
     }
 }

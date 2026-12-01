@@ -239,8 +239,8 @@ import TrackexCore
         #expect(points.filter { $0.source == .gpx }.allSatisfy { $0.importRun == gpxToken })
         #expect(points.filter { $0.source == .health }.allSatisfy { $0.importRun == healthToken })
         #expect(gpxToken != healthToken)
-        #expect(try await store.batchUpload(batch.id).points == points, "the upload read carries the same tokens")
-        #expect(try store.withCurrentBatch(batch.id) { $0.points } == points)
+        #expect(try await store.batchUpload(batch.id) == points, "the upload read carries the same tokens")
+        #expect(try store.withCurrentBatch(batch.id) { $0 } == points)
     }
 
     @Test func theCurrentBatchLeavesOutPointsUndoneAfterItWasRead() async throws {
@@ -254,7 +254,7 @@ import TrackexCore
 
         let run = try #require(try await store.importRuns().first)
         try await store.undoImport(run.id)
-        let current = try store.withCurrentBatch(batch.id) { $0.points }
+        let current = try store.withCurrentBatch(batch.id) { $0 }
         #expect(current.count == 4)
         #expect(current.allSatisfy { $0.source == .phone })
     }

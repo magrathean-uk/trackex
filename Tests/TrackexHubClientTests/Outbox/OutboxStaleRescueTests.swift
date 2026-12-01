@@ -149,6 +149,39 @@ struct OutboxStaleRescueTests {
         #expect(try await deletions.pending().isEmpty)
     }
 
+    @Test func equalTimeWatchInstallsSurviveMaterialisationSubmissionAndRescue() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            gate.wait()
+            return .json(200, okReply)
+        }
+        let rig = try UploadRig(stub, pin: certificate.pin)
+        let first = UUID()
+        let second = UUID()
+        var watch = try JSONDecoder().decode(Point.self, from: Data(contentsOf: fixture("watch/valid/point--watch-fix.json")))
+        watch.source = .watch
+        for install in [first, second] {
+            let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            #expect(try await rig.store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
+        }
+        let expected = Set([first.uuidString, second.uuidString])
+        let pending = try await rig.store.pendingPoints()
+        #expect(Set(pending.map { UploadIdentity(install: outboxDeviceID).deviceID(for: $0) }) == expected)
+        let batch = try #require(try await rig.store.formBatch())
+        let materialised = try await rig.store.batchPoints(batch.id)
+        #expect(Set(materialised.map { UploadIdentity(install: outboxDeviceID).deviceID(for: $0) }) == expected)
+        await rig.outbox.flush()
+        try await eventually("submitted") { stub.requests.count == 1 }
+        let submitted = try OverlandCodec.decode(try #require(stub.requests.first).body)
+        #expect(Set(submitted.map(\.deviceID)) == expected)
+        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
+        await rig.outbox.flush()
+        let rescued = await rig.hub.stored.keys.filter { $0.source == .watch }
+        #expect(Set(rescued.map(\.device)) == expected)
+    }
+
     @Test func aStaleTaskOfABatchADeletionEmptiedNoLongerBlocksTheQueue() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)

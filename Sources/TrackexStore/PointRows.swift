@@ -7,7 +7,7 @@ enum PointRows {
     static let columns = """
         point.id, point.t_ms, point.utc_offset_min, point.lat, point.lon, point.altitude,
         point.horizontal_accuracy, point.speed, point.course, point.source, point.event,
-        point.synthetic, point.break_before, point.keep
+        point.synthetic, point.break_before, point.keep, point.watch_install
         """
 
     /// Inserts the point; nil when its local identity is already stored. `watchInstall` is the
@@ -45,7 +45,8 @@ enum PointRows {
             event: event.flatMap(PointEvent.init(rawValue:)),
             synthetic: row["synthetic"],
             breakBefore: row["break_before"],
-            keep: row["keep"])
+            keep: row["keep"],
+            uploadDeviceID: source == PointSource.watch.rawValue ? row["watch_install"] : nil)
     }
 }
 

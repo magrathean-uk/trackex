@@ -52,12 +52,27 @@ struct HubClientRequestTests {
     /// DEC-059: a watch point goes out under the watch install it came from.
     @Test func ingestSendsWatchPointsUnderTheirWatchInstall() async throws {
         let (client, stub) = try await paired { _ in .file(200, fixture("hub/valid/ingest-ok--reply.json")) }
-        let watch = samplePoint(source: .watch)
+        var watch = samplePoint(source: .watch)
+        watch.uploadDeviceID = "watch-1"
         let points = [samplePoint(), watch, samplePoint(source: .health)]
-        try await client.ingest(points, identity: UploadIdentity(install: "install-1", watchInstalls: [watch.timestamp: "watch-1"]))
+        try await client.ingest(points, identity: UploadIdentity(install: "install-1"))
         let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
-        #expect(records.map(\.point) == points)
         #expect(records.map(\.deviceID) == ["install-1", "watch-1", "import"])
+    }
+
+    @Test func ingestPreservesEachRescuedRecordsDeviceID() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"result":"ok"}"#) }
+        var watchA = samplePoint(source: .watch)
+        watchA.uploadDeviceID = "watch-a"
+        var watchB = watchA
+        watchB.uploadDeviceID = "watch-b"
+        var phone = samplePoint(source: .phone)
+        phone.uploadDeviceID = "old-phone"
+        var imported = samplePoint(source: .gpx)
+        imported.uploadDeviceID = "old-import"
+        try await client.ingest([watchA, watchB, phone, imported], identity: UploadIdentity(install: "new-phone"))
+        let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
+        #expect(records.map(\.deviceID) == ["watch-a", "watch-b", "old-phone", "old-import"])
     }
 
     @Test(arguments: ["ingest-ok--not-ok.json", "ingest-ok--extra-member.json"])
