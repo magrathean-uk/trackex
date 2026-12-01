@@ -5,6 +5,23 @@ import TrackexCore
 
 /// `GRDBPointSink.preview` (the import preview's dry run) predicts the commit and writes nothing.
 @Suite struct CommitPreviewTests {
+    @Test func watchPreviewUsesInstallIdentityForStoredAndSeenKeys() async throws {
+        let store = try PhoneStore.inMemory()
+        let a = UUID(), b = UUID()
+        let point = makePoint(0, source: .watch)
+        let firstOrigin = PointOrigin.watch(WatchBatchKey(installID: a, seq: 1))
+        let secondOrigin = PointOrigin.watch(WatchBatchKey(installID: b, seq: 1))
+        let first = try await store.pointSink.preview([point], origin: firstOrigin)
+        let second = try await store.pointSink.preview([point], origin: secondOrigin, excluding: Set(first.keys))
+        #expect(first.receipt.stored == 1)
+        #expect(second.receipt.stored == 1)
+        _ = try await store.pointSink.commit([point], origin: firstOrigin, endOfStream: true)
+        let after = try await store.pointSink.preview([point], origin: secondOrigin)
+        #expect(after.receipt.stored == 1)
+        let duplicate = try await store.pointSink.preview([point], origin: firstOrigin)
+        #expect(duplicate.receipt.duplicates == 1)
+    }
+
     @Test func previewMatchesTheCommitAndWritesNothing() async throws {
         let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 86_400 * 3))
         let store = try PhoneStore.inMemory(clock: clock.function)

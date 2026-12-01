@@ -98,12 +98,14 @@ public actor HistoryStore: HistoryReading {
     /// The points pending after the read, plus those pending before it that have left the outbox since (uploaded
     /// during the read), except any an import undo removed meanwhile. Each key once.
     static func pendingUnion(early: [Point], late: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        struct Key: Hashable { let ms: Int64; let source: PointSource }
-        let lateKeys = Set(late.map { Key(ms: $0.milliseconds, source: $0.source) })
-        let undoneKeys = Set(undone.map { Key(ms: $0.milliseconds, source: $0.source) })
+        struct Key: Hashable { let ms: Int64; let source: PointSource; let install: String? }
+        func key(_ point: Point) -> Key { Key(ms: point.milliseconds, source: point.source, install: point.source == .watch ? point.uploadDeviceID : nil) }
+        let lateKeys = Set(late.map(key))
+        let undoneKeys = Set(undone.map { Key(ms: $0.milliseconds, source: $0.source, install: nil) })
         let gone = early.filter { point in
-            let key = Key(ms: point.milliseconds, source: point.source)
-            return !lateKeys.contains(key) && !undoneKeys.contains(key)
+            let localKey = key(point)
+            let undoKey = Key(ms: point.milliseconds, source: point.source, install: nil)
+            return !lateKeys.contains(localKey) && !undoneKeys.contains(undoKey)
         }
         return gone + late
     }

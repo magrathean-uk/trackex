@@ -87,17 +87,19 @@ extension HistoryStore {
         }
     }
 
-    /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
-    /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
+    /// Hub points in reply order, plus pending points, ordered by timestamp and source priority. Old hub
+    /// detail has no Watch install identity, so its Watch points cannot suppress ambiguous pending rows.
     static func merge(_ hubPoints: [Point], pending: [Point]) -> [Point] {
         struct Key: Hashable { let ms: Int64; let source: PointSource }
         func key(_ p: Point) -> Key { Key(ms: Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()), source: p.source) }
         let known = Set(hubPoints.map(key))
-        let extra = pending.filter { !known.contains(key($0)) }
+        let extra = pending.filter { $0.source == .watch || !known.contains(key($0)) }
         guard !extra.isEmpty else { return hubPoints }
-        return (hubPoints + extra).sorted { a, b in
-            a.timestamp != b.timestamp ? a.timestamp < b.timestamp : a.source.priority < b.source.priority
-        }
+        return (hubPoints + extra).enumerated().sorted { a, b in
+            if a.element.timestamp != b.element.timestamp { return a.element.timestamp < b.element.timestamp }
+            if a.element.source.priority != b.element.source.priority { return a.element.source.priority < b.element.source.priority }
+            return a.offset < b.offset
+        }.map(\.element)
     }
 }
 

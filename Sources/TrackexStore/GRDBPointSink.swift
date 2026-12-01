@@ -180,7 +180,7 @@ public struct GRDBPointSink: PointSink {
                 }
             } else {
                 receipt.duplicates += 1
-                if let stored = try Self.breakCarrier(of: p, db) { duplicateBreaks.append(stored) }
+                if let stored = try Self.breakCarrier(of: p, watchInstall: watchInstall, db) { duplicateBreaks.append(stored) }
             }
         }
         receipt.stored += ids.count
@@ -199,7 +199,7 @@ public struct GRDBPointSink: PointSink {
             try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
         }
         try store.step(.pendingRowsWritten)
-        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], db)
+        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
 
         for gap in areaGaps {
             try Self.breakAfter(gap, state: &state, db)
@@ -212,20 +212,20 @@ public struct GRDBPointSink: PointSink {
     /// adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded here
     /// too, so a withdrawn copy passes it to a fix later in the same delivery whatever the wire order (round 4
     /// medium 1).
-    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], _ db: Database) throws {
+    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, _ db: Database) throws {
         for id in duplicates { try PhoneStore.markBreak(id, db) }
-        if !late.isEmpty { try breakLateEdges(late, db) }
+        if !late.isEmpty { try breakLateEdges(late, watchInstall: watchInstall, db) }
     }
 
     /// The stored row a duplicate's break goes onto, when the copy carries one: the stored row keeps its key, and a
     /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
     /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
     /// medium 1).
-    private static func breakCarrier(of p: Point, _ db: Database) throws -> Int64? {
+    private static func breakCarrier(of p: Point, watchInstall: String?, _ db: Database) throws -> Int64? {
         guard p.breakBefore else { return nil }
         return try Int64.fetchOne(
-            db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
-            arguments: [p.timestamp.storeMilliseconds, p.source.rawValue])
+            db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",
+            arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
 
     // MARK: Import preview
@@ -239,17 +239,19 @@ public struct GRDBPointSink: PointSink {
         _ points: [Point], origin: PointOrigin, endOfStream: Bool = true, excluding seen: Set<StoredPointKey> = []
     ) async throws -> CommitPreview {
         let stream = Self.streamKey(origin)
+        let watchInstall: String?
+        if case .watch(let batch) = origin { watchInstall = batch.installID.uuidString } else { watchInstall = nil }
         return try await store.writer.read { db in
-            let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
+            let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
             let kept = try Self.tombstoneFiltered(filtered.points, db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone
             result.receipt.droppedByTombstone = filtered.points.count - kept.count
             var added: Set<StoredPointKey> = []
-            let statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM point WHERE t_ms = ? AND source = ?)")
+            let statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?))")
             for p in kept {
-                let key = StoredPointKey(p)
-                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue]) ?? false
+                let key = StoredPointKey(p, watchInstall: watchInstall)
+                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) ?? false
                 if stored || seen.contains(key) || !added.insert(key).inserted {
                     result.receipt.duplicates += 1
                 } else {
@@ -335,14 +337,16 @@ public struct GRDBPointSink: PointSink {
     }
 }
 
-/// A stored point's idempotency key on the phone: (timestamp in milliseconds, source).
+/// A stored point's idempotency key on the phone, including a known Watch install.
 public struct StoredPointKey: Sendable, Hashable {
     public var milliseconds: Int64
     public var source: PointSource
+    public var watchInstall: String?
 
-    public init(_ point: Point) {
+    public init(_ point: Point, watchInstall: String? = nil) {
         milliseconds = point.timestamp.storeMilliseconds
         source = point.source
+        self.watchInstall = point.source == .watch ? watchInstall : nil
     }
 }
 

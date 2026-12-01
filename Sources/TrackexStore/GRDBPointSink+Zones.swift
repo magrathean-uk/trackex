@@ -40,7 +40,7 @@ extension GRDBPointSink {
     /// A late watch batch was filtered on its own, but it lies between stored points of its source: an edge from
     /// the stored predecessor to its first point, or from its last point to the stored successor, that crosses a
     /// zone gets a break on the later end, or history would join them through the zone (round 2 review).
-    static func breakLateEdges(_ kept: [Point], _ db: Database) throws {
+    static func breakLateEdges(_ kept: [Point], watchInstall: String?, _ db: Database) throws {
         guard let first = kept.first, let last = kept.last else { return }
         let circles = try GRDBZoneStore.circles(db)
         guard !circles.isEmpty else { return }
@@ -59,8 +59,8 @@ extension GRDBPointSink {
             arguments: [source, first.timestamp.storeMilliseconds]),
             crosses(Coordinate(latitude: before["lat"], longitude: before["lon"]), first.coordinate),
             let id = try Int64.fetchOne(
-                db, sql: "SELECT id FROM point WHERE source = ? AND t_ms = ?",
-                arguments: [source, first.timestamp.storeMilliseconds]) {
+                db, sql: "SELECT id FROM point WHERE source = ? AND t_ms = ? AND (source != 'watch' OR watch_install IS ?)",
+                arguments: [source, first.timestamp.storeMilliseconds, watchInstall]) {
             try PhoneStore.markBreak(id, db)
         }
     }
