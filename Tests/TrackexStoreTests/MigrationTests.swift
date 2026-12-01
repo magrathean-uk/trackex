@@ -145,31 +145,39 @@ import TrackexCore
     @Test func upgradePreservesReferencesAndSeparatesWatchInstalls() throws {
         let queue = try DatabaseQueue()
         try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")
+        let watch = makePoint(0, source: .watch)
+        let ms = Int64((watch.timestamp.timeIntervalSince1970 * 1_000).rounded())
         try queue.write { db in
             try db.execute(sql: """
+                INSERT INTO import_run (id, token, source, title, created_ms, first_day, last_day, point_count)
+                VALUES (12, 'health-fixture', 'health', 'Fixture', 4, '2026-03-01', '2026-03-01', 1);
                 INSERT INTO point (id, t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy, speed, course,
                     source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn)
-                VALUES (7, 1, 0, '1970-01-01', 10, -30, 5, 1, 0, 'watch', 'arrived', 0, 1, 1, 12, NULL, 1),
-                       (90, 2, 0, '1970-01-01', 10, -30, 5, 1, 0, 'phone', NULL, 0, 0, 0, NULL, NULL, 0);
+                VALUES (7, ?, 0, '2026-03-01', 10, -30, 5, 0, 0, 'watch', 'arrived', 0, 1, 1, NULL, NULL, 0),
+                       (8, ?, 0, '2026-03-01', 10, -30, 5, 1, 0, 'health', NULL, 0, 0, 0, 12, NULL, 1),
+                       (90, ?, 0, '2026-03-01', 10, -30, 5, 1, 0, 'phone', NULL, 0, 0, 0, NULL, NULL, 0);
                 DELETE FROM point WHERE id = 90;
                 INSERT INTO marker (point_id, event) VALUES (7, 'arrived');
                 INSERT INTO outbox_operation (id, kind, created_ms, state, acked_ms) VALUES (3, 'batch', 4, 'queued', 5);
                 INSERT INTO pending_upload (point_id, batch_id) VALUES (7, 3);
                 INSERT INTO watch_ack (install_id, acked_seq, committed_seq) VALUES ('a', 8, 6);
-                """)
+                """, arguments: [ms, ms, ms])
         }
         _ = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
         try queue.write { db in
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM pragma_foreign_key_check") == 0)
-            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM point WHERE id = 7 AND watch_install IS NULL AND import_id = 12 AND upload_withdrawn = 1 AND break_before = 1 AND keep = 1") == 1)
+            #expect(try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM point WHERE id = 7 AND watch_install IS NULL AND break_before = 1 AND keep = 1"
+            ) == 1)
+            #expect(try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM point WHERE id = 8 AND import_id = 12 AND upload_withdrawn = 1"
+            ) == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM marker JOIN pending_upload USING (point_id) WHERE point_id = 7 AND batch_id = 3") == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'a'") == 6)
-            let watch = makePoint(0, source: .watch)
             let a = try PointRows.insert(watch, watchInstall: "a", db)
             let b = try PointRows.insert(watch, watchInstall: "b", db)
             #expect(a != nil && b != nil && a != b)
             #expect(try PointRows.insert(watch, watchInstall: "a", db) == nil)
-            #expect(try PointRows.insert(watch, db) != nil)
             #expect(try PointRows.insert(watch, db) == nil)
             let phone = makePoint(0, source: .phone)
             #expect(try PointRows.insert(phone, watchInstall: "a", db) != nil)

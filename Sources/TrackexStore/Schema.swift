@@ -300,12 +300,19 @@ enum Schema {
                     break_before INTEGER NOT NULL, keep INTEGER NOT NULL, import_id INTEGER,
                     watch_install TEXT, upload_withdrawn INTEGER NOT NULL DEFAULT 0
                 );
-                INSERT INTO point_new SELECT * FROM point;
+                INSERT INTO point_new (
+                    id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course,
+                    source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn
+                )
+                SELECT id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course,
+                       source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn
+                FROM point;
                 DROP TABLE point;
                 ALTER TABLE point_new RENAME TO point;
                 CREATE INDEX point_day ON point(day);
                 CREATE INDEX point_lat_lon ON point(lat, lon);
                 CREATE INDEX point_import ON point(import_id) WHERE import_id IS NOT NULL;
+                CREATE INDEX point_time_source ON point(t_ms, source);
                 CREATE UNIQUE INDEX point_identity_unknown ON point(t_ms, source)
                     WHERE source != 'watch' OR watch_install IS NULL;
                 CREATE UNIQUE INDEX point_identity_watch ON point(t_ms, source, watch_install)
