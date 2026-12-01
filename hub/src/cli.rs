@@ -1372,7 +1372,17 @@ mod owner_tests {
         write(&older, "older");
         let fresh = dir.join("trackex-20260101T000000Z.sqlite");
         write(&fresh, "fresh");
+        let initial = std::fs::metadata(&database).unwrap();
+        let initial_owner = (initial.uid(), initial.gid());
         std::os::unix::fs::chown(&database, Some(uid), Some(gid)).unwrap();
+        let actual = std::fs::metadata(&database).unwrap();
+        let actual_owner = (actual.uid(), actual.gid());
+        if actual_owner == initial_owner && actual_owner != (uid, gid) {
+            eprintln!("skipped: fixture filesystem did not apply ownership change");
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert_eq!(actual_owner, (uid, gid), "database fixture ownership");
         let before = std::fs::metadata(&older).unwrap().gid();
 
         hand_run_files_to_owner(&dir, true, Some(&fresh), &database).unwrap();
