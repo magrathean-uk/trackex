@@ -10,7 +10,7 @@ enum PointRows {
         point.synthetic, point.break_before, point.keep
         """
 
-    /// Inserts the point; nil when its idempotency key (timestamp, source) is already stored. `watchInstall` is the
+    /// Inserts the point; nil when its local identity is already stored. `watchInstall` is the
     /// watch install a watch point came from (its upload `device_id`, DEC-059).
     static func insert(_ p: Point, watchInstall: String? = nil, _ db: Database) throws -> Int64? {
         try db.execute(
@@ -18,7 +18,8 @@ enum PointRows {
                 INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy,
                                    speed, course, source, event, synthetic, break_before, keep, watch_install)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (t_ms, source) DO NOTHING
+                ON CONFLICT (t_ms, source) WHERE source != 'watch' OR watch_install IS NULL DO NOTHING
+                ON CONFLICT (t_ms, source, watch_install) WHERE source = 'watch' AND watch_install IS NOT NULL DO NOTHING
                 """,
             arguments: [
                 p.timestamp.storeMilliseconds, p.utcOffsetMinutes, p.day.description, p.latitude, p.longitude,

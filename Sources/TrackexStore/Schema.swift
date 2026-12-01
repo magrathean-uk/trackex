@@ -11,7 +11,7 @@ enum Schema {
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
-        "0021-outbox-landing-window"
+        "0021-outbox-landing-window", "0022-watch-point-identity"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -287,6 +287,35 @@ enum Schema {
             try db.execute(sql: "ALTER TABLE point ADD COLUMN upload_withdrawn INTEGER NOT NULL DEFAULT 0")
         }
         registerOutboxMigrations(&m)
+        m.registerMigration("0022-watch-point-identity") { db in
+            // GRDB defers foreign-key checks while rebuilding, then validates before committing.
+            let sequence = try Int64.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name = 'point'")
+            try db.execute(sql: """
+                CREATE TABLE point_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    t_ms INTEGER NOT NULL, utc_offset_min INTEGER NOT NULL, day TEXT NOT NULL,
+                    lat REAL NOT NULL, lon REAL NOT NULL, altitude REAL,
+                    horizontal_accuracy REAL NOT NULL, speed REAL NOT NULL, course REAL NOT NULL,
+                    source TEXT NOT NULL, event TEXT, synthetic INTEGER NOT NULL,
+                    break_before INTEGER NOT NULL, keep INTEGER NOT NULL, import_id INTEGER,
+                    watch_install TEXT, upload_withdrawn INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO point_new SELECT * FROM point;
+                DROP TABLE point;
+                ALTER TABLE point_new RENAME TO point;
+                CREATE INDEX point_day ON point(day);
+                CREATE INDEX point_lat_lon ON point(lat, lon);
+                CREATE INDEX point_import ON point(import_id) WHERE import_id IS NOT NULL;
+                CREATE UNIQUE INDEX point_identity_unknown ON point(t_ms, source)
+                    WHERE source != 'watch' OR watch_install IS NULL;
+                CREATE UNIQUE INDEX point_identity_watch ON point(t_ms, source, watch_install)
+                    WHERE source = 'watch' AND watch_install IS NOT NULL;
+                """)
+            if let sequence {
+                try db.execute(sql: "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'point'", arguments: [sequence])
+                try db.execute(sql: "INSERT INTO sqlite_sequence (name, seq) SELECT 'point', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'point')", arguments: [sequence])
+            }
+        }
         return m
     }
 }
