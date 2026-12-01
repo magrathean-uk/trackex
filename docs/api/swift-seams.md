@@ -29,6 +29,24 @@ Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCo
 
 `Point` is declared here as the frozen field set. Its behaviour (day key at the point's own offset, `PointSpacing`, the Overland and JSON codecs, `Codable` conformance) is M01-T01's work in `TrackexCore/Model` and `TrackexCore/Codec`, as extensions; those files must not declare a second `Point`. `Point.importRun` (DEC-060) is the token of the phone import run that stored an imported point; it is set only on points read for upload and sent as `trackex_import_run`, never part of interface 1 JSON.
 
+## Point identity contract for #16
+
+This is the target contract for W05-W07; the current timestamp-keyed implementation does not yet meet it. Times in keys are UTC milliseconds, rounded as in the store. The phone database uses `(milliseconds, source)` for every non-Watch source and `(milliseconds, watch, watch install UUID)` for a Watch point with a known install. A legacy Watch row with no install has its own unknown identity at that millisecond; keep the null, at most one such row, and never infer an install from a timestamp or a later batch. A known install at the same millisecond is a separate row, even if it may be a replay of the unknown row. Their relationship cannot be recovered from the old data.
+
+| Case | Required result |
+|---|---|
+| Two Watch installs, same millisecond | Keep both rows and their original install UUIDs; upload both as separate hub keys. |
+| Same Watch install and millisecond replayed | One row; a duplicate carrying a break updates that exact row and its upload, subject to existing withdrawal rules. |
+| Legacy Watch row with missing install | Preserve null and the row; upload with the existing phone-install fallback. A known install at the same millisecond is kept separately, with no claim that they are distinct physical fixes. |
+| Import repeated after phone reinstall | Keep the existing local `(milliseconds, source)` rule; send `health`, `gpx` and `timeline` under `import`, so the hub deduplicates the re-import across phone installs. |
+| Phone and other non-Watch points | Preserve local `(milliseconds, source)` uniqueness and the existing source-specific hub device IDs. |
+
+Identity travels with each stored row, including synthetic and break-carrying points, through batch materialisation, ordinary, background and rescue sends, retries and repacking. A timestamp-to-install dictionary is insufficient; the upload seam must associate identity with each point without relying on timestamp or array reordering. Existing interface 2 wire keys and interface 5 day/area deletion and import undo remain unchanged. A duplicate break must target the exact identity, not an arbitrary row sharing its time and source. Preview and its `seen` keys must agree with commit for each supported origin; import preview and undo retain their non-Watch keys. Watch batch acknowledgements remain per install and sequence and occur only after the transaction commits. Deletion removes all matching rows and pending references, preserves existing ordering and tombstones, and replay cannot resurrect deleted points.
+
+Day detail from published hubs has no `device_id`. Preserve every hub point and union early and late local pending snapshots by their full local identity, after the existing deletion and undo scrubs. For Watch points, do not suppress a pending row merely because a hub point has the same time and source: include the ambiguous pending row until it leaves the early/late pending union. This can temporarily display a duplicate during an upload or when viewing a cached reply; neither position nor time proves hub ownership. Keep the existing non-Watch merge behaviour and deterministic ordering. Acknowledgement during a read must still retain the early row for that read; a subsequent fresh hub read supplies the acknowledged row, while a stale cache can still omit it. Apply existing break and deletion rules after merging. No hub rollout is required for this conservative behaviour. If exact cross-source reconciliation later becomes necessary, first deploy a backward-compatible optional device ID in every day-detail page and cache decoder, then use full keys only when the field is present; older hubs and old caches keep the conservative rule. Do not infer IDs for their responses.
+
+W05 has one schema author, owning `Sources/TrackexStore/Schema.swift`, `Sources/TrackexStore/PointRows.swift` and `Tests/TrackexStoreTests/MigrationTests.swift`; use a new migration after 0021 and preserve row IDs, references, indices, flags, pending operations and clocks. W05 must be integrated in the same batch as the sink's duplicate-break lookup and preview/key consumers, W06's per-row upload identity in all transports, and the pending-history readers and both `HistoryStore.pendingUnion` and `HistoryStore+DayMerge` consumers. Audit deletion, late-edge and zone code for assumptions that `(time, source)` selects one Watch row; adapt affected consumers in that batch. W07 proves the combined behaviour. The prior f9c9aeb review found an older binary rollback unsafe; do not claim an in-place downgrade is safe. Rehearse migration and recovery on copies, retain a pre-upgrade copy and account for all later input in forward recovery.
+
 ## Seams and implementers
 
 | Seam | Implemented in | Task |
@@ -73,7 +91,7 @@ The only input of the phone store. One `commit` is one GRDB write transaction th
 1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded, writes nothing and returns `repeatedBatch = true` with the current `ackedSeq`.
 2. Applies the stored zones through `ZoneFiltering`, carrying the stream's persisted `ZoneFilterState` (one per stream: the phone; each watch `installID`; each import route). With `endOfStream` it also calls `finish` so the held point is released.
 3. Drops every point that matches a tombstone (its local day for a day tombstone, inside the circle for an area tombstone) and is older than that tombstone's `deleted_at`.
-4. Ignores points whose idempotency key (install identifier, timestamp in milliseconds, source) is already stored (`duplicates`).
+4. Ignores points whose local identity is already stored (`duplicates`), using the point identity contract above.
 5. Writes each remaining point with one pending-upload row, and the stream's new `ZoneFilterState`.
 6. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
 
@@ -225,7 +243,7 @@ public struct AppEnvironment: Sendable {
 }
 ```
 
-The iOS shell (`App/iOS/TrackexApp.swift`) builds one value at launch from the concrete modules and passes it to every feature entry. `installID` is a UUID string persisted at first launch, independent of pairing, and is the `device_id` of every upload. `build` carries `CFBundleVersion` and `TrackexCommit` from Info.plist.
+The iOS shell (`App/iOS/TrackexApp.swift`) builds one value at launch from the concrete modules and passes it to every feature entry. `installID` is a UUID string persisted at first launch, independent of pairing, and is the fallback `device_id` for phone and legacy unknown-install Watch uploads. `build` carries `CFBundleVersion` and `TrackexCommit` from Info.plist.
 
 ## Feature entries
 
