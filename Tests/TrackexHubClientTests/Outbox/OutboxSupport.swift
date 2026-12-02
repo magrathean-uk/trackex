@@ -109,6 +109,7 @@ actor ScriptedHub: HubAPI {
 
     private var replies: [Reply] = []
     private(set) var calls: [Call] = []
+    private(set) var submittedWatchPrivacyGaps: [[WatchPrivacyGap]] = []
     private(set) var stored: [HubKey: Point] = [:]
     /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
     private(set) var undoneKeys: Set<UndoneKey> = []
@@ -188,6 +189,11 @@ actor ScriptedHub: HubAPI {
             if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
         }
         if case .applyThenLose = reply { throw SimulatedCrash() }
+    }
+
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        submittedWatchPrivacyGaps.append(watchPrivacyGaps)
+        try await ingest(points, identity: identity)
     }
 
     /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.

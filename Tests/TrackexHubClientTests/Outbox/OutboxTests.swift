@@ -38,6 +38,42 @@ import TrackexStore
         #expect(try await rig.store.pendingPoints().isEmpty)
     }
 
+    @Test func aReplyForAnOlderWatchBodyKeepsTheNewPrivacyGapQueued() async throws {
+        let rig = try OutboxRig()
+        let install = UUID()
+        var interior = outboxTrack(from: 10, count: 1, startMetres: 150)[0]
+        interior.source = .watch
+        var successor = outboxTrack(from: 30, count: 1, startMetres: 300)[0]
+        successor.source = .watch
+        let area = ZoneCircle(centre: interior.coordinate, radiusMetres: 20)
+        let deletion = try await rig.store.deleteLocally(.area(area))
+        try await rig.store.markInFlight(deletion.id.rawValue)
+        try await rig.store.acknowledgeDelete(deletion.id.rawValue, hubDeleted: 0)
+        _ = try await rig.store.pointSink.commit(
+            [successor], origin: .watch(WatchBatchKey(installID: install, seq: 1)), endOfStream: true)
+
+        await rig.hub.hold()
+        let upload = Task { await rig.outbox.flush() }
+        await rig.hub.waitUntilHeld()
+        do {
+            let receipt = try await rig.store.pointSink.commit(
+                [interior], origin: .watch(WatchBatchKey(installID: install, seq: 2)), endOfStream: true)
+            #expect(receipt.droppedByTombstone == 1)
+        } catch {
+            await rig.hub.release()
+            await upload.value
+            throw error
+        }
+        await rig.hub.release()
+        await upload.value
+
+        let key = try #require(await rig.hub.stored.keys.first)
+        let gap = WatchPrivacyGap(deviceID: key.device, afterMilliseconds: interior.timestamp.epochMilliseconds)
+        #expect(await rig.hub.submittedWatchPrivacyGaps == [[], [gap]])
+        #expect(await rig.hub.stored.count == 1)
+        #expect(try await rig.store.pendingPoints().isEmpty)
+    }
+
     @Test func anUnreachableHubBacksOffAndNothingOvertakesTheFailedOperation() async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 3))

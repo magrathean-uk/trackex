@@ -115,9 +115,11 @@ extension StoreOutbox {
                     try await store.acknowledgeEmptyBatch(operation)
                     return
                 }
-                try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
+                let watchPrivacyGaps = try await withTaskCancellationHandler {
+                    try await upload.value
+                } onCancel: { upload.cancel() }
                 try await step(.replied(operation))
-                try await store.acknowledgeBatch(operation)
+                try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps)
             }
             diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
@@ -214,14 +216,16 @@ extension StoreOutbox {
         try await store.cancelledHandoff(operation)
     }
 
-    func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
+    func foregroundUpload(
+        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = []
+    ) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
         // The transport's own error code survives `HubError.unreachable` only through this binding.
         let cause = HubFailureCause()
         do {
             try await HubFailureCause.$current.withValue(cause) {
-                try await hub.ingest(points, identity: identity)
+                try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
             }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)

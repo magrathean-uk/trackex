@@ -114,7 +114,7 @@ public struct FlushingPointSink: PointSink {
 
     public func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
-        if receipt.stored > 0 {
+        if receipt.stored > 0 || receipt.queuedGapCarrier {
             outbox.storeChanged()
             let outbox = outbox
             Task { await outbox.flush(trigger: .newPoints) }
@@ -128,7 +128,7 @@ public struct FlushingPointSink: PointSink {
 
     public func raiseFloor(installID: UUID, ackedThrough: Int) async throws -> PointSinkReceipt {
         let receipt = try await base.raiseFloor(installID: installID, ackedThrough: ackedThrough)
-        if receipt.stored > 0 {
+        if receipt.stored > 0 || receipt.queuedGapCarrier {
             outbox.storeChanged()
             let outbox = outbox
             Task { await outbox.flush(trigger: .newPoints) }
