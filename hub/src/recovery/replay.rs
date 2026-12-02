@@ -217,9 +217,7 @@ pub fn stage_witnessed(
     let index = chain
         .records
         .iter()
-        .position(|r| {
-            matches!(r.state, RecordState::Committed) && record_hash(r) == base.committed_hash
-        })
+        .position(|r| r.state.is_settled() && record_hash(r) == base.committed_hash)
         .ok_or("base missing")?;
     let mut revisions = Vec::new();
     let mut generation = base.generation;
@@ -307,9 +305,7 @@ pub fn stage(
     let index = chain
         .records
         .iter()
-        .position(|r| {
-            matches!(r.state, RecordState::Committed) && record_hash(r) == base.committed_hash
-        })
+        .position(|r| r.state.is_settled() && record_hash(r) == base.committed_hash)
         .ok_or("base missing")?;
     let base_record = &chain.records[index];
     let records: Vec<_> = chain.records[index + 1..]
