@@ -236,9 +236,6 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
-        if origin == .cache, await hub.managedHistoryKnown() {
-            throw HubError.server(status: 503, code: "history_unavailable")
-        }
         // A partial reply is never saved: the saved complete reply stays the offline copy.
         entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: !incomplete) {
             scrubAll(TombstoneScrub(tombstones: tombstones), $0)
@@ -249,6 +246,8 @@ public actor HistoryStore: HistoryReading {
             let undone = try await store.historyUndoneKeys(on: day)
             if !undone.isEmpty { entry.pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), entry.pages) }
         }
+        // A request begun in legacy mode might finish as the same pairing enrols in recovery.
+        if await hub.managedHistoryKnown() { throw HubError.server(status: 503, code: "history_unavailable") }
         let deletionSequence = tombstones.map(\.sequence).max() ?? 0
         return (entry, Served(origin: origin, cause: cause, deletionSequence: deletionSequence, incomplete: incomplete))
     }
