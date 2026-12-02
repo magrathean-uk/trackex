@@ -1,6 +1,6 @@
 #![cfg(unix)]
 use hub::{
-    api::ingest::parse_timestamp,
+    api::ingest::{WatchPrivacyGap, parse_timestamp},
     backup,
     recovery::{
         self,
@@ -62,7 +62,10 @@ fn replay_is_atomic_and_preserves_later_input() {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
-    migrations::migrate(&mut db).unwrap();
+    for sql in &migrations::MIGRATIONS[..11] {
+        db.execute_batch(sql).unwrap();
+    }
+    db.pragma_update(None, "user_version", 11).unwrap();
     let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
     witness.enrol_fresh(&mut db, true).unwrap();
     witness
@@ -86,6 +89,7 @@ fn replay_is_atomic_and_preserves_later_input() {
     .unwrap();
     let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
     let before = fs::read(package.join("snapshot.sqlite")).unwrap();
+    assert_eq!(migrations::migrate(&mut db).unwrap(), 1);
     witness
         .issue(&mut db, |tx| {
             tx.execute("DELETE FROM points WHERE ts_ms=1", [])?;
@@ -104,6 +108,7 @@ fn replay_is_atomic_and_preserves_later_input() {
     witness
         .issue(&mut db, |tx| {
             insert_point(tx, &later).unwrap();
+            tx.execute("INSERT INTO watch_privacy_gap VALUES ('watch-a',2)", [])?;
             Ok(())
         })
         .unwrap();
@@ -139,6 +144,10 @@ fn replay_is_atomic_and_preserves_later_input() {
             effects: Effects::Input {
                 points: vec![later],
                 flags: vec![],
+                watch_privacy_gaps: vec![WatchPrivacyGap {
+                    device_id: "watch-a".into(),
+                    after_ms: 2,
+                }],
             },
         },
     ];
@@ -174,6 +183,15 @@ fn replay_is_atomic_and_preserves_later_input() {
     assert!(replay::stage(&package, &head, &journal, &changes, &out, "retry").is_err());
     let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
     recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    assert_eq!(
+        copy.query_row(
+            "SELECT t_ms FROM watch_privacy_gap WHERE device_id='watch-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
     for table in [
         "invitations",
         "devices",

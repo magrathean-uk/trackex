@@ -57,6 +57,7 @@ pub enum Effects {
     Input {
         points: Vec<NewPoint>,
         flags: Vec<FlagChange>,
+        watch_privacy_gaps: Vec<crate::api::ingest::WatchPrivacyGap>,
     },
 }
 #[derive(Clone, Debug)]
@@ -147,6 +148,7 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
         Effects::Input {
             points,
             flags: changes,
+            watch_privacy_gaps,
         } => {
             for p in points {
                 valid_point(p)?;
@@ -164,6 +166,16 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
                 }
             }
             flags(tx, changes)?;
+            for gap in watch_privacy_gaps {
+                if !crate::store::points::is_run_token(&gap.device_id) {
+                    return Err("invalid Watch privacy gap owner".into());
+                }
+                tx.execute(
+                    "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES (?1, ?2)",
+                    params![gap.device_id, gap.after_ms],
+                )
+                .map_err(err)?;
+            }
         }
     }
     Ok(())
@@ -252,6 +264,7 @@ pub fn stage_witnessed(
             Effects::Input {
                 points: delta.points,
                 flags: delta.flags.iter().map(receipt_flag).collect(),
+                watch_privacy_gaps: delta.watch_privacy_gaps,
             }
         } else if record.generation != generation {
             // Journal verification already requires a one-step generation bump with unchanged history.
@@ -328,6 +341,10 @@ pub fn stage(
             return Err("stage requires a self-contained SQLite image".into());
         }
         db.pragma_update(None, "synchronous", "FULL").map_err(err)?;
+        if crate::store::migrations::migrate(&mut db).map_err(err)? > 0 {
+            verify_binding(&mut db, base_record)
+                .map_err(|e| format!("held after stage migration: {e:?}"))?;
+        }
         let tx = db.transaction().map_err(err)?;
         let mut generation = base.generation;
         for (record, revision) in records.iter().zip(effects) {

@@ -227,6 +227,7 @@ pub(crate) fn store_batch_tx(
     let mut delta = InputDelta {
         points: Vec::new(),
         flags: Vec::new(),
+        watch_privacy_gaps: Vec::new(),
     };
     let mut days = BTreeSet::new();
     let mut added = 0;
@@ -277,6 +278,16 @@ pub(crate) fn store_batch_tx(
 pub struct InputDelta {
     pub points: Vec<NewPoint>,
     pub flags: Vec<crate::recovery::UndoFlag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_privacy_gaps: Vec<WatchPrivacyGap>,
+}
+
+/// A coordinate-free boundary on one known Watch install's stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchPrivacyGap {
+    pub device_id: String,
+    pub after_ms: i64,
 }
 
 #[derive(Deserialize)]
