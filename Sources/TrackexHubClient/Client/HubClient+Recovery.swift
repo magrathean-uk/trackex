@@ -43,6 +43,29 @@ extension HubClient {
         return receipt
     }
 
+    public func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? {
+        guard OverlandCodec.isImportRunToken(operationID) else { throw HubError.malformedReply }
+        let request = HubRequest(method: "GET", path: "/v1/history/inputs/\(operationID)")
+        let (_, response) = try await HubRecoveryRead.$position.withValue(expected) {
+            try await authorised(request, accepting: [404])
+        }
+        if response.status == 404 {
+            guard case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) else {
+                throw HubError.malformedReply
+            }
+            return nil
+        }
+        guard response.status == 200, let receipt = try? JSONDecoder().decode(HubInputReceipt.self, from: response.body),
+              receipt.recoveryID == expected.identity, receipt.operationID == operationID,
+              receipt.generation <= expected.generation, receipt.generation <= receipt.revision,
+              receipt.revision > 0, receipt.revision <= expected.revision,
+              min(receipt.received, receipt.added, receipt.droppedDeleted, receipt.breaks) >= 0,
+              receipt.added <= receipt.received, receipt.droppedDeleted <= receipt.received - receipt.added,
+              receipt.breaks <= receipt.received
+        else { throw HubError.malformedReply }
+        return receipt
+    }
+
     func recoveryRequest(_ request: HubRequest) async throws -> HubRequest {
         var request = request
         if request.isHistoryRead { request.historyPosition = HubRecoveryRead.position }

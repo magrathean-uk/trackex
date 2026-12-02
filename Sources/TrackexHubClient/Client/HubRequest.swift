@@ -48,7 +48,8 @@ struct HubRequest: Sendable {
     /// Includes Days pages, day detail, both map reads and the proved deletion receipt route.
     var isHistoryRead: Bool {
         method == "GET" && (path == "/v1/days" || path == "/v1/tracks" || path.hasPrefix("/v1/days/")
-            || path.hasPrefix("/v1/tiles/") || path.hasPrefix("/v1/history/deletions/"))
+            || path.hasPrefix("/v1/tiles/") || path.hasPrefix("/v1/history/deletions/")
+            || path.hasPrefix("/v1/history/inputs/"))
     }
 
     var isHistoryMutation: Bool {

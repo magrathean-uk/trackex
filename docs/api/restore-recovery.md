@@ -32,7 +32,7 @@ For the W09/W10 wire contract, a recovery-aware client opts in with `Trackex-Rec
 
 ### Managed response shapes
 
-The [status body](schemas/history-status.schema.json) copies the identity, generation and revision from the three response headers. The [aggregate deletion receipt](schemas/deletion-receipt.schema.json) gives the operation's original generation and revision. Its response headers continue to describe the current boundary and can be newer than the receipt.
+The [status body](schemas/history-status.schema.json) copies the identity, generation and revision from the three response headers. The [aggregate deletion receipt](schemas/deletion-receipt.schema.json) gives the operation's original generation and revision. Its response headers continue to describe the current boundary and can be newer than the receipt. The [aggregate input receipt](schemas/input-receipt.schema.json) serves the same purpose for a previously attempted batch through `GET /v1/history/inputs/{operation_id}`. An unknown receipt leaves the input outcome unproven.
 
 Managed requests currently get a fresh body after validator admission. The ordinary geometry ETag does not bind the recovery generation.
 

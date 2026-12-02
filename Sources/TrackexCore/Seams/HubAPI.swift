@@ -215,6 +215,25 @@ public struct HubDeletionReceipt: Sendable, Equatable, Decodable {
     }
 }
 
+/// The aggregate outcome of a committed input operation, with its original revision.
+public struct HubInputReceipt: Sendable, Equatable, Decodable {
+    public let recoveryID: String
+    public let operationID: String
+    public let generation: UInt64
+    public let revision: UInt64
+    public let received: Int
+    public let added: Int
+    public let droppedDeleted: Int
+    public let breaks: Int
+
+    enum CodingKeys: String, CodingKey {
+        case recoveryID = "recovery_id"
+        case operationID = "operation_id"
+        case droppedDeleted = "dropped_deleted"
+        case generation, revision, received, added, breaks
+    }
+}
+
 /// Binds every request in one managed history read to the validated revision.
 public enum HubRecoveryRead {
     @TaskLocal public static var position: HubRecoveryPosition?
@@ -239,6 +258,7 @@ public protocol HubAPI: Sendable {
     func historyStatus() async throws -> HubHistoryStatus
     func managedHistoryKnown() async -> Bool
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt?
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt?
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
     /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
@@ -266,6 +286,7 @@ public extension HubAPI {
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
     func managedHistoryKnown() async -> Bool { false }
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? { nil }
 }
 
 /// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because

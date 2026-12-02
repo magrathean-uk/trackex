@@ -106,6 +106,26 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
     }
 
+    @Test func inputReceiptCanConfirmAnEarlierGenerationWithoutReplayingData() async throws {
+        let expected = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired { request in
+            guard request.path == "/v1/history/inputs/input-1" else {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#)
+            }
+            return .json(200, """
+                {"recovery_id":"fixture-hub","operation_id":"input-1","generation":1,"revision":10,
+                 "received":5,"added":3,"dropped_deleted":1,"breaks":1}
+                """, headers: [
+                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+                ])
+        }
+        let receipt = try #require(try await client.inputReceipt("input-1", at: expected))
+        #expect(receipt.generation == 1 && receipt.revision == 10)
+        #expect(receipt.received == 5 && receipt.added == 3 && receipt.droppedDeleted == 1)
+        #expect(try await client.inputReceipt("other", at: expected) == nil)
+        #expect(stub.requests.last?.header("Trackex-History-Revision") == "13")
+    }
+
     @Test func managedMutationRequiresAndVerifiesItsStableOperationID() async throws {
         let position = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in
