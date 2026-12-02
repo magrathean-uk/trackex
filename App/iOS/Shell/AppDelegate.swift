@@ -100,24 +100,32 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 /// it is false whenever the phone is locked, while the store and the Keychain stay readable after the first
 /// unlock, so a locked relaunch builds and tracks as usual. A failed build keeps the launch reason and is tried
 /// again at `protectedDataDidBecomeAvailableNotification`, at the next activation and whenever a background
-/// event asks for the model.
+/// event asks for the model. The open is one main-actor state machine (`OpenState`): a build asked for while an
+/// open runs (the first unlock arriving as that open fails off the main actor) is remembered and runs as soon as
+/// the open fails, so it is never lost.
 @MainActor @Observable
 final class ShellLauncher {
+    /// Where the store open stands. Changed only on the main actor.
+    enum OpenState {
+        case idle
+        /// An open runs off the main actor; `retry` is set when a build was asked for meanwhile.
+        case opening(Task<Void, Never>, retry: Bool)
+        case open(AppModel)
+        /// The last open or assembly failed; the next build tries again.
+        case failed
+    }
+
     static let shared = ShellLauncher(
         openStore: { migrating in try AppServices.openStore(migrating: migrating) },
         assemble: { store in AppModel.make(store: store) })
     /// How long background session events wait for a build before the system's completion is called.
     static let sessionEventsWait: Duration = .seconds(20)
 
-    private(set) var model: AppModel?
-    /// True while the last build attempt failed.
-    private(set) var buildFailed = false
+    private(set) var state: OpenState = .idle
     /// True while the store opening now runs a migration.
     private(set) var updatingHistory = false
     @ObservationIgnored private let openStore: @Sendable (_ migrating: () -> Void) throws -> PhoneStore
     @ObservationIgnored private let assemble: @MainActor (PhoneStore) throws -> AppModel
-    /// The store open in flight, off the main actor.
-    @ObservationIgnored private(set) var opening: Task<Void, Never>?
     @ObservationIgnored private var openings = 0
     /// Background time asked for while the store opens, so a background launch is not suspended mid-migration.
     @ObservationIgnored private var openTime: UIBackgroundTaskIdentifier = .invalid
@@ -126,6 +134,20 @@ final class ShellLauncher {
     @ObservationIgnored private var launched = false
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     @ObservationIgnored private var waiters: [UUID: CheckedContinuation<AppModel?, Never>] = [:]
+
+    var model: AppModel? {
+        if case .open(let model) = state { model } else { nil }
+    }
+
+    /// True while the last build attempt failed.
+    var buildFailed: Bool {
+        if case .failed = state { true } else { false }
+    }
+
+    /// The store open in flight, off the main actor.
+    var opening: Task<Void, Never>? {
+        if case .opening(let task, _) = state { task } else { nil }
+    }
 
     /// `openStore` runs off the main actor and calls its argument before a migration; `assemble` builds the
     /// model over the opened store on the main actor. Tests pass their own.
@@ -142,7 +164,7 @@ final class ShellLauncher {
     func start(reason: LaunchReason) {
         self.reason = reason
         launchRequested = true
-        LaunchLocation.prepare(reason: reason)
+        LaunchLocation.prepare()
         build()
         if !launched { retryLater() }
     }
@@ -182,14 +204,20 @@ final class ShellLauncher {
     /// The build-failed screen's button.
     func tryAgain() { build() }
 
-    /// Starts opening the store off the main actor unless the model exists or an open is running; returns at
-    /// once. The model is assembled and launched when the open finishes (`storeOpened`).
+    /// Starts opening the store off the main actor unless the model exists; returns at once. While an open runs
+    /// it marks a retry, which starts once that open fails. The model is assembled and launched when the open
+    /// finishes (`storeOpened`).
     func build() {
-        guard model == nil else {
+        switch state {
+        case .open:
             finishBuild()
             return
+        case .opening(let task, _):
+            state = .opening(task, retry: true)
+            return
+        case .idle, .failed:
+            break
         }
-        guard opening == nil else { return }
         openings += 1
         let attempt = openings, open = openStore
         openTime = UIApplication.shared.beginBackgroundTask(withName: "trackex.store-open") { [weak self] in
@@ -201,12 +229,14 @@ final class ShellLauncher {
                 self.updatingHistory = true
             }
         }
-        opening = Task { [weak self] in
+        let task = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try open(migrating) }
             }.value
             self?.storeOpened(result)
         }
+        // The task's result is handled on the main actor, after this turn: the state is set first.
+        state = .opening(task, retry: false)
     }
 
     /// Ends the open's background time. A migration the system then suspends and ends is rolled back and runs
@@ -218,13 +248,12 @@ final class ShellLauncher {
     }
 
     private func storeOpened(_ result: Result<PhoneStore, any Error>) {
-        opening = nil
+        guard case .opening(_, let retry) = state else { return }
         updatingHistory = false
-        defer { endOpenTime() }
         do {
             let built = try assemble(result.get())
-            model = built
-            buildFailed = false
+            state = .open(built)
+            endOpenTime()
             let lastPhonePoint = built.services.lastPhonePoint
             // A presence ping is often the only wake a phone app that lost Always gets during a walk.
             WatchFeature.setPhoneFixProvider {
@@ -232,7 +261,10 @@ final class ShellLauncher {
                 return await lastPhonePoint()
             }
         } catch {
-            buildFailed = true
+            state = .failed
+            endOpenTime()
+            // A build asked for while this open ran (the first unlock, an activation) runs now.
+            if retry { build() }
             return
         }
         finishBuild()

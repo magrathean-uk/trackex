@@ -35,8 +35,10 @@ import TrackexTracking
         let path = directory.appendingPathComponent("trackex.sqlite").path
         let gate = MigrationGate()
         let assembled = Mutex(false)
+        let opens = Mutex(0)
         let launcher = ShellLauncher(
             openStore: { migrating in
+                opens.withLock { $0 += 1 }
                 migrating()
                 return try PhoneStore(path: path, migrationCommit: { _ in gate.holdFirst() })
             },
@@ -56,8 +58,10 @@ import TrackexTracking
         #expect(gate.holds == 1, "a second build while the open runs starts no other open")
 
         gate.release()
-        await launcher.opening?.value
+        // The build asked for meanwhile runs once the first attempt failed, then the launcher settles.
+        while let opening = launcher.opening { await opening.value }
         #expect(assembled.withLock { $0 }, "the model is assembled once the migration completed")
+        #expect(opens.withLock { $0 } == 2, "the build asked for during the open ran once, after it")
         #expect(!launcher.updatingHistory)
         #expect(launcher.buildFailed, "an assembly failure takes the existing failed path and its retry")
         #expect(launcher.opening == nil)
@@ -122,14 +126,84 @@ import TrackexTracking
         for fix in fixes { source.push(.sample(fix)) }
         #expect(await Self.eventually { capture.overflow == 2 })
         #expect(capture.heldCount == 3)
-        let subscription = try #require(capture.adoptStream())
-        #expect(capture.adoptStream() == nil, "the stream is adopted once")
+        let subscription = try #require(capture.adoptStream { source.updates() })
+        #expect(capture.adoptStream { source.updates() } == nil, "the stream is adopted once")
         source.finish()
-        var delivered: [Date] = []
+        var delivered: [Date] = subscription.replay.compactMap {
+            if case .sample(let fix) = $0.event { fix.timestamp } else { nil }
+        }
         for await event in subscription.stream {
             if case .sample(let fix) = event { delivered.append(fix.timestamp) }
         }
         #expect(delivered == fixes.suffix(3).map(\.timestamp))
+        let arrivals = subscription.replay.map(\.receivedAt)
+        #expect(arrivals == arrivals.sorted(), "held events keep the order and times they arrived in")
+    }
+
+    @Test func anEarlyStreamThatEndedBeforeTheHandOverGivesTheEngineANewStream() async throws {
+        let directory = try Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = EarlySource()
+        let capture = EarlyLocationCapture(source: source)
+        let first = EarlySource.fix(at: 0, north: 0)
+        source.push(.sample(first))
+        // Core Location gives up its restarts while the store opens: the early stream ends.
+        source.finish()
+        #expect(await Self.eventually { capture.streamEnded })
+
+        let store = try PhoneStore.inMemory()
+        let sink = CountingSink(base: store.pointSink)
+        let engine = PhoneTrackingEngine(
+            source: EarlyCaptureLocationSource(base: source, capture: capture), sink: sink, zones: store.zoneStore,
+            diagnostics: SilentLog(), state: FileEngineStateStore(url: directory.appendingPathComponent("engine.json")))
+        engine.start(launch: .user)
+        #expect(source.subscriptions == 2, "the hand-over opened a new Core Location stream")
+        let fixes = (1..<6).map { EarlySource.fix(at: TimeInterval($0 * 10), north: Double($0) * 150) }
+        for fix in fixes { source.pushLive(.sample(fix)) }
+        source.finishLive()
+        #expect(await Self.eventually { sink.timestamps.contains(fixes[3].timestamp) }, "recording carries on")
+        engine.stop()
+        await engine.finished()
+    }
+
+    @Test func everyLaunchWithLocationAnsweredCapturesUnlessSampleDataIsOn() {
+        for authorization in [LocationAuthorization.always, .whenInUse, .reducedAccuracy] {
+            #expect(LaunchLocation.captures(authorization: authorization, sampleData: false))
+            #expect(!LaunchLocation.captures(authorization: authorization, sampleData: true))
+        }
+        for authorization in [LocationAuthorization.notDetermined, .denied] {
+            #expect(!LaunchLocation.captures(authorization: authorization, sampleData: false))
+        }
+    }
+
+    @Test func aCaptureWithoutAlwaysLeavesTheSessionsToTheEngine() {
+        let source = EarlySource()
+        let capture = EarlyLocationCapture(source: source, sessions: false)
+        #expect(source.sessionsBegun == 0, "no Always session is asked for at launch")
+        #expect(source.subscriptions == 1)
+        capture.release()
+    }
+
+    @Test func aBuildAskedForWhileTheOpenRunsOpensAgainOnceItFails() async throws {
+        let gate = MigrationGate()
+        let attempts = Mutex(0)
+        let launcher = ShellLauncher(
+            openStore: { _ in
+                attempts.withLock { $0 += 1 }
+                gate.holdFirst()
+                throw Stop()
+            },
+            assemble: { _ in throw Stop() })
+        launcher.build()
+        #expect(await Self.eventually { gate.isHeld })
+        // The first unlock arrives while the open is about to fail.
+        launcher.build()
+        #expect(attempts.withLock { $0 } == 1, "no second open while one runs")
+        gate.release()
+        #expect(await Self.eventually { attempts.withLock { $0 } == 2 }, "the retry runs once the open failed")
+        await launcher.opening?.value
+        #expect(launcher.buildFailed)
+        #expect(attempts.withLock { $0 } == 2, "one retry, not a loop")
     }
 
     @Test func aLaunchThatStartsNoRecordingDiscardsTheHoldAndEndsTheSessions() async throws {
@@ -141,7 +215,7 @@ import TrackexTracking
         #expect(capture.release() == 2)
         #expect(source.invalidated == 1)
         #expect(source.producingFinished)
-        #expect(capture.adoptStream() == nil, "a later recording opens its own stream")
+        #expect(capture.adoptStream { source.updates() } == nil, "a later recording opens its own stream")
     }
 }
 
@@ -177,6 +251,7 @@ final class EarlySource: LocationSampleSource {
 
     private let state = Mutex(State())
     private let first = AsyncStream.makeStream(of: LocationEvent.self)
+    private let later = Mutex<[AsyncStream<LocationEvent>.Continuation]>([])
 
     var sessionsBegun: Int { state.withLock { $0.sessions } }
     var invalidated: Int { state.withLock { $0.invalidated } }
@@ -192,6 +267,9 @@ final class EarlySource: LocationSampleSource {
 
     func push(_ event: LocationEvent) { first.continuation.yield(event) }
     func finish() { first.continuation.finish() }
+    /// Feeds the newest later stream.
+    func pushLive(_ event: LocationEvent) { later.withLock { $0.last }?.yield(event) }
+    func finishLive() { later.withLock { $0.last }?.finish() }
 
     func authorization() -> LocationAuthorization { .always }
 
@@ -214,6 +292,7 @@ final class EarlySource: LocationSampleSource {
             })
         }
         let (stream, continuation) = AsyncStream.makeStream(of: LocationEvent.self)
+        later.withLock { $0.append(continuation) }
         return LocationSubscription(stream: stream, finishProducing: { continuation.finish() })
     }
 
