@@ -76,7 +76,6 @@ fn valid_point(p: &NewPoint) -> Result<()> {
         || p.ts_ms
             .checked_add(i64::from(p.utc_offset_min) * 60_000)
             .is_none()
-        || !(-62_135_596_800_000..=253_402_300_799_999).contains(&p.ts_ms)
     {
         return Err("point timestamp or offset out of range".into());
     }

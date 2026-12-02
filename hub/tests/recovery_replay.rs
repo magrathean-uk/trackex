@@ -1,5 +1,6 @@
 #![cfg(unix)]
 use hub::{
+    api::ingest::parse_timestamp,
     backup,
     recovery::{
         self,
@@ -84,9 +85,13 @@ fn replay_is_atomic_and_preserves_later_input() {
             Ok(())
         })
         .unwrap();
+    // Valid at the ingest boundary. Its UTC year is earlier than its four-digit local year.
+    let (later_timestamp, later_offset) = parse_timestamp("0001-01-01T00:00:00+14:00").unwrap();
+    let mut later = point(later_timestamp);
+    later.utc_offset_min = later_offset;
     witness
         .issue(&mut db, |tx| {
-            insert_point(tx, &point(0)).unwrap();
+            insert_point(tx, &later).unwrap();
             Ok(())
         })
         .unwrap();
@@ -120,7 +125,7 @@ fn replay_is_atomic_and_preserves_later_input() {
         Revision {
             committed_hash: hashes[3].clone(),
             effects: Effects::Input {
-                points: vec![point(0)],
+                points: vec![later],
                 flags: vec![],
             },
         },
@@ -158,10 +163,13 @@ fn replay_is_atomic_and_preserves_later_input() {
     let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
     recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
     assert_eq!(
-        copy.query_row("SELECT count(*) FROM points WHERE ts_ms=0", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        1
+        copy.query_row(
+            "SELECT day FROM points WHERE ts_ms=?1",
+            [later_timestamp],
+            |r| { r.get::<_, String>(0) }
+        )
+        .unwrap(),
+        "0001-01-01"
     );
     assert_eq!(
         copy.query_row("SELECT count(*) FROM deleted_keys", [], |r| r
