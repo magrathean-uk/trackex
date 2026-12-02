@@ -34,6 +34,7 @@ impl Fixture {
             predecessor: None,
             digest,
             state: RecordState::Committed,
+            receipt: None,
         };
         let head = TrustedHead {
             identity: "history".into(),
@@ -64,6 +65,7 @@ impl Fixture {
             predecessor: Some(self.head.committed_hash.clone()),
             digest: logical_digest(&self.db).unwrap(),
             state: RecordState::Prepared,
+            receipt: None,
         };
         self.head.journal_tip = record_hash(&record);
         self.journal.records.push(record);
@@ -77,6 +79,7 @@ impl Fixture {
             predecessor: Some(record_hash(prepare)),
             digest: prepare.digest.clone(),
             state: RecordState::Committed,
+            receipt: None,
         };
         self.head.revision = record.revision;
         self.head.committed_hash = record_hash(&record);

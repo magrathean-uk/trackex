@@ -136,6 +136,7 @@ impl Witness {
             predecessor: None,
             digest: digest.clone(),
             state: RecordState::Committed,
+            receipt: None,
         };
         let hash = record_hash(&genesis);
         let head = TrustedHead {
@@ -193,18 +194,28 @@ impl Witness {
     where
         F: FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
     {
-        let head = self.read(conn)?;
-        let mut journal = self.read_journal()?;
+        self.issue_with_receipt(conn, |tx, _, _| {
+            change(tx).map_err(err)?;
+            Ok(None)
+        })
+    }
+
+    fn issue_with_receipt<F>(&mut self, conn: &mut Connection, change: F) -> Result<TrustedHead>
+    where
+        F: FnOnce(&Transaction<'_>, u64, u64) -> Result<Option<super::ImportUndoReceipt>>,
+    {
+        let (head, bytes) = self.proof(conn)?;
+        let mut journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
-        change(&tx).map_err(err)?;
-        let digest = logical_digest(&tx).map_err(err)?;
         let revision = head
             .revision
             .checked_add(1)
             .filter(|v| *v <= i64::MAX as u64)
             .ok_or_else(|| err("revision exhausted"))?;
+        let receipt = change(&tx, head.revision, revision)?;
+        let digest = logical_digest(&tx).map_err(err)?;
         let predecessor_digest = &journal
             .records
             .last()
@@ -224,6 +235,7 @@ impl Witness {
             predecessor: Some(head.committed_hash.clone()),
             digest: digest.clone(),
             state: RecordState::Prepared,
+            receipt,
         };
         let mut held = head.clone();
         held.journal_tip = record_hash(&prepare);
@@ -245,6 +257,78 @@ impl Witness {
         auth.pending = None;
         self.write_authority(&auth)?;
         Ok(auth.head)
+    }
+
+    /// Issue a run-scoped undo, or return its previously settled exact outcome.
+    /// The witness lock must exclude all other writers for the entire call.
+    pub fn import_undo(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        set: &crate::api::delete_keys::KeySet,
+    ) -> Result<super::ImportUndoReceipt> {
+        if !crate::store::points::is_run_token(operation_id)
+            || !crate::store::points::is_run_token(&set.run)
+            || !matches!(set.source.as_str(), "health" | "gpx" | "timeline")
+            || set.ts_ms.is_empty()
+            || set.ts_ms.len() > crate::api::delete_keys::MAX_KEYS
+        {
+            return Err(err("invalid undo request"));
+        }
+        let mut requested = set.ts_ms.clone();
+        requested.sort_unstable();
+        requested.dedup();
+        let matches_request = |r: &super::ImportUndoReceipt| {
+            r.operation_id == operation_id
+                && r.source == set.source.as_str()
+                && r.run == set.run
+                && r.requested == requested
+        };
+        self.check_db(conn)?;
+        let auth = self.read_authority()?;
+        if let Some(pending) = &auth.pending {
+            if !pending.receipt.as_ref().is_some_and(&matches_request) {
+                return Err(err("different pending operation"));
+            }
+            self.resume(conn)?;
+        }
+        let (_, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in &journal.records {
+            if matches!(record.state, RecordState::Committed) {
+                if let Some(receipt) = &record.receipt {
+                    if receipt.operation_id == operation_id {
+                        if !matches_request(receipt) {
+                            return Err(err("operation ID reused"));
+                        }
+                        // A previous publication can fail after rename but before directory sync.
+                        File::open(&self.authority)
+                            .and_then(|dir| dir.sync_all())
+                            .map_err(err)?;
+                        return Ok(receipt.clone());
+                    }
+                }
+            }
+        }
+        let mut outcome = None;
+        self.issue_with_receipt(conn, |tx, cutoff, revision| {
+            let effects = crate::api::delete_keys::delete_keys_tx(tx, set).map_err(err)?;
+            let receipt = super::ImportUndoReceipt {
+                operation_id: operation_id.to_owned(),
+                source: set.source.as_str().into(),
+                run: set.run.clone(),
+                requested: requested.clone(),
+                cutoff,
+                revision,
+                removed: effects.removed,
+                suppressed: effects.suppressed,
+                kept: effects.kept,
+                flags: effects.flags,
+            };
+            outcome = Some(receipt.clone());
+            Ok(Some(receipt))
+        })?;
+        outcome.ok_or_else(|| err("missing undo receipt"))
     }
 
     /// Finish only the exact independently published prepare with matching committed SQLite state.
@@ -355,6 +439,7 @@ fn committed(p: &Record) -> Record {
         predecessor: Some(record_hash(p)),
         digest: p.digest.clone(),
         state: RecordState::Committed,
+        receipt: p.receipt.clone(),
     }
 }
 fn settled(c: &Record) -> TrustedHead {

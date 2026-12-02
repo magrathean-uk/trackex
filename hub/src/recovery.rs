@@ -44,6 +44,35 @@ pub struct Record {
     pub predecessor: Option<String>,
     pub digest: String,
     pub state: RecordState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<ImportUndoReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportUndoReceipt {
+    pub operation_id: String,
+    pub source: String,
+    pub run: String,
+    pub requested: Vec<i64>,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub removed: Vec<i64>,
+    pub suppressed: Vec<i64>,
+    pub kept: Vec<i64>,
+    pub flags: Vec<UndoFlag>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndoFlag {
+    pub device_id: String,
+    pub ts_ms: i64,
+    pub source: String,
+    pub old_break: bool,
+    pub old_keep: bool,
+    pub new_break: bool,
+    pub new_keep: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +187,10 @@ pub fn verify_journal(
     {
         return Err(Held::InvalidChain);
     }
+    if genesis.receipt.is_some() {
+        return Err(Held::InvalidChain);
+    }
+    let mut operation_ids = std::collections::HashSet::new();
     let mut last = genesis;
     let mut last_hash = record_hash(genesis);
     let mut records = journal.records[1..].iter();
@@ -171,6 +204,20 @@ pub fn verify_journal(
         {
             return Err(Held::InvalidChain);
         }
+        if let Some(receipt) = &prepare.receipt {
+            if !crate::store::points::is_run_token(&receipt.operation_id)
+                || !crate::store::points::is_run_token(&receipt.run)
+                || !matches!(receipt.source.as_str(), "health" | "gpx" | "timeline")
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || receipt.requested.is_empty()
+                || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
+                || !receipt.requested.windows(2).all(|w| w[0] < w[1])
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
         let Some(commit) = records.next() else {
             return Err(Held::UnresolvedTail);
         };
@@ -178,6 +225,7 @@ pub fn verify_journal(
             || commit.identity != prepare.identity
             || commit.generation != prepare.generation
             || commit.revision != prepare.revision
+            || commit.receipt != prepare.receipt
             || commit.digest != prepare.digest
             || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
         {

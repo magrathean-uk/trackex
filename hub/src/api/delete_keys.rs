@@ -20,7 +20,7 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::StatusCode;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::ingest::{BODY_LIMIT, parse_timestamp};
@@ -143,14 +143,34 @@ fn is_utc_ms(t: &str) -> bool {
 
 /// Applies the run-scoped undo (see the module docs); returns (points removed, keys kept).
 pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize), StoreError> {
+    let tx = conn.transaction()?;
+    let effects = delete_keys_tx(&tx, set)?;
+    tx.commit()?;
+    Ok((effects.removed.len(), effects.kept.len()))
+}
+
+/// Coordinate-free effects of applying an import undo in the caller's transaction.
+pub(crate) struct UndoEffects {
+    pub removed: Vec<i64>,
+    pub suppressed: Vec<i64>,
+    pub kept: Vec<i64>,
+    pub flags: Vec<crate::recovery::UndoFlag>,
+}
+
+pub(crate) fn delete_keys_tx(
+    tx: &Transaction<'_>,
+    set: &KeySet,
+) -> Result<UndoEffects, StoreError> {
     let source = set.source.as_str();
     let wanted: BTreeSet<i64> = set.ts_ms.iter().copied().collect();
-    let tx = conn.transaction()?;
     let mut removed: HashSet<i64> = HashSet::new();
     let mut days: BTreeSet<String> = BTreeSet::new();
-    let mut kept = 0;
+    let mut kept = Vec::new();
+    let mut removed_keys = Vec::new();
+    let mut flags = Vec::new();
     // Keys tombstoned now: a day with points on both sides of one is split when drawn.
     let mut tombstoned: Vec<i64> = Vec::new();
+    let mut suppressed = Vec::new();
     {
         let mut find = tx.prepare(
             "SELECT id, day, import_run FROM points
@@ -168,15 +188,19 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
                 .optional()?;
             match row {
                 Some((id, day, run)) if run.as_deref() == Some(set.run.as_str()) => {
-                    key.execute(params![IMPORT_DEVICE_ID, ts, source])?;
-                    removed.insert(id);
-                    days.insert(day);
+                    if key.execute(params![IMPORT_DEVICE_ID, ts, source])? > 0 {
+                        suppressed.push(*ts);
+                    }
                     tombstoned.push(*ts);
+                    removed.insert(id);
+                    removed_keys.push(*ts);
+                    days.insert(day);
                 }
-                Some(_) => kept += 1,
+                Some(_) => kept.push(*ts),
                 None => {
                     if key.execute(params![IMPORT_DEVICE_ID, ts, source])? > 0 {
                         tombstoned.push(*ts);
+                        suppressed.push(*ts);
                     }
                 }
             }
@@ -184,9 +208,24 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
     }
     if !removed.is_empty() {
         let breaks = breaks_after(&tx, source, &wanted, &removed)?;
-        let mut brk = tx.prepare("UPDATE points SET break_before = 1 WHERE id = ?1")?;
+        let mut brk = tx.prepare(
+            "UPDATE points SET break_before = 1 WHERE id = ?1 AND break_before = 0
+             RETURNING device_id, ts_ms, source, keep",
+        )?;
         for (id, day) in breaks {
-            brk.execute(params![id])?;
+            let flag = brk.query_row([id], |r| {
+                let keep = r.get(3)?;
+                Ok(crate::recovery::UndoFlag {
+                    device_id: r.get(0)?,
+                    ts_ms: r.get(1)?,
+                    source: r.get(2)?,
+                    old_break: false,
+                    old_keep: keep,
+                    new_break: true,
+                    new_keep: keep,
+                })
+            })?;
+            flags.push(flag);
             days.insert(day);
         }
         let mut del = tx.prepare("DELETE FROM points WHERE id = ?1")?;
@@ -205,8 +244,15 @@ pub fn delete_keys(conn: &mut Connection, set: &KeySet) -> Result<(usize, usize)
         geometry::clear_day(&tx, day)?;
         geometry::bump_generation(&tx, day)?;
     }
-    tx.commit()?;
-    Ok((removed.len(), kept))
+    flags.sort_by(|a, b| {
+        (&a.device_id, a.ts_ms, &a.source).cmp(&(&b.device_id, b.ts_ms, &b.source))
+    });
+    Ok(UndoEffects {
+        removed: removed_keys,
+        suppressed,
+        kept,
+        flags,
+    })
 }
 
 /// The remaining points of `source` that directly follow a removed point in the source sequence

@@ -121,6 +121,7 @@ fn pending_requires_prepare_and_exact_committed_state() {
         predecessor: Some(old.committed_hash.clone()),
         digest: digest.clone(),
         state: RecordState::Prepared,
+        receipt: None,
     };
     let mut held = old.clone();
     held.journal_tip = record_hash(&p);
@@ -189,6 +190,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         predecessor: Some(old.committed_hash.clone()),
         digest: digest.clone(),
         state: RecordState::Prepared,
+        receipt: None,
     };
     let c = Record {
         identity: p.identity.clone(),
@@ -197,6 +199,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         predecessor: Some(record_hash(&p)),
         digest: digest.clone(),
         state: RecordState::Committed,
+        receipt: None,
     };
     let mut held = old;
     held.journal_tip = record_hash(&p);
@@ -259,4 +262,92 @@ fn witness_rejects_another_database_and_staged_marker_damage() {
         .is_err()
     );
     assert_eq!(w.read(&mut f.db).unwrap(), head);
+}
+
+#[test]
+fn import_undo_receipt_retry_and_interrupted_settlement() {
+    use hub::api::delete_keys::KeySet;
+    use hub::store::points::{NewPoint, Source, insert_point};
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    w.enrol_fresh(&mut f.db, true).unwrap();
+    w.issue(&mut f.db, |tx| {
+        for (ts, run) in [(1, Some("run")), (2, Some("other")), (3, None), (4, None)] {
+            let p = NewPoint {
+                device_id: "import".into(),
+                ts_ms: ts,
+                utc_offset_min: 0,
+                lat: 0.0,
+                lon: 0.0,
+                altitude: None,
+                horizontal_accuracy: 5.0,
+                speed: 0.0,
+                course: -1.0,
+                source: Source::Gpx,
+                event: None,
+                synthetic: false,
+                break_before: false,
+                keep: ts == 2,
+                import_run: run.map(str::to_owned),
+            };
+            insert_point(tx, &p).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let request = KeySet {
+        source: Source::Gpx,
+        run: "run".into(),
+        ts_ms: vec![5, 3, 2, 1, 1],
+    };
+    let receipt = w.import_undo(&mut f.db, "operation-1", &request).unwrap();
+    assert_eq!((receipt.cutoff, receipt.revision), (1, 2));
+    assert_eq!(receipt.removed, vec![1]);
+    assert_eq!(receipt.suppressed, vec![1, 5]);
+    assert_eq!(receipt.kept, vec![2, 3]);
+    assert_eq!(receipt.flags.len(), 1);
+    assert_eq!(receipt.flags[0].ts_ms, 2);
+    assert!(receipt.flags[0].old_keep && receipt.flags[0].new_keep);
+    let path = f.journal.join("journal.json");
+    let bytes = fs::read(&path).unwrap();
+    assert_eq!(
+        w.import_undo(&mut f.db, "operation-1", &request).unwrap(),
+        receipt
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let reordered = KeySet {
+        ts_ms: vec![1, 2, 3, 5, 5],
+        ..request.clone()
+    };
+    assert_eq!(
+        w.import_undo(&mut f.db, "operation-1", &reordered).unwrap(),
+        receipt
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    let different = KeySet {
+        ts_ms: vec![1],
+        ..request.clone()
+    };
+    assert!(w.import_undo(&mut f.db, "operation-1", &different).is_err());
+    // Reconstruct the durable boundary after SQLite commit and prepare publication using the
+    // actual records emitted by the production path. The authority remains independently held.
+    let mut journal: Journal = serde_json::from_slice(&bytes).unwrap();
+    journal.records.pop().unwrap();
+    let prepare = journal.records.last().unwrap().clone();
+    write(path.clone(), &journal);
+    let authority_path = f.authority.join("authority.json");
+    let mut authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
+    let predecessor = &journal.records[journal.records.len() - 2];
+    authority["head"]["revision"] = predecessor.revision.into();
+    authority["head"]["committed_hash"] = record_hash(predecessor).into();
+    authority["head"]["journal_tip"] = record_hash(&prepare).into();
+    authority["pending"] = serde_json::to_value(&prepare).unwrap();
+    write(authority_path, &authority);
+    assert!(w.import_undo(&mut f.db, "other-op", &request).is_err());
+    assert_eq!(
+        w.import_undo(&mut f.db, "operation-1", &request).unwrap(),
+        receipt
+    );
+    assert_eq!(fs::read(path).unwrap(), bytes);
 }
