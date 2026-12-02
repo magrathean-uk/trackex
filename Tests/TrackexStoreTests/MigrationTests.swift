@@ -203,10 +203,16 @@ import TrackexCore
                 """)
             try db.execute(sql: "CREATE INDEX point_identity_watch ON zone(id)")
         }
+        let schemaBefore = try queue.read { db in
+            try String.fetchAll(db, sql: "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
+        }
         #expect(throws: (any Error).self) {
             try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
         }
         try queue.read { db in
+            let schemaAfter = try String.fetchAll(db, sql: "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
+            #expect(schemaAfter == schemaBefore)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM point WHERE t_ms = 1 AND lat = 10 AND lon = -30") == 1)
             let columns = try db.columns(in: "point")
             let completed = try Int.fetchOne(
                 db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = '0022-watch-point-identity'")

@@ -129,6 +129,7 @@ import TrackexStore
             h.phone.sink.crashBeforeNextCommit()
             await #expect(throws: ScriptedFailure.self) { try await h.transfer(two) }
             #expect(h.link.sent.count == contextsBefore)
+            #expect(await h.watch.unacknowledgedSeqs == [2])
             #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
         case .afterCommitBeforePublish:
             h.link.failNextSend()
