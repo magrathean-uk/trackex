@@ -181,6 +181,17 @@ struct HubCredentialStore: Sendable {
         }
     }
 
+    func savedDeletionPosition(for expected: HubDeviceCredential) -> HubRecoveryPosition? {
+        try? Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { return nil }
+            let record = try recoveryRecord()
+            let legacyIdentity = record.managedPins == [current.tlsPin] && record.positions.count == 1
+                ? record.positions.keys.first : nil
+            guard let identity = record.pinIdentities?[current.tlsPin] ?? legacyIdentity else { return nil }
+            return record.positions[identity]
+        }
+    }
+
     func provisionalInputAcceptance(for expected: HubDeviceCredential) -> HubInputAcceptance? {
         try? Self.writes.withLock {
             guard let current = try load(), current.isSamePairing(as: expected) else { return nil }

@@ -73,6 +73,10 @@ public actor HubClient: HubAPI {
         guard let current = try? credential() else { return nil }
         return verifiedInputAcceptance(for: current) ?? store.provisionalInputAcceptance(for: current)
     }
+    func savedDeletionPosition() -> HubRecoveryPosition? {
+        guard let current = try? credential() else { return nil }
+        return store.savedDeletionPosition(for: current)
+    }
 
     private func verifiedInputAcceptance(for current: HubDeviceCredential) -> HubInputAcceptance? {
         guard let inputAdmission, current.isSamePairing(as: inputAdmission.credential) else { return nil }
