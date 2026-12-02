@@ -7,7 +7,10 @@
 //! must also exclude writers that do not use it. Restore activation keeps admission held until the
 //! exact independently reserved candidate is published and its journal commit is durable.
 
-use super::{Journal, Record, RecordState, TrustedHead, admit, logical_digest, record_hash};
+use super::{
+    Journal, Record, RecordState, TrustedHead, admit, hex, logical_digest, record_hash,
+    verify_journal,
+};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
