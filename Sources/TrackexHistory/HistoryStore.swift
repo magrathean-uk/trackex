@@ -335,7 +335,7 @@ extension HistoryStore {
 
     private func readManaged<Item>(
         _ key: CacheKey, undoneOn day: LocalDay?, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
-        fetch: @escaping PageFetch<Item>
+        fetch: @escaping PageFetch<Item>, mayRetry: Bool = true
     ) async throws -> (CacheEntry<Item>, Served) {
         let held = HubError.server(status: 503, code: "history_unavailable")
         do {
@@ -345,12 +345,16 @@ extension HistoryStore {
             }
             let tombstones = try await store.historyTombstones()
             let undone = if let day { try await store.historyUndoneKeys(on: day) } else { [HistoryUndoneKey]() }
-            guard try await hub.historyStatus() == .managed(position) else { throw held }
+            guard try await hub.historyStatus() == .managed(position) else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            }
             let pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), fetched.pages)
             let served = Served(origin: .hub, deletionSequence: tombstones.map(\.sequence).max() ?? 0,
                                 incomplete: fetched.partial, managed: true)
             lastCacheCause = nil
             return (CacheEntry(key: key, fetchedAt: clock(), pages: pages), served)
+        } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _) where mayRetry {
+            return try await readManaged(key, undoneOn: day, scrubAll: scrubAll, fetch: fetch, mayRetry: false)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
