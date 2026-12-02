@@ -378,6 +378,12 @@ fn route_template(path: &str) -> &'static str {
         "/v1/history/status" => "/v1/history/status",
         "/v1/tracks" => "/v1/tracks",
         "/v1/tiles/summary" => "/v1/tiles/summary",
+        _ if path
+            .strip_prefix("/v1/history/inputs/")
+            .is_some_and(|id| !id.is_empty() && !id.contains('/')) =>
+        {
+            "/v1/history/inputs/{operation_id}"
+        }
         _ => match (
             path.strip_prefix("/v1/history/deletions/"),
             path.strip_prefix("/v1/days/"),
@@ -475,6 +481,7 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
                 "/v1/history/deletions/{operation_id}",
                 get(deletion_receipt),
             )
+            .route("/v1/history/inputs/{operation_id}", get(input_receipt))
     } else {
         routes
     };
@@ -551,6 +558,26 @@ async fn deletion_receipt(
         suppressed: receipt.suppressed,
         kept: receipt.kept,
     }))
+}
+
+async fn input_receipt(
+    State(state): State<ApiState>,
+    Extension(admission): Extension<Arc<recovery_gate::ManagedAdmission>>,
+    Path(operation_id): Path<String>,
+) -> Result<Json<crate::recovery::InputReceiptSummary>, ApiError> {
+    let unknown = || ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown input receipt");
+    if !crate::store::points::is_run_token(&operation_id) {
+        return Err(unknown());
+    }
+    state
+        .with_recovery_store(admission, move |store, witness, _| {
+            witness
+                .input_receipt(store.conn_mut(), &operation_id)
+                .map_err(ApiError::recovery)
+        })
+        .await?
+        .map(Json)
+        .ok_or_else(unknown)
 }
 
 /// Routes for a configured recovery history. Admission is outermost, so an absent proof blocks

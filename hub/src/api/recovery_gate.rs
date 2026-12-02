@@ -212,12 +212,19 @@ fn is_v1(path: &str) -> bool {
     path == "/v1" || path.starts_with("/v1/")
 }
 
+fn is_receipt(path: &str) -> bool {
+    ["/v1/history/deletions/", "/v1/history/inputs/"]
+        .into_iter()
+        .any(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'))
+        })
+}
+
 fn is_history_read(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD)
         && (path == "/v1/history/status"
-            || path
-                .strip_prefix("/v1/history/deletions/")
-                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'))
+            || is_receipt(path)
             || path == "/v1/days"
             || path
                 .strip_prefix("/v1/days/")
@@ -429,7 +436,7 @@ pub async fn admit_request(
     });
     request.extensions_mut().insert(Arc::clone(&admission));
     let mut response = next.run(request).await;
-    if path.starts_with("/v1/history/deletions/") {
+    if is_receipt(&path) {
         response
             .headers_mut()
             .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));

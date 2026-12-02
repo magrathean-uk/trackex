@@ -309,6 +309,19 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
         "1"
     );
 
+    let receipt_path = format!("/v1/history/inputs/{operation_id}");
+    let (status, response_headers, receipt) =
+        send(&app, "GET", &receipt_path, auth.clone(), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response_headers["cache-control"], "no-store");
+    assert_eq!(
+        receipt,
+        json!({
+            "recovery_id": identity, "operation_id": operation_id,
+            "generation": 0, "revision": 1, "received": 1, "added": 1, "dropped_deleted": 0, "breaks": 0
+        })
+    );
+
     let operation_id = "delete-operation-1";
     let mut delete_headers = auth.clone();
     delete_headers.insert(

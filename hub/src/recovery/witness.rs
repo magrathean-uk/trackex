@@ -305,6 +305,34 @@ impl Witness {
         Ok(None)
     }
 
+    /// Read an accepted batch's count-only receipt under the current independent proof.
+    pub fn input_receipt(
+        &self,
+        conn: &mut Connection,
+        operation_id: &str,
+    ) -> Result<Option<super::InputReceiptSummary>> {
+        let (head, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        Ok(journal.records.into_iter().find_map(|record| {
+            if !matches!(record.state, RecordState::Committed) || record.identity != head.identity {
+                return None;
+            }
+            let receipt = record
+                .input_receipt
+                .filter(|receipt| receipt.operation_id == operation_id)?;
+            Some(super::InputReceiptSummary {
+                recovery_id: record.identity,
+                operation_id: receipt.operation_id,
+                generation: record.generation,
+                revision: receipt.revision,
+                received: receipt.received,
+                added: receipt.added,
+                dropped_deleted: receipt.dropped_deleted,
+                breaks: receipt.breaks,
+            })
+        }))
+    }
+
     /// Verify a sanitised staged image, reserve its next history generation independently, and
     /// write the matching prepare before the caller publishes the candidate. Keep service
     /// admission held from this call until `publish_activation` or `resume_activation` succeeds.

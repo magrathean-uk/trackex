@@ -101,6 +101,19 @@ pub struct ImportUndoReceipt {
     pub flags: Vec<UndoFlag>,
 }
 
+/// Aggregate committed input receipt. Private replay hashes and point contents stay in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InputReceiptSummary {
+    pub recovery_id: String,
+    pub operation_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub received: usize,
+    pub added: usize,
+    pub dropped_deleted: usize,
+    pub breaks: usize,
+}
+
 /// A proved delete outcome with no point keys, coordinates or geometry in its public shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletionReceiptSummary {
