@@ -32,3 +32,14 @@ pub fn redeem_invitation(
     )?;
     Ok(changed == 1)
 }
+
+/// Whether `code_hash` names an unused invitation unexpired at `now_ms`, read without writing.
+/// Managed recovery admission checks it before any proof work; redemption still decides.
+pub fn is_redeemable(conn: &Connection, code_hash: &[u8], now_ms: i64) -> Result<bool, StoreError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM invitations
+         WHERE code_hash = ?1 AND used_ms IS NULL AND expires_ms > ?2)",
+        params![code_hash, now_ms],
+        |row| row.get(0),
+    )?)
+}

@@ -1997,9 +1997,18 @@ fn serve(config: &Config) -> Result<(), CliError> {
     if let Some(gate) = &recovery {
         // A revision interrupted before the last stop is settled with the offline proofs; a
         // failed proof is logged and the history stays held (503) until an operator acts.
+        // A history enrolled under the retired version 1 digest is refused outright, with the
+        // offline re-enrolment path, rather than served as an unexplained hold.
+        let legacy = || CliError(crate::recovery::LEGACY_DIGEST_HELP.to_owned());
         match gate.settle_interrupted() {
             Ok(settlement) => api::recovery_gate::log_settlement(settlement.as_ref()),
+            Err(error) if crate::recovery::is_legacy_digest(&error) => return Err(legacy()),
             Err(error) => eprintln!("trackex-hub: interrupted revision held: {error}"),
+        }
+        match gate.open_check() {
+            Ok(()) => {}
+            Err(error) if crate::recovery::is_legacy_digest(&error) => return Err(legacy()),
+            Err(error) => eprintln!("trackex-hub: history held: {error}"),
         }
     }
     let peers = if config.filters_peers() {

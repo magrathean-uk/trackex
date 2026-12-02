@@ -329,6 +329,57 @@ async fn running_hub_settles_a_crashed_writer_at_the_next_request() {
     }
 }
 
+/// Integration of M1 and M2: an interrupted revision is settled only after a bearer is
+/// recognised, and the abort is proved again by a full scan instead of reusing a cached proof.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abort_is_settled_only_after_bearer_recognition_and_proved_again_in_full() {
+    let f = fixture();
+    let gate = gate(&f);
+    let app = crate::api::managed_router(
+        ApiState::with_clock(f.database.clone(), Arc::new(|| NOW)),
+        gate.clone(),
+    );
+    let auth = client(&app, &f).await;
+    assert_eq!(revision(&app, &auth).await, Some(0));
+    fault::arm(&f.database, Step::BeforeSqliteCommit, Mode::Crash);
+    let (status, _) = ingest(&app, &auth, "input-crash", SECOND).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(states(&f), ["C", "P"]);
+    let (_, scans) = gate.proof_counts();
+
+    // No bearer, an unknown bearer and readiness: refused or held, and nothing is settled.
+    let mut anonymous = auth.clone();
+    anonymous.remove("Authorization");
+    let (status, _) = send(&app, "GET", "/v1/history/status", &anonymous, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let mut unknown = auth.clone();
+    unknown.insert(
+        "Authorization",
+        HeaderValue::from_static("Bearer not-a-paired-device-token"),
+    );
+    let (status, _) = send(&app, "GET", "/v1/history/status", &unknown, "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!gate.ready().await);
+    assert_eq!(states(&f), ["C", "P"]);
+    assert_eq!(gate.proof_counts().1, scans);
+
+    // A recognised bearer settles by abort, and the predecessor is scanned again in full.
+    assert_eq!(revision(&app, &auth).await, Some(0));
+    assert_eq!(states(&f), ["C", "P", "A"]);
+    let after = gate.proof_counts().1;
+    assert!(after > scans);
+    assert!(gate.ready().await);
+    assert_eq!(revision(&app, &auth).await, Some(0));
+    assert_eq!(gate.proof_counts().1, after, "the fresh proof is reused");
+
+    let (status, body) = ingest(&app, &auth, "input-crash", SECOND).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["applied_revision"], 1);
+    assert_eq!(states(&f), ["C", "P", "A", "P", "C"]);
+    assert_eq!(revision(&app, &auth).await, Some(1));
+    assert_eq!(gate.proof_counts().1, after, "a writer refills the cache");
+}
+
 /// Crash a day deletion directly through the witness and return the fixture at that point.
 fn crashed_delete(step: Step) -> Fixture {
     let f = fixture();

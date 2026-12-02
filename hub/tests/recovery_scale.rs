@@ -1,0 +1,251 @@
+//! Managed admission latency at history scale (M1). Ignored by default; run in release with
+//! `cargo test --release --test recovery_scale -- --ignored --nocapture`. Synthetic data only.
+//! `TRACKEX_SCALE_POINTS` (default 1,000,000) and `TRACKEX_SCALE_REVISIONS` (default 2,000)
+//! size the witnessed history the requests are measured against.
+#![cfg(unix)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use hub::api::{ApiState, recovery_gate::RecoveryGate};
+use hub::auth::token;
+use hub::config::RecoveryConfig;
+use hub::recovery::witness::{ProofCache, Witness};
+use hub::store::{Store, invitations};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const NOW: i64 = 1_781_434_800_000;
+const DAY_MS: i64 = 86_400_000;
+const READ_TARGET: Duration = Duration::from_millis(50);
+const INGEST_TARGET: Duration = Duration::from_millis(200);
+
+fn private_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn env_count(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: String,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(path);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = app
+        .clone()
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 << 20)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+fn summary(label: &str, samples: &mut [Duration]) -> Duration {
+    samples.sort();
+    let median = samples[samples.len() / 2];
+    let max = samples[samples.len() - 1];
+    println!(
+        "scale: {label}: n={} median={:.1} ms max={:.1} ms",
+        samples.len(),
+        median.as_secs_f64() * 1e3,
+        max.as_secs_f64() * 1e3
+    );
+    median
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "scale fixture: run in release with --ignored"]
+async fn managed_requests_stay_fast_at_a_million_points() {
+    let points = env_count("TRACKEX_SCALE_POINTS", 1_000_000);
+    let revisions = env_count("TRACKEX_SCALE_REVISIONS", 2_000).max(1);
+    let dir = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("trackex-recovery-scale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    private_dir(&dir);
+    let recovery = RecoveryConfig {
+        authority: dir.join("authority"),
+        journal: dir.join("journal"),
+        deltas: dir.join("deltas"),
+    };
+    for root in [&recovery.authority, &recovery.journal, &recovery.deltas] {
+        private_dir(root);
+    }
+    let database = recovery.journal.join("history.sqlite");
+    drop(Store::open(&database).unwrap());
+
+    let invitation = token::new_secret();
+    let started = Instant::now();
+    {
+        let mut conn = Connection::open(&database).unwrap();
+        let build_cache = Arc::new(ProofCache::default());
+        // A serving process proves through one cache; an uncached writer would rescan per revision.
+        let mut witness = Witness::lock_cached(
+            &recovery.authority,
+            &recovery.journal,
+            &conn,
+            Arc::clone(&build_cache),
+        )
+        .unwrap();
+        witness.enrol_fresh(&mut conn, true).unwrap();
+        invitations::insert_invitation(
+            &conn,
+            &token::sha256(invitation.as_bytes()),
+            NOW,
+            NOW + 3_600_000,
+        )
+        .unwrap();
+        // About two years of synthetic one-minute fixes, spread over `revisions` witnessed inputs.
+        let per_revision = points.div_ceil(revisions);
+        let mut next = 0usize;
+        while next < points {
+            let end = (next + per_revision).min(points);
+            witness
+                .issue(&mut conn, |tx| {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                             altitude, horizontal_accuracy, speed, course, source, event,
+                             synthetic, break_before, keep, import_run)
+                         VALUES ('synthetic-phone', ?1, 0, ?2, ?3, ?4, NULL, 5.0, 1.5, 90.0,
+                             'phone', NULL, 1, 0, 0, NULL)",
+                    )?;
+                    for index in next..end {
+                        let offset = index as i64;
+                        let ts = NOW - 730 * DAY_MS + offset * 60_000;
+                        let day = hub::store::points::day_key(ts, 0);
+                        let lat = 51.0 + (offset % 10_000) as f64 * 1e-5;
+                        let lon = -0.5 + (offset % 7_919) as f64 * 1e-5;
+                        insert.execute(params![ts, day, lat, lon])?;
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            next = end;
+        }
+        assert_eq!(build_cache.full_scans(), 1, "building rescans the history");
+    }
+    println!(
+        "scale: built {points} points in {revisions} revisions in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+
+    let gate = RecoveryGate::new(
+        database.canonicalize().unwrap(),
+        RecoveryConfig {
+            authority: recovery.authority.canonicalize().unwrap(),
+            journal: recovery.journal.canonicalize().unwrap(),
+            deltas: recovery.deltas.canonicalize().unwrap(),
+        },
+    );
+    let app = hub::api::managed_router(
+        ApiState::with_clock(database.clone(), Arc::new(|| NOW)),
+        gate.clone(),
+    );
+
+    let started = Instant::now();
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/v1/pair",
+        &[("Trackex-Recovery", "1")],
+        json!({ "code": invitation, "device_name": "synthetic scale" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    println!(
+        "scale: first proof (full verification at open) with pairing: {:.1} ms",
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    let bearer = format!("Bearer {}", body["token"].as_str().unwrap());
+    let (status, body) = send(
+        &app,
+        "GET",
+        "/v1/history/status",
+        &[("Authorization", &bearer), ("Trackex-Recovery", "1")],
+        String::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let identity = body["identity"].as_str().unwrap().to_owned();
+    let generation = body["generation"].to_string();
+    let aware = [
+        ("Authorization", bearer.as_str()),
+        ("Trackex-Recovery", "1"),
+        ("Trackex-Recovery-Id", identity.as_str()),
+        ("Trackex-Restore-Generation", generation.as_str()),
+    ];
+
+    let mut status_reads = Vec::new();
+    let mut day_reads = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        let (status, body) = send(&app, "GET", "/v1/history/status", &aware, String::new()).await;
+        status_reads.push(started.elapsed());
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let started = Instant::now();
+        let (status, body) = send(&app, "GET", "/v1/days/2026-06-13", &aware, String::new()).await;
+        day_reads.push(started.elapsed());
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let mut ingests = Vec::new();
+    for batch in 0..20 {
+        let operation = format!("scale-input-{batch}");
+        let mut headers = aware.to_vec();
+        headers.push(("Trackex-Operation-Id", operation.as_str()));
+        let locations: Vec<Value> = (0..100)
+            .map(|index| {
+                let seconds = batch * 100 + index;
+                json!({
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": [-0.1276, 51.5072 + seconds as f64 * 1e-5]},
+                    "properties": {
+                        "timestamp": format!("2026-06-14T12:{:02}:{:02}Z", seconds / 60, seconds % 60),
+                        "device_id": "synthetic-phone-live"
+                    }
+                })
+            })
+            .collect();
+        let body = json!({ "locations": locations }).to_string();
+        let started = Instant::now();
+        let (status, response) = send(&app, "POST", "/v1/ingest/overland", &headers, body).await;
+        ingests.push(started.elapsed());
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(response["added"], 100);
+    }
+
+    let (verifications, full_scans) = gate.proof_counts();
+    println!("scale: gate proofs {verifications}, full scans {full_scans}");
+    let status_median = summary("GET /v1/history/status", &mut status_reads);
+    let day_median = summary("GET /v1/days/{date}", &mut day_reads);
+    let ingest_median = summary("POST /v1/ingest/overland (100 points)", &mut ingests);
+    assert_eq!(full_scans, 1, "only the opening proof scans the history");
+    if !cfg!(debug_assertions) {
+        assert!(status_median < READ_TARGET && day_median < READ_TARGET);
+        assert!(ingest_median < INGEST_TARGET);
+    }
+    drop(app);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

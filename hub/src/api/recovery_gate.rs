@@ -12,9 +12,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use tokio::sync::Mutex;
 
+use crate::api::{ApiError, ApiState, Clock};
 use crate::config::RecoveryConfig;
 use crate::recovery::TrustedHead;
-use crate::recovery::witness::{Error as WitnessError, Settlement, Witness};
+use crate::recovery::witness::{Error as WitnessError, ProofCache, Settlement, Witness};
 
 const RECOVERY_OPT_IN: &str = "trackex-recovery";
 const RECOVERY_ID: &str = "trackex-recovery-id";
@@ -33,6 +34,7 @@ struct Inner {
     journal: PathBuf,
     deltas: PathBuf,
     serial: Mutex<()>,
+    proofs: Arc<ProofCache>,
 }
 
 #[derive(Deserialize)]
@@ -83,14 +85,24 @@ impl RecoveryGate {
                 journal: config.journal,
                 deltas: config.deltas,
                 serial: Mutex::new(()),
+                proofs: Arc::default(),
             }),
         }
+    }
+
+    /// Full logical-history scans and proofs this gate has run, for scale and abuse checks.
+    #[doc(hidden)]
+    pub fn proof_counts(&self) -> (u64, u64) {
+        (
+            self.inner.proofs.verifications(),
+            self.inner.proofs.full_scans(),
+        )
     }
 
     /// A readiness check shares the request lock and validates without opening a writer.
     pub async fn ready(&self) -> bool {
         let _serial = self.inner.serial.lock().await;
-        self.verify().await.is_ok()
+        self.verify(false).await.is_ok()
     }
 
     /// Settle an interrupted ordinary revision with the offline proofs before serving: commit it
@@ -102,44 +114,138 @@ impl RecoveryGate {
             &self.inner.authority,
             &self.inner.journal,
             &self.inner.deltas,
+            &self.inner.proofs,
         )
     }
 
-    async fn verify(&self) -> Result<(TrustedHead, Witness), String> {
+    /// The cheap check every `/v1` request passes first: private roots and an authority file
+    /// that is neither enrolling nor activating, and not pending unless `allow_pending` lets an
+    /// ordinary interrupted revision through to be settled after bearer recognition. It reads no
+    /// journal or history.
+    async fn preflight(&self, allow_pending: bool) -> Result<PathBuf, String> {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            preflight(
+                &inner.database,
+                &inner.authority,
+                &inner.journal,
+                &inner.deltas,
+                allow_pending,
+            )
+        })
+        .await
+        .map_err(|e| format!("recovery admission task failed: {e}"))?
+    }
+
+    /// Whether a presented bearer belongs to a current or grace device, read through a read-only
+    /// connection so an unproved database is neither migrated, created nor written.
+    /// Whether a pairing code names a redeemable invitation, read through a read-only connection
+    /// so an unproved database is neither migrated, created nor written.
+    async fn invitation_open(
+        &self,
+        database: PathBuf,
+        code_hash: [u8; 32],
+        clock: Clock,
+    ) -> Option<bool> {
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open_with_flags(
+                &database,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok()?;
+            crate::store::invitations::is_redeemable(&conn, &code_hash, clock()).ok()
+        })
+        .await
+        .ok()?
+    }
+
+    async fn recognises(&self, database: PathBuf, bearer: &str, clock: Clock) -> Option<bool> {
+        let hash = crate::auth::token::sha256(bearer.as_bytes());
+        tokio::task::spawn_blocking(move || {
+            let conn = Connection::open_with_flags(
+                &database,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .ok()?;
+            crate::store::auth::recognises(&conn, &hash, &*clock).ok()
+        })
+        .await
+        .ok()?
+    }
+
+    /// Prove the journal and history once at service start, through the serving cache so the
+    /// first request reuses the result. The error names a version 1 history explicitly
+    /// ([`crate::recovery::is_legacy_digest`]).
+    pub fn open_check(&self) -> Result<(), String> {
+        prove_blocking(
+            &self.inner.database,
+            &self.inner.authority,
+            &self.inner.journal,
+            &self.inner.deltas,
+            &self.inner.proofs,
+        )
+        .map(|_| ())
+    }
+
+    /// Prove the journal and history. With `settle`, an ordinary pending prepare is settled first
+    /// (only for requests whose bearer has already been recognised, so no unauthenticated request
+    /// can force settlement proofs).
+    async fn verify(&self, settle: bool) -> Result<(TrustedHead, Witness), String> {
         let database = self.inner.database.clone();
         let authority = self.inner.authority.clone();
         let journal = self.inner.journal.clone();
         let deltas = self.inner.deltas.clone();
+        let proofs = Arc::clone(&self.inner.proofs);
         tokio::task::spawn_blocking(move || {
             // A prepare left by an interrupted writer in this process is settled here, under the
             // request serial, rather than holding every request until a restart.
-            if pending_revision(&authority) {
-                match settle_blocking(&database, &authority, &journal, &deltas) {
+            if settle && pending_revision(&authority) {
+                match settle_blocking(&database, &authority, &journal, &deltas, &proofs) {
                     Ok(settlement) => log_settlement(settlement.as_ref()),
                     Err(error) => crate::api::log_stderr(&format!(
                         "trackex-hub: interrupted revision held: {error}"
                     )),
                 }
             }
-            let database = preflight(&database, &authority, &journal, &deltas)?;
-            let mut conn = Connection::open_with_flags(
-                &database,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .map_err(|e| e.to_string())?;
-            let version: u32 = conn
-                .pragma_query_value(None, "user_version", |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            if version != crate::store::migrations::LATEST {
-                return Err(format!("database schema version {version} is not current"));
-            }
-            let witness = Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
-            let (head, _) = witness.proof(&mut conn).map_err(witness_message)?;
-            Ok((head, witness))
+            prove_blocking(&database, &authority, &journal, &deltas, &proofs)
         })
         .await
         .map_err(|e| format!("recovery admission task failed: {e}"))?
     }
+}
+
+/// Preflight, then prove the journal and history read-only through the serving cache.
+fn prove_blocking(
+    database: &Path,
+    authority: &Path,
+    journal: &Path,
+    deltas: &Path,
+    proofs: &Arc<ProofCache>,
+) -> Result<(TrustedHead, Witness), String> {
+    let database = preflight(database, authority, journal, deltas, false)?;
+    let mut conn = Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version != crate::store::migrations::LATEST {
+        return Err(format!("database schema version {version} is not current"));
+    }
+    let witness = Witness::lock_cached(authority, journal, &conn, Arc::clone(proofs))
+        .map_err(witness_message)?;
+    let head = witness.read(&mut conn).map_err(witness_message)?;
+    Ok((head, witness))
+}
+
+/// The gate plus the API state, whose clock bearer recognition shares with `require_bearer` and
+/// whose pairing back-off a refused invitation counts against.
+#[derive(Clone)]
+pub(crate) struct GateState {
+    pub(crate) gate: RecoveryGate,
+    pub(crate) api: ApiState,
 }
 
 /// Report a settlement without operation IDs, keys or history content.
@@ -175,6 +281,7 @@ fn settle_blocking(
     authority: &Path,
     journal: &Path,
     deltas: &Path,
+    proofs: &Arc<ProofCache>,
 ) -> Result<Option<Settlement>, String> {
     let (authority, journal, deltas) = checked_roots(authority, journal, deltas)?;
     let database = checked_database(database, &journal)?;
@@ -191,7 +298,9 @@ fn settle_blocking(
     if version != crate::store::migrations::LATEST {
         return Err(format!("database schema version {version} is not current"));
     }
-    let mut witness = Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
+    // The serving cache: settling or aborting clears it, so the next proof runs in full.
+    let mut witness = Witness::lock_cached(&authority, &journal, &conn, Arc::clone(proofs))
+        .map_err(witness_message)?;
     witness
         .settle_interrupted(&mut conn, &deltas)
         .map_err(witness_message)
@@ -231,26 +340,30 @@ fn checked_database(database: &Path, journal: &Path) -> Result<PathBuf, String> 
     Ok(database)
 }
 
+/// Roots, authority flags and database file checks; the journal and history are proved later.
 fn preflight(
     database: &Path,
     authority: &Path,
     journal: &Path,
     deltas: &Path,
+    allow_pending: bool,
 ) -> Result<PathBuf, String> {
     let (authority, journal, _) = checked_roots(authority, journal, deltas)?;
     let authority_bytes = read_private(&authority.join("authority.json"))?;
     let trusted: PreflightAuthority = serde_json::from_slice(&authority_bytes)
         .map_err(|error| format!("cannot read recovery authority: {error}"))?;
+    let pending = trusted.pending.is_some();
     if trusted.version != 1
         || trusted.enrolling
-        || trusted.pending.is_some()
+        || (pending && !allow_pending)
         || trusted.activation.is_some()
     {
         return Err("recovery authority is held".to_owned());
     }
-    let journal_bytes = read_private(&journal.join("journal.json"))?;
-    crate::recovery::verify_journal(Some(&trusted.head), Some(&journal_bytes))
-        .map_err(|error| format!("recovery journal is held: {error:?}"))?;
+    // A pending prepare's tip is the prepare itself; the settlement proves it later.
+    if !pending && trusted.head.journal_tip != trusted.head.committed_hash {
+        return Err("recovery authority has an unresolved tail".to_owned());
+    }
     checked_database(database, &journal)
 }
 
@@ -434,8 +547,14 @@ fn hex_nibble(byte: u8) -> Option<u8> {
     }
 }
 
-pub async fn admit_request(
-    State(gate): State<RecoveryGate>,
+/// Admission order: a cheap authority preflight (503 while held), the opt-in header, bearer
+/// recognition for every route but pairing (401), a read-only invitation check for pairing (401
+/// or 429 through the pairing back-off), and only then the journal and history proof. A request
+/// without a recognised bearer or a redeemable invitation therefore never reaches proof work.
+/// An interrupted ordinary revision is settled (committed or aborted, fail-closed) only after a
+/// bearer is recognised; until then pairing and readiness stay held.
+pub(crate) async fn admit_request(
+    State(GateState { gate, api }): State<GateState>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -444,17 +563,52 @@ pub async fn admit_request(
     }
 
     let _serial = gate.inner.serial.lock().await;
-    let (head, witness) = match gate.verify().await {
-        Ok(verified) => verified,
-        Err(_) => return held("history recovery proof is unavailable"),
-    };
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
+    let is_pair = method == Method::POST && path == "/v1/pair";
+    // An interrupted ordinary revision passes the preflight only for bearer routes, which settle
+    // it after recognition; pairing stays held until then.
+    let database = match gate.preflight(!is_pair).await {
+        Ok(database) => database,
+        Err(_) => return held("history recovery proof is unavailable"),
+    };
     if value(request.headers(), RECOVERY_OPT_IN) != Some("1") {
         return held("client has not opted in to recovery-aware history");
     }
+    if is_pair {
+        // The cheap invitation check comes first, so an unknown, used or expired code is refused
+        // before a cold proof can run. The body is restored for the pairing handler.
+        let peer = crate::auth::pair_peer(&request);
+        let (parts, body) = request.into_parts();
+        let bytes = match crate::auth::pair_body(body).await {
+            Ok(bytes) => bytes,
+            Err(error) => return error.into_response(),
+        };
+        let code_hash = match crate::auth::pair_code_hash(&bytes) {
+            Ok(hash) => hash,
+            Err(error) => return error.into_response(),
+        };
+        match gate.invitation_open(database, code_hash, api.clock()).await {
+            Some(true) => {}
+            Some(false) => return crate::auth::pair_refused(&api, peer).into_response(),
+            None => return held("history recovery proof is unavailable"),
+        }
+        request = Request::from_parts(parts, axum::body::Body::from(bytes));
+    } else {
+        let Some(bearer) = crate::auth::bearer_from(request.headers()) else {
+            return ApiError::unauthorized().into_response();
+        };
+        match gate.recognises(database, bearer, api.clock()).await {
+            Some(true) => {}
+            Some(false) => return ApiError::unauthorized().into_response(),
+            None => return held("history recovery proof is unavailable"),
+        }
+    }
+    let (head, witness) = match gate.verify(!is_pair).await {
+        Ok(verified) => verified,
+        Err(_) => return held("history recovery proof is unavailable"),
+    };
     let is_status = path == "/v1/history/status";
-    let is_pair = method == Method::POST && path == "/v1/pair";
     // Credential changes remain protected by the pinned bearer and the same admission check.
     // They disclose no history and never advance the independently witnessed history revision.
     let changes_credentials = method == Method::POST
