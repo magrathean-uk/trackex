@@ -375,6 +375,16 @@ pub async fn admit_request(
         }
 
         if is_history_mutation(&method, &path) {
+            // Day and area predicates have no measurement-time cutoff. The admitted revision is the
+            // cutoff, so another writer cannot add a later visit between authorisation and application.
+            if method == Method::DELETE || path == "/v1/points/delete-area" {
+                let Some(revision) = value(request.headers(), HISTORY_REVISION) else {
+                    return held("an authorised history revision is required for this deletion");
+                };
+                if canonical_revision(revision) != Some(head.revision) {
+                    return changed();
+                }
+            }
             let Some(operation_id) = value(request.headers(), OPERATION_ID) else {
                 return held("a stable operation ID is required for this mutation");
             };

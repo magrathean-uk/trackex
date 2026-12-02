@@ -315,12 +315,19 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
         "Trackex-Operation-Id",
         HeaderValue::from_static(operation_id),
     );
-    let run = || {
+    let run = |revision: &'static str| {
         let app = app.clone();
-        let delete_headers = delete_headers.clone();
+        let mut delete_headers = delete_headers.clone();
+        delete_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_static(revision),
+        );
         async move { send(&app, "DELETE", "/v1/days/2026-06-14", delete_headers, "").await }
     };
-    let (status, response_headers, first) = run().await;
+    let (status, _, held) = run("0").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    let (status, response_headers, first) = run("1").await;
     assert_eq!(status, StatusCode::OK, "{first}");
     assert_eq!(first["receipt_id"], operation_id);
     assert_eq!(first["applied_revision"], 2);
@@ -330,7 +337,9 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
         "2"
     );
 
-    let (status, response_headers, retry) = run().await;
+    let (status, _, held) = run("1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    let (status, response_headers, retry) = run("2").await;
     assert_eq!(status, StatusCode::OK, "{retry}");
     assert_eq!(retry["receipt_id"], operation_id);
     assert_eq!(retry["applied_revision"], 2);
