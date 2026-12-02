@@ -19,8 +19,7 @@ struct WatchStatus: Equatable {
         /// `.reducedAccuracy`): nothing is recorded with location refused; with While Using only (Always
         /// refused) the location session stops once the app is no longer in use, so nothing is recorded
         /// unattended (#155); too coarse a position is dropped with precise location off. While Using wins over
-        /// precise off, as on the phone. Not allowing location yet (`not_determined`) is not blocked: the app
-        /// asks when it opens.
+        /// precise off, as on the phone. The first recording action requests undetermined access.
         init?(status: String, reducedAccuracy: Bool) {
             if status == "denied" || status == "restricted" {
                 self = .locationOff

@@ -46,7 +46,16 @@ final class WatchStatusModel {
 
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
-        WatchCaption.firstLine(
+        if status.control == .arm {
+            if tracker.locationAccess.isDenied { return "Allow location in Settings before recording." }
+            if tracker.locationAccess.status == "not_determined" {
+                return "Allow location to record and notifications for tracking alerts."
+            }
+            if tracker.notificationAccess?.authorization == "notDetermined" {
+                return "Allow alerts for tracking reminders."
+            }
+        }
+        return WatchCaption.firstLine(
             status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar,
             notificationsOff: NotificationAccess.warns(
                 state: tracker.policy.state, access: tracker.notificationAccess))

@@ -168,10 +168,7 @@ final class WatchTracker {
 
     func becameActive() {
         start()
-        if !Self.skipsPermissionPrompts {
-            location.requestAuthorization()
-            notifications.requestAuthorization()
-        }
+        locationAccessChanged()
         refreshNotificationAccess()
         // A session the background launch could not start begins now that the app is in the foreground.
         location.restartSession()

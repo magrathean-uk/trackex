@@ -21,12 +21,24 @@ extension WatchTracker {
         case .needsReArm: reArmTapped(via: "press")
         case .dormant, .full, .zoneSleep: WKInterfaceDevice.current().play(.success)
         default:
+            requestRecordingPermissions()
             motion.start()
             dispatch(.arm, reason: "arm")
         }
     }
 
     func stopPressed() { dispatch(.stopPressed, reason: "stopped") }
+
+    private func requestRecordingPermissions() {
+        guard !Self.skipsPermissionPrompts else { return }
+        location.requestAuthorization()
+        Task {
+            let access = await notifications.accessNow()
+            if access.authorization == "notDetermined" {
+                notifications.requestAuthorization()
+            }
+        }
+    }
 
     /// The re-arm notification's tap, or a press while `needs-re-arm` is set: tracking is armed again.
     func reArmTapped(via: String = "notification") {
