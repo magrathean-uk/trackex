@@ -41,6 +41,35 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(heldStub.requests.count == 2)
     }
 
+    @Test func acceptedInputNeedsProofForThisPairingAndProcessBeforeTheBodyCanLeave() async throws {
+        let secure = InMemorySecureItemStore()
+        let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired(secure: secure) { request in
+            let isStatus = request.path == "/v1/history/status"
+            return .json(200, isStatus ? "{}" : #"{"result":"ok","receipt_id":"input-1","applied_revision":14}"#,
+                         headers: ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
+                                   "Trackex-History-Revision": isStatus ? "13" : "14"])
+        }
+        #expect(await client.inputAcceptancePosition() == nil)
+        _ = try await client.historyStatus()
+        #expect(await client.inputAcceptancePosition() == expected)
+
+        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
+        #expect(await relaunched.inputAcceptancePosition() == nil)
+        let binding = HubRecoveryMutation(position: expected, operationID: "input-1")
+        try await HubRecoveryMutation.$current.withValue(binding) {
+            let points = [samplePoint()]
+            let identity = UploadIdentity(install: "fixture-phone")
+            let changed = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            await #expect(throws: changed) { try await relaunched.ingest(points, identity: identity) }
+            #expect(stub.requests.count == 2)
+            try await client.ingest(points, identity: identity)
+        }
+        #expect(stub.requests.last?.header("Trackex-Operation-Id") == "input-1")
+        try await client.forgetPairing()
+        #expect(await client.inputAcceptancePosition() == nil)
+    }
+
     @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {
         let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in

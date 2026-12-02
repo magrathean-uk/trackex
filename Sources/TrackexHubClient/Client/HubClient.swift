@@ -12,6 +12,8 @@ public actor HubClient: HubAPI {
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
+    /// Proof obtained by this process for the active pairing. Retained high-water state alone does not admit new input.
+    private var inputAdmission: (credential: HubDeviceCredential, position: HubRecoveryPosition)?
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
     private let diagnostics: (any DiagnosticsLog)?
@@ -63,6 +65,25 @@ public actor HubClient: HubAPI {
 
     func recordHistoryStatus(_ status: HubHistoryStatus, ifStill credential: HubDeviceCredential) throws {
         try store.recordHistoryStatus(status, ifStill: credential)
+        switch status {
+        case .managed(let position): inputAdmission = (credential, position)
+        case .legacy: inputAdmission = nil
+        }
+    }
+
+    /// The pairing and managed boundary this process has authenticated. Used when a new point enters the phone store.
+    public func inputAcceptancePosition() -> HubRecoveryPosition? {
+        guard let current = try? credential(), !current.rePairRequired else { return nil }
+        return verifiedInputPosition(for: current)
+    }
+
+    private func verifiedInputPosition(for current: HubDeviceCredential) -> HubRecoveryPosition? {
+        guard let inputAdmission, current.isSamePairing(as: inputAdmission.credential) else { return nil }
+        return inputAdmission.position
+    }
+
+    func invalidateInputPosition(ifStill credential: HubDeviceCredential) {
+        if verifiedInputPosition(for: credential) != nil { inputAdmission = nil }
     }
 
     /// Writes `change(current)` only while the store still holds the pairing a request started with
@@ -247,6 +268,7 @@ public actor HubClient: HubAPI {
 extension HubClient {
     // MARK: Plumbing
     func markHistoryHeld(ifStill credential: HubDeviceCredential) throws {
+        invalidateInputPosition(ifStill: credential)
         try store.markHistoryHeld(ifStill: credential)
     }
 
@@ -277,9 +299,15 @@ extension HubClient {
         let request = try await recoveryRequest(request)
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
+        if request.isPointIngest, let expected = request.historyPosition {
+            guard let verified = verifiedInputPosition(for: stored), verified.identity == expected.identity,
+                  verified.generation == expected.generation, verified.revision >= expected.revision else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            }
+        }
         var response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
         if response.status == 401, try markRePairRequired(bearerOf: stored) {
-            record("re_pair_required", ["endpoint": .string(Self.endpointName(request)), "status": .int(401)])
+            record("re_pair_required", ["endpoint": .string(request.diagnosticEndpointName), "status": .int(401)])
         }
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
@@ -291,22 +319,6 @@ extension HubClient {
             response.managedMutation = try response.verifyRecovery(of: request)
         }
         return (stored, response)
-    }
-
-    /// A fixed name for the route, never the path (it carries a date) or the query.
-    private static func endpointName(_ request: HubRequest) -> String {
-        switch request.path {
-        case "/v1/days": "days"
-        case "/v1/tracks": "tracks"
-        case "/v1/history/status": "history_status"
-        case "/v1/device/rotate": "rotate"
-        case "/v1/ingest/overland", "/v1/ingest/watch-gaps": "ingest"
-        case "/v1/points/delete-area": "delete_area"
-        case "/v1/points/delete-keys": "delete_keys"
-        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
-        case let path where path.hasPrefix("/v1/days/"): request.method == "DELETE" ? "delete_day" : "day"
-        default: "other"
-        }
     }
 
     /// True when the flag was written: the pairing that was refused, still stored and not flagged yet.

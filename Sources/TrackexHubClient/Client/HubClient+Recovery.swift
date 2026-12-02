@@ -10,17 +10,22 @@ extension HubClient {
             if error.holdsRecoveredHistory { try markHistoryHeld(ifStill: credential) }
             throw error
         }
-        let position = try response.recoveryPosition()
-        let status: HubHistoryStatus
-        if response.status == 404, position == nil,
-           case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) {
-            status = .legacy
-        } else {
-            guard response.status == 200, let position else { throw HubError.malformedReply }
-            status = .managed(position)
+        do {
+            let position = try response.recoveryPosition()
+            let status: HubHistoryStatus
+            if response.status == 404, position == nil,
+               case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) {
+                status = .legacy
+            } else {
+                guard response.status == 200, let position else { throw HubError.malformedReply }
+                status = .managed(position)
+            }
+            try recordHistoryStatus(status, ifStill: credential)
+            return status
+        } catch {
+            invalidateInputPosition(ifStill: credential)
+            throw error
         }
-        try recordHistoryStatus(status, ifStill: credential)
-        return status
     }
 
     public func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? {

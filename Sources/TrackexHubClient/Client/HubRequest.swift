@@ -54,8 +54,28 @@ struct HubRequest: Sendable {
 
     var isHistoryMutation: Bool {
         if method == "DELETE" { return path.hasPrefix("/v1/days/") }
-        let paths = ["/v1/ingest/overland", "/v1/ingest/watch-gaps", "/v1/points/delete-area", "/v1/points/delete-keys"]
-        return method == "POST" && paths.contains(path)
+        let deletions = ["/v1/points/delete-area", "/v1/points/delete-keys"]
+        return isPointIngest || (method == "POST" && deletions.contains(path))
+    }
+
+    var isPointIngest: Bool {
+        method == "POST" && (path == "/v1/ingest/overland" || path == "/v1/ingest/watch-gaps")
+    }
+
+    /// The fixed route name for diagnostics, without the path or the query.
+    var diagnosticEndpointName: String {
+        switch path {
+        case "/v1/days": "days"
+        case "/v1/tracks": "tracks"
+        case "/v1/history/status": "history_status"
+        case "/v1/device/rotate": "rotate"
+        case "/v1/ingest/overland", "/v1/ingest/watch-gaps": "ingest"
+        case "/v1/points/delete-area": "delete_area"
+        case "/v1/points/delete-keys": "delete_keys"
+        case let path where path.hasPrefix("/v1/tiles/"): "tiles"
+        case let path where path.hasPrefix("/v1/days/"): method == "DELETE" ? "delete_day" : "day"
+        default: "other"
+        }
     }
 }
 
