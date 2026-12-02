@@ -1,10 +1,13 @@
-//! Offline admission foundation. This module does not enrol, write journals, or open routes.
+//! Offline admission and local witness publication. This module does not open routes.
 //!
 //! The caller must obtain `TrustedHead` from a current independent authority that survives
 //! replacement of the database and journal. This type cannot prove its own freshness. The caller
 //! must serialize admission with writers and journal publication, and keep that exclusion until
 //! the admitted operation completes. The writer must publish a held tip to that authority before
 //! making the prepare durable and keep it held until the SQLite and journal commits are durable.
+
+#[cfg(unix)]
+pub mod witness;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};

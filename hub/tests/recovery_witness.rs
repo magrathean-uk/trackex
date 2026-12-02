@@ -1,0 +1,238 @@
+#![cfg(unix)]
+use hub::recovery::{Journal, Record, RecordState, logical_digest, record_hash, witness::Witness};
+use hub::store::migrations;
+use rusqlite::Connection;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+
+struct Fixture {
+    root: PathBuf,
+    authority: PathBuf,
+    journal: PathBuf,
+    db: Connection,
+}
+impl Fixture {
+    fn new() -> Self {
+        let root =
+            std::env::temp_dir().join(format!("trackex-witness-{}", hub::auth::token::new_uuid()));
+        fs::create_dir(&root).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let authority = root.join("authority");
+        let journal = root.join("journal");
+        fs::create_dir(&authority).unwrap();
+        fs::create_dir(&journal).unwrap();
+        fs::set_permissions(&authority, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut db = Connection::open(journal.join("db.sqlite")).unwrap();
+        migrations::migrate(&mut db).unwrap();
+        Self {
+            root,
+            authority,
+            journal,
+            db,
+        }
+    }
+    fn lock(&self) -> Witness {
+        Witness::lock(&self.authority, &self.journal, &self.db).unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+fn write(path: PathBuf, value: &impl serde::Serialize) {
+    fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+#[test]
+fn fresh_enrol_advance_reopen_and_lock() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    assert!(Witness::lock(&f.authority, &f.journal, &f.db).is_err());
+    let h = w.enrol_fresh(&mut f.db, true).unwrap();
+    assert_eq!(h.revision, 0);
+    let h2 = w
+        .issue(&mut f.db, |tx| {
+            tx.execute(
+                "INSERT INTO deleted_keys VALUES ('synthetic',1,'phone')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(h2.revision, 1);
+    assert_eq!(w.read(&mut f.db).unwrap(), h2);
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+    drop(w);
+    assert_eq!(f.lock().read(&mut f.db).unwrap(), h2);
+}
+
+#[test]
+fn unsafe_enrolment_and_missing_or_bad_proof_hold() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    assert!(w.enrol_fresh(&mut f.db, false).is_err());
+    f.db.execute(
+        "INSERT INTO deleted_keys VALUES ('synthetic',1,'phone')",
+        [],
+    )
+    .unwrap();
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+    f.db.execute("DELETE FROM deleted_keys", []).unwrap();
+    w.enrol_fresh(&mut f.db, true).unwrap();
+    let authority = f.authority.join("authority.json");
+    let saved = fs::read(&authority).unwrap();
+    fs::remove_file(&authority).unwrap();
+    assert!(w.read(&mut f.db).is_err());
+    fs::write(&authority, b"{").unwrap();
+    assert!(w.read(&mut f.db).is_err());
+    fs::write(&authority, saved).unwrap();
+    fs::remove_file(f.journal.join("journal.json")).unwrap();
+    assert!(w.read(&mut f.db).is_err());
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+}
+
+#[test]
+fn pending_requires_prepare_and_exact_committed_state() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    let old = w.enrol_fresh(&mut f.db, true).unwrap();
+    let path = f.journal.join("journal.json");
+    let mut journal: Journal = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    f.db.execute(
+        "INSERT INTO deleted_keys VALUES ('synthetic',2,'phone')",
+        [],
+    )
+    .unwrap();
+    let digest = logical_digest(&f.db).unwrap();
+    let p = Record {
+        identity: old.identity.clone(),
+        generation: old.generation,
+        revision: 1,
+        predecessor: Some(old.committed_hash.clone()),
+        digest: digest.clone(),
+        state: RecordState::Prepared,
+    };
+    let mut held = old.clone();
+    held.journal_tip = record_hash(&p);
+    let authority = f.authority.join("authority.json");
+    write(
+        authority.clone(),
+        &serde_json::json!({"version":1,"head":held,"pending":p,"enrolling":false}),
+    );
+    assert!(w.read(&mut f.db).is_err());
+    assert!(w.resume(&mut f.db).is_err());
+    journal.records.push(p.clone());
+    write(path.clone(), &journal);
+    assert!(w.resume(&mut f.db).is_err()); // predecessor marker alone cannot prove success
+    f.db.execute("UPDATE recovery_state SET revision=1,digest=?1", [&digest])
+        .unwrap();
+    let head = w.resume(&mut f.db).unwrap();
+    assert_eq!(head.revision, 1);
+    assert_eq!(w.read(&mut f.db).unwrap(), head);
+}
+
+#[test]
+fn refuses_unsafe_storage_and_orphaned_enrolment() {
+    let mut f = Fixture::new();
+    assert!(Witness::lock(&f.authority, &f.authority, &f.db).is_err());
+    f.db.pragma_update(None, "synchronous", 0).unwrap();
+    assert!(Witness::lock(&f.authority, &f.journal, &f.db).is_err());
+    f.db.pragma_update(None, "synchronous", 2).unwrap();
+    fs::write(f.authority.join(".authority.json-orphan"), b"partial").unwrap();
+    let mut w = f.lock();
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+}
+
+#[test]
+fn committed_journal_with_held_authority_finishes_only_exact_chain() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    let old = w.enrol_fresh(&mut f.db, true).unwrap();
+    let path = f.journal.join("journal.json");
+    let mut journal: Journal = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    f.db.execute(
+        "INSERT INTO deleted_keys VALUES ('synthetic',3,'phone')",
+        [],
+    )
+    .unwrap();
+    let digest = logical_digest(&f.db).unwrap();
+    let p = Record {
+        identity: old.identity.clone(),
+        generation: old.generation,
+        revision: 1,
+        predecessor: Some(old.committed_hash.clone()),
+        digest: digest.clone(),
+        state: RecordState::Prepared,
+    };
+    let c = Record {
+        identity: p.identity.clone(),
+        generation: p.generation,
+        revision: p.revision,
+        predecessor: Some(record_hash(&p)),
+        digest: digest.clone(),
+        state: RecordState::Committed,
+    };
+    let mut held = old;
+    held.journal_tip = record_hash(&p);
+    write(
+        f.authority.join("authority.json"),
+        &serde_json::json!({"version":1,"head":held,"pending":p,"enrolling":false}),
+    );
+    f.db.execute("UPDATE recovery_state SET revision=1,digest=?1", [&digest])
+        .unwrap();
+    journal.records.push(p);
+    journal.records.push(c);
+    let original = serde_json::to_vec(&journal).unwrap();
+    journal.records[0].digest = "0".repeat(64);
+    write(path.clone(), &journal);
+    assert!(w.resume(&mut f.db).is_err());
+    fs::write(&path, original).unwrap();
+    assert_eq!(w.resume(&mut f.db).unwrap().revision, 1);
+    assert_eq!(w.read(&mut f.db).unwrap().revision, 1);
+}
+
+#[test]
+fn interrupted_enrolment_is_never_retried() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    let head = w.enrol_fresh(&mut f.db, true).unwrap();
+    write(
+        f.authority.join("authority.json"),
+        &serde_json::json!({"version":1,"head":head,"pending":null,"enrolling":true}),
+    );
+    assert!(w.read(&mut f.db).is_err());
+    let digest = logical_digest(&f.db).unwrap();
+    f.db.execute("DELETE FROM recovery_state", []).unwrap();
+    assert!(w.resume(&mut f.db).is_err());
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+    f.db.execute(
+        "INSERT INTO recovery_state VALUES (1,?1,0,0,?2)",
+        (&head.identity, &digest),
+    )
+    .unwrap();
+    assert_eq!(w.resume(&mut f.db).unwrap(), head);
+    assert!(w.enrol_fresh(&mut f.db, true).is_err());
+}
+
+#[test]
+fn witness_rejects_another_database_and_staged_marker_damage() {
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    let head = w.enrol_fresh(&mut f.db, true).unwrap();
+    let mut other = Connection::open(f.journal.join("other.sqlite")).unwrap();
+    migrations::migrate(&mut other).unwrap();
+    assert!(w.read(&mut other).is_err());
+    assert!(w.enrol_fresh(&mut other, true).is_err());
+    assert!(w.resume(&mut other).is_err());
+    assert!(w.issue(&mut other, |_| Ok(())).is_err());
+    assert!(
+        w.issue(&mut f.db, |tx| {
+            tx.execute("DELETE FROM recovery_state", [])?;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(w.read(&mut f.db).unwrap(), head);
+}
