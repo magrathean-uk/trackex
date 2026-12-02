@@ -99,6 +99,11 @@ struct TrackingPage: View {
             return OnboardingAction(OnboardingCopy.Tracking.openSettings) { PermissionRequester.openSystemSettings() }
         }
         return OnboardingAction(OnboardingCopy.Tracking.primary) {
+            if UITestArguments.value(of: UITestArguments.locationRequest) == "denied",
+               let denied = LocationSetting(uiTestValue: "off") {
+                await recheckLocation(denied)
+                return
+            }
             _ = await model.permissions.requestLocation()
             model.startTrackingIfAllowed()
             await recheckLocation()
@@ -108,8 +113,8 @@ struct TrackingPage: View {
     /// Reads the live setting (the accuracy too, so a Precise Location switched off in Settings is seen), then
     /// goes on when Location is Always and precise, or names what is missing. Nothing is read before an await
     /// and used after it.
-    private func recheckLocation() async {
-        switch LocationRecheck.outcome(for: PermissionRequester.currentLocationSetting()) {
+    private func recheckLocation(_ setting: LocationSetting? = nil) async {
+        switch LocationRecheck.outcome(for: setting ?? PermissionRequester.currentLocationSetting()) {
         case let .blocked(message):
             blockedMessage = message
         case .ask:

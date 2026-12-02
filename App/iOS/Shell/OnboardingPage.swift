@@ -218,7 +218,7 @@ struct OnboardingProgressBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion), value: progress)
+        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.accessibilityLabel)
         .accessibilityIdentifier("onboarding.progress")

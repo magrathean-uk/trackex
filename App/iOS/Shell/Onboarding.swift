@@ -111,7 +111,8 @@ struct OnboardingView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var pageWidth: CGFloat = 0
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    private var reduceMotion: Bool { systemReduceMotion || UITestArguments.reducesMotion }
     /// "Try with sample data" on Welcome: the shell's route into sample mode; false when it was refused (the
     /// phone is paired or holds data). Unset, the button does nothing.
     private let onTrySample: (@MainActor () async -> Bool)?
