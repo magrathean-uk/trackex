@@ -17,7 +17,7 @@ Read `RELEASE.txt` for the version. There are no automatic updates; to find out 
 
 Your hub holds the uploaded history. Back it up somewhere else so you can recover it if the hub fails. `trackex-hub backup --out <dir>` writes a consistent snapshot, `trackex-<UTC time>.sqlite`, while the hub runs. Do not copy the live database file itself: a copy taken mid-write can be unusable.
 
-Also keep a copy of the certificate and key beside the database (`trackex-hub-cert.pem` and `trackex-hub-key.pem`) and of `config.toml`, kept as private as the data. Phones pin that certificate: restore the same files and they reconnect, lose them and every phone has to pair again.
+Also keep a copy of the certificate and key beside the database (`trackex-hub-cert.pem` and `trackex-hub-key.pem`) and of `config.toml`, kept as private as the data. Phones pin that certificate. It preserves transport trust after recovery, and losing it means every phone has to pair again.
 
 **pipx**
 
@@ -59,9 +59,13 @@ docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
 
 ### Restore
 
-Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; if it prints "the hub also runs as a system service", that service is `trackex-hub-<user>.service` (your login name) and uninstall has not stopped it: run the stop command it prints and carry on only when that command succeeds; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Before replacing anything, check that no hub still has the database: `systemctl is-active trackex-hub-<user>.service` (pipx fallback) or `systemctl is-active trackex-hub` (Debian) must print `inactive` or say the unit does not exist, and `ps aux | grep trackex-hub` must show no hub started in a terminal. Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
+The current backup command produces a historical SQLite copy. If it predates a confirmed deletion, the deleted history can reappear in Days or on the map when the copy is served, including to a newly paired phone. A matching certificate or a successful SQLite check cannot establish that the copy includes all later deletions and visits. Keep an unverified copy offline, preserve the original database and its sidecar files, and use a separate private working copy for inspection. Leave the restored copy offline if you cannot verify continuity from independently surviving history. Repeating a broad area delete against a restored database can remove later visits.
 
-A snapshot does not hold deletions made after it was taken (#216). Restore one older than a deletion and the hub has that history again; the phone, which saw the hub confirm the deletion, shows it again in the day list and on the map (a day's own points stay hidden). The phone cannot tell a restored hub from the one that confirmed the deletion, so it does not send the deletion again by itself, and deleting the same day again on the phone sends nothing new. Restore the newest snapshot, and back up again after deleting anything you want gone for good. If an older snapshot is all there is, you can delete the affected places again on the phone as areas, which are always sent, but an area deletion removes every point inside the circle on every day, not just the day you meant, so keep the circle tight or accept losing other visits there.
+For an independently verified recovery copy, stop all hub processes before replacing files. For pipx, `trackex-hub setup --uninstall` keeps the data. If it reports an additional system service, follow its stop command and check that `systemctl is-active trackex-hub-<user>.service` reports `inactive` or a missing unit. In the Mac app choose **Stop Hub**. For Debian use `sudo systemctl stop trackex-hub` and verify it is inactive. In Docker use `docker compose stop hub`. Check for a hub launched separately in a terminal as well.
+
+Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+
+The [planned restore contract](../api/restore-recovery.md) adds an independent recovery journal and a held-history state. Older hubs lack that check. Keep an unverified copy out of their database path.
 
 ## Uninstall
 

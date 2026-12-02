@@ -2,6 +2,8 @@
 
 Frozen contract for interfaces 1 to 8 (hub API, payloads, pairing and device tokens). Interface 9 (the Swift seams) is in `docs/api/swift-seams.md`. A change to the contract updates the schemas, the fixtures, `tools/contract/reference.py` and the Swift `Contract` values together; `tools/contract/check.py` validates every fixture against its schema.
 
+[Hub restore recovery](restore-recovery.md) specifies the planned W09 and W10 additions to history, deletion and pairing. The interfaces below describe the current v1 protocol.
+
 Machine-readable parts:
 - `docs/api/schemas/*.schema.json`: one JSON Schema (draft 2020-12 subset) per body; `defs.schema.json` holds shared definitions and is not a body.
 - `fixtures/<area>/valid/<schema>--<case>.json` validates against `<schema>`; `fixtures/<area>/invalid/<schema>--<case>.json` must fail it. Areas: `overland` (ingest batches), `watch` (interface 7 payloads), `history` (the hand-computed day), `hub` (the other bodies).
