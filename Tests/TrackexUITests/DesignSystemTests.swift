@@ -40,7 +40,7 @@ import Testing
 
     @Test func pilotTypeTokensKeepThePlainTextStyles() {
         #expect(TTType.pilotState == Font.headline)
-        #expect(TTType.pilotDetail == Font.footnote)
+        #expect(TTType.pilotDetail == Font.caption)
     }
 
     @Test func capsuleButtonStyleDefaultsToTheAccentCapsule() {
@@ -60,8 +60,9 @@ import Testing
             (TTType.caption, .system(.caption, weight: .medium)),
             (TTType.mapPill, .system(.subheadline, weight: .semibold)),
             (TTType.mapPillDetail, .system(.caption, weight: .medium)),
-            (TTType.stripLabel, .system(.caption2, weight: .semibold)),
-            (TTType.watchCaption, .system(.footnote))
+            (TTType.stripLabel, .system(.caption, weight: .semibold)),
+            (TTType.axisLabel, .system(.caption2, weight: .semibold)),
+            (TTType.watchCaption, .caption)
         ]
         for (token, base) in tabular {
             #expect(token == base.monospacedDigit())
@@ -69,11 +70,11 @@ import Testing
         }
         let plain: [(Font, Font)] = [
             (TTType.bannerTitle, .system(.subheadline, weight: .semibold)),
-            (TTType.bannerBody, .system(.footnote)),
+            (TTType.bannerBody, .caption),
             (TTType.watchGlyph, .system(.title2, weight: .semibold)),
             (TTType.watchState, .system(.title3, weight: .semibold)),
             (TTType.watchControl, .system(.body, weight: .semibold)),
-            (TTType.footnote, .system(.footnote, weight: .medium))
+            (TTType.footnote, .system(.caption, weight: .medium))
         ]
         for (token, expected) in plain { #expect(token == expected) }
         #expect(TTType.heroMetric != .system(.title, design: .rounded, weight: .bold))

@@ -15,7 +15,6 @@ public enum TTSpace {
     public static let sectionSpacing: CGFloat = 16
     /// Default inset inside a card body.
     public static let cardPadding: CGFloat = 16
-    /// Vertical gap between adjacent cards in a list.
     /// Bottom breathing room inside modal sheets.
     public static let sheetBottomPadding: CGFloat = 24
 }
@@ -168,33 +167,34 @@ public enum TTType {
     public static let rowTitle = Font.system(.body)
     /// Caption-size meta rows ("date · distance · time"). 12 medium.
     public static let caption = Font.system(.caption, weight: .medium).monospacedDigit()
-    /// Smallest readable label, used for confidence/footer text. 11 medium.
-    public static let footnote = Font.system(.footnote, weight: .medium)
+    /// Authored helper and footer text at the caption floor.
+    public static let footnote = Font.system(.caption, weight: .medium)
 
     /// Period pill title. subheadline semibold, tabular.
     public static let mapPill = Font.system(.subheadline, weight: .semibold).monospacedDigit()
     /// Day count beside the pill title. caption medium, tabular.
     public static let mapPillDetail = Font.system(.caption, weight: .medium).monospacedDigit()
-    /// Time strip chips, legend ticks, chart axes. caption2 semibold, tabular.
-    public static let stripLabel = Font.system(.caption2, weight: .semibold).monospacedDigit()
+    /// Authored time strip and legend labels, tabular.
+    public static let stripLabel = Font.system(.caption, weight: .semibold).monospacedDigit()
+    /// Compact tick labels in a measured chart scale.
+    public static let axisLabel = Font.system(.caption2, weight: .semibold).monospacedDigit()
     /// Stop row and Status headline. subheadline semibold.
     public static let bannerTitle = Font.system(.subheadline, weight: .semibold)
-    /// Stop banner cause line. footnote.
-    public static let bannerBody = Font.system(.footnote)
+    /// Explanation for an authored status or error.
+    public static let bannerBody = Font.caption
     /// Watch state glyph. title2 semibold.
     public static let watchGlyph = Font.system(.title2, weight: .semibold)
     /// Watch state word. title3 semibold.
     public static let watchState = Font.system(.title3, weight: .semibold)
-    /// Watch caption line. footnote, tabular.
-    public static let watchCaption = Font.system(.footnote).monospacedDigit()
+    /// Watch caption line, tabular.
+    public static let watchCaption = Font.caption.monospacedDigit()
     /// Watch control label. body semibold.
     public static let watchControl = Font.system(.body, weight: .semibold)
     /// Watch pilot state line. The plain headline text style. Only DesignSystemTests uses it: the visible state word
     /// uses `watchState`, and the long-press diagnostics list uses `pilotDetail`.
     public static let pilotState = Font.headline
-    /// Watch pilot detail line, the hidden diagnostics list (`WatchDiagnosticsView`). The plain footnote text style.
-    /// Not in docs/design/mockups/watch.html, which shows the status screen only.
-    public static let pilotDetail = Font.footnote
+    /// Watch pilot detail in the diagnostics list (`WatchDiagnosticsView`).
+    public static let pilotDetail = Font.caption
 
     /// Onboarding step title. Dynamic-Type-aware .title2 (22pt) rather than
     /// .largeTitle (34pt): step titles sit above grouped rows and a step indicator,
@@ -380,7 +380,7 @@ public enum TTUI {
     /// falls back to a solid fill through `barSurfaceStyle`.
     public static let barSurface: Material = .regularMaterial
 
-    // Dark-only surfaces, the same on every platform.
+    // Appearance-aware native surfaces.
     public static let groupedBackground = Color.surfaceBase
     public static let cardFill = Color.surfaceRaised
     public static let secondaryFill = Color.surfaceControl

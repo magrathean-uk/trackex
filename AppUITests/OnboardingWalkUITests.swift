@@ -48,8 +48,11 @@ extension TrackexAppUITests {
         let secondary = app.buttons["onboarding.secondary"]
         switch step {
         case 1:
-            // Welcome offers sample data beside "Get started" (App Review needs a way in without a hub).
-            XCTAssertTrue(app.buttons["onboarding.sample"].exists, "Welcome offers Try with sample data")
+            let sample = app.buttons["onboarding.sample"]
+            XCTAssertEqual(sample.label, "Try with sample data")
+            XCTAssertGreaterThanOrEqual(sample.frame.height, 44)
+            XCTAssertEqual(primary.label, "Get started")
+            XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
             if primary.exists, primary.isEnabled { primary.tap() }
         case 2:
             // "Continue anyway": the system Location prompt never shows.

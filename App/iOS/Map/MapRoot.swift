@@ -110,7 +110,7 @@ struct MapRoot: View {
             if retry {
                 Button("Try again") { Task { await model.reload() } }
                     .font(TTType.bodyEmphasized)
-                    .foregroundStyle(Color.trackexAccent)
+                    .foregroundStyle(Color.trackexActionInk)
                     .ttMinimumTapTarget()
                     .accessibilityLabel("Try loading map history again")
                     .accessibilityIdentifier("map.historyRetry")

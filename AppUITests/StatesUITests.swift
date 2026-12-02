@@ -45,6 +45,9 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.descendants(matching: .any)[mapIdentifier].firstMatch.waitForExistence(timeout: 30))
         if mapIdentifier == "map.historyUnavailable" {
             XCTAssertTrue(app.buttons["map.historyRetry"].exists)
+        } else if mapIdentifier == "map.historyEmpty" {
+            XCTAssertTrue(app.buttons["map.speedLegend.toggle"].isHittable)
+            designShot(app, "design-map-empty")
         }
         selectTab(app, "tab.days", "Days")
         let state = app.descendants(matching: .any)[item.identifier].firstMatch

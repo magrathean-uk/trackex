@@ -152,7 +152,7 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                             .padding(.horizontal, TTSpace.l)
                             .padding(.vertical, TTSpace.s)
                     }
-                    .buttonStyle(CapsuleButtonStyle())
+                    .buttonStyle(CapsuleButtonStyle(cornerRadius: TTRadius.card))
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {

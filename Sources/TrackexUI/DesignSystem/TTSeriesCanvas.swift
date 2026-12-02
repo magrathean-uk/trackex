@@ -210,7 +210,7 @@ public struct TTSeriesCanvas: View {
     }
 
     private func label(_ text: String) -> Text {
-        Text(verbatim: text).font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
+        Text(verbatim: text).font(TTType.axisLabel).foregroundStyle(Color.textSecondary)
     }
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {
