@@ -79,6 +79,34 @@ actor ScriptedHub: HubAPI {
         case deleteKeys(PointSource, Int)
     }
 
+    private var recoveryStatus: HubHistoryStatus = .legacy
+    private var recoveryError: HubError?
+    private var recoveryKnown = false
+    private var recoveryReceipts: [String: HubDeletionReceipt] = [:]
+    private(set) var deletionBindings: [HubRecoveryMutation] = []
+
+    func setRecovery(_ status: HubHistoryStatus, known: Bool = true) {
+        recoveryStatus = status
+        recoveryKnown = known
+        recoveryError = nil
+    }
+
+    func setRecoveryError(_ error: HubError, known: Bool = false) {
+        recoveryError = error
+        recoveryKnown = known
+    }
+
+    func historyStatus() async throws -> HubHistoryStatus {
+        if let recoveryError { throw recoveryError }
+        return recoveryStatus
+    }
+
+    func managedHistoryKnown() async -> Bool { recoveryKnown }
+
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? {
+        recoveryReceipts[operationID]
+    }
+
     private var replies: [Reply] = []
     private(set) var calls: [Call] = []
     private(set) var stored: [HubKey: Point] = [:]
@@ -207,8 +235,25 @@ actor ScriptedHub: HubAPI {
     private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {
         let reply = await receive(call)
         if case .fail(let error) = reply { throw error }
+        if case .managed(let current) = recoveryStatus {
+            guard let binding = HubRecoveryMutation.current, binding.position == current else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
+            }
+            deletionBindings.append(binding)
+        }
         let keys = stored.filter { matching($0.value) }.map(\.key)
         for key in keys { stored[key] = nil }
+        if let binding = HubRecoveryMutation.current {
+            let revision = binding.position.revision + 1
+            let data = try JSONSerialization.data(withJSONObject: [
+                "recovery_id": binding.position.identity, "operation_id": binding.operationID,
+                "generation": binding.position.generation, "revision": revision,
+                "removed": keys.count, "suppressed": keys.count, "kept": 0
+            ])
+            recoveryReceipts[binding.operationID] = try JSONDecoder().decode(HubDeletionReceipt.self, from: data)
+            recoveryStatus = .managed(.init(identity: binding.position.identity,
+                                            generation: binding.position.generation, revision: revision))
+        }
         if case .applyThenLose = reply { throw SimulatedCrash() }
         return keys.count
     }

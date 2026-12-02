@@ -11,7 +11,8 @@ enum Schema {
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
-        "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds"
+        "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
+        "0024-recovery-deletes"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -288,6 +289,7 @@ enum Schema {
         }
         registerOutboxMigrations(&m)
         registerIdentityAndPurgeMigrations(&m)
+        registerRecoveryDeleteMigration(&m)
         return m
     }
 }
@@ -343,6 +345,18 @@ extension Schema {
                 CREATE INDEX area_delete_hold_operation ON area_delete_hold(operation_id);
                 INSERT INTO area_delete_hold (point_id, operation_id, removed_gap)
                 SELECT point_id, held_by, 1 FROM pending_upload WHERE held_by IS NOT NULL;
+                """)
+        }
+    }
+
+    private static func registerRecoveryDeleteMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0024-recovery-deletes") { db in
+            try db.execute(sql: """
+                CREATE TABLE recovery_delete (
+                    operation_id INTEGER PRIMARY KEY REFERENCES outbox_operation(id) ON DELETE CASCADE,
+                    receipt_id TEXT NOT NULL UNIQUE, recovery_id TEXT NOT NULL,
+                    generation INTEGER NOT NULL, revision INTEGER NOT NULL
+                );
                 """)
         }
     }

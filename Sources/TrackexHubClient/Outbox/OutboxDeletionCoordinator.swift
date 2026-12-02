@@ -25,7 +25,16 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
     public func delete(_ target: DeletionTarget) async throws -> DeletionTicket {
         let ticket: DeletionTicket
         do {
-            ticket = try await store.deleteLocally(target)
+            let admission = await outbox.deletionAdmission()
+            switch admission {
+            case .legacy, .provisional:
+                ticket = try await store.deleteLocally(target)
+            case .managed(let position):
+                let binding = HubRecoveryMutation(position: position, operationID: UUID().uuidString)
+                ticket = try await store.deleteLocally(target, recovery: binding)
+            case .held:
+                ticket = try await store.deleteLocally(target, holdForRecovery: true)
+            }
         } catch {
             outbox.recordDeletion("deletion_failed", target: target, error: error)
             throw error

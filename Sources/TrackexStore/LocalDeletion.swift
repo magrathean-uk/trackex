@@ -10,12 +10,15 @@ extension PhoneStore {
     /// (a batch in flight finishes first) and records the permanent tombstone with `deleted_at` now.
     /// The ticket's id is the delete operation's id. An area delete first sets breaks on points held in
     /// batches and marks the ones to hold back from Send again (`AreaDeleteHolds`).
-    public func deleteLocally(_ target: DeletionTarget) async throws -> DeletionTicket {
+    public func deleteLocally(
+        _ target: DeletionTarget, recovery: HubRecoveryMutation? = nil, holdForRecovery: Bool = false
+    ) async throws -> DeletionTicket {
         if case .area(let circle) = target { try validateRadius(circle.radiusMetres) }
         let nowMs = clock().storeMilliseconds
         let store = self
         return try await writer.write { db in
-            try Self.deleteLocally(target, nowMs: nowMs, store: store, db)
+            try Self.deleteLocally(target, nowMs: nowMs, store: store,
+                                   admission: (recovery, holdForRecovery), db)
         }
     }
 
@@ -27,7 +30,8 @@ extension PhoneStore {
     }
 
     private static func deleteLocally(
-        _ target: DeletionTarget, nowMs: Int64, store: PhoneStore, _ db: Database
+        _ target: DeletionTarget, nowMs: Int64, store: PhoneStore,
+        admission: (HubRecoveryMutation?, Bool), _ db: Database
     ) throws -> DeletionTicket {
         let removed: Int
         let day: String?, circle: ZoneCircle?
@@ -41,7 +45,7 @@ extension PhoneStore {
             // A day already deleted here, waiting for the hub or acknowledged by it, gets no second hub
             // delete and tombstone: nothing new was removed, so the earlier ticket stands and reports the
             // day as deleted (R1-ALERTS rounds 3 and 4). A quarantined one may be deleted again.
-            if removed == 0, let earlier = try earlierDayDelete(localDay, db) {
+            if removed == 0, admission.0 == nil, !admission.1, let earlier = try earlierDayDelete(localDay, db) {
                 return DeletionTicket(id: DeletionID(rawValue: earlier), target: target, localDeleted: 0)
             }
         case .area(let area):
@@ -64,10 +68,9 @@ extension PhoneStore {
                                               delete_radius_m, local_deleted)
                 VALUES ('delete', 'queued', ?, ?, ?, ?, ?, ?)
                 """,
-            arguments: [
-                nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed
-            ])
+            arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed])
         let operation = db.lastInsertedRowID
+        try saveRecoveryDelete(operation, recovery: admission.0, hold: admission.1, db)
         for (id, removedGap) in heldBack {
             try db.execute(sql: "INSERT INTO area_delete_hold (point_id, operation_id, removed_gap) VALUES (?, ?, ?)",
                            arguments: [id, operation, removedGap])
@@ -85,6 +88,25 @@ extension PhoneStore {
             ])
         try store.step(.tombstoneWritten)
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
+    }
+
+    private static func saveRecoveryDelete(
+        _ operation: Int64, recovery: HubRecoveryMutation?, hold: Bool, _ db: Database
+    ) throws {
+        if let recovery {
+            guard let generation = Int64(exactly: recovery.position.generation),
+                  let revision = Int64(exactly: recovery.position.revision) else {
+                throw StoreError.operationNotAvailable(operation)
+            }
+            try db.execute(sql: """
+                INSERT INTO recovery_delete (operation_id, receipt_id, recovery_id, generation, revision)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [operation, recovery.operationID, recovery.position.identity, generation, revision])
+        } else if hold {
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'quarantined', error_code = 'history_unavailable' WHERE id = ?
+                """, arguments: [operation])
+        }
     }
 
     /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.

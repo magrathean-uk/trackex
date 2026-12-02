@@ -197,4 +197,62 @@ import TrackexStore
         #expect(try await deletions.pending().map(\.id) == [first.id])
         #expect(try await rig.store.tombstones().count == 1)
     }
+    @Test func managedDeleteRecoversItsLostReplyAtTheOriginalBoundary() async throws {
+        let rig = try OutboxRig()
+        let first = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(first))
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        let binding = try #require(try await rig.store.recoveryDelete(ticket.id.rawValue))
+        #expect(binding.position == first)
+        await rig.hub.script(.applyThenLose)
+        await rig.outbox.flush()
+        #expect(await rig.hub.deletionBindings.count == 1)
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 3, revision: 12)))
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.deletionBindings.count == 1)
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+    }
+
+    @Test func managedDeleteWithoutReceiptAtANewerFrontierIsQuarantined() async throws {
+        let rig = try OutboxRig()
+        let first = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(first))
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 2, revision: 11)))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls.isEmpty)
+        #expect(try await coordinator.state(of: ticket.id) == .quarantined(
+            localDeleted: 0, errorCode: "history_recovery_changed"))
+        #expect(try await rig.store.tombstones().count == 1)
+    }
+
+    @Test func offlineLegacyDeletionWaitsForAConfirmedLegacyStatus() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecoveryError(.unreachable)
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls.isEmpty)
+        #expect(try await coordinator.state(of: ticket.id) == .pending(localDeleted: 0))
+        await rig.hub.setRecovery(.legacy, known: false)
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.calls == [.deleteDay(outboxDay1)])
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+    }
+
+    @Test func unboundOfflineDeleteIsHeldWhenTheHubProvesManaged() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecoveryError(.unreachable)
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 1, revision: 1)))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls.isEmpty)
+        #expect(try await coordinator.state(of: ticket.id) == .quarantined(
+            localDeleted: 0, errorCode: "history_recovery_changed"))
+        #expect(try await rig.store.tombstones().count == 1)
+    }
+
 }

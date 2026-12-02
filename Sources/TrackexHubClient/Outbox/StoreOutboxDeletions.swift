@@ -4,23 +4,86 @@ import TrackexCore
 /// The outbox's hub deletes and their log lines (R1-ALERTS): every step of a deletion is logged with its
 /// target's kind and counts only, never a day's points or an area's centre.
 extension StoreOutbox {
+    enum DeletionAdmission {
+        case legacy
+        case managed(HubRecoveryPosition)
+        case provisional
+        case held
+    }
+
+    func deletionAdmission() async -> DeletionAdmission {
+        do {
+            switch try await hub.historyStatus() {
+            case .legacy: return await hub.managedHistoryKnown() ? .held : .legacy
+            case .managed(let position): return .managed(position)
+            }
+        } catch HubError.unreachable {
+            return await hub.managedHistoryKnown() ? .held : .provisional
+        } catch HubError.notPaired {
+            return await hub.managedHistoryKnown() ? .held : .provisional
+        } catch {
+            return .held
+        }
+    }
+
     /// Sends one delete in flight and acknowledges it on the hub's reply.
     func sendDelete(_ operation: Int64, target: DeletionTarget) async throws {
         try await waitForLandings(operation)
         diagnostics.record("delete_sending", operation: operation, fields: Self.fields(of: target))
+        let binding = try await store.recoveryDelete(operation)
         let deleted: Int
         do {
-            switch target {
-            case .day(let day): deleted = try await hub.deleteDay(day)
-            case .area(let circle): deleted = try await hub.deleteArea(circle)
+            if let binding {
+                guard case .managed(let current) = try await hub.historyStatus(),
+                      current.identity == binding.position.identity,
+                      current.generation >= binding.position.generation,
+                      current.revision >= binding.position.revision else {
+                    try await store.quarantine(operation, errorCode: "history_recovery_changed")
+                    return
+                }
+                if let receipt = try await hub.deletionReceipt(binding.operationID, at: current) {
+                    guard receipt.generation == binding.position.generation,
+                          receipt.revision == binding.position.revision + 1 else {
+                        try await store.quarantine(operation, errorCode: "history_recovery_changed")
+                        return
+                    }
+                    deleted = receipt.removed
+                } else {
+                    guard current == binding.position else {
+                        try await store.quarantine(operation, errorCode: "history_recovery_changed")
+                        return
+                    }
+                    deleted = try await HubRecoveryMutation.$current.withValue(binding) {
+                        try await delete(target)
+                    }
+                }
+            } else {
+                switch await deletionAdmission() {
+                case .legacy: deleted = try await delete(target)
+                case .held, .provisional: throw HubError.server(status: 503, code: "history_unavailable")
+                case .managed:
+                    try await store.quarantine(operation, errorCode: "history_recovery_changed")
+                    return
+                }
             }
+        } catch HubError.rejected(let status, let code, _) where status == 409 && code == "history_recovery_changed" {
+            // Retry through the receipt lookup, never as a fresh predicate at a new frontier.
+            throw HubError.server(status: 503, code: "history_unavailable")
         } catch {
             diagnostics.record("delete_failed", operation: operation, fields: diagnostics.failure(error))
             throw error
         }
         noteReach(nil)
         try await step(.replied(operation))
-        try await settleDelete(operation, hubDeleted: deleted)
+        let previouslyRecorded = binding == nil ? 0 : try await store.operation(operation)?.hubDeleted ?? 0
+        try await settleDelete(operation, hubDeleted: max(0, deleted - previouslyRecorded))
+    }
+
+    private func delete(_ target: DeletionTarget) async throws -> Int {
+        switch target {
+        case .day(let day): return try await hub.deleteDay(day)
+        case .area(let circle): return try await hub.deleteArea(circle)
+        }
     }
 
     /// A delete's reply: acknowledged, or, should an upload ahead of it still be able to land (`PhoneStore
