@@ -362,6 +362,19 @@ fn apply_tx(
             }
         }
     }
+    let mut changed_gap_days = BTreeSet::new();
+    for key in effects.removed.iter().filter(|key| key.source == "watch") {
+        super::ingest::watch_gap_successor_changed(
+            tx,
+            &key.device_id,
+            key.ts_ms,
+            &mut changed_gap_days,
+        )?;
+    }
+    for day in changed_gap_days {
+        geometry::bump_generation(tx, &day)?;
+        plan.days.insert(day);
+    }
     for day in &plan.days {
         rebuild_day(&tx, day)?;
         tiles::retake_bounds(&tx, day)?;

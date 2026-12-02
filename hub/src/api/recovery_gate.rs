@@ -241,7 +241,10 @@ fn is_history_mutation(method: &Method, path: &str) -> bool {
     (method == Method::POST
         && matches!(
             path,
-            "/v1/ingest/overland" | "/v1/points/delete-area" | "/v1/points/delete-keys"
+            "/v1/ingest/overland"
+                | super::ingest::WATCH_GAPS_PATH
+                | "/v1/points/delete-area"
+                | "/v1/points/delete-keys"
         ))
         || (method == Method::DELETE
             && path

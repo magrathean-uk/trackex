@@ -7,7 +7,7 @@ use std::fmt;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Extension, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,9 @@ pub const MAX_FEATURES: usize = 1000;
 
 /// Longest accepted `device_id`.
 pub const MAX_DEVICE_ID_LEN: usize = 128;
+
+/// This route proves that the Hub understood the coordinate-free gaps before accepting the batch.
+pub const WATCH_GAPS_PATH: &str = "/v1/ingest/watch-gaps";
 
 /// The only success reply.
 #[derive(Serialize)]
@@ -49,6 +52,7 @@ pub async fn overland(
     State(state): State<ApiState>,
     axum::Extension(device): axum::Extension<Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    uri: Uri,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<IngestOk>, ApiError> {
@@ -59,7 +63,7 @@ pub async fn overland(
             format!("body above {BODY_LIMIT} bytes"),
         )
     })?;
-    let batch = parse_batch(&bytes)?;
+    let (batch, gaps) = parse_batch_for_route(&bytes, uri.path() == WATCH_GAPS_PATH)?;
     let received = batch.len();
     let (counts, receipt_fields) = if let Some(Extension(admission)) = admission {
         let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
@@ -73,7 +77,7 @@ pub async fn overland(
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
-                    .accept_input(store.conn_mut(), &deltas, &operation_id, &batch)
+                    .accept_input_with_gaps(store.conn_mut(), &deltas, &operation_id, &batch, &gaps)
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
                 Ok(receipt)
@@ -95,7 +99,7 @@ pub async fn overland(
         )
     } else {
         let counts = state
-            .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
+            .with_store(move |store| store_batch_with_gaps(store.conn_mut(), &batch, &gaps))
             .await?;
         (counts, None)
     };
@@ -132,6 +136,13 @@ pub async fn overland(
 /// Parses and validates a request body into points in batch order. Any failure rejects the
 /// whole batch: 400 `too_many_features` above [`MAX_FEATURES`], otherwise 400 `invalid_body`.
 pub fn parse_batch(bytes: &[u8]) -> Result<Vec<NewPoint>, ApiError> {
+    parse_batch_for_route(bytes, false).map(|(points, _)| points)
+}
+
+fn parse_batch_for_route(
+    bytes: &[u8],
+    accepts_gaps: bool,
+) -> Result<(Vec<NewPoint>, Vec<WatchPrivacyGap>), ApiError> {
     // Pass 1: well-formed JSON without duplicate member names at any depth.
     let Json(NoDuplicates) = Json::<NoDuplicates>::from_bytes(bytes)
         .map_err(|e| ApiError::invalid_body(e.body_text()))?;
@@ -153,15 +164,38 @@ pub fn parse_batch(bytes: &[u8]) -> Result<Vec<NewPoint>, ApiError> {
     // Pass 3: types, then the value rules.
     let batch =
         Json::<Batch>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
-    batch
-        .0
-        .locations
+    let Batch {
+        locations,
+        watch_privacy_gaps,
+    } = batch.0;
+    let locations = locations
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
             feature_point(f).map_err(|m| ApiError::invalid_body(format!("locations[{i}]: {m}")))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if accepts_gaps == watch_privacy_gaps.is_empty() || watch_privacy_gaps.len() > MAX_FEATURES {
+        return Err(ApiError::invalid_body(
+            "wrong route or count for Watch privacy gaps",
+        ));
+    }
+    let mut seen = HashSet::new();
+    for gap in &watch_privacy_gaps {
+        if !points::is_run_token(&gap.device_id)
+            || !seen.insert((&gap.device_id, gap.after_ms))
+            || !locations.iter().any(|point| {
+                point.source == Source::Watch
+                    && point.device_id == gap.device_id
+                    && point.ts_ms > gap.after_ms
+            })
+        {
+            return Err(ApiError::invalid_body(
+                "Watch privacy gap requires a later point owned by the same Watch install",
+            ));
+        }
+    }
+    Ok((locations, watch_privacy_gaps))
 }
 
 /// Whether the idempotency key belongs to a deleted point (interface 5).
@@ -354,6 +388,8 @@ struct Shape {
 #[derive(Deserialize)]
 struct Batch {
     locations: Vec<Feature>,
+    #[serde(default)]
+    watch_privacy_gaps: Vec<WatchPrivacyGap>,
 }
 
 #[derive(Deserialize)]

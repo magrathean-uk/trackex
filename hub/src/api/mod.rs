@@ -372,6 +372,7 @@ fn route_template(path: &str) -> &'static str {
         "/v1/device/rotate" => "/v1/device/rotate",
         "/v1/device/revoke" => "/v1/device/revoke",
         "/v1/ingest/overland" => "/v1/ingest/overland",
+        ingest::WATCH_GAPS_PATH => ingest::WATCH_GAPS_PATH,
         "/v1/days" => "/v1/days",
         "/v1/points/delete-area" => "/v1/points/delete-area",
         "/v1/points/delete-keys" => "/v1/points/delete-keys",
@@ -464,6 +465,7 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
         .route("/v1/device/rotate", post(auth::rotate))
         .route("/v1/device/revoke", post(auth::revoke))
         .route("/v1/ingest/overland", post(ingest::overland))
+        .route(ingest::WATCH_GAPS_PATH, post(ingest::overland))
         .route("/v1/days", get(history::days))
         .route(
             "/v1/days/{date}",
