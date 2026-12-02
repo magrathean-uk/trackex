@@ -8,7 +8,8 @@ import TrackexCore
     private let circle = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 100)
 
     private func add(_ point: Point, _ install: String, _ db: Database, withdrawn: Bool = false) throws -> Int64 {
-        let id = try #require(PointRows.insert(point, watchInstall: install, db))
+        let inserted = try PointRows.insert(point, watchInstall: install, db)
+        let id = try #require(inserted)
         try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
         if withdrawn { try db.execute(sql: "UPDATE point SET upload_withdrawn = 1 WHERE id = ?", arguments: [id]) }
         return id
@@ -27,6 +28,36 @@ import TrackexCore
             try GRDBPointSink.breakLateEdges([first], watchInstall: "X", db)
             let flags = try Bool.fetchAll(db, sql: "SELECT break_before FROM point WHERE watch_install = 'B'")
             #expect(flags == [true])
+        }
+    }
+
+    @Test func lateEdgeDoesNotRequeueCoveredAcknowledgedWatchPoint() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Z", circle: circle))
+        let first = makePoint(0, metresNorth: 0, source: .watch)
+        try await store.writer.write { db in
+            _ = try add(first, "X", db)
+            let covered = try add(makePoint(0, metresNorth: 500, source: .watch), "B", db)
+            _ = try add(makePoint(30, metresNorth: 0, source: .watch), "C", db)
+            try db.execute(sql: "DELETE FROM pending_upload WHERE point_id = ?", arguments: [covered])
+            try GRDBPointSink.breakLateEdges([first], watchInstall: "X", db)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM pending_upload WHERE point_id = ?", arguments: [covered]) == 0)
+            #expect(try Bool.fetchOne(db, sql: "SELECT break_before FROM point WHERE watch_install = 'C'") == true)
+        }
+    }
+
+    @Test func tombstoneDoesNotRequeueCoveredAcknowledgedWatchPoint() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Z", circle: circle))
+        try await store.writer.write { db in
+            _ = try add(makePoint(0, source: .watch), "X", db)
+            let covered = try add(makePoint(10, metresNorth: 500, source: .watch), "B", db)
+            _ = try add(makePoint(30, metresNorth: 1000, source: .watch), "C", db)
+            try db.execute(sql: "DELETE FROM pending_upload WHERE point_id = ?", arguments: [covered])
+            var state = ZoneFilterState()
+            try GRDBPointSink.breakAfter(makePoint(10, source: .watch), state: &state, db)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM pending_upload WHERE point_id = ?", arguments: [covered]) == 0)
+            #expect(try Bool.fetchOne(db, sql: "SELECT break_before FROM point WHERE watch_install = 'C'") == true)
         }
     }
 

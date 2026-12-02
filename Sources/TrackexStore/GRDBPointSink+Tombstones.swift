@@ -56,6 +56,11 @@ extension GRDBPointSink {
                 if heldMs > after && next.allSatisfy({ ($0["t_ms"] as Int64) > heldMs }) { return }
             }
         }
-        for row in next { try PhoneStore.markBreak(row["id"], db) }
+        if gap.source == .watch {
+            let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+            for row in next { try PhoneStore.markEligibleBreak(row["id"], zones: zones, db) }
+        } else {
+            for row in next { try PhoneStore.markBreak(row["id"], db) }
+        }
     }
 }

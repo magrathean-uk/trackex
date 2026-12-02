@@ -132,6 +132,21 @@ extension PhoneStore {
         return ids
     }
 
+    /// A Watch repair must not queue a covered or withdrawn carrier, even if it was already acknowledged.
+    static func markEligibleBreak(_ id: Int64, zones: ZoneSet, _ db: Database) throws {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT source, t_ms, lat, lon, upload_withdrawn FROM point WHERE id = ?
+            """, arguments: [id]) else { return }
+        let source: String = row["source"]
+        let covered = zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"]))
+        guard source == PointSource.watch.rawValue, covered, !(row["upload_withdrawn"] as Bool) else {
+            try markBreak(id, db)
+            return
+        }
+        let carriers = try breakCarriers(source: source, time: row["t_ms"], excluding: id, zones: zones, db)
+        for carrier in carriers { try markBreak(carrier, db) }
+    }
+
     /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
     /// already holds, hub-v1 interface 2). A point not yet sent (no batch, or a queued or quarantined one) carries
     /// it in its upload. A point in flight may have gone out without it (once handed off) and one already acknowledged is on the

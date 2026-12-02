@@ -44,6 +44,7 @@ extension GRDBPointSink {
         guard let first = kept.first, let last = kept.last else { return }
         let circles = try GRDBZoneStore.circles(db)
         guard !circles.isEmpty else { return }
+        let zones = ZoneSet(circles: circles)
         func crosses(_ a: Coordinate, _ b: Coordinate) -> Bool {
             circles.contains { CircleClip.crosses(from: a, to: b, circle: $0) }
         }
@@ -70,14 +71,14 @@ extension GRDBPointSink {
         for row in try neighbours(lastTime, before: false) {
             let id: Int64 = row["id"]
             guard id != lastID, crosses(last.coordinate, Coordinate(latitude: row["lat"], longitude: row["lon"])) else { continue }
-            try PhoneStore.markBreak(id, db)
-            if (row["t_ms"] as Int64) == lastTime, let lastID { try PhoneStore.markBreak(lastID, db) }
+            try PhoneStore.markEligibleBreak(id, zones: zones, db)
+            if (row["t_ms"] as Int64) == lastTime, let lastID { try PhoneStore.markEligibleBreak(lastID, zones: zones, db) }
         }
         for row in try neighbours(firstTime, before: true) {
             let id: Int64 = row["id"]
             guard id != firstID, crosses(Coordinate(latitude: row["lat"], longitude: row["lon"]), first.coordinate) else { continue }
-            if let firstID { try PhoneStore.markBreak(firstID, db) }
-            if (row["t_ms"] as Int64) == firstTime { try PhoneStore.markBreak(id, db) }
+            if let firstID { try PhoneStore.markEligibleBreak(firstID, zones: zones, db) }
+            if (row["t_ms"] as Int64) == firstTime { try PhoneStore.markEligibleBreak(id, zones: zones, db) }
         }
     }
 }
