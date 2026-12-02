@@ -3,6 +3,14 @@
 import Foundation
 import TrackexCore
 
+/// The pairing as the app's settings show it. `rePairRequired` means the hub answered 401 on a bearer route
+/// (the bearer is revoked or expired): every bearer call fails with `HubError.unauthorized` until G pairs again.
+public enum HubConnectionState: Sendable, Hashable {
+    case unpaired
+    case paired(HubCredential)
+    case rePairRequired(HubCredential)
+}
+
 /// The Keychain record of a pairing. Deliberately not Codable and redacted in every description:
 /// only the private payload below serialises the bearer, and only into the `SecureItemStore`.
 struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -115,8 +123,7 @@ struct HubCredentialStore: Sendable {
             guard let current = try load(), current.isSamePairing(as: expected), !current.rePairRequired else {
                 throw HubError.unauthorized
             }
-            var record = try secureStore.load(account: Self.recoveryAccount)
-                .map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) } ?? RecoveryRecord()
+            var record = try recoveryRecord()
             let held = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             guard case let .managed(position) = status else {
                 if record.managedPins.contains(current.tlsPin) { throw held }
@@ -132,6 +139,33 @@ struct HubCredentialStore: Sendable {
                 try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
             }
         }
+    }
+
+    func markHistoryHeld(ifStill expected: HubDeviceCredential) throws {
+        try Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { throw HubError.unauthorized }
+            var record = try recoveryRecord()
+            if record.managedPins.insert(current.tlsPin).inserted {
+                try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
+            }
+        }
+    }
+
+    func managedHistoryKnown() -> Bool {
+        do {
+            return try Self.writes.withLock {
+                let record = try recoveryRecord()
+                guard let current = try load() else { return !record.managedPins.isEmpty }
+                return record.managedPins.contains(current.tlsPin)
+            }
+        } catch {
+            return true
+        }
+    }
+
+    private func recoveryRecord() throws -> RecoveryRecord {
+        try secureStore.load(account: Self.recoveryAccount)
+            .map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) } ?? RecoveryRecord()
     }
 
     private struct RecoveryRecord: Codable {

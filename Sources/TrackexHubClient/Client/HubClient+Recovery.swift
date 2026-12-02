@@ -3,7 +3,12 @@ import TrackexCore
 extension HubClient {
     public func historyStatus() async throws -> HubHistoryStatus {
         let request = HubRequest(method: "GET", path: "/v1/history/status", recoveryAware: true)
-        let (credential, response) = try await authorised(request, accepting: [404])
+        let (credential, response) = try await authorised(request, accepting: [404, 503])
+        if response.status == 503 {
+            let error = failure(response, bearerRoute: true)
+            if error.holdsRecoveredHistory { try markHistoryHeld(ifStill: credential) }
+            throw error
+        }
         let position = try response.recoveryPosition()
         let status: HubHistoryStatus
         if response.status == 404, position == nil,

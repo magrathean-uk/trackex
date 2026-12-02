@@ -1,14 +1,6 @@
 import Foundation
 import TrackexCore
 
-/// The pairing as the app's settings show it. `rePairRequired` means the hub answered 401 on a bearer route
-/// (the bearer is revoked or expired): every bearer call fails with `HubError.unauthorized` until G pairs again.
-public enum HubConnectionState: Sendable, Hashable {
-    case unpaired
-    case paired(HubCredential)
-    case rePairRequired(HubCredential)
-}
-
 /// `HubAPI` over HTTPS pinned to the invitation's certificate fingerprint (interfaces 2, 4, 5 and 6).
 ///
 /// The bearer lives only in the `SecureItemStore` (the Keychain in the app). Every request opens a fresh
@@ -266,6 +258,11 @@ public actor HubClient: HubAPI {
 
 extension HubClient {
     // MARK: Plumbing
+    func markHistoryHeld(ifStill credential: HubDeviceCredential) throws {
+        try store.markHistoryHeld(ifStill: credential)
+    }
+
+    public func managedHistoryKnown() -> Bool { store.managedHistoryKnown() }
 
     private static func cursorItem(_ cursor: String?) -> [(String, String)] {
         cursor.map { [("cursor", $0)] } ?? []
@@ -300,8 +297,11 @@ extension HubClient {
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
         }
-        if let expected = request.historyPosition, try response.recoveryPosition() != expected {
-            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        if let expected = request.historyPosition {
+            guard let current = try credential(), !current.rePairRequired, current.isSamePairing(as: stored),
+                  try response.recoveryPosition() == expected else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            }
         }
         return (stored, response)
     }

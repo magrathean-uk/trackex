@@ -309,6 +309,7 @@ extension HubClientRequestTests {
             .json(503, #"{"error":{"code":"history_unavailable","message":"held"}}"#)
         }
         await #expect(throws: HubError.server(status: 503, code: "history_unavailable")) { try await held.historyStatus() }
+        #expect(await held.managedHistoryKnown())
         #expect(heldStub.requests.count == 2)
     }
 

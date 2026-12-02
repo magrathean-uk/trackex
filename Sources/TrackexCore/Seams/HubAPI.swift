@@ -170,6 +170,15 @@ public enum HubError: Error, Sendable, Hashable {
     case server(status: Int, code: String?)
     /// A 2xx reply that does not match its schema.
     case malformedReply
+
+    public var holdsRecoveredHistory: Bool {
+        switch self {
+        case .server(status: 503, code: "history_unavailable"), .rejected(status: 409, code: "history_recovery_changed", message: _):
+            true
+        default:
+            false
+        }
+    }
 }
 
 /// The exact verified boundary reported by a recovery-aware hub.
@@ -199,6 +208,7 @@ public enum HubRecoveryRead {
 public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
     func historyStatus() async throws -> HubHistoryStatus
+    func managedHistoryKnown() async -> Bool
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
     /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
@@ -224,6 +234,7 @@ public protocol HubAPI: Sendable {
 
 public extension HubAPI {
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
+    func managedHistoryKnown() async -> Bool { false }
 }
 
 /// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because
