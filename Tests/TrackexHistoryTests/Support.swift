@@ -123,6 +123,10 @@ actor ScriptedHub: HubAPI {
     private var landsUploads = false
     /// Continuation cursors answered with 409 `history_recovery_changed`, with how many times each.
     private var refusedContinuations: [String: Int] = [:]
+    /// Status checks still to pass before `pendingDeletion` lands (another phone deleting history), with the days
+    /// the hub serves after it.
+    private var statusChecksBeforeDeletion = 0
+    private var pendingDeletion: [Scripted<DaySummary>]?
 
     private let onPairingRead: @Sendable () async -> Void
 
@@ -139,7 +143,24 @@ actor ScriptedHub: HubAPI {
         managedHistory = true
         self.position = position
     }
-    func historyStatus() async throws -> HubHistoryStatus { position.map(HubHistoryStatus.managed) ?? .legacy }
+    func historyStatus() async throws -> HubHistoryStatus {
+        if let deleted = pendingDeletion {
+            if statusChecksBeforeDeletion == 0, let current = position {
+                pendingDeletion = nil
+                setDays(deleted)
+                position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
+            } else {
+                statusChecksBeforeDeletion -= 1
+            }
+        }
+        return position.map(HubHistoryStatus.managed) ?? .legacy
+    }
+
+    /// Another phone's deletion lands (revision on, `days` served from then) just before status check `after + 1`.
+    func landADeletion(beforeStatusCheck after: Int, leaving days: [Scripted<DaySummary>]) {
+        statusChecksBeforeDeletion = after
+        pendingDeletion = days
+    }
 
     func setDays(_ pages: [Scripted<DaySummary>]) {
         days = Dictionary(uniqueKeysWithValues: pages.map { ($0.cursor, (DaysPage(days: $0.items, cursor: $0.next), $0.etag)) })
@@ -250,9 +271,7 @@ actor ScriptedHub: HubAPI {
         if stalling { try await Task.sleep(for: .seconds(60)) }
         if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
         try throwFailure()
-        if cursor == nil, landsUploads, let current = position {
-            position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
-        }
+        if cursor == nil { try serveAtHead() }
         if let cursor, let left = refusedContinuations[cursor], left > 0 {
             refusedContinuations[cursor] = left - 1
             throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
@@ -265,6 +284,19 @@ actor ScriptedHub: HubAPI {
         }
         if notModifiedAlways || reply.etag == ifNoneMatch { return .notModified }
         return .fresh(reply.page, etag: reply.etag.isEmpty ? nil : reply.etag)
+    }
+
+    /// A fresh page is served at the head, after any upload landing with it; like `HubClient`, another recovery is
+    /// refused and the head recorded.
+    private func serveAtHead() throws {
+        if landsUploads, let current = position {
+            position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
+        }
+        guard let position else { return }
+        if let expected = HubRecoveryRead.position, !expected.admitsFreshRead(servedAt: position) {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        }
+        HubRecoveryRead.served?.record(position)
     }
 
     // MARK: Not used by history

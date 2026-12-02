@@ -160,4 +160,27 @@ import TrackexStore
         let expectedDistance = watch[0].distance(to: watch[1]) + watch[2].distance(to: watch[3])
         #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
     }
+
+    /// R2: a pending fix from another Watch install shares a time with a hub fix that carries a privacy break. The
+    /// pending fix sorts first, so the break must come with it: no segment is drawn or counted across the deleted span.
+    @Test func aPendingFixFromAnotherWatchKeepsTheHubPrivacyBreakAtTheSameTime() throws {
+        var watch = walk(on: day2, count: 4).map { point in
+            var point = point
+            point.source = .watch
+            return point
+        }
+        watch[2].breakBefore = true
+        var other = watch[2]
+        other.breakBefore = false
+        other.latitude += 0.0001
+        other.uploadDeviceID = "watch-install-b"
+        let points = HistoryStore.dayPoints(hub: watch, pending: [other], undone: [])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map { $0.map(\.timestamp) } == [
+            [watch[0].timestamp, watch[1].timestamp], [watch[2].timestamp], [watch[2].timestamp, watch[3].timestamp]
+        ])
+        #expect(segments[1].first?.latitude == other.latitude)
+        let expectedDistance = watch[0].distance(to: watch[1]) + watch[2].distance(to: watch[3])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
+    }
 }

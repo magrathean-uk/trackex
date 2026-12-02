@@ -82,7 +82,7 @@ extension HistoryStore {
         let known = Set(hubPoints.map(key))
         let extra = pending.filter { $0.source == .watch || !known.contains(key($0)) }
         guard !extra.isEmpty else { return hubPoints }
-        return (hubPoints + extra).enumerated().sorted { a, b in
+        let sorted = (hubPoints + extra).enumerated().sorted { a, b in
             if a.element.timestamp != b.element.timestamp { return a.element.timestamp < b.element.timestamp }
             if a.element.source.priority != b.element.source.priority { return a.element.source.priority < b.element.source.priority }
             // A pending Watch copy of a hub point goes first: a privacy gap carrier re-queued after the hub
@@ -91,6 +91,24 @@ extension HistoryStore {
             if aPending != (b.offset >= hubPoints.count) { return aPending }
             return a.offset < b.offset
         }.map(\.element)
+        return breakingTies(sorted)
+    }
+
+    /// Points of one source at one instant (a pending fix and a hub fix, possibly from different Watch installs,
+    /// which hub detail cannot tell apart) are reached together: the line into that instant starts at whichever
+    /// comes first. A break any of them carries is copied to the first, so ordering never loses it.
+    private static func breakingTies(_ points: [Point]) -> [Point] {
+        var points = points
+        var first = 0
+        for index in points.indices.dropFirst() {
+            let lead = points[first]
+            if points[index].timestamp == lead.timestamp && points[index].source == lead.source {
+                if points[index].breakBefore { points[first].breakBefore = true }
+            } else {
+                first = index
+            }
+        }
+        return points
     }
 }
 

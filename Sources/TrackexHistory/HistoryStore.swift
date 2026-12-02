@@ -368,9 +368,10 @@ extension HistoryStore {
             let fetched = try await fetchAll(cached: [], fetch: bound, continuationRestarts: Self.maxContinuationRestarts)
             let tombstones = try await store.historyTombstones()
             let undone = if let day { try await store.historyUndoneKeys(on: day) } else { [HistoryUndoneKey]() }
-            // Uploads landing meanwhile move the revision on; only another identity or generation is a recovery.
-            guard case let .managed(after) = try await hub.historyStatus(),
-                  (head.position ?? position).admitsFreshRead(servedAt: after) else {
+            // Every page was served at one head (a cursor is valid only there). A revision landing after it may be
+            // another phone's deletion, which this reply would still draw as fresh: only an unmoved head publishes,
+            // anything else re-reads (and, still moving after the retry, is busy rather than held).
+            guard case let .managed(after) = try await hub.historyStatus(), after == head.position ?? position else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
             let pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), fetched.pages)
@@ -381,7 +382,7 @@ extension HistoryStore {
         } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _) where mayRetry {
             return try await readManaged(key, undoneOn: day, scrubAll: scrubAll, fetch: fetch, mayRetry: false)
         } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _) {
-            // Still the same recovery: uploads kept moving the revision on between pages. Busy, not held.
+            // Still the same recovery: uploads or deletions kept moving the revision on during the read. Busy, not held.
             if let started, case let .managed(now)? = try? await hub.historyStatus(), now.isSameRecovery(as: started) {
                 throw HubError.server(status: 503, code: "history_busy")
             }
