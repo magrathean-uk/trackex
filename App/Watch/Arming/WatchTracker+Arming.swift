@@ -7,8 +7,7 @@ import WatchKit
 /// Arming (arm, the single re-arm notification after a restart and its tap, and the dead-man
 /// notification that stands in for it when the app stops running).
 extension WatchTracker {
-    /// How far ahead the dead-man notification sits while A is armed: well beyond the background refresh, which
-    /// watchOS often delivers late, so a suspended but armed app does not raise it.
+    /// How far ahead the check sits while the Watch is actively recording outside a privacy zone.
     static let deadManDelay: TimeInterval = 60 * 60
     /// How often the running app pushes it forward.
     static let deadManRefresh: TimeInterval = 5 * 60
@@ -105,16 +104,18 @@ extension WatchTracker {
         policy.state == .dormant || policy.state == .full || policy.state == .zoneSleep
     }
 
-    /// While armed a dead-man notification waits `deadManDelay` ahead and the running app pushes it
-    /// forward. If the app stops running (a watch restart, or watchOS ending it) it fires, and its tap opens the
-    /// app, which restarts the location session or re-arms. Otherwise it is withdrawn.
+    /// Check on an interrupted recording. Dormant or zone-sleeping watches can go hours without app execution.
+    /// Keep notification changes ordered so leaving a recording withdraws even a schedule still in flight.
     func refreshDeadMan(at now: Date = Date()) {
         // Until a state file that could not be read is read, the fresh state says nothing about arming.
         guard !stateLoadPending else { return }
-        if isArmed {
+        if policy.needsRecordingCheck {
             if let last = deadManScheduled, now.timeIntervalSince(last) < Self.deadManRefresh { return }
             deadManScheduled = now
-            Task {
+            let previous = recordingCheckUpdate
+            recordingCheckUpdate = Task {
+                await previous?.value
+                guard deadManScheduled == now else { return }
                 let error = await notifications.scheduleDeadMan(after: Self.deadManDelay)
                 let access = await notifications.accessNow()
                 notificationAccess = access
@@ -127,7 +128,11 @@ extension WatchTracker {
         } else if deadManScheduled != nil || !deadManCleared {
             deadManScheduled = nil
             deadManCleared = true
-            notifications.cancelDeadMan()
+            let previous = recordingCheckUpdate
+            recordingCheckUpdate = Task {
+                await previous?.value
+                notifications.cancelDeadMan()
+            }
         }
     }
 

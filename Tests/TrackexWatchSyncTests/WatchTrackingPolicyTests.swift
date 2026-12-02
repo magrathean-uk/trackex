@@ -178,6 +178,24 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(restored.state == .full && restored.elsewhereSince == at(410))
     }
 
+    @Test func onlyActiveRecordingSchedulesACheck() {
+        var policy = armedA()
+        #expect(!policy.needsRecordingCheck)
+        #expect(policy.handle(.tick, at: at(7_500)) == [])
+        #expect(policy.state == .dormant)
+        #expect(!policy.needsRecordingCheck)
+
+        takeOver(&policy, at: 7_501)
+        #expect(policy.needsRecordingCheck)
+        _ = policy.handle(.enteredZone, at: at(7_550))
+        #expect(policy.state == .zoneSleep)
+        #expect(!policy.needsRecordingCheck)
+        _ = policy.handle(.leftZone, at: at(7_580))
+        #expect(policy.needsRecordingCheck)
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(7_600)) == [.postReArmNotification])
+        #expect(!policy.needsRecordingCheck)
+    }
+
     @Test func restartUnderAEntersNeedsReArmWithOneAlertPerEpisode() {
         var policy = armedA()
         _ = policy.handle(.tick, at: at(200))

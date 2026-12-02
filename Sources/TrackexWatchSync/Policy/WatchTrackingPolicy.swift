@@ -126,6 +126,9 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         }
     }
 
+    /// A quiet, armed Watch can remain suspended for hours. Only active recording merits a timeout check.
+    public var needsRecordingCheck: Bool { locationDemand == .full }
+
     /// The watch moved and waits for the phone to answer the presence ping.
     public var isTakeoverPending: Bool { pendingTakeoverSince != nil }
 

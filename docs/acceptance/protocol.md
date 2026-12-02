@@ -80,6 +80,7 @@ Run each case separately, one at a time, and let the episode end before the next
 - Phone app ended (not relaunched by G) and left until iOS or the alert reacts.
 - Phone reboot without opening the app, and "exit in background" from Diagnostics without opening the app (both checked separately; tracking should resume).
 - Watch restart under A without opening the watch app: the watch shows its own single re-arm notification, and its tap restores tracking.
+- Leave the armed, dormant Watch quiet for over an hour. Normal suspension and privacy-zone sleep leave it armed and produce no re-arm prompt. An interrupted active recording can instead ask the user to check recording.
 
 Watch for: exactly one notification per episode; tapping it restores tracking; no second notification while the same episode lasts; no other notification from trackex.
 

@@ -54,7 +54,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         nonisolated(unsafe) let completeOnMain = completionHandler
         Task { @MainActor in
             defer { completeOnMain() }
-            guard let model = await ShellLauncher.shared.ready(within: ShellLauncher.sessionEventsWait) else { return }
+            guard let model = await ShellLauncher.shared.ready() else { return }
             model.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
                 "watchdog": .string("notification_tapped"), "reason": .string(reason ?? "unknown")
             ]))
