@@ -17,6 +17,9 @@ public enum StoreError: Error, Sendable, Equatable {
     case importUndone
     /// The zones or deletions changed since the import preview the commit was bound to; nothing was written.
     case rulesChanged
+    case mixedInputAdmission(Int64)
+    case invalidInputAttempt
+    case inputAttemptChanged(Int64)
 }
 
 /// Points in each write transaction where a test can abort it (see `CrashSafetyTests`).
@@ -123,6 +126,20 @@ public final class PhoneStore: Sendable {
 
     /// The `PointSink` over this store.
     public var pointSink: GRDBPointSink { GRDBPointSink(store: self) }
+
+    public func pointSink(
+        managedInputPosition: @escaping @Sendable () async -> HubRecoveryPosition?
+    ) -> GRDBPointSink {
+        GRDBPointSink(store: self, managedInputAcceptance: {
+            await managedInputPosition().map { HubInputAcceptance(position: $0) }
+        })
+    }
+
+    public func pointSink(
+        managedInputAcceptance: @escaping @Sendable () async -> HubInputAcceptance?
+    ) -> GRDBPointSink {
+        GRDBPointSink(store: self, managedInputAcceptance: managedInputAcceptance)
+    }
 
     /// The `ZoneStoring` over this store.
     public var zoneStore: GRDBZoneStore { GRDBZoneStore(store: self) }

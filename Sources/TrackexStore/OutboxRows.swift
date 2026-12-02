@@ -106,6 +106,46 @@ extension PhoneStore {
         }
     }
 
+    public func managedInputPosition(for batch: Int64) async throws -> HubRecoveryPosition? {
+        try await writer.read { db in try ManagedInputRows.position(for: batch, db) }
+    }
+
+    public func managedInputAttempt(for batch: Int64) async throws -> ManagedInputAttempt? {
+        try await writer.read { db in try ManagedInputRows.attempt(for: batch, db) }
+    }
+
+    public func withCurrentBatchAndInput<T>(
+        _ id: Int64,
+        _ body: (
+            [Point], [WatchPrivacyGap], HubRecoveryPosition?, ManagedInputAttempt?,
+            (ManagedInputAttempt) throws -> Void
+        ) throws -> T
+    ) throws -> T {
+        let nowMs = clock().storeMilliseconds
+        return try writer.write { db in
+            try Self.openLandingWindow(id, nowMs: nowMs, db)
+            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
+            try Self.withdrawCovered(batch: id, db)
+            let points = try Self.batchUpload(id, db)
+            let pending = try WatchPrivacyGapRows.pending(for: points, db)
+            let gaps = Array(pending.prefix(Contract.maxOverlandFeatures))
+            let position = try ManagedInputRows.position(for: id, db)
+            let previous = try ManagedInputRows.attempt(for: id, db)
+            if let previous {
+                guard previous.position == position, previous.received == points.count else {
+                    throw StoreError.inputAttemptChanged(id)
+                }
+            }
+            let reserve: (ManagedInputAttempt) throws -> Void = { attempt in
+                try ManagedInputRows.reserve(
+                    attempt, batch: id, points: points, gaps: gaps, position: position, nowMs: nowMs, db)
+            }
+            let result = try body(points, gaps, position, previous, reserve)
+            try Self.markHandedOff(id, db)
+            return result
+        }
+    }
+
     /// A preliminary handoff decision; the transport reads again inside the handoff transaction.
     public func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
         try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db) }
@@ -241,24 +281,7 @@ extension PhoneStore {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
-            var ids = try Int64.fetchAll(
-                db, sql: """
-                    SELECT window.point_id
-                    FROM (SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld)
-                          ORDER BY point_id DESC LIMIT ?) AS window
-                    JOIN point ON point.id = window.point_id
-                    WHERE point.source IN ('phone', 'watch')
-                    ORDER BY window.point_id LIMIT ?
-                    """,
-                arguments: [liveScanWindow, limit])
-            if ids.count < limit {
-                // The oldest `limit` unbatched rows hold at least `limit - ids.count` that are not yet chosen.
-                let chosen = Set(ids)
-                let rest = try Int64.fetchAll(
-                    db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld) ORDER BY point_id LIMIT ?",
-                    arguments: [limit])
-                ids += rest.filter { !chosen.contains($0) }.prefix(limit - ids.count)
-            }
+            let ids = try ManagedInputRows.formCohort(limit: limit, liveScanWindow: liveScanWindow, db) ?? []
             guard !ids.isEmpty else { return nil }
             try db.execute(
                 sql: "INSERT INTO outbox_operation (kind, state, created_ms) VALUES ('batch', 'queued', ?)", arguments: [nowMs])

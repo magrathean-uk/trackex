@@ -247,6 +247,11 @@ public actor StoreOutbox: Outbox {
     }
 
     private func sendBatch(_ operation: OutboxOperation) async throws {
+        if try await requiresManagedInput(operation.id) {
+            if let uploader, await uploader.isUploading(operation.id) { throw OutboxWaiting() }
+            try await sendManagedInput(operation.id)
+            return
+        }
         // A refused rescue waits for the original task's own report; once a later process finds that
         // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
         if let uploader, operation.state == .inFlight, let code = operation.errorCode {

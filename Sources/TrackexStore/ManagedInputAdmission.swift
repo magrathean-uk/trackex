@@ -1,0 +1,218 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+/// The immutable request identity and digest reserved before a managed upload starts.
+public struct ManagedInputAttempt: Sendable, Equatable {
+    public let operationID: String
+    public let position: HubRecoveryPosition
+    public let bodyDigest: Data
+    public let watchPrivacyGaps: [WatchPrivacyGap]
+    public let received: Int
+
+    public init(
+        operationID: String, position: HubRecoveryPosition, bodyDigest: Data,
+        watchPrivacyGaps: [WatchPrivacyGap], received: Int
+    ) {
+        self.operationID = operationID
+        self.position = position
+        self.bodyDigest = bodyDigest
+        self.watchPrivacyGaps = watchPrivacyGaps
+        self.received = received
+    }
+}
+
+enum ManagedInputRows {
+    private struct StoredGap: Codable {
+        let deviceID: String
+        let afterMilliseconds: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case deviceID = "device_id"
+            case afterMilliseconds = "after_ms"
+        }
+    }
+
+    private struct Cohort: Hashable {
+        let identity: String?
+        let generation: Int64?
+        let revision: Int64?
+
+        var position: HubRecoveryPosition? {
+            guard let identity, let generation, let revision else { return nil }
+            return HubRecoveryPosition(identity: identity, generation: UInt64(generation), revision: UInt64(revision))
+        }
+    }
+
+    static func record(_ pointID: Int64, position: HubRecoveryPosition?, _ db: Database) throws {
+        guard let position else { return }
+        try validate(position)
+        try db.execute(sql: """
+            INSERT INTO point_input_position (point_id, recovery_identity, generation, revision)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (point_id) DO NOTHING
+            """, arguments: [pointID, position.identity, Int64(position.generation), Int64(position.revision)])
+    }
+
+    static func position(for batch: Int64, _ db: Database) throws -> HubRecoveryPosition? {
+        let cohorts = try Self.cohorts(for: batch, db)
+        guard cohorts.count <= 1 else { throw StoreError.mixedInputAdmission(batch) }
+        return cohorts.first?.position
+    }
+
+    static func formCohort(limit: Int, liveScanWindow: Int, _ db: Database) throws -> [Int64]? {
+        guard let anchor = try Self.anchor(db, liveScanWindow: liveScanWindow) else { return nil }
+        return try Self.candidateIDs(matching: Self.cohort(for: anchor, db), limit: limit,
+                                     liveScanWindow: liveScanWindow, db)
+    }
+
+    private static func cohort(for pointID: Int64, _ db: Database) throws -> Cohort {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT recovery_identity, generation, revision FROM point_input_position WHERE point_id = ?
+            """, arguments: [pointID]) else {
+            return Cohort(identity: nil, generation: nil, revision: nil)
+        }
+        let cohort = Cohort(identity: row["recovery_identity"], generation: row["generation"], revision: row["revision"])
+        guard cohort.position != nil else { throw StoreError.invalidInputAttempt }
+        return cohort
+    }
+
+    private static func candidateIDs(
+        matching cohort: Cohort, limit: Int, liveScanWindow: Int, _ db: Database
+    ) throws -> [Int64] {
+        let positionFilter = filter(for: cohort, alias: "admission")
+        var live = try Int64.fetchAll(db, sql: """
+            SELECT window.point_id
+            FROM (
+                SELECT pending_upload.point_id FROM pending_upload
+                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)
+                ORDER BY pending_upload.point_id DESC LIMIT ?
+            ) AS window
+            JOIN point ON point.id = window.point_id
+            LEFT JOIN point_input_position AS admission ON admission.point_id = window.point_id
+            WHERE point.source IN ('phone', 'watch') AND \(positionFilter.sql)
+            ORDER BY window.point_id LIMIT ?
+            """, arguments: [liveScanWindow] + positionFilter.arguments + [limit])
+        if live.count < limit {
+            let chosen = Set(live)
+            let rest = try Int64.fetchAll(db, sql: """
+                SELECT pending_upload.point_id FROM pending_upload
+                LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
+                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) AND \(positionFilter.sql)
+                ORDER BY pending_upload.point_id LIMIT ?
+                """, arguments: positionFilter.arguments + [limit])
+            live += rest.filter { !chosen.contains($0) }.prefix(limit - live.count)
+        }
+        return live
+    }
+
+    static func anchor(_ db: Database, liveScanWindow: Int) throws -> Int64? {
+        if let live = try Int64.fetchOne(db, sql: """
+            SELECT window.point_id FROM (
+                SELECT pending_upload.point_id FROM pending_upload
+                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)
+                ORDER BY pending_upload.point_id DESC LIMIT ?
+            ) AS window
+            JOIN point ON point.id = window.point_id
+            WHERE point.source IN ('phone', 'watch')
+            ORDER BY window.point_id LIMIT 1
+            """, arguments: [liveScanWindow]) {
+            return live
+        }
+        return try Int64.fetchOne(db, sql: """
+            SELECT point_id FROM pending_upload
+            WHERE batch_id IS NULL AND \(PhoneStore.notHeld)
+            ORDER BY point_id LIMIT 1
+            """)
+    }
+
+    static func attempt(for batch: Int64, _ db: Database) throws -> ManagedInputAttempt? {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT operation_id, recovery_identity, generation, revision, body_digest, watch_privacy_gaps,
+                   received_count
+            FROM managed_input_attempt WHERE batch_id = ?
+            """, arguments: [batch]) else { return nil }
+        let position = HubRecoveryPosition(
+            identity: row["recovery_identity"], generation: UInt64(row["generation"]), revision: UInt64(row["revision"]))
+        let gaps = try JSONDecoder().decode([StoredGap].self, from: row["watch_privacy_gaps"] as Data)
+        let attempt = ManagedInputAttempt(
+            operationID: row["operation_id"], position: position, bodyDigest: row["body_digest"],
+            watchPrivacyGaps: gaps.map { WatchPrivacyGap(deviceID: $0.deviceID, afterMilliseconds: $0.afterMilliseconds) },
+            received: row["received_count"])
+        try validate(attempt)
+        return attempt
+    }
+
+    static func reserve(
+        _ attempt: ManagedInputAttempt, batch: Int64, points: [Point], gaps: [WatchPrivacyGap],
+        position: HubRecoveryPosition?, nowMs: Int64, _ db: Database
+    ) throws {
+        try validate(attempt)
+        guard let position, attempt.position == position, attempt.received == points.count,
+              attempt.watchPrivacyGaps == gaps,
+              try String.fetchOne(db, sql: "SELECT state FROM outbox_operation WHERE id = ? AND kind = 'batch'",
+                                  arguments: [batch]) == "in_flight" else {
+            throw StoreError.invalidInputAttempt
+        }
+        if let existing = try Self.attempt(for: batch, db) {
+            guard existing == attempt else { throw StoreError.inputAttemptChanged(batch) }
+            return
+        }
+        let storedGaps = try JSONEncoder().encode(attempt.watchPrivacyGaps.map {
+            StoredGap(deviceID: $0.deviceID, afterMilliseconds: $0.afterMilliseconds)
+        })
+        try db.execute(sql: """
+            INSERT INTO managed_input_attempt (
+                batch_id, operation_id, recovery_identity, generation, revision, body_digest,
+                watch_privacy_gaps, received_count, created_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, arguments: [
+                batch, attempt.operationID, position.identity, Int64(position.generation), Int64(position.revision),
+                attempt.bodyDigest, storedGaps, attempt.received, nowMs
+            ])
+    }
+
+    static func validate(_ attempt: ManagedInputAttempt) throws {
+        try validate(attempt.position)
+        guard OverlandCodec.isImportRunToken(attempt.operationID), attempt.bodyDigest.count == 32,
+              (1...Contract.maxOverlandFeatures).contains(attempt.received),
+              attempt.watchPrivacyGaps.count <= Contract.maxOverlandFeatures,
+              attempt.watchPrivacyGaps == attempt.watchPrivacyGaps.sorted(by: gapOrder) else {
+            throw StoreError.invalidInputAttempt
+        }
+    }
+
+    static func validate(_ position: HubRecoveryPosition) throws {
+        guard OverlandCodec.isImportRunToken(position.identity), position.generation <= position.revision,
+              position.revision <= UInt64(Int64.max) else {
+            throw StoreError.invalidInputAttempt
+        }
+    }
+
+    private static func cohorts(for batch: Int64, _ db: Database) throws -> Set<Cohort> {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT DISTINCT admission.recovery_identity, admission.generation, admission.revision
+            FROM pending_upload
+            LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
+            WHERE pending_upload.batch_id = ?
+            """, arguments: [batch])
+        return try Set(rows.map { row in
+            let cohort = Cohort(identity: row["recovery_identity"], generation: row["generation"], revision: row["revision"])
+            if cohort.identity == nil, cohort.generation == nil, cohort.revision == nil { return cohort }
+            guard cohort.position != nil else { throw StoreError.invalidInputAttempt }
+            return cohort
+        })
+    }
+
+    private static func filter(for cohort: Cohort, alias: String) -> (sql: String, arguments: StatementArguments) {
+        guard let identity = cohort.identity, let generation = cohort.generation, let revision = cohort.revision else {
+            return ("\(alias).point_id IS NULL", [])
+        }
+        return ("\(alias).recovery_identity = ? AND \(alias).generation = ? AND \(alias).revision = ?",
+                [identity, generation, revision])
+    }
+
+    private static func gapOrder(_ left: WatchPrivacyGap, _ right: WatchPrivacyGap) -> Bool {
+        (left.deviceID, left.afterMilliseconds) < (right.deviceID, right.afterMilliseconds)
+    }
+}

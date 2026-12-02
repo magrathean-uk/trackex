@@ -12,7 +12,7 @@ enum Schema {
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
         "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
-        "0024-recovery-deletes", "0025-watch-privacy-gaps"
+        "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -291,11 +291,42 @@ enum Schema {
         registerIdentityAndPurgeMigrations(&m)
         registerRecoveryDeleteMigration(&m)
         registerWatchPrivacyGapMigration(&m)
+        registerManagedInputMigration(&m)
         return m
     }
 }
 
 extension Schema {
+    private static func registerManagedInputMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0026-managed-input") { db in
+            try db.execute(sql: """
+                CREATE TABLE point_input_position (
+                    point_id INTEGER PRIMARY KEY REFERENCES point(id) ON DELETE CASCADE,
+                    recovery_identity TEXT NOT NULL,
+                    generation INTEGER NOT NULL CHECK (generation >= 0),
+                    revision INTEGER NOT NULL CHECK (revision >= 0 AND revision >= generation)
+                );
+                CREATE INDEX point_input_cohort
+                    ON point_input_position(recovery_identity, generation, revision, point_id);
+                ALTER TABLE watch_held ADD COLUMN recovery_identity TEXT;
+                ALTER TABLE watch_held ADD COLUMN recovery_generation INTEGER;
+                ALTER TABLE watch_held ADD COLUMN recovery_revision INTEGER;
+                ALTER TABLE watch_held ADD COLUMN recorded_after_ms INTEGER;
+                CREATE TABLE managed_input_attempt (
+                    batch_id INTEGER PRIMARY KEY REFERENCES outbox_operation(id) ON DELETE CASCADE,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    recovery_identity TEXT NOT NULL,
+                    generation INTEGER NOT NULL CHECK (generation >= 0),
+                    revision INTEGER NOT NULL CHECK (revision >= 0 AND revision >= generation),
+                    body_digest BLOB NOT NULL CHECK (length(body_digest) = 32),
+                    watch_privacy_gaps BLOB NOT NULL,
+                    received_count INTEGER NOT NULL CHECK (received_count > 0),
+                    created_ms INTEGER NOT NULL
+                );
+                """)
+        }
+    }
+
     private static func registerIdentityAndPurgeMigrations(_ m: inout DatabaseMigrator) {
         m.registerMigration("0022-watch-point-identity") { db in
             // GRDB defers foreign-key checks while rebuilding, then validates before committing.

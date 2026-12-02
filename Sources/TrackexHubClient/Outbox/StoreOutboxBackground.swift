@@ -47,6 +47,11 @@ extension StoreOutbox {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        if try await requiresManagedInput(operation) {
+            // The managed boundary requires a witnessed receipt to settle this operation.
+            try await store.releaseHandoff(operation, mayLand: outcome != .acknowledged)
+            return true
+        }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
         // A task with no reply at all is what an unreachable hub looks like on the background path.
@@ -113,15 +118,14 @@ extension StoreOutbox {
                 guard let upload = try await submitInProcess(operation) else {
                     // A deletion emptied it while the task ran; that task has now finished.
                     try await store.acknowledgeEmptyBatch(operation)
+                    diagnostics.record("acknowledged", operation: operation)
                     return
                 }
                 let watchPrivacyGaps = try await withTaskCancellationHandler {
                     try await upload.value
                 } onCancel: { upload.cancel() }
-                try await step(.replied(operation))
-                try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps)
+                try await acknowledgeLegacyInput(operation, watchPrivacyGaps: watchPrivacyGaps)
             }
-            diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             try await refused(operation, code: code)
         } catch {
@@ -208,9 +212,7 @@ extension StoreOutbox {
             throw OutboxWaiting()
         }
         rescueAttempts[operation] = nil
-        try await step(.replied(operation))
-        try await store.acknowledgeBatch(operation)
-        diagnostics.record("acknowledged", operation: operation)
+        try await acknowledgeLegacyInput(operation, watchPrivacyGaps: [])
         await uploader.cancelUploads(operation)
         // The cancelled task's request may already be at the hub (#91).
         try await store.cancelledHandoff(operation)

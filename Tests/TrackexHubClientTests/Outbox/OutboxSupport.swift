@@ -83,7 +83,10 @@ actor ScriptedHub: HubAPI {
     private var recoveryError: HubError?
     private var recoveryKnown = false
     private var recoveryReceipts: [String: HubDeletionReceipt] = [:]
+    private var recoveryInputReceipts: [String: HubInputReceipt] = [:]
     private(set) var deletionBindings: [HubRecoveryMutation] = []
+    private(set) var inputBindings: [HubRecoveryMutation] = []
+    private(set) var inputReceiptQueries: [String] = []
 
     func setRecovery(_ status: HubHistoryStatus, known: Bool = true) {
         recoveryStatus = status
@@ -105,6 +108,11 @@ actor ScriptedHub: HubAPI {
 
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? {
         recoveryReceipts[operationID]
+    }
+
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? {
+        inputReceiptQueries.append(operationID)
+        return recoveryInputReceipts[operationID]
     }
 
     private var replies: [Reply] = []
@@ -193,7 +201,15 @@ actor ScriptedHub: HubAPI {
 
     func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
         submittedWatchPrivacyGaps.append(watchPrivacyGaps)
-        try await ingest(points, identity: identity)
+        let binding = HubRecoveryMutation.current
+        if let binding { inputBindings.append(binding) }
+        do {
+            try await ingest(points, identity: identity)
+        } catch is SimulatedCrash {
+            if let binding { recoveryInputReceipts[binding.operationID] = try syntheticInputReceipt(binding, count: points.count) }
+            throw SimulatedCrash()
+        }
+        if let binding { recoveryInputReceipts[binding.operationID] = try syntheticInputReceipt(binding, count: points.count) }
     }
 
     /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.

@@ -28,7 +28,7 @@ extension StoreOutbox {
                 guard let uploader else { throw CancellationError() }
                 return try await handOver(operation, to: uploader, reason: "suspension")
             }
-            try await acknowledgeSent(operation, watchPrivacyGaps: sentGaps)
+            try await acknowledgeLegacyInput(operation, watchPrivacyGaps: sentGaps)
         }
     }
 
@@ -80,6 +80,13 @@ extension StoreOutbox {
         try await step(.replied(operation))
         try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps)
         diagnostics.record("acknowledged", operation: operation)
+    }
+
+    func acknowledgeLegacyInput(_ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        guard try await !requiresManagedInput(operation) else {
+            throw HubError.server(status: 503, code: "history_unavailable")
+        }
+        try await acknowledgeSent(operation, watchPrivacyGaps: watchPrivacyGaps)
     }
 
     /// Starts the batch's background upload task and throws `OutboxWaiting`: the batch stays in flight until

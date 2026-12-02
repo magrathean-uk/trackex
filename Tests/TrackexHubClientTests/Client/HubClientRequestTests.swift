@@ -65,6 +65,9 @@ struct HubClientRequestTests {
 
     @Test func foregroundSplitPreservesEqualTimeWatchInstallsAndLegacyFallback() async throws {
         let (client, stub) = try await paired { request in
+            if request.path == "/v1/history/status" {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+            }
             let count = (try? OverlandCodec.decode(request.body).count) ?? 0
             return count == 3
                 ? .json(422, #"{"error":{"code":"invalid_feature","message":"split"}}"#)
@@ -85,6 +88,7 @@ struct HubClientRequestTests {
 
         let requests = stub.requests.filter { $0.path == "/v1/ingest/overland" }
         #expect(requests.count == 3)
+        #expect(stub.requests.filter { $0.path == "/v1/history/status" }.count == 1)
         let original = try OverlandCodec.decode(try #require(requests.first).body)
         #expect(original.count == 3)
         #expect(original.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
@@ -94,6 +98,22 @@ struct HubClientRequestTests {
         #expect(repacked.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
         #expect(Set(repacked.map(\.deviceID)) == expected)
         #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    @Test func anUnverifiedQueueChecksTheProtocolBeforeSendingAnyInput() async throws {
+        let (client, stub) = try await paired { _ in
+            .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "fixture-recovery-id", "Trackex-Restore-Generation": "0", "Trackex-History-Revision": "0"
+            ])
+        }
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit([samplePoint()], origin: .phone, endOfStream: true)
+        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
+        await outbox.flush()
+
+        #expect(stub.requests.map(\.path) == ["/v1/pair", "/v1/history/status"])
+        #expect(try await store.operations().first?.errorCode == "input_recovery_unproved")
+        #expect(try await store.pendingPoints().count == 1)
     }
 
     @Test func ingestPreservesEachRescuedRecordsDeviceID() async throws {

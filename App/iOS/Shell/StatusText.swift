@@ -231,10 +231,16 @@ enum SyncText {
         (status?.quarantinedPoints ?? 0) > 0
     }
 
-    /// The hub's own reasons for what it refused, each once; nil when none were kept.
+    /// Why each upload or deletion was held back.
     static func heldBackReason(_ status: OutboxStatus?) -> String? {
         guard let reasons = status?.quarantineReasons, !reasons.isEmpty else { return nil }
-        return reasons.joined(separator: ", ")
+        return reasons.map { reason in
+            switch reason {
+            case "input_recovery_unproved": "Waiting for proof that the Hub can accept this upload"
+            case "history_recovery_changed": "Hub history changed before the request could be verified"
+            default: reason
+            }
+        }.joined(separator: ", ")
     }
 
     /// "2 operations" for the held-back operations row.
