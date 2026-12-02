@@ -2,6 +2,12 @@ import Foundation
 import TrackexCore
 
 extension HubClient {
+    func recordRecoveryFailure(_ response: HubTransportResponse, from credential: HubDeviceCredential) -> HubError {
+        let error = failure(response, bearerRoute: true)
+        if case .server(status: 503, code: "history_unavailable") = error { try? markHistoryHeld(ifStill: credential) }
+        return error
+    }
+
     public func historyStatus() async throws -> HubHistoryStatus {
         let request = HubRequest(method: "GET", path: "/v1/history/status", recoveryAware: true)
         let (credential, response) = try await authorised(request, accepting: [404, 503])
@@ -125,12 +131,13 @@ struct ManagedMutationReply: Decodable, Sendable {
     let receiptID: String
     let appliedRevision: UInt64
     let result: String?
+    let received: Int?
     let deleted: Int?
     let kept: Int?
 
     enum CodingKeys: String, CodingKey {
         case receiptID = "receipt_id"
         case appliedRevision = "applied_revision"
-        case result, deleted, kept
+        case result, received, deleted, kept
     }
 }

@@ -46,16 +46,17 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired(secure: secure) { request in
             let isStatus = request.path == "/v1/history/status"
-            return .json(200, isStatus ? "{}" : #"{"result":"ok","receipt_id":"input-1","applied_revision":14}"#,
+            return .json(200, isStatus ? "{}" : #"{"result":"ok","received":1,"receipt_id":"input-1","applied_revision":14}"#,
                          headers: ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
                                    "Trackex-History-Revision": isStatus ? "13" : "14"])
         }
-        #expect(await client.inputAcceptancePosition() == nil)
+        #expect(await client.inputAcceptance() == nil)
         _ = try await client.historyStatus()
-        #expect(await client.inputAcceptancePosition() == expected)
+        #expect(await client.inputAcceptance()?.position == expected)
+        let cutoff = try #require(await client.inputAcceptance()?.recordedAtOrAfter)
 
         let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
-        #expect(await relaunched.inputAcceptancePosition() == nil)
+        #expect(await relaunched.inputAcceptance() == nil)
         let binding = HubRecoveryMutation(position: expected, operationID: "input-1")
         try await HubRecoveryMutation.$current.withValue(binding) {
             let points = [samplePoint()]
@@ -66,8 +67,10 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
             try await client.ingest(points, identity: identity)
         }
         #expect(stub.requests.last?.header("Trackex-Operation-Id") == "input-1")
+        _ = try await relaunched.historyStatus()
+        #expect(await relaunched.inputAcceptance()?.recordedAtOrAfter == cutoff)
         try await client.forgetPairing()
-        #expect(await client.inputAcceptancePosition() == nil)
+        #expect(await client.inputAcceptance() == nil)
     }
 
     @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {

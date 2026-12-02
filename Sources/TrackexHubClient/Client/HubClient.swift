@@ -13,7 +13,7 @@ public actor HubClient: HubAPI {
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
     /// Proof obtained by this process for the active pairing. Retained high-water state alone does not admit new input.
-    private var inputAdmission: (credential: HubDeviceCredential, position: HubRecoveryPosition)?
+    private var inputAdmission: (credential: HubDeviceCredential, acceptance: HubInputAcceptance)?
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
     private let diagnostics: (any DiagnosticsLog)?
@@ -64,26 +64,23 @@ public actor HubClient: HubAPI {
     }
 
     func recordHistoryStatus(_ status: HubHistoryStatus, ifStill credential: HubDeviceCredential) throws {
-        try store.recordHistoryStatus(status, ifStill: credential)
-        switch status {
-        case .managed(let position): inputAdmission = (credential, position)
-        case .legacy: inputAdmission = nil
-        }
+        let acceptance = try store.recordHistoryStatus(status, ifStill: credential)
+        inputAdmission = acceptance.map { (credential, $0) }
     }
 
-    /// The pairing and managed boundary this process has authenticated. Used when a new point enters the phone store.
-    public func inputAcceptancePosition() -> HubRecoveryPosition? {
+    /// The managed boundary this process has authenticated for the current pairing.
+    public func inputAcceptance() -> HubInputAcceptance? {
         guard let current = try? credential(), !current.rePairRequired else { return nil }
-        return verifiedInputPosition(for: current)
+        return verifiedInputAcceptance(for: current)
     }
 
-    private func verifiedInputPosition(for current: HubDeviceCredential) -> HubRecoveryPosition? {
+    private func verifiedInputAcceptance(for current: HubDeviceCredential) -> HubInputAcceptance? {
         guard let inputAdmission, current.isSamePairing(as: inputAdmission.credential) else { return nil }
-        return inputAdmission.position
+        return inputAdmission.acceptance
     }
 
     func invalidateInputPosition(ifStill credential: HubDeviceCredential) {
-        if verifiedInputPosition(for: credential) != nil { inputAdmission = nil }
+        if verifiedInputAcceptance(for: credential) != nil { inputAdmission = nil }
     }
 
     /// Writes `change(current)` only while the store still holds the pairing a request started with
@@ -193,6 +190,9 @@ public actor HubClient: HubAPI {
             hubURL: stored.hubURL, tlsPin: stored.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
             expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
         guard try persist(ifStill: stored, { _ in rotated }) else { throw HubError.notPaired }
+        if rotated.deviceID == stored.deviceID, let acceptance = verifiedInputAcceptance(for: stored) {
+            inputAdmission = (rotated, acceptance)
+        }
         return rotated.publicCredential
     }
 
@@ -235,7 +235,7 @@ public actor HubClient: HubAPI {
             throw HubError.server(status: 503, code: "watch_privacy_gap_unavailable")
         }
         if let managed = response.managedMutation {
-            guard managed.result == "ok" else { throw HubError.malformedReply }
+            guard managed.result == "ok", managed.received == points.count else { throw HubError.malformedReply }
             return
         }
         try decode { try HubWire.ingestOK(response.body) }
@@ -300,7 +300,7 @@ extension HubClient {
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
         if request.isPointIngest, let expected = request.historyPosition {
-            guard let verified = verifiedInputPosition(for: stored), verified.identity == expected.identity,
+            guard let verified = verifiedInputAcceptance(for: stored)?.position, verified.identity == expected.identity,
                   verified.generation == expected.generation, verified.revision >= expected.revision else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
@@ -310,7 +310,7 @@ extension HubClient {
             record("re_pair_required", ["endpoint": .string(request.diagnosticEndpointName), "status": .int(401)])
         }
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
-            throw failure(response, bearerRoute: true)
+            throw recordRecoveryFailure(response, from: stored)
         }
         if request.historyPosition != nil, (200..<300).contains(response.status) || response.status == 304 {
             guard let current = try credential(), !current.rePairRequired, current.isSamePairing(as: stored) else {

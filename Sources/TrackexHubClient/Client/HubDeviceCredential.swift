@@ -118,7 +118,9 @@ struct HubCredentialStore: Sendable {
     }
 
     /// Keep verified boundaries independent of disk caches and of rotating or clearing the bearer.
-    func recordHistoryStatus(_ status: HubHistoryStatus, ifStill expected: HubDeviceCredential) throws {
+    func recordHistoryStatus(
+        _ status: HubHistoryStatus, ifStill expected: HubDeviceCredential, observedAt: Date = Date()
+    ) throws -> HubInputAcceptance? {
         try Self.writes.withLock {
             guard let current = try load(), current.isSamePairing(as: expected), !current.rePairRequired else {
                 throw HubError.unauthorized
@@ -127,17 +129,28 @@ struct HubCredentialStore: Sendable {
             let held = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             guard case let .managed(position) = status else {
                 if record.managedPins.contains(current.tlsPin) { throw held }
-                return
+                return nil
             }
             if let saved = record.positions[position.identity] {
                 guard position.generation >= saved.generation, position.revision >= saved.revision,
                       position.generation == saved.generation || position.revision > saved.revision else { throw held }
             }
-            let changed = record.managedPins.insert(current.tlsPin).inserted || record.positions[position.identity] != position
+            var inputBoundaries = record.inputBoundaries ?? [:]
+            let previous = inputBoundaries[position.identity]
+            let inputBoundary = if let previous, previous.generation == position.generation {
+                previous
+            } else {
+                InputBoundary(generation: position.generation, firstObservedAt: observedAt)
+            }
+            let changed = record.managedPins.insert(current.tlsPin).inserted
+                || record.positions[position.identity] != position || previous != inputBoundary
             if changed {
                 record.positions[position.identity] = position
+                inputBoundaries[position.identity] = inputBoundary
+                record.inputBoundaries = inputBoundaries
                 try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
             }
+            return HubInputAcceptance(position: position, recordedAtOrAfter: inputBoundary.firstObservedAt)
         }
     }
 
@@ -171,6 +184,12 @@ struct HubCredentialStore: Sendable {
     private struct RecoveryRecord: Codable {
         var positions: [String: HubRecoveryPosition] = [:]
         var managedPins: Set<String> = []
+        var inputBoundaries: [String: InputBoundary]?
+    }
+
+    private struct InputBoundary: Codable, Equatable {
+        let generation: UInt64
+        let firstObservedAt: Date
     }
 
     private func write(_ credential: HubDeviceCredential?) throws {

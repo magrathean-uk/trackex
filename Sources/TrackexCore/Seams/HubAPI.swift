@@ -199,6 +199,17 @@ public enum HubHistoryStatus: Sendable, Equatable {
     case managed(HubRecoveryPosition)
 }
 
+/// A current authenticated boundary and the earliest live measurement it may admit.
+public struct HubInputAcceptance: Sendable, Equatable, Codable {
+    public let position: HubRecoveryPosition
+    public let recordedAtOrAfter: Date?
+
+    public init(position: HubRecoveryPosition, recordedAtOrAfter: Date? = nil) {
+        self.position = position
+        self.recordedAtOrAfter = recordedAtOrAfter
+    }
+}
+
 public struct HubDeletionReceipt: Sendable, Equatable, Decodable {
     public let recoveryID: String
     public let operationID: String
