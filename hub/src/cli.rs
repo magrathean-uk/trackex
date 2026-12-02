@@ -122,7 +122,9 @@ commands:
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
   migrate               apply pending schema migrations (needs the configured
-                        address free, so never under a running hub)
+                        address free, so never under a running hub). A managed
+                        ([recovery]) hub proves its history first and records
+                        the upgrade as one witnessed revision; pairings stay
   backup --out <dir>    write a consistent snapshot of the database into <dir>
   recovery <command>   offline witnessed recovery. See `recovery help` for commands.
   remove-data --yes     delete the directory holding the config and the database
@@ -415,7 +417,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     if config.recovery.is_some()
         && !matches!(
             &invocation.command,
-            Command::Serve | Command::Invite { .. } | Command::Recovery(_)
+            Command::Serve | Command::Invite { .. } | Command::Migrate | Command::Recovery(_)
         )
     {
         return Err(CliError(
@@ -436,6 +438,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Status => status(&invocation.config, &config),
         Command::Devices => devices(&config),
         Command::Revoke { device_id } => revoke(&config, device_id),
+        Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
         Command::Backup { out } => {
             let path = backup::snapshot_file(&config.database, out, now_ms())?;

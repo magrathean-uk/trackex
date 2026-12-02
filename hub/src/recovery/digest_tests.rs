@@ -139,6 +139,7 @@ mod legacy {
             receipt: None,
             deletion_receipt: None,
             input_receipt: None,
+            migration_receipt: None,
         }
     }
 
@@ -251,6 +252,38 @@ mod legacy {
         let mut conn = Connection::open(&f.database).unwrap();
         let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn).unwrap();
         assert!(witness.reenrol_v1(&mut conn).is_err());
+        drop(witness);
+        RecoveryGate::new(f.database.clone(), f.recovery.clone())
+            .open_check()
+            .unwrap();
+    }
+
+    /// On the previous schema a version 1 history is held with a schema message; the managed
+    /// `migrate` refuses it as a version 1 history and changes nothing, and after the offline
+    /// re-enrolment it upgrades in place under the new identity.
+    #[test]
+    fn a_v1_history_on_the_previous_schema_is_reenrolled_before_it_migrates() {
+        use crate::recovery::migrate_tests::{PREVIOUS, model_previous_schema};
+        use crate::store::migrations;
+        let f = v1_fixture(false);
+        model_previous_schema(&f.database);
+        let gate = RecoveryGate::new(f.database.clone(), f.recovery.clone());
+        let error = gate.open_check().unwrap_err();
+        assert!(error.contains("trackex-hub migrate"), "{error}");
+        let authority = std::fs::read(f.recovery.authority.join("authority.json")).unwrap();
+        let mut conn = Connection::open(&f.database).unwrap();
+        let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn).unwrap();
+        let error = witness.migrate_schema(&mut conn).unwrap_err();
+        assert!(is_legacy_digest(&error.0), "{error}");
+        assert_eq!(migrations::version(&conn).unwrap(), PREVIOUS);
+        assert_eq!(
+            std::fs::read(f.recovery.authority.join("authority.json")).unwrap(),
+            authority
+        );
+        let head = witness.reenrol_v1(&mut conn).unwrap();
+        let upgraded = witness.migrate_schema(&mut conn).unwrap().unwrap();
+        assert_eq!(upgraded.identity, head.identity);
+        assert_eq!((upgraded.generation, upgraded.revision), (0, 1));
         drop(witness);
         RecoveryGate::new(f.database.clone(), f.recovery.clone())
             .open_check()

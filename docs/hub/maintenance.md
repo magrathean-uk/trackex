@@ -89,18 +89,28 @@ trackex-hub recovery status
 
 Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
 
-A managed hub does not change its schema when it starts. After upgrading one, stop it and run `trackex-hub migrate` before starting it again; until then its history stays held with a schema message. The migration leaves the witnessed history and its proof unchanged.
+#### Managed schema upgrades
+
+A managed hub does not change its schema when it starts. After upgrading the hub package, stop the service and run `trackex-hub migrate` before starting it again; until then its history stays held with a schema message naming the command. Take a witnessed snapshot first if you want a restore point (`trackex-hub recovery snapshot`); a package from before the upgrade still stages afterwards.
+
+Under `[recovery]`, `migrate` holds the database lock, the configured address and the witness lock, so it refuses while the hub runs. It then:
+
+1. Settles an interrupted revision left by an earlier stop, as the service does at start (it finishes the revision when the database holds it and aborts the prepare when the database still holds the exact previous revision).
+2. Proves the journal against the current authority and the database marker and full logical digest. A failed proof changes nothing and leaves the hub held.
+3. Runs every pending migration in one SQLite transaction and checks the logical digest after each one. It must be unchanged, unless that migration declares its exact digest transform. Any other change rolls the whole upgrade back. The database stays at its old schema and revision with its proof intact, and the command reports which migration changed the history.
+4. Publishes the upgrade as one witnessed revision with a migration receipt, through the same prepare, commit and settle steps as any other revision. The recovery identity, generation, paired devices, invitations and hub secret are kept, so phones and Watches stay paired and keep their caches.
+
+If the command is interrupted, run `trackex-hub migrate` again: it settles the interrupted revision first and then finishes the upgrade. `trackex-hub recovery settle` and `trackex-hub recovery abort-prepare` work as for any other interrupted revision. If the database already holds the upgrade, a starting service settles it as well. A run with nothing pending changes nothing.
 
 #### Version 1 managed histories
 
-Pre-release builds of the managed recovery hub bound the history with a version 1 logical digest. This release proves only version 2. A managed hub that finds a version 1 history refuses to start and names `trackex-hub recovery reenrol-v1`, including when it would otherwise settle an interrupted revision. Re-enrol it offline:
+Pre-release builds of the managed recovery hub bound the history with a version 1 logical digest. This release proves only version 2. A managed hub that finds a version 1 history refuses to start and names `trackex-hub recovery reenrol-v1`, including when it would otherwise settle an interrupted revision. On the previous schema it holds with a schema message instead, and `trackex-hub migrate` then names `trackex-hub recovery reenrol-v1`. Re-enrol it offline:
 
 1. Stop the hub as above. Keep a private copy of the database with its sidecars and of the `authority`, `journal` and `deltas` directories.
-2. Run `trackex-hub migrate`.
-3. Run `trackex-hub recovery reenrol-v1`. It proves the version 1 journal against the authority and that the database is exactly its witnessed state. For an interrupted revision, that state is the revision or its predecessor, whichever the database holds. It then keeps the old files beside the new ones as `authority.v1.json` and `journal.v1.json`, and enrols the same history under a new recovery identity at generation 0, revision 0. If the database differs in any way, it refuses and changes nothing; keep the service's data paths closed and preserve the evidence.
-4. If the command is interrupted, run `trackex-hub recovery settle`. If that reports a hold, restore the copies from step 1 and repeat from step 2.
-5. Take a new witnessed snapshot with `trackex-hub recovery snapshot`. Earlier backup packages belong to the archived chain and cannot be staged against the new identity.
-6. Start the hub. Paired phones stay paired and treat the new identity like a restore.
+2. Run `trackex-hub recovery reenrol-v1`. It proves the version 1 journal against the authority and that the database is exactly its witnessed state. For an interrupted revision, that state is the revision or its predecessor, whichever the database holds. It then keeps the old files beside the new ones as `authority.v1.json` and `journal.v1.json`, and enrols the same history under a new recovery identity at generation 0, revision 0. If the database differs in any way, it refuses and changes nothing; keep the service's data paths closed and preserve the evidence. If the re-enrolment is interrupted, run `trackex-hub recovery settle`. If that reports a hold, restore the copies from step 1 and repeat this step.
+3. Run `trackex-hub migrate` (see Managed schema upgrades). On a version 1 history it refuses and names step 2.
+4. Take a new witnessed snapshot with `trackex-hub recovery snapshot`. Earlier backup packages belong to the archived chain and cannot be staged against the new identity.
+5. Start the hub. Paired phones stay paired and treat the new identity like a restore.
 
 ## Uninstall
 

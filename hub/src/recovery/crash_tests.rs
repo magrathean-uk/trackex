@@ -21,15 +21,15 @@ use crate::auth::token;
 use crate::config::RecoveryConfig;
 use crate::store::{Store, invitations};
 
-const NOW: i64 = 1_781_434_800_000;
-const FIRST: &str = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1276,51.5072]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"phone-synthetic"}}]}"#;
-const SECOND: &str = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1280,51.5080]},"properties":{"timestamp":"2026-06-14T12:00:00Z","device_id":"phone-synthetic"}}]}"#;
+pub(super) const NOW: i64 = 1_781_434_800_000;
+pub(super) const FIRST: &str = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1276,51.5072]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"phone-synthetic"}}]}"#;
+pub(super) const SECOND: &str = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1280,51.5080]},"properties":{"timestamp":"2026-06-14T12:00:00Z","device_id":"phone-synthetic"}}]}"#;
 
-struct Fixture {
-    dir: PathBuf,
-    database: PathBuf,
-    recovery: RecoveryConfig,
-    invitation: String,
+pub(super) struct Fixture {
+    pub(super) dir: PathBuf,
+    pub(super) database: PathBuf,
+    pub(super) recovery: RecoveryConfig,
+    pub(super) invitation: String,
 }
 
 impl Drop for Fixture {
@@ -38,12 +38,12 @@ impl Drop for Fixture {
     }
 }
 
-fn private_dir(path: &Path) {
+pub(super) fn private_dir(path: &Path) {
     std::fs::create_dir_all(path).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let dir = std::env::temp_dir()
         .canonicalize()
         .unwrap()
@@ -80,18 +80,18 @@ fn fixture() -> Fixture {
     }
 }
 
-fn app(f: &Fixture) -> axum::Router {
+pub(super) fn app(f: &Fixture) -> axum::Router {
     crate::api::managed_router(
         ApiState::with_clock(f.database.clone(), Arc::new(|| NOW)),
         gate(f),
     )
 }
 
-fn gate(f: &Fixture) -> RecoveryGate {
+pub(super) fn gate(f: &Fixture) -> RecoveryGate {
     RecoveryGate::new(f.database.clone(), f.recovery.clone())
 }
 
-async fn send(
+pub(super) async fn send(
     app: &axum::Router,
     method: &str,
     path: &str,
@@ -113,7 +113,7 @@ async fn send(
     (status, json)
 }
 
-fn header_map(values: &[(&str, &str)]) -> HeaderMap {
+pub(super) fn header_map(values: &[(&str, &str)]) -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in values {
         headers.insert(
@@ -125,7 +125,7 @@ fn header_map(values: &[(&str, &str)]) -> HeaderMap {
 }
 
 /// Pair a synthetic client and return its recovery-aware headers.
-async fn client(app: &axum::Router, f: &Fixture) -> HeaderMap {
+pub(super) async fn client(app: &axum::Router, f: &Fixture) -> HeaderMap {
     let mut request = Request::builder()
         .method("POST")
         .uri("/v1/pair")
@@ -159,7 +159,7 @@ async fn client(app: &axum::Router, f: &Fixture) -> HeaderMap {
     ])
 }
 
-async fn ingest(
+pub(super) async fn ingest(
     app: &axum::Router,
     auth: &HeaderMap,
     operation: &str,
@@ -173,12 +173,12 @@ async fn ingest(
     send(app, "POST", "/v1/ingest/overland", &headers, payload).await
 }
 
-async fn revision(app: &axum::Router, auth: &HeaderMap) -> Option<u64> {
+pub(super) async fn revision(app: &axum::Router, auth: &HeaderMap) -> Option<u64> {
     let (status, body) = send(app, "GET", "/v1/history/status", auth, "").await;
     (status == StatusCode::OK).then(|| body["revision"].as_u64().unwrap())
 }
 
-fn states(f: &Fixture) -> Vec<&'static str> {
+pub(super) fn states(f: &Fixture) -> Vec<&'static str> {
     let journal: Journal =
         serde_json::from_slice(&std::fs::read(f.recovery.journal.join("journal.json")).unwrap())
             .unwrap();
@@ -193,7 +193,7 @@ fn states(f: &Fixture) -> Vec<&'static str> {
         .collect()
 }
 
-fn point_times(f: &Fixture) -> Vec<i64> {
+pub(super) fn point_times(f: &Fixture) -> Vec<i64> {
     let conn = Connection::open(&f.database).unwrap();
     let mut statement = conn
         .prepare("SELECT ts_ms FROM points ORDER BY ts_ms")
@@ -205,14 +205,14 @@ fn point_times(f: &Fixture) -> Vec<i64> {
         .unwrap()
 }
 
-fn commits(step: Step) -> bool {
+pub(super) fn commits(step: Step) -> bool {
     matches!(
         step,
         Step::BeforeJournalCommit | Step::BeforeSettledAuthority
     )
 }
 
-const STEPS: [Step; 5] = [
+pub(super) const STEPS: [Step; 5] = [
     Step::BeforeJournalPrepare,
     Step::BeforeSqliteCommit,
     Step::SqliteCommit,
@@ -397,7 +397,7 @@ fn crashed_delete(step: Step) -> Fixture {
     f
 }
 
-fn cli(f: &Fixture, command: &[&str]) -> Result<(), crate::cli::CliError> {
+pub(super) fn cli(f: &Fixture, command: &[&str]) -> Result<(), crate::cli::CliError> {
     let config = f.dir.join("config.toml");
     if !config.exists() {
         std::fs::write(

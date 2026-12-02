@@ -5,10 +5,13 @@ use std::path::PathBuf;
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::{CliError, lock_database};
+use super::{CliError, lock_database, reserve_listener};
 use crate::backup::recovery as backup;
 use crate::config::Config;
-use crate::recovery::{TrustedHead, replay, witness::Witness};
+use crate::recovery::{
+    TrustedHead, replay,
+    witness::{Settlement, Witness},
+};
 use crate::store::migrations;
 
 pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <command>
@@ -137,6 +140,69 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
             report(witness.reenrol_v1(&mut conn).map_err(recovery_error)?)
         }
         RecoveryCommand::Status => report(witness.read(&mut conn).map_err(recovery_error)?),
+    }
+    Ok(())
+}
+
+/// The operator message when `migrate` meets a history enrolled under the version 1 digest.
+const LEGACY_MIGRATE_HELP: &str = "the managed history was enrolled with the version 1 logical \
+digest, which this release no longer proves, so it cannot be migrated in place. Run \
+`trackex-hub recovery reenrol-v1` first, then `trackex-hub migrate` (see Managed recovery in \
+docs/hub/maintenance.md)";
+
+/// `migrate` on a managed hub. Offline, like the recovery commands: the database lock, the
+/// configured listener (so no hub from before the lock is serving) and the witness lock are held
+/// throughout. An interrupted revision, including an interrupted migration, is settled first with
+/// the offline proofs; then the journal, authority, marker and full logical digest are proved and
+/// the pending migrations run as one witnessed revision under the same identity and generation.
+/// An unexpected digest change rolls back and leaves the old schema and revision.
+pub(super) fn migrate(config: &Config) -> Result<(), CliError> {
+    let recovery = config
+        .recovery
+        .as_ref()
+        .ok_or_else(|| recovery_error("missing [recovery] configuration"))?;
+    check_paths(config, recovery)?;
+    super::check_private_state(&config.database)?;
+    let _offline = lock_database(&config.database)?;
+    let _listener = reserve_listener(config.bind)?;
+    let mut conn = open_database(config, false)?;
+    let mut witness = Witness::lock(&recovery.authority, &recovery.journal, &conn)
+        .and_then(|witness| witness.with_records(&recovery.deltas))
+        .map_err(recovery_error)?;
+    let held = |error: crate::recovery::witness::Error| {
+        if crate::recovery::is_legacy_digest(&error.0) {
+            CliError(LEGACY_MIGRATE_HELP.to_owned())
+        } else {
+            recovery_error(error)
+        }
+    };
+    match witness
+        .settle_interrupted(&mut conn, &recovery.deltas)
+        .map_err(held)?
+    {
+        Some(Settlement::Committed(head)) => println!(
+            "settled interrupted revision {} (generation {})",
+            head.revision, head.generation
+        ),
+        Some(Settlement::Aborted(head)) => println!(
+            "aborted unacknowledged prepare; history stays at revision {} (generation {})",
+            head.revision, head.generation
+        ),
+        None => {}
+    }
+    let before = migrations::version(&conn).map_err(recovery_error)?;
+    match witness.migrate_schema(&mut conn).map_err(held)? {
+        Some(head) => println!(
+            "applied {} migration(s); schema version {}; generation {} revision {}",
+            migrations::LATEST.saturating_sub(before),
+            migrations::LATEST,
+            head.generation,
+            head.revision
+        ),
+        None => println!(
+            "applied 0 migration(s); schema version {}",
+            migrations::LATEST
+        ),
     }
     Ok(())
 }

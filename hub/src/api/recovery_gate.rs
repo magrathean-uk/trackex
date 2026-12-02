@@ -232,7 +232,10 @@ fn prove_blocking(
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
     if version != crate::store::migrations::LATEST {
-        return Err(format!("database schema version {version} is not current"));
+        return Err(format!(
+            "database schema version {version} is not current; stop the hub and run \
+             `trackex-hub migrate`"
+        ));
     }
     let witness = Witness::lock_cached(authority, journal, &conn, Arc::clone(proofs))
         .and_then(|witness| witness.with_records(deltas))
@@ -297,7 +300,10 @@ fn settle_blocking(
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
     if version != crate::store::migrations::LATEST {
-        return Err(format!("database schema version {version} is not current"));
+        return Err(format!(
+            "database schema version {version} is not current; stop the hub and run \
+             `trackex-hub migrate`"
+        ));
     }
     // The serving cache: settling or aborting clears it, so the next proof runs in full.
     let mut witness = Witness::lock_cached(&authority, &journal, &conn, Arc::clone(proofs))
