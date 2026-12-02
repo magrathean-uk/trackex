@@ -3,6 +3,7 @@ import Observation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexHubClient
+import TrackexStore
 import TrackexTracking
 import UIKit
 
@@ -56,17 +57,13 @@ final class AppModel {
 
     var environment: AppEnvironment { services.environment }
 
-    /// Builds the services; throws when the store cannot be opened (for example before the first unlock
-    /// after a restart), so `ShellLauncher` can try again.
-    static func make() throws -> AppModel {
-        let services = try AppServices.make(
-            lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } },
-            authorizationChanged: { authorization in
-                Task { @MainActor in
-                    ShellLauncher.shared.model?.checkLocationAccess(authorization, trigger: "authorization_change")
-                }
-            },
-            relaunchEvent: { event in Task { @MainActor in ShellLauncher.shared.model?.reviveTracking(event) } })
+    /// Builds the services over the store `ShellLauncher` opened off the main actor, with the launch's location
+    /// source and early capture (`LaunchLocation`).
+    static func make(store: PhoneStore) -> AppModel {
+        let (location, capture) = LaunchLocation.take()
+        let services = AppServices.make(
+            store: store, location: location, capture: capture,
+            lastFix: { fix in await MainActor.run { ShellLauncher.shared.model?.lastFix = fix } })
         return AppModel(services: services)
     }
 
