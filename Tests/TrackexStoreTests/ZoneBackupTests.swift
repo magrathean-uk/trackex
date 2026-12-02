@@ -39,24 +39,6 @@ final class MemoryVault: ZoneSnapshotVault, @unchecked Sendable {
         return snapshot
     }
 
-    /// Compare and swap: reads, runs the `afterNextLoad` hook (another writer landing before the swap), then writes
-    /// only if the item is still unreadable at that moment.
-    func replaceUnreadable(with snapshot: ZoneSnapshot) throws -> Bool {
-        let hook = state.withLock { state in
-            defer { state.afterNextLoad = nil }
-            return state.afterNextLoad
-        }
-        hook?()
-        return try state.withLock {
-            guard $0.unreadable != nil else { return false }
-            if $0.failWrites { throw CocoaError(.fileWriteUnknown) }
-            $0.snapshot = snapshot
-            $0.unreadable = nil
-            $0.writes += 1
-            return true
-        }
-    }
-
     func save(_ snapshot: ZoneSnapshot) throws {
         try state.withLock {
             if $0.failWrites { throw CocoaError(.fileWriteUnknown) }
@@ -311,7 +293,7 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
         #expect(try await reinstalled.zoneStore.zones() == [kept])
     }
 
-    @Test func anUnreadableItemIsNeverOverwrittenUntilTheOwnerReplacesIt() async throws {
+    @Test func editsAndRepeatedSyncPreserveAnUnreadableItemAndKeepLocalZones() async throws {
         let vault = MemoryVault()
         let garbage = Data("not a snapshot".utf8)
         vault.damage(garbage)
@@ -320,10 +302,10 @@ func phone(_ vault: MemoryVault, store: PhoneStore? = nil, noZones: Bool = false
         let (_, backup) = try phone(vault, store: store)
         #expect(backup.status.backup == .unreadable && backup.settled)
         try await store.zoneStore.save(backupZone("B", metresNorth: 400))
-        backup.sync()
+        #expect(backup.sync().backup == .unreadable)
+        #expect(backup.sync().backup == .unreadable)
         #expect(vault.keptBytes == garbage && vault.writes == 0)
-        #expect(backup.replaceBackup().backup == .saved)
-        #expect(vault.kept?.zones.count == 2)
+        #expect(try await store.zoneStore.zones().count == 2)
     }
 
     @Test func anUnreadableItemWithAnEmptyStoreIsNotSettled() throws {

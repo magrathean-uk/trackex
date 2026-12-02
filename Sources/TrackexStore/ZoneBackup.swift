@@ -13,7 +13,7 @@ import TrackexCore
 ///   transaction.
 /// - Edits, syncs and the owner's actions run one at a time on one serial queue, in the order they were asked
 ///   for, so a later edit is never overwritten by an earlier one that was still writing the item.
-/// - An unreadable item is never overwritten automatically; `replaceBackup()` does it on the owner's word.
+/// - An unreadable item is preserved. A later successful read can merge it with the local zones.
 /// - Settled: any store an earlier build created, an adopted snapshot (one that brought this phone a record it
 ///   did not have, or an item kept empty on purpose), or the owner's choice ("Start without zones", "No zones to
 ///   restore", "Done adding zones"). Saving a zone is not a choice: a fresh install stays unsettled while the
@@ -33,7 +33,7 @@ public final class ZoneBackup: @unchecked Sendable {
         case saved
         /// The last write or read failed; tried again on the next foreground, timer or edit.
         case notSaved(reason: String)
-        /// The item exists but cannot be read. Kept as it is until the owner replaces it.
+        /// The item exists but cannot be read. Its bytes are preserved.
         case unreadable
     }
 
@@ -124,31 +124,6 @@ public final class ZoneBackup: @unchecked Sendable {
     @discardableResult
     public func sync() -> Status {
         serially { syncNow() }
-        return status
-    }
-
-    /// "Replace zone backup" (Diagnostics): overwrites an unreadable item with this phone's records.
-    @discardableResult
-    public func replaceBackup() -> Status {
-        serially {
-            // The owner confirmed against an unreadable item. The write happens only while it is still unreadable
-            // (`replaceUnreadable`); one that became readable at any point before it is merged, never written over.
-            let local: ZoneSnapshot
-            do {
-                local = try store.zoneStore.snapshot()
-            } catch {
-                setBackup(.notSaved(reason: "the zone store could not be read"))
-                return
-            }
-            do {
-                guard try vault.replaceUnreadable(with: local) else { return syncNow() }
-                setBackup(.saved)
-                refresh(local, adopted: false)
-            } catch {
-                setBackup(.notSaved(reason: "the backup could not be saved"))
-                refresh(local, adopted: false)
-            }
-        }
         return status
     }
 
