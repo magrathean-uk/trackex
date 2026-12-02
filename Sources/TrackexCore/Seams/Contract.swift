@@ -53,18 +53,11 @@ public enum Contract {
 public struct UploadIdentity: Sendable, Hashable {
     /// The phone install's identifier.
     public var install: String
-    /// The watch install each watch point was received from, by the point's timestamp (the phone store keys watch
-    /// points by timestamp, so one timestamp names one watch point).
-    public var watchInstalls: [Date: String]
-
-    public init(install: String, watchInstalls: [Date: String] = [:]) {
+    public init(install: String) {
         self.install = install
-        self.watchInstalls = watchInstalls
     }
 
     public func deviceID(for point: Point) -> String {
-        Contract.uploadDeviceID(
-            for: point.source, install: install,
-            watchInstall: point.source == .watch ? watchInstalls[point.timestamp] : nil)
+        point.uploadDeviceID ?? Contract.uploadDeviceID(for: point.source, install: install)
     }
 }

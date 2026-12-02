@@ -241,10 +241,10 @@ struct AppServices {
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
-        let sink = FlushingPointSink(base: store.pointSink, outbox: outbox), zones = store.zoneStore
+        let managedSink = store.pointSink(managedInputAcceptance: { await hub.inputAcceptance() })
+        let sink = FlushingPointSink(base: managedSink, outbox: outbox), zones = store.zoneStore
         let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
-        let tracking = WatchdogTrackingState(defaults: defaults)
-        let regionMonitor = CoreLocationWatchdogRegionMonitor()
+        let tracking = WatchdogTrackingState(defaults: defaults), regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
             regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
@@ -269,7 +269,7 @@ struct AppServices {
         let environment = switched(by: sampleData, AppEnvironment(
             build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
             outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
-            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: store.pointSink,
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: managedSink,
             routeTiles: RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())))
         return AppServices(
             environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,

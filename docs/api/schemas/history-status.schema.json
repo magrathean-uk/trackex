@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/history/status managed recovery boundary",
+  "type": "object",
+  "properties": {
+    "identity": { "$ref": "defs.schema.json#/$defs/uuid" },
+    "generation": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "revision": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+  },
+  "required": ["identity", "generation", "revision"],
+  "additionalProperties": false
+}

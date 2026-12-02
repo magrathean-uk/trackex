@@ -22,23 +22,10 @@ extension HistoryStore {
 
 extension HistoryStore {
     /// Day detail from hub, cached and pending points with breaks across undone keys (DEC-060). A hub
-    /// `break_before` that an undone key between that point and its previous hub point of the same source
-    /// may explain is cleared first and derived again on the merged sequence, so a hub break derived from a
-    /// tombstone moves to the first point after the gap when a pending point now sits inside it.
+    /// break can be an explicit segment start as well as a tombstone-derived break. Without provenance,
+    /// preserve it and also mark the first merged point after an undone key.
     static func dayPoints(hub: [Point], pending: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        let gaps = UndoneGaps(undone)
-        guard !gaps.isEmpty else { return merge(hub, pending: pending) }
-        var previous: [PointSource: Int64] = [:]
-        let cleared = hub.map { point in
-            var point = point
-            let now = point.milliseconds
-            if point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
-                point.breakBefore = false
-            }
-            previous[point.source] = now
-            return point
-        }
-        return breakAcrossUndone(merge(cleared, pending: pending), gaps: gaps)
+        breakAcrossUndone(merge(hub, pending: pending), gaps: UndoneGaps(undone))
     }
 
     /// Sets `break_before` on a point when a key an import undo removed (DEC-060) lies strictly between it
@@ -87,17 +74,41 @@ extension HistoryStore {
         }
     }
 
-    /// Hub points in reply order, plus pending points the hub does not have yet (by timestamp and
-    /// source), placed in interface 3 rule 2 order: timestamp, then source priority.
+    /// Hub points in reply order, plus pending points, ordered by timestamp and source priority. Old hub
+    /// detail has no Watch install identity, so its Watch points cannot suppress ambiguous pending rows.
     static func merge(_ hubPoints: [Point], pending: [Point]) -> [Point] {
         struct Key: Hashable { let ms: Int64; let source: PointSource }
         func key(_ p: Point) -> Key { Key(ms: Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()), source: p.source) }
         let known = Set(hubPoints.map(key))
-        let extra = pending.filter { !known.contains(key($0)) }
+        let extra = pending.filter { $0.source == .watch || !known.contains(key($0)) }
         guard !extra.isEmpty else { return hubPoints }
-        return (hubPoints + extra).sorted { a, b in
-            a.timestamp != b.timestamp ? a.timestamp < b.timestamp : a.source.priority < b.source.priority
+        let sorted = (hubPoints + extra).enumerated().sorted { a, b in
+            if a.element.timestamp != b.element.timestamp { return a.element.timestamp < b.element.timestamp }
+            if a.element.source.priority != b.element.source.priority { return a.element.source.priority < b.element.source.priority }
+            // A pending Watch copy of a hub point goes first: a privacy gap carrier re-queued after the hub
+            // acknowledged it carries the break, which must cut the line before the hub copy, not after it.
+            let aPending = a.offset >= hubPoints.count
+            if aPending != (b.offset >= hubPoints.count) { return aPending }
+            return a.offset < b.offset
+        }.map(\.element)
+        return breakingTies(sorted)
+    }
+
+    /// Points of one source at one instant (a pending fix and a hub fix, possibly from different Watch installs,
+    /// which hub detail cannot tell apart) are reached together: the line into that instant starts at whichever
+    /// comes first. A break any of them carries is copied to the first, so ordering never loses it.
+    private static func breakingTies(_ points: [Point]) -> [Point] {
+        var points = points
+        var first = 0
+        for index in points.indices.dropFirst() {
+            let lead = points[first]
+            if points[index].timestamp == lead.timestamp && points[index].source == lead.source {
+                if points[index].breakBefore { points[first].breakBefore = true }
+            } else {
+                first = index
+            }
         }
+        return points
     }
 }
 

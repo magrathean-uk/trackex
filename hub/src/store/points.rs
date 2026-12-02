@@ -1,6 +1,7 @@
 //! Point rows (interface 1) keyed by the interface 2 idempotency key.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use super::StoreError;
 
@@ -11,7 +12,7 @@ const MS_PER_DAY: i64 = 86_400_000;
 pub const IMPORT_DEVICE_ID: &str = "import";
 
 /// Origin of a point.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     Phone,
     Watch,
@@ -41,7 +42,7 @@ impl Source {
 }
 
 /// Stop marker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     Arrived,
     Left,
@@ -58,7 +59,7 @@ impl Event {
 }
 
 /// One point as stored; `device_id`, `ts_ms` and `source` form the idempotency key.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NewPoint {
     pub device_id: String,
     pub ts_ms: i64,

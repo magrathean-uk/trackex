@@ -10,6 +10,7 @@ struct TrackexWatchApp: App {
     var body: some Scene {
         WindowGroup {
             WatchStatusView(model: .shared)
+                .environment(\.colorScheme, .dark)
                 #if DEBUG
                 .task { if ComplicationShots.requested { ComplicationShots.renderAll() } }
                 #endif

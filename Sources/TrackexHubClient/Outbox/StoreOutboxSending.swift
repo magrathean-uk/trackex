@@ -21,25 +21,33 @@ extension StoreOutbox {
                 return
             }
             expiry?.onExpiry { upload.cancel() }
+            let sentGaps: [WatchPrivacyGap]
             do {
-                try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
+                sentGaps = try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
             } catch is CancellationError where expiry?.hasExpired == true {
                 guard let uploader else { throw CancellationError() }
-                return try await handOver(operation, to: uploader, reason: "suspension")
+                do {
+                    return try await handOver(operation, to: uploader, reason: "suspension")
+                } catch HubError.server(status: 503, code: "watch_privacy_gap_foreground_required") {
+                    throw CancellationError()
+                }
             }
-            try await acknowledgeSent(operation)
+            try await acknowledgeLegacyInput(operation, watchPrivacyGaps: sentGaps)
         }
     }
 
     /// Creates the in-process request task with the batch's points as they stand, in the same store transaction as the
     /// zone recheck and the handoff mark (`PhoneStore.withCurrentBatch`): only after the background time is granted, so
     /// a zone saved while the grant was awaited still withdraws its fix (round 4 blocker 1). Nil when nothing is left.
-    func submitInProcess(_ operation: Int64) throws -> Task<Void, any Error>? {
+    func submitInProcess(_ operation: Int64) throws -> Task<[WatchPrivacyGap], any Error>? {
         let deviceID = deviceID
-        return try store.withCurrentBatch(operation) { current in
-            guard !current.points.isEmpty else { return nil }
-            let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
-            return Task { try await self.foregroundUpload(operation, points: current.points, identity: identity) }
+        return try store.withCurrentBatchAndWatchGaps(operation) { current, gaps in
+            guard !current.isEmpty else { return nil }
+            let identity = UploadIdentity(install: deviceID)
+            return Task {
+                try await self.foregroundUpload(operation, points: current, identity: identity, watchPrivacyGaps: gaps)
+                return gaps
+            }
         }
     }
 
@@ -72,10 +80,17 @@ extension StoreOutbox {
         }
     }
 
-    func acknowledgeSent(_ operation: Int64) async throws {
+    func acknowledgeSent(_ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
         try await step(.replied(operation))
-        try await store.acknowledgeBatch(operation)
+        try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps)
         diagnostics.record("acknowledged", operation: operation)
+    }
+
+    func acknowledgeLegacyInput(_ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        guard try await !requiresManagedInput(operation) else {
+            throw HubError.server(status: 503, code: "history_unavailable")
+        }
+        try await acknowledgeSent(operation, watchPrivacyGaps: watchPrivacyGaps)
     }
 
     /// Starts the batch's background upload task and throws `OutboxWaiting`: the batch stays in flight until
@@ -86,10 +101,11 @@ extension StoreOutbox {
     func handOver(_ operation: Int64, to uploader: BackgroundBatchUploader, reason: String) async throws {
         let prepared = try await uploader.prepare(operation)
         let deviceID = deviceID
-        let started = try store.withCurrentBatch(operation) { current -> Bool in
-            guard !current.points.isEmpty else { return false }
-            let identity = UploadIdentity(install: deviceID, watchInstalls: current.watchInstalls)
-            try uploader.start(prepared, operation: operation, points: current.points, identity: identity)
+        let started = try store.withCurrentBatchAndWatchGaps(operation) { current, gaps -> Bool in
+            guard !current.isEmpty else { return false }
+            guard gaps.isEmpty else { throw HubError.server(status: 503, code: "watch_privacy_gap_foreground_required") }
+            let identity = UploadIdentity(install: deviceID)
+            try uploader.start(prepared, operation: operation, points: current, identity: identity)
             return true
         }
         guard started else {

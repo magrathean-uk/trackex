@@ -10,9 +10,11 @@ public enum HistoryCacheCause: Sendable, Hashable {
     case pinMismatch
     /// No credential is stored: the device is not paired.
     case notPaired
+    /// Only independently safe local data is available while recovery is held.
+    case recoveryHeld
 
     /// True when only pairing again can restore the connection.
-    public var needsPairing: Bool { self != .unreachable && self != .slow }
+    public var needsPairing: Bool { self == .notPaired || self == .unauthorized || self == .pinMismatch }
 
     /// The map's caption for a saved copy served for this cause.
     public var mapCaption: String {
@@ -22,6 +24,7 @@ public enum HistoryCacheCause: Sendable, Hashable {
         case .notPaired: "Not paired: showing cached history"
         case .unauthorized: "Pairing expired: showing cached history"
         case .pinMismatch: "Hub certificate changed: showing cached history"
+        case .recoveryHeld: "Hub history is held during recovery"
         }
     }
 
@@ -33,6 +36,7 @@ public enum HistoryCacheCause: Sendable, Hashable {
         case .notPaired: "Saved copy, not paired"
         case .unauthorized: "Saved copy, pairing expired"
         case .pinMismatch: "Saved copy, hub certificate changed"
+        case .recoveryHeld: "Hub history is held during recovery"
         }
     }
 
@@ -47,6 +51,7 @@ public enum HistoryCacheCause: Sendable, Hashable {
         case .notPaired: "not paired"
         case .unauthorized: "pairing expired"
         case .pinMismatch: "hub certificate changed"
+        case .recoveryHeld: "hub history held during recovery"
         }
     }
 
@@ -55,6 +60,7 @@ public enum HistoryCacheCause: Sendable, Hashable {
         switch self {
         case .slow: "clock.arrow.circlepath"
         case .unreachable: "wifi.slash"
+        case .recoveryHeld: "lock.shield"
         case .notPaired, .unauthorized, .pinMismatch: "link.badge.plus"
         }
     }

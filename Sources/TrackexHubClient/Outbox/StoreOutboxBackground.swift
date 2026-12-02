@@ -47,6 +47,11 @@ extension StoreOutbox {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        if try await requiresManagedInput(operation) {
+            // The managed boundary requires a witnessed receipt to settle this operation.
+            try await store.releaseHandoff(operation, mayLand: outcome != .acknowledged)
+            return true
+        }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode
         // A task with no reply at all is what an unreachable hub looks like on the background path.
@@ -113,13 +118,14 @@ extension StoreOutbox {
                 guard let upload = try await submitInProcess(operation) else {
                     // A deletion emptied it while the task ran; that task has now finished.
                     try await store.acknowledgeEmptyBatch(operation)
+                    diagnostics.record("acknowledged", operation: operation)
                     return
                 }
-                try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
-                try await step(.replied(operation))
-                try await store.acknowledgeBatch(operation)
+                let watchPrivacyGaps = try await withTaskCancellationHandler {
+                    try await upload.value
+                } onCancel: { upload.cancel() }
+                try await acknowledgeLegacyInput(operation, watchPrivacyGaps: watchPrivacyGaps)
             }
-            diagnostics.record("acknowledged", operation: operation)
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             try await refused(operation, code: code)
         } catch {
@@ -157,7 +163,7 @@ extension StoreOutbox {
     /// The head batch is with the background uploader. While its task is young or its completion is
     /// being settled this throws `OutboxWaiting` (a young task gets a check at its stale age). Once
     /// the task is older than `staleUploadAge` and the body file it submitted can be read and decoded,
-    /// that exact body is sent once through `HubAPI.ingest` (a freshly pinned connection), even when
+    /// the records are sent once through `HubAPI.ingest` (a freshly pinned connection), even when
     /// a deletion has since emptied the batch, so a following hub delete covers every point the task
     /// could still deliver. On success the batch is acknowledged, and only then is the stale task
     /// cancelled. A permanent refusal does not settle what the task itself will do, so the refusal's
@@ -183,11 +189,13 @@ extension StoreOutbox {
         guard let body = await uploader.submittedBody(operation), let records = try? OverlandCodec.decode(body) else {
             throw OutboxWaiting()
         }
-        // The exact body again, each point under the device_id it carried (a watch point's is its watch install).
-        let points = records.map(\.point)
-        var watchInstalls: [Date: String] = [:]
-        for record in records where record.point.source == .watch { watchInstalls[record.point.timestamp] = record.deviceID }
-        let identity = UploadIdentity(install: deviceID, watchInstalls: watchInstalls)
+        // Each record goes out under the device_id carried by the submitted body.
+        let points = records.map { record in
+            var point = record.point
+            point.uploadDeviceID = record.deviceID
+            return point
+        }
+        let identity = UploadIdentity(install: deviceID)
         rescueAttempts[operation] = now()
         diagnostics.record("stale_upload", operation: operation, fields: ["task_age": .double(age)])
         do {
@@ -204,22 +212,22 @@ extension StoreOutbox {
             throw OutboxWaiting()
         }
         rescueAttempts[operation] = nil
-        try await step(.replied(operation))
-        try await store.acknowledgeBatch(operation)
-        diagnostics.record("acknowledged", operation: operation)
+        try await acknowledgeLegacyInput(operation, watchPrivacyGaps: [])
         await uploader.cancelUploads(operation)
         // The cancelled task's request may already be at the hub (#91).
         try await store.cancelledHandoff(operation)
     }
 
-    func foregroundUpload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
+    func foregroundUpload(
+        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = []
+    ) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
         // The transport's own error code survives `HubError.unreachable` only through this binding.
         let cause = HubFailureCause()
         do {
             try await HubFailureCause.$current.withValue(cause) {
-                try await hub.ingest(points, identity: identity)
+                try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
             }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)

@@ -9,7 +9,7 @@ Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSys
 | topic | decision |
 |---|---|
 | Mood | Night instrument: near-black surfaces, neutral greys, one warm amber that is both the route glow and the app accent. Route colour carries speed and visit intensity on the muted map. |
-| Appearance | Dark only, phone and watch. No light palette. |
+| Appearance | Dark product presentation on phone and Watch. Native roles also resolve in light system contexts. |
 | All-time routes | Speed colour is permanent. Use five fixed bands for known segment speeds, amber for unknown speed and the existing glow intensity for visits. |
 | Tab bar | Native bottom Liquid Glass TabView on iPhone. Map, Days, Settings. Remember the selected tab. |
 | Pure map | Full-bleed all-time history under the tab bar. Keep native gestures and attribution. Omit locate-me. |
@@ -38,7 +38,7 @@ Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSys
 
 ## Colour tokens
 
-Names are the Swift `Color` static names in `ColorPalette.swift` and the colour set names in `Colors.xcassets` (UpperCamelCase). Dark only: each colour set holds one value, used for every appearance.
+Names are the Swift `Color` static names in `ColorPalette.swift` and the colour set names in `Colors.xcassets` (UpperCamelCase). Native surfaces, text, separators and status roles resolve by appearance. The route, its speed bands and the filled amber primary keep their registered colours.
 
 ### Surfaces and text
 
@@ -60,7 +60,9 @@ Custom floating surfaces (Day bar, Day details button and Zones controls) use `T
 | token | colour set | hex | use |
 |---|---|---|---|
 | `trackexAccent` | `TrackexAccent` | `#FFA845` | the accent: primary buttons, selected chips, active toggles, zone rings, watch tracking glyph (9.9:1 on `surfaceBase`) |
-| `onFill` | `OnFill` | `#17100A` | text and glyphs on any accent or status fill |
+| `onFill` | `OnFill` | `#17100A` | text and glyphs on the filled amber action |
+| `trackexActionInk` | `TrackexActionInk` | `#804400` / `#FFC681` (light / dark) | plain action labels on neutral surfaces |
+| `onErrorFill` | `OnErrorFill` | `#FFFFFF` / `#17100A` (light / dark) | text and glyphs on a filled error action |
 | `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` with the `screen` blend (additive, soft ceiling) |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
 | `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
@@ -111,15 +113,16 @@ SF Pro (the system font) only, always a text style so Dynamic Type works. Every 
 | `bodyText` | body medium | unchanged |
 | `rowTitle` | body | unchanged |
 | `caption` | caption medium, tabular | adds tabular |
-| `footnote` | footnote medium | unchanged |
+| `footnote` | caption medium | authored help and footer |
 | `code` | caption monospaced | unchanged |
 | `mapPill` | subheadline semibold, tabular | date on Day and title on Zones |
-| `stripLabel` | caption2 semibold, tabular | legend ticks and chart axes |
+| `stripLabel` | caption semibold, tabular | authored map legend and time strip |
+| `axisLabel` | caption2 semibold, tabular | numerical chart ticks |
 | `bannerTitle` | subheadline semibold | compact state titles |
-| `bannerBody` | footnote | state explanations |
+| `bannerBody` | caption | state explanations |
 | `watchGlyph` | title2 semibold | new: watch state glyph |
 | `watchState` | title3 semibold | new: watch state word |
-| `watchCaption` | footnote, tabular | new: watch caption line |
+| `watchCaption` | caption, tabular | Watch caption line |
 | `watchControl` | body semibold | new: watch control label |
 
 Widget and complication text uses `watchState` (rectangular title), `watchCaption` and the system defaults for inline and corner slots.
@@ -144,6 +147,20 @@ Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 p
 
 Apply the muted, flat standard MapKit configuration to all three maps in dark appearance. Exclude POIs and traffic. Draw a world-covering, uniform fill at the roads overlay level, below the glow overlay in drawing order. On Zones put the same fill below all circles and the user annotation. Use only the two tokens in the veil recipe above. For each sRGB component the intended swatch is 0.5 × base + 0.5 × surfaceRaised. This halves land-cover chroma and preserves road hierarchy. The layer has no outline, accessibility element or gesture. Keep MapKit labels and attribution above it. Keep it installed across pan, zoom and tab changes, including an empty map. Maintain one veil per map. Reduce Transparency affects controls only. Compare the same fixture viewport with park, water, road and a single-visit route. The glow, speed ramp and zone strokes use their full source colours above the veil.
 
+## Native magra-v1 crosswalk
+
+Reference the magra-v1 Apple app leg and design kit at Magrathean source `98c3d566`. The app role names in this table map to the existing Trackex SwiftUI design system.
+
+| Magra app role or value | Trackex definition | Platform use |
+|---|---|---|
+| Ground, card, well and label | `surfaceBase`, `surfaceRaised`, `surfaceControl`, `textPrimary`, `textSecondary` | The asset catalogue holds the default light and explicit dark variants. `TabView`, system sheets and alerts use Apple rendering. |
+| Product accent, on-accent, danger | `trackexAccent`, `onFill`, `trackexActionInk`, `statusError`, `onErrorFill` | Amber primary action, readable plain action and a separate filled danger pairing. The map and speed key keep the established geographic palette. |
+| Captions and helper text at 12 pt | `TTType.caption`, `footnote`, `stripLabel`, `bannerBody`, `watchCaption` | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
+| 4 pt grid, 10 pt corner, 44 pt target, 48 pt action | `TTSpace`, `TTRadius.card`, `TTLayout.minimumTapTarget` and `TTLayout.buttonHeight` | Welcome and Watch use the shared app corner. System map offsets, chart strokes and the Map legend's 16 pt floating shape have their own roles. |
+| Acknowledge, swap, value and reduced motion | `TTMotionDuration`, `TTMotion` | Keep the native interaction curves for existing actions and the 120 ms fade for Reduce Motion. |
+
+Palette check across the three opaque neutral surfaces in both appearances found at least 4.83:1 for ink, 5.49:1 for error text and 6.31:1 for plain amber action text. Filled amber is 9.81:1. The danger action uses light ink in a light context and dark ink in a dark context. Check translucency, Dynamic Type, the system chrome and each affected interaction in the integrated screenshot run.
+
 ## Screens
 
 ### Tab bar and navigation
@@ -164,7 +181,7 @@ First launch selects Map. Persist the last user-selected tab across relaunch (st
 
 Show all available clipped history edge to edge, including under the status area and native tab bar. Pan and pinch to explore. Tap a visible route to push Day on Map’s stack. Back restores the same camera. Keep the existing zoom-level handover and visit glow. Colour each line by its mean speed, using amber for unknown speed. No locate-me control on the history map. Leave a safe, unobscured position for MapKit attribution and Legal, including at narrow widths. Fit history using the actual bar and safe-area insets. Panning the map leaves the tab bar in place.
 
-The route speed key is the only persistent custom control on the paired Map. While loading or empty, the muted base map remains available. Give the existing `map.view` an accessibility value for loading, failed, empty, saved history or number of recorded days. Days provides a fully labelled alternative to selecting geometry and owns the visible empty, retry and saved-copy states. Pull to refresh in Days retries both history reads, including failed map geometry when the day index has loaded. Expose the same Refresh action to VoiceOver. Returning to Map shows recovered geometry. The bottom-leading speed key replaces About the map in Settings. Pairing and zone restore now live in Settings and remain reachable from onboarding.
+The route speed key is the only persistent custom control on the paired Map. The muted base map stays visible while loading or empty. After a completed read, show the paired map's empty, failed or saved-history notice above the routes. A failed read has a labelled Try again action. Sample mode and the pair card supply their own content. Give `map.view` an accessibility value for loading, failed, empty, saved history or number of recorded days. Days provides a fully labelled alternative to selecting geometry. Pull to refresh in Days retries both history reads, including failed map geometry when the day index has loaded. Expose the same Refresh action to VoiceOver. Returning to Map shows recovered geometry. Pairing and zone restore live in Settings and remain reachable from onboarding.
 
 **On-map speed key** (`map.speedLegend`). Anchor bottom-leading 12 pt inside the safe area, above the measured tab bar. Reserve a separate attribution and Legal row below the key using the MapKit layout margins. Keep both clear at narrow widths and after rotation or text-size changes. Show the key when loading, empty, paired, unpaired or using sample data. Pan and zoom outside the control.
 
@@ -228,7 +245,7 @@ Use `TTType.rowTitle` for the title, a tabular secondary value and a chevron onl
 | Sync and hub | Upload details · `settings.upload` | Use “Held back” for held-back points or operations, “Not paired” for lost pairing, “Offline” for saved history after disconnection, “Waiting” for queued work (also points the watch has sent or sealed that this iPhone has not saved), “Checking” for unresolved state and “Up to date” only for current history with a known empty queue. Preserve issue priority and the cause glyph. VoiceOver and the details header use the full headline. |
 | Data | Import Health · `heart` · `settings.importHealth` and Import GPX · `square.and.arrow.down` · `settings.importGPX` | Open the existing Import view focused on Apple Health or Files respectively. Permission, preview/confirm, concurrent progress, reports, undo and errors remain there. Selecting a disclosure starts no import. |
 | Data | Export GPX · `settings.export` and Delete a day · `settings.delete` | Push “Export a day” or “Delete a day”. Group newest-first civil dates by month. Each text-only row has a date, trailing tabular distance in system units and a disclosure. Read the saved days index immediately and refresh it once. Respect pending deletions and tombstones. The chooser needs no track geometry, thumbnails, summary or speed. Tap opens Day, with export and confirmed deletion in Day details. Back and Cancel preserve the chooser. [Delete chooser](mockups/tabs.html#choose). |
-| Advanced | Diagnostics · `settings.diagnostics` | Hidden in App Store builds, including the Build shortcut, accessibility action, route and Watch long press. Pilot builds retain the tools. “Replace zone backup” is available from Zones. |
+| Advanced | Diagnostics · `settings.diagnostics` | Hidden in App Store builds, including the Build shortcut, accessibility action, route and Watch long press. Pilot builds retain the tools. Zones shows recovery guidance when its iCloud Keychain backup cannot be read. |
 | About | Build · Licences · Privacy · Support · Source code | Build reads live identity. Licences opens the bundled reader. The last three rows open the published privacy, support and source destinations. |
 
 Upload details keeps Queue (operation and point counts), full Last upload, History source/timestamp/cause and Pending deletions. Retain separate held-back operations and points, selectable hub reason codes, local retention and retry explanation. Retrying eligible points through “Send again” requeues them once. A held-back deletion can coexist with zero held-back points and cannot be replayed. Automatic flushing continues. Use `settings.uploadDetail` and `settings.hubDetail` on the child screens. Keep `sync.sendAgain` and `settings.pairAgain` on their actions. Refresh outbox, displayed history, permission and pairing independently, retaining the other known values on each update. Opening Settings first after relaunch must work before Map has appeared.
@@ -272,7 +289,7 @@ Opened from Settings > Data. Dark grouped list (`surfaceBase` background, `surfa
 
 ### First run
 
-Follow Tesatlas’s route, header, progress and pinned action bar structure. Use eight progress segments for setup and the real Map tab as destination nine. On the portrait phone, reserve the safe top inset for Back and progress, then scroll the hero tile, page title, explanatory copy and grouped facts together. Pin the primary accent capsule and secondary text action above the home indicator. The body yields height first. At large sizes let action titles grow. Use one accessibility label for progress (“Step 3 of 8”), focus the new heading and hide decorative symbols. Back and the progress stay put in one header while the whole page slides a full width under it: forward, the next page comes in from the trailing edge as the last one leaves by the leading edge; Back (the chevron or a swipe from the leading edge, which the page follows) the other way. The next progress segment fills as the page moves. With Reduce Motion the pages cross-fade. The first-run page never asks for Motion permission.
+Follow Tesatlas’s route, header, progress and pinned action bar structure. Use eight progress segments for setup and the real Map tab as destination nine. On the portrait phone, reserve the safe top inset for Back and progress, then scroll the hero tile, page title, explanatory copy and grouped facts together. Pin the 48 pt primary amber action with a 10 pt continuous corner and the secondary text action above the home indicator. The body yields height first. At large sizes let action titles grow. Use one accessibility label for progress (“Step 3 of 8”), focus the new heading and hide decorative symbols. Back and the progress stay put in one header while the whole page slides a full width under it: forward, the next page comes in from the trailing edge as the last one leaves by the leading edge; Back (the chevron or a swipe from the leading edge, which the page follows) the other way. The next progress segment fills as the page moves. With Reduce Motion the pages cross-fade. The first-run page never asks for Motion permission.
 
 | Page | Content and action |
 |---|---|
@@ -295,7 +312,7 @@ Save the current page and reconcile it with live permissions, pairing, zones and
 Below the system clock, use the 49 mm Ultra 2 safe area, 12 pt horizontal insets and `surfaceBase`. Centre the glyph and word in a single baseline-aligned row, separated by 8 pt (`watch.state`). Use the table below for colour and action, with primary text for the secondary-tone word. In pilot builds, preserve the one-second hold on the state for diagnostics and expose it as a VoiceOver custom action. Give that gesture a minimum 44 pt target. Allow 8 pt before the captions and at least 8 pt before the bottom control. At default text size all content fits on one screen. If the state does not fit alongside the glyph, wrap the word then stack the glyph above it. Let both captions and the button label grow; use a single Crown-scrollable column when the full content exceeds the safe height. Keep the control in the scroll content in that case. Avoid forced single lines and scale-to-fit.
 
 - One caption (`watchCaption`, `textSecondary`), two short lines: the phone and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space. The phone line claims only what the watch knows: "Phone with you" (a recent heartbeat), "Checking for phone" (the watch has asked the phone and waits for its answer), "Phone is elsewhere" (A is tracking after taking over and the phone is in touch again, but has not been heard from since the takeover, for example after it answered from far away; until a heartbeat from after the takeover), "Phone left behind" (A is tracking because the phone is out of touch), "No word from phone since 10:42" or "No word from phone" (quiet while the watch is not tracking: the phone may be in the next room). When the watch cannot record, the line is the fix instead: "Allow location in Settings", "Choose Always for background tracking" or "Turn on Precise Location".
-- One full-width capsule control at the bottom (`watch.control`, at least 44 pt high, outlined with primary text in Always On) (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onFill`.
+- One full-width control with the 10 pt continuous corner at the bottom (`watch.control`, at least 44 pt high, outlined with primary text in Always On) (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onErrorFill`.
 
 | state | glyph | colour | word | control |
 |---|---|---|---|---|

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexImport
 import TrackexStore
 @testable import TrackexHistory
 
@@ -112,10 +113,9 @@ import TrackexStore
         #expect(samePhone.allSatisfy { !$0.breakBefore })
     }
 
-    /// After a tombstone-only undo the hub marks its first point after the gap. When an earlier point after the
-    /// gap is still pending on the phone, only that pending point starts the new line: the hub's derived break
-    /// does not survive and the edge between the two survivors stays.
-    @Test func aHubBreakDerivedFromAnUndoneKeyMovesToAPendingPointInsideTheGap() async throws {
+    /// A legacy hub does not identify the reason for a break. It must survive even when a pending point
+    /// moves the undo gap's derived break earlier: the hub break may be a genuine GPX segment start.
+    @Test func aHubSegmentStartSurvivesAPendingPointInsideAnUndoGap() async throws {
         let gpx = gpxWalk()
         let key = HistoryUndoneKey(
             milliseconds: Int64((gpx[5].timestamp.timeIntervalSince1970 * 1000).rounded()), source: .gpx, confirmedAt: nil)
@@ -124,10 +124,63 @@ import TrackexStore
         let hub = Array(gpx[0..<5]) + [hubAfter, gpx[8]]
         let points = HistoryStore.dayPoints(hub: hub, pending: [gpx[6]], undone: [key])
         #expect(points.map(\.timestamp) == (Array(gpx[0..<5]) + Array(gpx[6..<9])).map(\.timestamp))
-        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, false, false])
+        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, true, false])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map(\.count) == [5, 1, 2])
+        let expectedDistance = zip(gpx[0..<4], gpx[1..<5]).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
+            + gpx[7].distance(to: gpx[8])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
+        let export = try #require(GPXExporter.data(for: day2, points: points, clipCircles: []))
+        let xml = try #require(String(bytes: export, encoding: .utf8))
+        let exportedRuns = xml.components(separatedBy: "<trkseg>").dropFirst()
+        #expect(exportedRuns.map { $0.components(separatedBy: "<trkpt ").count - 1 } == [5, 1, 2])
 
         // With nothing pending inside the gap the hub's break stays where it was.
         let alone = HistoryStore.dayPoints(hub: hub, pending: [], undone: [key])
         #expect(alone.map(\.breakBefore) == [false, false, false, false, false, true, false])
+    }
+
+    /// M3: a late Watch transfer re-queues an acknowledged successor S as its privacy gap's carrier. Until the
+    /// carrier is acknowledged the hub copy of S (no break) and the pending copy (break) share a time and install;
+    /// day detail must not join the point before the gap to S, in the drawn segments or the distance.
+    @Test func aRequeuedWatchGapCarrierBreaksTheLineBeforeItsHubCopy() throws {
+        let watch = walk(on: day2, count: 4).map { point in
+            var point = point
+            point.source = .watch
+            return point
+        }
+        var carrier = watch[2]
+        carrier.breakBefore = true
+        carrier.uploadDeviceID = "watch-install-a"
+        let points = HistoryStore.dayPoints(hub: watch, pending: [carrier], undone: [])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map { $0.map(\.timestamp) } == [
+            [watch[0].timestamp, watch[1].timestamp], [watch[2].timestamp, watch[2].timestamp, watch[3].timestamp]
+        ])
+        let expectedDistance = watch[0].distance(to: watch[1]) + watch[2].distance(to: watch[3])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
+    }
+
+    /// R2: a pending fix from another Watch install shares a time with a hub fix that carries a privacy break. The
+    /// pending fix sorts first, so the break must come with it: no segment is drawn or counted across the deleted span.
+    @Test func aPendingFixFromAnotherWatchKeepsTheHubPrivacyBreakAtTheSameTime() throws {
+        var watch = walk(on: day2, count: 4).map { point in
+            var point = point
+            point.source = .watch
+            return point
+        }
+        watch[2].breakBefore = true
+        var other = watch[2]
+        other.breakBefore = false
+        other.latitude += 0.0001
+        other.uploadDeviceID = "watch-install-b"
+        let points = HistoryStore.dayPoints(hub: watch, pending: [other], undone: [])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map { $0.map(\.timestamp) } == [
+            [watch[0].timestamp, watch[1].timestamp], [watch[2].timestamp], [watch[2].timestamp, watch[3].timestamp]
+        ])
+        #expect(segments[1].first?.latitude == other.latitude)
+        let expectedDistance = watch[0].distance(to: watch[1]) + watch[2].distance(to: watch[3])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
     }
 }

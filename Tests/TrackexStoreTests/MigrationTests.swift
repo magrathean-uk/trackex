@@ -44,9 +44,10 @@ import TrackexCore
 
     /// The full order: import undo, zone records, then the watch floor migrations.
     @Test func phoneMigrationsRunInTheirNumberedOrder() {
-        #expect(Array(Schema.migrationIdentifiers.suffix(7)) == [
+        #expect(Array(Schema.migrationIdentifiers.suffix(12)) == [
             "0015-import-undo", "0016-zone-records", "0017-watch-committed", "0018-point-watch-install",
-            "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window"
+            "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window",
+            "0022-watch-point-identity", "0023-area-delete-holds", "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input"
         ])
         #expect(Schema.zoneRecordsMigration == "0016-zone-records")
     }
@@ -141,4 +142,72 @@ import TrackexCore
         let columns = try queue.read { db in try db.columns(in: "point").map(\.name) }
         #expect(columns.contains("watch_install"))
     }
+    @Test func upgradePreservesReferencesAndSeparatesWatchInstalls() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")
+        let watch = makePoint(0, source: .watch)
+        let ms = Int64((watch.timestamp.timeIntervalSince1970 * 1_000).rounded())
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO import_run (id, token, source, title, created_ms, first_day, last_day, point_count)
+                VALUES (12, 'health-fixture', 'health', 'Fixture', 4, '2026-03-01', '2026-03-01', 1);
+                INSERT INTO point (id, t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy, speed, course,
+                    source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn)
+                VALUES (7, ?, 0, '2026-03-01', 10, -30, 5, 0, 0, 'watch', 'arrived', 0, 1, 1, NULL, NULL, 0),
+                       (8, ?, 0, '2026-03-01', 10, -30, 5, 1, 0, 'health', NULL, 0, 0, 0, 12, NULL, 1),
+                       (90, ?, 0, '2026-03-01', 10, -30, 5, 1, 0, 'phone', NULL, 0, 0, 0, NULL, NULL, 0);
+                DELETE FROM point WHERE id = 90;
+                INSERT INTO marker (point_id, event) VALUES (7, 'arrived');
+                INSERT INTO outbox_operation (id, kind, created_ms, state, acked_ms) VALUES (3, 'batch', 4, 'queued', 5);
+                INSERT INTO pending_upload (point_id, batch_id) VALUES (7, 3);
+                INSERT INTO watch_ack (install_id, acked_seq, committed_seq) VALUES ('a', 8, 6);
+                """, arguments: [ms, ms, ms])
+        }
+        _ = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
+        try queue.write { db in
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM pragma_foreign_key_check") == 0)
+            #expect(try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM point WHERE id = 7 AND watch_install IS NULL AND break_before = 1 AND keep = 1"
+            ) == 1)
+            #expect(try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM point WHERE id = 8 AND import_id = 12 AND upload_withdrawn = 1"
+            ) == 1)
+            #expect(try Int.fetchOne(db, sql: """
+                SELECT count(*) FROM marker JOIN pending_upload USING (point_id) WHERE point_id = 7 AND batch_id = 3
+                """) == 1)
+            #expect(try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'a'") == 6)
+            let a = try PointRows.insert(watch, watchInstall: "a", db)
+            let b = try PointRows.insert(watch, watchInstall: "b", db)
+            #expect(a != nil && b != nil && a != b)
+            #expect(try PointRows.insert(watch, watchInstall: "a", db) == nil)
+            #expect(try PointRows.insert(watch, db) == nil)
+            let phone = makePoint(0, source: .phone)
+            #expect(try PointRows.insert(phone, watchInstall: "a", db) != nil)
+            #expect(try PointRows.insert(phone, watchInstall: "b", db) == nil)
+            #expect((a ?? 0) > 90)
+        }
+        _ = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM point") } == 5)
+    }
+
+    @Test func failedPointMigrationRollsBack() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")
+        try queue.write { db in
+            try db.execute(sql: "CREATE INDEX point_identity_watch ON zone(id)")
+        }
+        #expect(throws: (any Error).self) {
+            try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
+        }
+        try queue.read { db in
+            let columns = try db.columns(in: "point")
+            let completed = try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = '0022-watch-point-identity'")
+            let violations = try Int.fetchOne(db, sql: "SELECT count(*) FROM pragma_foreign_key_check")
+            #expect(columns.contains { $0.name == "watch_install" })
+            #expect(completed == 0)
+            #expect(violations == 0)
+        }
+    }
+
 }

@@ -27,6 +27,9 @@ final class WatchStatusModel {
     }
 
     var status: WatchStatus {
+        #if DEBUG
+        if Self.capturesLocationFailure { return WatchStatus(state: .dormant, blocked: .locationOff) }
+        #endif
         let access = tracker.locationAccess
         return WatchStatus(
             state: tracker.policy.state,
@@ -46,11 +49,29 @@ final class WatchStatusModel {
 
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
-        WatchCaption.firstLine(
+        #if DEBUG
+        if Self.capturesLocationFailure { return WatchStatus.Blocked.locationOff.fix }
+        #endif
+        if status.control == .arm {
+            if tracker.locationAccess.isDenied { return "Allow location in Settings before recording." }
+            if tracker.locationAccess.status == "not_determined" {
+                return "Allow location to record and notifications for tracking alerts."
+            }
+            if tracker.notificationAccess?.authorization == "notDetermined" {
+                return "Allow alerts for tracking reminders."
+            }
+        }
+        return WatchCaption.firstLine(
             status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar,
             notificationsOff: NotificationAccess.warns(
                 state: tracker.policy.state, access: tracker.notificationAccess))
     }
+
+    #if DEBUG
+    private static var capturesLocationFailure: Bool {
+        ProcessInfo.processInfo.arguments.contains("-trackex-design-watch-location-off")
+    }
+    #endif
 
     func perform() {
         switch status.control {

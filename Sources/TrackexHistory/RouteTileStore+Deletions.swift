@@ -47,8 +47,10 @@ extension RouteTileStore {
     }
 
     private func writeHubDeletions(_ sequence: Int64) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(String(sequence).utf8).write(to: hubDeletionsFile, options: .atomic)
+        if state.withLock({ $0.recovery.position == nil }) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? Data(String(sequence).utf8).write(to: hubDeletionsFile, options: .atomic)
+        }
         state.withLock { state in
             state.hubDeletions = sequence
             state.didReadHubDeletions = true
@@ -97,9 +99,11 @@ extension RouteTileStore {
     }
 
     private func writeKnownDays(_ days: Set<LocalDay>) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let text = days.sorted().map(\.description).joined(separator: "\n")
-        try? Data(text.utf8).write(to: daysFile, options: .atomic)
+        if state.withLock({ $0.recovery.position == nil }) {
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let text = days.sorted().map(\.description).joined(separator: "\n")
+            try? Data(text.utf8).write(to: daysFile, options: .atomic)
+        }
         state.withLock { state in
             state.knownDays = days
             state.didReadKnownDays = true

@@ -28,7 +28,7 @@ import TrackexStore
         #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        #expect(try await h.outboxPoints() == watchTrack(0..<20))
+        #expect(try await h.outboxPoints() == h.expected(watchTrack(0..<20)))
     }
 
     @Test func duplicateDeliveryAddsNothingAndRepublishesTheAck() async throws {
@@ -42,7 +42,7 @@ import TrackexStore
         #expect(again.stored == 0)
         #expect(h.link.sent.count == contexts + 1)
         #expect(h.link.last?.ack?.ackedSeq == 1)
-        #expect(try await h.pending() == watchTrack(0..<10))
+        #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
     }
 
     @Test func aLostAcknowledgementIsRepairedByTheResend() async throws {
@@ -53,7 +53,7 @@ import TrackexStore
         try await h.resendUnacknowledged()
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        #expect(try await h.pending() == watchTrack(0..<10))
+        #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
     }
 
     @Test func aWatchRestartBetweenSendAndAckLosesAndDuplicatesNothing() async throws {
@@ -66,7 +66,7 @@ import TrackexStore
         try await h.resendUnacknowledged()
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        #expect(try await h.outboxPoints() == watchTrack(0..<20))
+        #expect(try await h.outboxPoints() == h.expected(watchTrack(0..<20)))
     }
 
     @Test func aPreviouslyHeldPointIsReleasedByTheNextBatch() async throws {
@@ -78,7 +78,7 @@ import TrackexStore
         let second = try await h.seal(watchTrack(3..<6))
         let receipt = try await h.transfer(second)
         #expect(receipt.stored == 4)
-        #expect(try await h.pending() == watchTrack(0..<6))
+        #expect(try await h.pending() == h.expected(watchTrack(0..<6)))
     }
 
     // MARK: Deleted day
@@ -105,7 +105,7 @@ import TrackexStore
         try await h.transfer(h.seal(nextDay))
         let pending = try await h.pending()
         #expect(pending.allSatisfy { $0.day != deleted })
-        #expect(pending == nextDay)
+        #expect(pending == (await h.expected(nextDay)))
     }
 
     // MARK: Crashes
@@ -129,12 +129,12 @@ import TrackexStore
             h.phone.sink.crashBeforeNextCommit()
             await #expect(throws: ScriptedFailure.self) { try await h.transfer(two) }
             #expect(h.link.sent.count == contextsBefore)
-            #expect(try await h.pending() == watchTrack(0..<10))
+            #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
         case .afterCommitBeforePublish:
             h.link.failNextSend()
             await #expect(throws: ScriptedFailure.self) { try await h.transfer(two) }
             #expect(h.link.sent.count == contextsBefore)
-            #expect(try await h.pending() == watchTrack(0..<20))
+            #expect(try await h.pending() == h.expected(watchTrack(0..<20)))
         case .afterPublish:
             try await h.transfer(two)
             #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
@@ -150,11 +150,11 @@ import TrackexStore
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedSeqs.isEmpty)
         #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 2))
-        #expect(try await h.outboxPoints() == watchTrack(0..<20))
+        #expect(try await h.outboxPoints() == h.expected(watchTrack(0..<20)))
 
         // A subsequent batch also stores its final point.
         try await h.transfer(h.seal(watchTrack(20..<21)))
-        #expect(try await h.outboxPoints() == [watchPoint(20)])
+        #expect(try await h.outboxPoints() == h.expected([watchPoint(20)]))
     }
 
     // MARK: Ordering and launch
@@ -190,7 +190,7 @@ import TrackexStore
         let sent = Array(h.link.sent[before...])
         #expect(sent.map(\.ack) == [WatchAck(installID: install, ackedSeq: 1), WatchAck(installID: install, ackedSeq: 2)])
         #expect(sent.allSatisfy { $0.zones == [zone] })
-        #expect(try await h.pending() == watchTrack(0..<20))
+        #expect(try await h.pending() == h.expected(watchTrack(0..<20)))
     }
 
     @Test func aBatchThatFailsToDecodeIsRecordedAndTheNextOneIsHandled() async throws {
@@ -205,7 +205,7 @@ import TrackexStore
         receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
         receiver.finishInbox()
         await receiver.run(zones: nil)
-        #expect(try await store.pendingPoints() == watchTrack(0..<3))
+        #expect(try await store.pendingPoints() == h.expected(watchTrack(0..<3)))
         let transfers = log.events.filter { $0.kind == .transfer }
         #expect(transfers.map { $0.fields["committed"] } == [.bool(false), .bool(true)])
     }
@@ -286,7 +286,10 @@ import TrackexStore
             for seq in order { try await h.transfer(batches[seq - 1]) }
             try await h.deliverLatestContext()
             #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-            return try await h.pending()
+            let pending = try await h.pending()
+            let install = await h.watch.installID.uuidString
+            #expect(pending.allSatisfy { $0.uploadDeviceID == install })
+            return pending
         }
 
         let inOrder = try await run([1, 2, 3])
@@ -294,7 +297,7 @@ import TrackexStore
         #expect(inOrder.filter(\.breakBefore).count == 1)
         #expect(inOrder.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
         func fixes(_ points: [Point]) -> [Point] {
-            points.filter { !$0.synthetic }.map { var p = $0; p.breakBefore = false; p.keep = false; return p }
+            points.filter { !$0.synthetic }.map { var p = $0; p.breakBefore = false; p.keep = false; p.uploadDeviceID = nil; return p }
         }
         let arrived = try await run(order)
         #expect(fixes(arrived) == fixes(inOrder))

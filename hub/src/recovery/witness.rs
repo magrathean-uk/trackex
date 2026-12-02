@@ -1,0 +1,1724 @@
+//! Local witness publication and offline restore activation. Provision two private, canonical,
+//! non-nested roots on independently protected rollback domains. Local filesystem checks cannot
+//! prove independence, host-loss survival, or freshness of either domain; those are deployment
+//! preconditions.
+//!
+//! Every process must use this lock for the entire admitted operation and all writes. The caller
+//! must also exclude writers that do not use it. Restore activation keeps admission held until the
+//! exact independently reserved candidate is published and its journal commit is durable.
+
+use super::{
+    DeletionReceiptSummary, Journal, Record, RecordState, TrustedHead, admit, hex, logical_digest,
+    record_hash, verify_journal,
+};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        io::AsRawFd,
+    },
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug)]
+pub struct Error(pub String);
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Error {}
+fn err(e: impl std::fmt::Display) -> Error {
+    Error(e.to_string())
+}
+
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Authority {
+    version: u32,
+    head: TrustedHead,
+    // The complete expected prepare is independently durable before the journal can change.
+    pending: Option<Record>,
+    enrolling: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activation: Option<Activation>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Activation {
+    id: String,
+    previous: TrustedHead,
+    candidate_name: String,
+    candidate_hash: String,
+}
+
+/// How an interrupted ordinary revision was settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    /// SQLite held the prepare: the revision is committed and its receipt stands.
+    Committed(TrustedHead),
+    /// SQLite held the exact predecessor: the unacknowledged prepare is aborted.
+    Aborted(TrustedHead),
+}
+
+/// Synthetic interruption points inside one revision's publication window (tests only).
+pub(crate) mod fault {
+    use super::Error;
+    use std::path::Path;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Step {
+        BeforeJournalPrepare,
+        BeforeSqliteCommit,
+        SqliteCommit,
+        BeforeJournalCommit,
+        BeforeSettledAuthority,
+    }
+
+    #[cfg(test)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Mode {
+        /// The process dies here: nothing else runs, the open transaction is lost.
+        Crash,
+        /// The step fails with an error and the writer continues.
+        Fail,
+    }
+
+    #[cfg(test)]
+    static ARMED: std::sync::Mutex<Vec<(std::path::PathBuf, Step, Mode)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Arm one interruption for the database at `db` (canonical path); it fires once.
+    #[cfg(test)]
+    pub fn arm(db: &Path, step: Step, mode: Mode) {
+        let db = std::fs::canonicalize(db).expect("canonical database");
+        ARMED.lock().unwrap().push((db, step, mode));
+    }
+
+    #[cfg(test)]
+    pub(super) fn hit(db: &Path, step: Step) -> Option<(Error, bool)> {
+        let mut armed = ARMED.lock().unwrap();
+        let index = armed.iter().position(|(d, s, _)| d == db && *s == step)?;
+        let (_, _, mode) = armed.remove(index);
+        Some((
+            Error(format!("injected {mode:?} at {step:?}")),
+            mode == Mode::Fail,
+        ))
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn hit(_: &Path, _: Step) -> Option<(Error, bool)> {
+        None
+    }
+}
+
+/// Opaque in-process handle for a durably reserved activation. The reservation itself is kept
+/// in the independent authority so it can be recovered after the process exits.
+#[derive(Debug, Clone)]
+pub struct ActivationTicket {
+    id: String,
+}
+
+pub struct Witness {
+    authority: PathBuf,
+    journal: PathBuf,
+    db_path: PathBuf,
+    _lock: File,
+}
+
+impl Witness {
+    /// Both roots must be explicitly provisioned private directories, and the DB must live in the
+    /// journal root. Lock is non-blocking; the caller retries only after the current owner exits.
+    pub fn lock(authority: &Path, journal: &Path, conn: &Connection) -> Result<Self> {
+        let a = private_root(authority)?;
+        let j = private_root(journal)?;
+        if a.starts_with(&j) || j.starts_with(&a) {
+            return Err(err("roots overlap"));
+        }
+        let db_path = durable_db(conn, &j)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(a.join("witness.lock"))
+            .map_err(err)?;
+        if !lock.metadata().map_err(err)?.is_file()
+            || lock.metadata().map_err(err)?.permissions().mode() & 0o077 != 0
+        {
+            return Err(err("unsafe lock"));
+        }
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(err("witness lock unavailable"));
+        }
+        Ok(Self {
+            authority: a,
+            journal: j,
+            db_path,
+            _lock: lock,
+        })
+    }
+
+    /// Freshness must be attested by the provisioner: existing empty legacy databases cannot be
+    /// distinguished from a newly created database by inspecting SQLite. No legacy adoption here.
+    pub fn enrol_fresh(
+        &mut self,
+        conn: &mut Connection,
+        freshly_created: bool,
+    ) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        if !freshly_created
+            || has_artifacts(&self.authority, "authority.json")?
+            || has_artifacts(&self.journal, "journal.json")?
+        {
+            return Err(err("not a fresh unprovisioned database"));
+        }
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let version: u32 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(err)?;
+        if version != crate::store::migrations::LATEST {
+            return Err(err("schema not current"));
+        }
+        for table in [
+            "points",
+            "deleted_keys",
+            "devices",
+            "invitations",
+            "recovery_state",
+            "day_geometry",
+            "day_index",
+            "day_summary",
+            "day_line_boxes",
+            "tiles",
+        ] {
+            // Tables differ by migration; the essential history and access tables must exist.
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM {table} LIMIT 1)");
+            if tx
+                .query_row(&sql, [], |r| r.get::<_, bool>(0))
+                .map_err(err)?
+            {
+                return Err(err("database is not empty"));
+            }
+        }
+        let identity = crate::auth::token::new_uuid();
+        let digest = logical_digest(&tx).map_err(err)?;
+        let genesis = Record {
+            identity: identity.clone(),
+            generation: 0,
+            revision: 0,
+            predecessor: None,
+            digest: digest.clone(),
+            state: RecordState::Committed,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+        };
+        let hash = record_hash(&genesis);
+        let head = TrustedHead {
+            identity,
+            generation: 0,
+            revision: 0,
+            committed_hash: hash.clone(),
+            journal_tip: hash,
+        };
+        let mut auth = Authority {
+            version: 1,
+            head: head.clone(),
+            pending: None,
+            enrolling: true,
+            activation: None,
+        };
+        // An interrupted enrolment is deliberately never auto-completed or silently retried.
+        self.write_authority(&auth)?;
+        self.write_journal(&Journal {
+            version: 1,
+            records: vec![genesis],
+        })?;
+        tx.execute(
+            "INSERT INTO recovery_state VALUES (1,?1,0,0,?2)",
+            (&head.identity, &digest),
+        )
+        .map_err(err)?;
+        tx.commit().map_err(err)?;
+        sync_database_parent(&self.db_path)?;
+        auth.enrolling = false;
+        self.write_authority(&auth)?;
+        Ok(head)
+    }
+
+    /// Read and admit under the lock. A held or malformed authority is never treated as new.
+    pub fn read(&self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.proof(conn).map(|(head, _)| head)
+    }
+
+    /// Return the same journal bytes admitted against the current independent authority.
+    pub fn proof(&self, conn: &mut Connection) -> Result<(TrustedHead, Vec<u8>)> {
+        self.check_db(conn)?;
+        let auth = self.read_authority()?;
+        if auth.enrolling || auth.pending.is_some() {
+            return Err(err("witness held"));
+        }
+        let bytes = read_private(&self.journal.join("journal.json"))?;
+        let head = admit(conn, Some(&auth.head), Some(&bytes))
+            .map_err(|e| err(format!("admission held: {e:?}")))?;
+        Ok((head, bytes))
+    }
+
+    /// Read the current independently trusted proof without binding it to the active SQLite
+    /// file. This is for offline staging when that file may be the stale copy being replaced.
+    pub fn independent_proof(&self) -> Result<(TrustedHead, Vec<u8>)> {
+        let authority = self.read_authority()?;
+        if authority.enrolling
+            || authority.pending.is_some()
+            || authority.activation.is_some()
+            || authority.head.journal_tip != authority.head.committed_hash
+        {
+            return Err(err("independent recovery proof is held"));
+        }
+        let bytes = read_private(&self.journal.join("journal.json"))?;
+        verify_journal(Some(&authority.head), Some(&bytes))
+            .map_err(|held| err(format!("independent journal held: {held:?}")))?;
+        Ok((authority.head, bytes))
+    }
+
+    /// Settle only the exact pending operation, checking its separately stored input delta first
+    /// when the prepare represents accepted input.
+    pub fn resume_pending(&mut self, conn: &mut Connection, deltas: &Path) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        let authority = self.read_authority()?;
+        if let Some(receipt) = authority
+            .pending
+            .as_ref()
+            .and_then(|prepare| prepare.input_receipt.as_ref())
+        {
+            let root = private_root(deltas)?;
+            if root.starts_with(&self.authority)
+                || self.authority.starts_with(&root)
+                || root.starts_with(&self.journal)
+                || self.journal.starts_with(&root)
+            {
+                return Err(err("delta root overlaps witness"));
+            }
+            read_delta(&root, receipt)?;
+            self.resume_inner(conn, true)
+        } else {
+            self.resume_inner(conn, false)
+        }
+    }
+
+    /// Find an operation's settled delete or import-undo result in the currently verified journal.
+    /// The returned value contains counts only; point keys and geometry remain private.
+    pub fn deletion_receipt(
+        &self,
+        conn: &mut Connection,
+        operation_id: &str,
+    ) -> Result<Option<DeletionReceiptSummary>> {
+        if !crate::store::points::is_run_token(operation_id) {
+            return Err(err("invalid operation ID"));
+        }
+        let (head, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in journal.records.iter().filter(|record| {
+            matches!(record.state, RecordState::Committed) && record.identity == head.identity
+        }) {
+            if let Some(receipt) = record
+                .deletion_receipt
+                .as_ref()
+                .filter(|receipt| receipt.operation_id == operation_id)
+            {
+                return Ok(Some(DeletionReceiptSummary {
+                    identity: record.identity.clone(),
+                    operation_id: receipt.operation_id.clone(),
+                    generation: record.generation,
+                    revision: receipt.revision,
+                    removed: receipt.removed.len(),
+                    suppressed: receipt.suppressed.len(),
+                    kept: 0,
+                }));
+            }
+            if let Some(receipt) = record
+                .receipt
+                .as_ref()
+                .filter(|receipt| receipt.operation_id == operation_id)
+            {
+                return Ok(Some(DeletionReceiptSummary {
+                    identity: record.identity.clone(),
+                    operation_id: receipt.operation_id.clone(),
+                    generation: record.generation,
+                    revision: receipt.revision,
+                    removed: receipt.removed.len(),
+                    suppressed: receipt.suppressed.len(),
+                    kept: receipt.kept.len(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Read an accepted batch's count-only receipt under the current independent proof.
+    pub fn input_receipt(
+        &self,
+        conn: &mut Connection,
+        operation_id: &str,
+    ) -> Result<Option<super::InputReceiptSummary>> {
+        let (head, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        Ok(journal.records.into_iter().find_map(|record| {
+            if !matches!(record.state, RecordState::Committed) || record.identity != head.identity {
+                return None;
+            }
+            let receipt = record
+                .input_receipt
+                .filter(|receipt| receipt.operation_id == operation_id)?;
+            Some(super::InputReceiptSummary {
+                recovery_id: record.identity,
+                operation_id: receipt.operation_id,
+                generation: record.generation,
+                revision: receipt.revision,
+                received: receipt.received,
+                added: receipt.added,
+                dropped_deleted: receipt.dropped_deleted,
+                breaks: receipt.breaks,
+            })
+        }))
+    }
+
+    /// Verify a sanitised staged image, reserve its next history generation independently, and
+    /// write the matching prepare before the caller publishes the candidate. Keep service
+    /// admission held from this call until `publish_activation` or `resume_activation` succeeds.
+    pub fn prepare_activation(
+        &mut self,
+        conn: &mut Connection,
+        staged_db: &Path,
+    ) -> Result<ActivationTicket> {
+        self.check_db(conn)?;
+        let authority = self.read_authority()?;
+        if authority.enrolling || authority.pending.is_some() {
+            return Err(err("recovery authority is held"));
+        }
+        let previous = authority.head;
+        if previous.journal_tip != previous.committed_hash {
+            return Err(err("recovery authority has an unresolved tail"));
+        }
+        let journal_bytes = read_private(&self.journal.join("journal.json"))?;
+        let journal: Journal = serde_json::from_slice(&journal_bytes).map_err(err)?;
+        verify_journal(Some(&previous), Some(&journal_bytes))
+            .map_err(|held| err(format!("recovery journal held: {held:?}")))?;
+        let staged_meta = fs::symlink_metadata(staged_db).map_err(err)?;
+        if !staged_meta.is_file() || staged_meta.permissions().mode() & 0o077 != 0 {
+            return Err(err("unsafe staged database"));
+        }
+        let staged_path = fs::canonicalize(staged_db).map_err(err)?;
+        if staged_path == self.db_path || staged_path.starts_with(&self.journal) {
+            return Err(err(
+                "staged database must be outside the active journal root",
+            ));
+        }
+
+        let generation = previous
+            .generation
+            .checked_add(1)
+            .filter(|value| *value <= i64::MAX as u64)
+            .ok_or_else(|| err("generation exhausted"))?;
+        let revision = previous
+            .revision
+            .checked_add(1)
+            .filter(|value| *value <= i64::MAX as u64)
+            .ok_or_else(|| err("revision exhausted"))?;
+        let parent = self
+            .db_path
+            .parent()
+            .ok_or_else(|| err("database has no parent"))?;
+        let id = crate::auth::token::new_uuid();
+        let candidate_name = format!(".trackex-activation-{id}.sqlite");
+        let candidate_path = parent.join(&candidate_name);
+        copy_private_file(&staged_path, &candidate_path)?;
+
+        let result = (|| {
+            let mut candidate = Connection::open(&candidate_path).map_err(err)?;
+            let mode: String = candidate
+                .pragma_query_value(None, "journal_mode", |row| row.get(0))
+                .map_err(err)?;
+            if !mode.eq_ignore_ascii_case("delete") {
+                return Err(err("staged database is not a self-contained SQLite image"));
+            }
+            candidate
+                .pragma_update(None, "synchronous", "FULL")
+                .map_err(err)?;
+            let version: u32 = candidate
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(err)?;
+            if version != crate::store::migrations::LATEST {
+                return Err(err("staged database schema is not current"));
+            }
+            admit(&mut candidate, Some(&previous), Some(&journal_bytes))
+                .map_err(|held| err(format!("staged database held: {held:?}")))?;
+            verify_sanitised_stage(&candidate)?;
+            let digest = logical_digest(&candidate).map_err(err)?;
+            let tx = candidate
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(err)?;
+            let changed = tx
+                .execute(
+                    "UPDATE recovery_state SET generation=?1,revision=?2 WHERE singleton=1 AND identity=?3 AND generation=?4 AND revision=?5 AND digest=?6",
+                    rusqlite::params![generation as i64, revision as i64, &previous.identity, previous.generation as i64, previous.revision as i64, &digest],
+                )
+                .map_err(err)?;
+            if changed != 1 {
+                return Err(err("staged recovery marker changed"));
+            }
+            tx.commit().map_err(err)?;
+            candidate.close().map_err(|(_, error)| err(error))?;
+            sync_database_parent(&candidate_path)?;
+            let candidate_hash = file_hash(&candidate_path)?;
+            let prepare = Record {
+                identity: previous.identity.clone(),
+                generation,
+                revision,
+                predecessor: Some(previous.committed_hash.clone()),
+                digest,
+                state: RecordState::Prepared,
+                receipt: None,
+                deletion_receipt: None,
+                input_receipt: None,
+            };
+            let mut held = previous.clone();
+            held.journal_tip = record_hash(&prepare);
+            let mut authority = self.read_authority()?;
+            if authority.pending.is_some() || authority.enrolling || authority.head != previous {
+                return Err(err("recovery authority changed"));
+            }
+            authority.head = held;
+            authority.pending = Some(prepare.clone());
+            authority.activation = Some(Activation {
+                id: id.clone(),
+                previous,
+                candidate_name,
+                candidate_hash,
+            });
+            self.write_authority(&authority)?;
+            let mut pending_journal = journal;
+            pending_journal.records.push(prepare);
+            self.write_journal(&pending_journal)?;
+            Ok(ActivationTicket { id: id.clone() })
+        })();
+
+        if result.is_err() {
+            // Once authority reservation is durable, the candidate is recovery evidence and must
+            // remain. Before that point no authority refers to it, so remove the private copy.
+            let reserved = self
+                .read_authority()
+                .ok()
+                .and_then(|authority| authority.activation)
+                .is_some_and(|activation| activation.id == id);
+            if !reserved {
+                let _ = fs::remove_file(candidate_path);
+            }
+        }
+        result
+    }
+
+    /// Publish a prepared candidate after the serving connection has been drained. Consuming the
+    /// connection prevents an open SQLite inode or WAL sidecar surviving the atomic replacement.
+    pub fn publish_activation(
+        &mut self,
+        conn: Connection,
+        ticket: ActivationTicket,
+    ) -> Result<Connection> {
+        self.check_db(&conn)?;
+        let activation = self
+            .read_authority()?
+            .activation
+            .ok_or_else(|| err("no prepared recovery activation"))?;
+        if activation.id != ticket.id {
+            return Err(err("activation ticket mismatch"));
+        }
+        self.resume_activation(conn)
+    }
+
+    /// Recover an interrupted publication. The exact reserved candidate must still exist either
+    /// at the final database path or at its reserved private sibling path.
+    pub fn resume_activation(&mut self, conn: Connection) -> Result<Connection> {
+        self.check_db(&conn)?;
+        let activation = self
+            .read_authority()?
+            .activation
+            .ok_or_else(|| err("no pending recovery activation"))?;
+        if !activation
+            .candidate_name
+            .starts_with(".trackex-activation-")
+            || !activation.candidate_name.ends_with(".sqlite")
+            || activation.candidate_name.contains('/')
+            || activation.candidate_name.contains('\\')
+            || !super::valid_hash(&activation.candidate_hash)
+        {
+            return Err(err("invalid activation image reference"));
+        }
+        let candidate_path = self
+            .db_path
+            .parent()
+            .ok_or_else(|| err("database has no parent"))?
+            .join(&activation.candidate_name);
+        let active_hash = file_hash(&self.db_path).ok();
+        if active_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
+            let pending_hash = file_hash(&candidate_path).ok();
+            if pending_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
+                return Err(err("reserved staged publication is missing or changed"));
+            }
+            close_database(conn)?;
+            ensure_no_sqlite_sidecars(&self.db_path)?;
+            fs::rename(&candidate_path, &self.db_path).map_err(err)?;
+            sync_database_parent(&self.db_path)?;
+        } else {
+            close_database(conn)?;
+            ensure_no_sqlite_sidecars(&self.db_path)?;
+        }
+        let mut active = Connection::open(&self.db_path).map_err(err)?;
+        if file_hash(&self.db_path)? != activation.candidate_hash {
+            return Err(err("published database differs from reserved image"));
+        }
+        self.finish_activation(&mut active, activation)?;
+        Ok(active)
+    }
+
+    fn finish_activation(&mut self, conn: &mut Connection, activation: Activation) -> Result<()> {
+        let mut authority = self.read_authority()?;
+        let prepare = authority
+            .pending
+            .clone()
+            .ok_or_else(|| err("activation prepare missing"))?;
+        if authority.activation.as_ref().map(|a| a.id.as_str()) != Some(activation.id.as_str())
+            || activation.previous.identity != prepare.identity
+            || authority.head.identity != activation.previous.identity
+            || authority.head.generation != activation.previous.generation
+            || authority.head.revision != activation.previous.revision
+            || authority.head.committed_hash != activation.previous.committed_hash
+            || authority.head.journal_tip != record_hash(&prepare)
+            || activation.previous.revision.checked_add(1) != Some(prepare.revision)
+            || activation.previous.generation.checked_add(1) != Some(prepare.generation)
+            || prepare.predecessor.as_deref() != Some(activation.previous.committed_hash.as_str())
+            || !matches!(prepare.state, RecordState::Prepared)
+            || record_hash(&prepare) != authority.head.journal_tip
+        {
+            return Err(err("invalid activation reservation"));
+        }
+        let mut journal = self.read_journal()?;
+        let prepare_hash = record_hash(&prepare);
+        let mut prepare_index = journal
+            .records
+            .iter()
+            .position(|record| record_hash(record) == prepare_hash);
+        if prepare_index.is_none() {
+            let bytes = serde_json::to_vec(&journal).map_err(err)?;
+            verify_journal(Some(&activation.previous), Some(&bytes))
+                .map_err(|held| err(format!("activation journal held: {held:?}")))?;
+            journal.records.push(prepare.clone());
+            self.write_journal(&journal)?;
+            prepare_index = Some(journal.records.len() - 1);
+        }
+        let prepare_index = prepare_index.ok_or_else(|| err("activation prepare missing"))?;
+        let prefix = Journal {
+            version: journal.version,
+            records: journal.records[..prepare_index].to_vec(),
+        };
+        let prefix_bytes = serde_json::to_vec(&prefix).map_err(err)?;
+        verify_journal(Some(&activation.previous), Some(&prefix_bytes))
+            .map_err(|held| err(format!("activation predecessor held: {held:?}")))?;
+        if journal.records[prepare_index + 1..].iter().any(|record| {
+            record.revision >= prepare.revision
+                && record_hash(record) != record_hash(&committed(&prepare))
+        }) {
+            return Err(err("unexpected records after activation prepare"));
+        }
+        let commit = committed(&prepare);
+        if journal.records.get(prepare_index + 1).is_none() {
+            journal.records.push(commit.clone());
+        } else if journal
+            .records
+            .get(prepare_index + 1)
+            .is_none_or(|record| record_hash(record) != record_hash(&commit))
+        {
+            return Err(err("activation journal tail mismatch"));
+        }
+        let settled_head = settled(&commit);
+        let bytes = serde_json::to_vec(&journal).map_err(err)?;
+        admit(conn, Some(&settled_head), Some(&bytes))
+            .map_err(|held| err(format!("published recovery image held: {held:?}")))?;
+        seal_interrupted_database(conn, &self.db_path)?;
+        self.write_journal(&journal)?;
+        authority.head = settled_head;
+        authority.pending = None;
+        authority.activation = None;
+        self.write_authority(&authority)
+    }
+
+    /// Apply caller-authorised changes in one SQLite transaction. The caller must not perform
+    /// transaction control or external effects inside `change`.
+    pub fn issue<F>(&mut self, conn: &mut Connection, change: F) -> Result<TrustedHead>
+    where
+        F: FnOnce(&Transaction<'_>) -> rusqlite::Result<()>,
+    {
+        self.issue_with_receipt(conn, |tx, _, _| {
+            change(tx).map_err(err)?;
+            Ok((None, None, None))
+        })
+    }
+
+    fn issue_with_receipt<F>(&mut self, conn: &mut Connection, change: F) -> Result<TrustedHead>
+    where
+        F: FnOnce(
+            &Transaction<'_>,
+            u64,
+            u64,
+        ) -> Result<(
+            Option<super::ImportUndoReceipt>,
+            Option<super::DeletionReceipt>,
+            Option<super::InputReceipt>,
+        )>,
+    {
+        let (head, bytes) = self.proof(conn)?;
+        let mut journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let revision = head
+            .revision
+            .checked_add(1)
+            .filter(|v| *v <= i64::MAX as u64)
+            .ok_or_else(|| err("revision exhausted"))?;
+        let (receipt, deletion_receipt, input_receipt) = change(&tx, head.revision, revision)?;
+        let digest = logical_digest(&tx).map_err(err)?;
+        let predecessor_digest = &journal
+            .records
+            .last()
+            .ok_or_else(|| err("empty journal"))?
+            .digest;
+        let changed = tx.execute(
+            "UPDATE recovery_state SET revision=?1,digest=?2 WHERE singleton=1 AND identity=?3 AND generation=?4 AND revision=?5 AND digest=?6",
+            rusqlite::params![revision as i64, &digest, &head.identity, head.generation as i64, head.revision as i64, predecessor_digest],
+        ).map_err(err)?;
+        if changed != 1 {
+            return Err(err("predecessor marker changed"));
+        }
+        let prepare = Record {
+            identity: head.identity.clone(),
+            generation: head.generation,
+            revision,
+            predecessor: Some(head.committed_hash.clone()),
+            digest: digest.clone(),
+            state: RecordState::Prepared,
+            receipt,
+            deletion_receipt,
+            input_receipt,
+        };
+        let (error, recover) = match self.publish_revision(tx, &mut journal, &prepare, &head) {
+            Ok(settled) => return Ok(settled),
+            Err(failure) => failure,
+        };
+        // The transaction has been dropped (rolled back unless SQLite committed it). Nothing was
+        // acknowledged, so settle the pending prepare now rather than holding the hub: commit it
+        // when SQLite holds it, or abort it when SQLite still holds the exact predecessor.
+        if recover {
+            let ours = self
+                .read_authority()
+                .ok()
+                .and_then(|authority| authority.pending)
+                .is_some_and(|pending| record_hash(&pending) == record_hash(&prepare));
+            if ours {
+                // This call published the input delta before the prepare existed.
+                match self.settle_pending(conn, true) {
+                    Ok(Settlement::Committed(settled)) => return Ok(settled),
+                    Ok(Settlement::Aborted(_)) => {}
+                    Err(settle) => {
+                        return Err(err(format!("{error}; revision held: {settle}")));
+                    }
+                }
+            }
+        }
+        Err(error)
+    }
+
+    /// The durable publication window of one revision. Any error leaves at most the pending
+    /// authority, the journal prepare and possibly the SQLite commit; the flag says whether the
+    /// caller may settle in-process (false only for an injected crash in tests).
+    fn publish_revision(
+        &self,
+        tx: Transaction<'_>,
+        journal: &mut Journal,
+        prepare: &Record,
+        head: &TrustedHead,
+    ) -> std::result::Result<TrustedHead, (Error, bool)> {
+        let step = |step: fault::Step| fault::hit(&self.db_path, step).map_or(Ok(()), Err);
+        let failed = |e: Error| (e, true);
+        let mut held = head.clone();
+        held.journal_tip = record_hash(prepare);
+        let mut auth = Authority {
+            version: 1,
+            head: held,
+            pending: Some(prepare.clone()),
+            enrolling: false,
+            activation: None,
+        };
+        self.write_authority(&auth).map_err(failed)?;
+        step(fault::Step::BeforeJournalPrepare)?;
+        journal.records.push(prepare.clone());
+        self.write_journal(journal).map_err(failed)?;
+        step(fault::Step::BeforeSqliteCommit)?;
+        step(fault::Step::SqliteCommit)?;
+        tx.commit().map_err(|e| failed(err(e)))?;
+        sync_database_parent(&self.db_path).map_err(failed)?;
+        step(fault::Step::BeforeJournalCommit)?;
+        let commit = committed(prepare);
+        journal.records.push(commit.clone());
+        self.write_journal(journal).map_err(failed)?;
+        step(fault::Step::BeforeSettledAuthority)?;
+        auth.head = settled(&commit);
+        auth.pending = None;
+        self.write_authority(&auth).map_err(failed)?;
+        Ok(auth.head)
+    }
+
+    /// Settle an interrupted ordinary revision at service start or admission, with the proofs of
+    /// the offline commands: `settle` when SQLite holds the prepare's exact marker, `abort-prepare`
+    /// when it holds the exact predecessor. Returns `None` when nothing is pending. Interrupted
+    /// enrolment and restore activation are left held for their explicit offline commands.
+    pub fn settle_interrupted(
+        &mut self,
+        conn: &mut Connection,
+        deltas: &Path,
+    ) -> Result<Option<Settlement>> {
+        self.check_db(conn)?;
+        let authority = self.read_authority()?;
+        if authority.enrolling {
+            return Err(err("interrupted enrolment requires `recovery settle`"));
+        }
+        if authority.activation.is_some() {
+            return Err(err(
+                "restore activation requires `recovery resume-activation`",
+            ));
+        }
+        let Some(prepare) = authority.pending else {
+            return Ok(None);
+        };
+        if prepare.input_receipt.is_some() && marker_is(conn, &prepare)? {
+            // Committing input requires its separately stored replay evidence.
+            return self
+                .resume_pending(conn, deltas)
+                .map(|head| Some(Settlement::Committed(head)));
+        }
+        self.settle_pending(conn, false).map(Some)
+    }
+
+    fn settle_pending(&mut self, conn: &mut Connection, input_checked: bool) -> Result<Settlement> {
+        let prepare = self
+            .read_authority()?
+            .pending
+            .ok_or_else(|| err("no pending revision"))?;
+        if marker_is(conn, &prepare)? {
+            self.resume_inner(conn, input_checked)
+                .map(Settlement::Committed)
+        } else {
+            self.abort_prepare(conn).map(Settlement::Aborted)
+        }
+    }
+
+    /// Abort the exact independently published prepare of an ordinary revision whose SQLite
+    /// commit never happened. Proves the verified predecessor chain, then binds the predecessor's
+    /// marker and full logical digest in SQLite, appends an abort record restating that
+    /// predecessor and settles the authority on it. The operation was never acknowledged, so a
+    /// same-operation-ID retry runs as a fresh operation. Anything else stays held.
+    pub fn abort_prepare(&mut self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        let mut auth = self.read_authority()?;
+        if auth.enrolling || auth.activation.is_some() {
+            return Err(err("only an ordinary revision prepare can be aborted"));
+        }
+        let prepare = auth
+            .pending
+            .clone()
+            .ok_or_else(|| err("no pending revision"))?;
+        let prepare_hash = record_hash(&prepare);
+        if !matches!(prepare.state, RecordState::Prepared)
+            || prepare.identity != auth.head.identity
+            || prepare.generation != auth.head.generation
+            || auth.head.revision.checked_add(1) != Some(prepare.revision)
+            || prepare.predecessor.as_deref() != Some(auth.head.committed_hash.as_str())
+            || prepare_hash != auth.head.journal_tip
+        {
+            return Err(err("invalid independent prepare"));
+        }
+        let previous = TrustedHead {
+            journal_tip: auth.head.committed_hash.clone(),
+            ..auth.head.clone()
+        };
+        let mut journal = self.read_journal()?;
+        let position = journal
+            .records
+            .iter()
+            .rposition(|record| record_hash(record) == prepare_hash);
+        let prefix_len = position.unwrap_or(journal.records.len());
+        let tail = journal.records.split_off(prefix_len);
+        let prefix_bytes = serde_json::to_vec(&journal).map_err(err)?;
+        let prefix = verify_journal(Some(&previous), Some(&prefix_bytes))
+            .map_err(|held| err(format!("abort predecessor held: {held:?}")))?;
+        let base = prefix.records.last().ok_or_else(|| err("empty journal"))?;
+        let abort = Record {
+            identity: base.identity.clone(),
+            generation: base.generation,
+            revision: base.revision,
+            predecessor: Some(prepare_hash.clone()),
+            digest: base.digest.clone(),
+            state: RecordState::Aborted,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+        };
+        // Only the prepare, or the prepare and this exact abort, may follow the predecessor.
+        let abort_written = match tail.as_slice() {
+            [] => false,
+            [only] if record_hash(only) == prepare_hash => false,
+            [first, second]
+                if record_hash(first) == prepare_hash
+                    && record_hash(second) == record_hash(&abort) =>
+            {
+                true
+            }
+            _ => {
+                return Err(err(
+                    "prepare already settled or forked; use `recovery settle`",
+                ));
+            }
+        };
+        journal.records.push(prepare);
+        journal.records.push(abort.clone());
+        let aborted_head = settled(&abort);
+        let bytes = serde_json::to_vec(&journal).map_err(err)?;
+        // Validates the whole chain and binds SQLite's marker and logical state to the predecessor.
+        admit(conn, Some(&aborted_head), Some(&bytes))
+            .map_err(|held| err(format!("abort held: {held:?}")))?;
+        seal_interrupted_database(conn, &self.db_path)?;
+        if abort_written {
+            sync_journal(&self.journal)?;
+        } else {
+            self.write_journal(&journal)?;
+        }
+        auth.head = aborted_head.clone();
+        auth.pending = None;
+        self.write_authority(&auth)?;
+        Ok(aborted_head)
+    }
+
+    /// Issue a run-scoped undo, or return its previously settled exact outcome.
+    /// The witness lock must exclude all other writers for the entire call.
+    pub fn import_undo(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        set: &crate::api::delete_keys::KeySet,
+    ) -> Result<super::ImportUndoReceipt> {
+        if !crate::store::points::is_run_token(operation_id)
+            || !crate::store::points::is_run_token(&set.run)
+            || !set.source.is_import()
+            || set.ts_ms.is_empty()
+            || set.ts_ms.len() > crate::api::delete_keys::MAX_KEYS
+            || !set
+                .ts_ms
+                .iter()
+                .copied()
+                .all(crate::api::delete_keys::valid_utc_key_millis)
+        {
+            return Err(err("invalid undo request"));
+        }
+        let mut requested = set.ts_ms.clone();
+        requested.sort_unstable();
+        requested.dedup();
+        let matches_request = |r: &super::ImportUndoReceipt| {
+            r.operation_id == operation_id
+                && r.source == set.source.as_str()
+                && r.run == set.run
+                && r.requested == requested
+        };
+        self.check_db(conn)?;
+        let auth = self.read_authority()?;
+        if let Some(pending) = &auth.pending {
+            if !pending.receipt.as_ref().is_some_and(&matches_request) {
+                return Err(err("different pending operation"));
+            }
+            self.resume(conn)?;
+        }
+        let (_, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in &journal.records {
+            if matches!(record.state, RecordState::Committed) {
+                if record
+                    .deletion_receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if record
+                    .input_receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if let Some(receipt) = &record.receipt {
+                    if receipt.operation_id == operation_id {
+                        if !matches_request(receipt) {
+                            return Err(err("operation ID reused"));
+                        }
+                        // A previous publication can fail after rename but before directory sync.
+                        File::open(&self.authority)
+                            .and_then(|dir| dir.sync_all())
+                            .map_err(err)?;
+                        return Ok(receipt.clone());
+                    }
+                }
+            }
+        }
+        let mut outcome = None;
+        self.issue_with_receipt(conn, |tx, cutoff, revision| {
+            let effects = crate::api::delete_keys::delete_keys_tx(tx, set).map_err(err)?;
+            let receipt = super::ImportUndoReceipt {
+                operation_id: operation_id.to_owned(),
+                source: set.source.as_str().into(),
+                run: set.run.clone(),
+                requested: requested.clone(),
+                cutoff,
+                revision,
+                removed: effects.removed,
+                suppressed: effects.suppressed,
+                kept: effects.kept,
+                flags: effects.flags,
+            };
+            outcome = Some(receipt.clone());
+            Ok((Some(receipt), None, None))
+        })?;
+        outcome.ok_or_else(|| err("missing undo receipt"))
+    }
+
+    /// Capture accepted input under the witness lock. `backup_root` is a separately provisioned
+    /// private ordinary-backup directory, not an independent authority or journal root.
+    pub fn accept_input(
+        &mut self,
+        conn: &mut Connection,
+        backup_root: &Path,
+        operation_id: &str,
+        batch: &[crate::store::points::NewPoint],
+    ) -> Result<super::InputReceipt> {
+        self.accept_input_with_gaps(conn, backup_root, operation_id, batch, &[])
+    }
+
+    pub(crate) fn accept_input_with_gaps(
+        &mut self,
+        conn: &mut Connection,
+        backup_root: &Path,
+        operation_id: &str,
+        batch: &[crate::store::points::NewPoint],
+        gaps: &[crate::api::ingest::WatchPrivacyGap],
+    ) -> Result<super::InputReceipt> {
+        if !crate::store::points::is_run_token(operation_id)
+            || batch.is_empty()
+            || batch.len() > crate::api::ingest::MAX_FEATURES
+            || batch.iter().any(|p| {
+                !p.lat.is_finite()
+                    || !p.lon.is_finite()
+                    || !p.horizontal_accuracy.is_finite()
+                    || !p.speed.is_finite()
+                    || !p.course.is_finite()
+                    || p.altitude.is_some_and(|v| !v.is_finite())
+            })
+        {
+            return Err(err("invalid input request"));
+        }
+        let root = private_root(backup_root)?;
+        if root.starts_with(&self.authority)
+            || self.authority.starts_with(&root)
+            || root.starts_with(&self.journal)
+            || self.journal.starts_with(&root)
+        {
+            return Err(err("backup root overlaps witness"));
+        }
+        let digest = if gaps.is_empty() {
+            request_digest(b"input", &serde_json::to_vec(batch).map_err(err)?)
+        } else {
+            request_digest(
+                b"input-with-watch-gaps-v1",
+                &serde_json::to_vec(&(batch, gaps)).map_err(err)?,
+            )
+        };
+        let matches =
+            |r: &super::InputReceipt| r.operation_id == operation_id && r.request_digest == digest;
+        self.check_db(conn)?;
+        if let Some(pending) = self.read_authority()?.pending {
+            let receipt = pending
+                .input_receipt
+                .as_ref()
+                .filter(|r| matches(r))
+                .ok_or_else(|| err("different pending operation"))?;
+            read_delta(&root, receipt)?;
+            self.resume_inner(conn, true)?;
+        }
+        let (_, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in &journal.records {
+            if matches!(record.state, RecordState::Committed) {
+                if record
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                    || record
+                        .deletion_receipt
+                        .as_ref()
+                        .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if let Some(receipt) = &record.input_receipt {
+                    if receipt.operation_id == operation_id {
+                        if !matches(receipt) {
+                            return Err(err("operation ID reused"));
+                        }
+                        read_delta(&root, receipt)?;
+                        File::open(&self.authority)
+                            .and_then(|d| d.sync_all())
+                            .map_err(err)?;
+                        return Ok(receipt.clone());
+                    }
+                }
+            }
+        }
+        let mut outcome = None;
+        self.issue_with_receipt(conn, |tx, cutoff, revision| {
+            let (counts, delta) =
+                crate::api::ingest::store_batch_tx(tx, batch, gaps).map_err(err)?;
+            let payload = serde_json::to_vec(&delta).map_err(err)?;
+            let delta_digest = delta_hash(&payload);
+            // A content-addressed copy is durable before independent prepare publication.
+            publish(&root, &delta_digest, &payload)?;
+            let receipt = super::InputReceipt {
+                operation_id: operation_id.into(),
+                request_digest: digest,
+                delta_digest,
+                cutoff,
+                revision,
+                received: batch.len(),
+                added: counts.added,
+                dropped_deleted: counts.dropped_deleted,
+                breaks: delta.flags.len(),
+            };
+            outcome = Some(receipt.clone());
+            Ok((None, None, Some(receipt)))
+        })?;
+        outcome.ok_or_else(|| err("missing input receipt"))
+    }
+
+    /// Capture a day deletion against the witnessed state using a stable caller operation ID.
+    pub fn delete_day(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        day: &str,
+    ) -> Result<super::DeletionReceipt> {
+        if crate::geo::parse_date(day).is_none() {
+            return Err(err("invalid day"));
+        }
+        let digest = request_digest(b"day", day.as_bytes());
+        self.delete_with_proof(conn, operation_id, &digest, |tx| {
+            crate::api::delete::delete_day_tx(tx, day)
+        })
+    }
+
+    /// Capture an area deletion without retaining its circle in the independent journal.
+    pub fn delete_area(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        circle: &crate::api::delete::Circle,
+    ) -> Result<super::DeletionReceipt> {
+        if !(-90.0..=90.0).contains(&circle.lat)
+            || !(-180.0..=180.0).contains(&circle.lon)
+            || !(crate::api::delete::MIN_RADIUS_M..=crate::api::delete::MAX_RADIUS_M)
+                .contains(&circle.radius_m)
+        {
+            return Err(err("invalid circle"));
+        }
+        let mut canonical = Vec::new();
+        for value in [circle.lat, circle.lon, circle.radius_m] {
+            canonical.extend_from_slice(
+                &(if value == 0.0 { 0.0f64 } else { value })
+                    .to_bits()
+                    .to_be_bytes(),
+            );
+        }
+        let digest = request_digest(b"area", &canonical);
+        self.delete_with_proof(conn, operation_id, &digest, |tx| {
+            crate::api::delete::delete_area_tx(tx, circle)
+        })
+    }
+
+    fn delete_with_proof<F>(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        digest: &str,
+        change: F,
+    ) -> Result<super::DeletionReceipt>
+    where
+        F: FnOnce(
+            &Transaction<'_>,
+        ) -> std::result::Result<
+            crate::api::delete::DeleteEffects,
+            crate::store::StoreError,
+        >,
+    {
+        if !crate::store::points::is_run_token(operation_id) {
+            return Err(err("invalid operation ID"));
+        }
+        let matches = |r: &super::DeletionReceipt| {
+            r.operation_id == operation_id && r.request_digest == digest
+        };
+        self.check_db(conn)?;
+        if let Some(pending) = self.read_authority()?.pending {
+            if !pending.deletion_receipt.as_ref().is_some_and(&matches) {
+                return Err(err("different pending operation"));
+            }
+            self.resume(conn)?;
+        }
+        let (_, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in &journal.records {
+            if matches!(record.state, RecordState::Committed) {
+                if record
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if record
+                    .input_receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if let Some(receipt) = &record.deletion_receipt {
+                    if receipt.operation_id == operation_id {
+                        if !matches(receipt) {
+                            return Err(err("operation ID reused"));
+                        }
+                        File::open(&self.authority)
+                            .and_then(|dir| dir.sync_all())
+                            .map_err(err)?;
+                        return Ok(receipt.clone());
+                    }
+                }
+            }
+        }
+        let mut outcome = None;
+        self.issue_with_receipt(conn, |tx, cutoff, revision| {
+            let effects = change(tx).map_err(err)?;
+            let removed = effects.removed.clone();
+            let suppressed = effects.suppressed.clone();
+            let flags = effects.flags();
+            let receipt = super::DeletionReceipt {
+                operation_id: operation_id.to_owned(),
+                request_digest: digest.to_owned(),
+                cutoff,
+                revision,
+                removed,
+                suppressed,
+                flags,
+            };
+            outcome = Some(receipt.clone());
+            Ok((None, Some(receipt), None))
+        })?;
+        outcome.ok_or_else(|| err("missing deletion receipt"))
+    }
+
+    /// Finish only the exact independently published prepare with matching committed SQLite state.
+    /// A predecessor alone, or a missing prepare, cannot prove whether an operation took effect.
+    pub fn resume(&mut self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.resume_inner(conn, false)
+    }
+
+    fn resume_inner(&mut self, conn: &mut Connection, input_checked: bool) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        let mut auth = self.read_authority()?;
+        if auth.activation.is_some() {
+            return Err(err("restore activation requires resume_activation"));
+        }
+        if !input_checked
+            && auth
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.input_receipt.is_some())
+        {
+            return Err(err("input delta must be verified before resume"));
+        }
+        if auth.enrolling {
+            if auth.pending.is_some() || auth.head.revision != 0 || auth.head.generation != 0 {
+                return Err(err("invalid enrolment witness"));
+            }
+            let journal = self.read_journal()?;
+            if journal.records.len() != 1 {
+                return Err(err("invalid enrolment journal"));
+            }
+            let bytes = serde_json::to_vec(&journal).map_err(err)?;
+            admit(conn, Some(&auth.head), Some(&bytes))
+                .map_err(|e| err(format!("enrolment held: {e:?}")))?;
+            seal_interrupted_database(conn, &self.db_path)?;
+            sync_journal(&self.journal)?;
+            auth.enrolling = false;
+            self.write_authority(&auth)?;
+            return Ok(auth.head);
+        }
+        let prepare = auth
+            .pending
+            .clone()
+            .ok_or_else(|| err("no pending revision"))?;
+        if !matches!(prepare.state, RecordState::Prepared)
+            || prepare.identity != auth.head.identity
+            || prepare.generation != auth.head.generation
+            || auth.head.revision.checked_add(1) != Some(prepare.revision)
+            || prepare.predecessor.as_deref() != Some(auth.head.committed_hash.as_str())
+            || record_hash(&prepare) != auth.head.journal_tip
+        {
+            return Err(err("invalid independent prepare"));
+        }
+        let mut journal = self.read_journal()?;
+        let commit = committed(&prepare);
+        let expected_prepare = record_hash(&prepare);
+        let expected_commit = record_hash(&commit);
+        let tail = journal.records.last().ok_or_else(|| err("empty journal"))?;
+        let tail_hash = record_hash(tail);
+        if tail_hash == expected_prepare {
+            journal.records.push(commit.clone());
+        } else if tail_hash != expected_commit
+            || journal.records.len() < 2
+            || record_hash(&journal.records[journal.records.len() - 2]) != expected_prepare
+        {
+            return Err(err("missing or forked prepare"));
+        }
+        let settled_head = settled(&commit);
+        let bytes = serde_json::to_vec(&journal).map_err(err)?;
+        // Validates the entire chain and the exact durable marker and logical state before writing.
+        admit(conn, Some(&settled_head), Some(&bytes))
+            .map_err(|e| err(format!("resume held: {e:?}")))?;
+        seal_interrupted_database(conn, &self.db_path)?;
+        if tail_hash == expected_prepare {
+            self.write_journal(&journal)?;
+        } else {
+            sync_journal(&self.journal)?;
+        }
+        auth.head = settled_head.clone();
+        auth.pending = None;
+        self.write_authority(&auth)?;
+        Ok(settled_head)
+    }
+
+    fn check_db(&self, conn: &Connection) -> Result<()> {
+        if durable_db(conn, &self.journal)? != self.db_path {
+            return Err(err("witness bound to a different database"));
+        }
+        Ok(())
+    }
+
+    fn read_authority(&self) -> Result<Authority> {
+        let a: Authority =
+            serde_json::from_slice(&read_private(&self.authority.join("authority.json"))?)
+                .map_err(err)?;
+        if a.version != 1 {
+            return Err(err("unknown authority version"));
+        }
+        Ok(a)
+    }
+    fn read_journal(&self) -> Result<Journal> {
+        serde_json::from_slice(&read_private(&self.journal.join("journal.json"))?).map_err(err)
+    }
+    fn write_authority(&self, a: &Authority) -> Result<()> {
+        publish(
+            &self.authority,
+            "authority.json",
+            &serde_json::to_vec(a).map_err(err)?,
+        )
+    }
+    fn write_journal(&self, j: &Journal) -> Result<()> {
+        publish(
+            &self.journal,
+            "journal.json",
+            &serde_json::to_vec(j).map_err(err)?,
+        )
+    }
+}
+fn delta_hash(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-input-delta-v1\0");
+    hash.update(bytes);
+    super::hex(&hash.finalize())
+}
+
+fn copy_private_file(source: &Path, target: &Path) -> Result<()> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)
+        .map_err(err)?;
+    let metadata = input.metadata().map_err(err)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(err("unsafe staged database"));
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(target)
+        .map_err(err)?;
+    if let Err(error) = std::io::copy(&mut input, &mut output) {
+        let _ = fs::remove_file(target);
+        return Err(err(error));
+    }
+    if let Err(error) = output.sync_all() {
+        let _ = fs::remove_file(target);
+        return Err(err(error));
+    }
+    Ok(())
+}
+
+fn file_hash(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(err)?;
+    let metadata = file.metadata().map_err(err)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(err("unsafe activation image"));
+    }
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(err)?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+fn verify_sanitised_stage(conn: &Connection) -> Result<()> {
+    for table in [
+        "devices",
+        "invitations",
+        "hub_secret",
+        "day_geometry",
+        "day_summary",
+        "day_line_boxes",
+        "tiles",
+    ] {
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM {table})");
+        let found: bool = conn.query_row(&sql, [], |row| row.get(0)).map_err(err)?;
+        if found {
+            return Err(err(format!("staged {table} was not sanitised")));
+        }
+    }
+    let bad_index: bool = conn
+        .query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM day_index
+                 WHERE generation != 1 OR point_count = 0 OR point_count !=
+                     (SELECT count(*) FROM points WHERE points.day = day_index.day)
+             ) OR EXISTS(
+                 SELECT day FROM points GROUP BY day
+                 EXCEPT SELECT day FROM day_index
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    let bad_tile_cache: bool = conn
+        .query_row(
+            "SELECT (SELECT count(*) FROM tile_cache_state) != 1 OR EXISTS(
+                 SELECT 1 FROM tile_cache_state
+                 WHERE tile_rows != 0 OR tile_bytes != 0 OR last_stored != 0
+             )",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(err)?;
+    if bad_index || bad_tile_cache {
+        return Err(err("staged recovery indexes were not rebuilt"));
+    }
+    Ok(())
+}
+
+fn close_database(conn: Connection) -> Result<()> {
+    conn.close().map_err(|(_, error)| err(error))
+}
+
+fn ensure_no_sqlite_sidecars(path: &Path) -> Result<()> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        match fs::symlink_metadata(Path::new(&name)) {
+            Ok(_) => return Err(err("SQLite sidecar remains after closing the database")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(err(error)),
+        }
+    }
+    Ok(())
+}
+
+fn read_delta(
+    root: &Path,
+    receipt: &super::InputReceipt,
+) -> Result<crate::api::ingest::InputDelta> {
+    if !super::valid_hash(&receipt.delta_digest) {
+        return Err(err("invalid delta digest"));
+    }
+    let bytes = read_private(&root.join(&receipt.delta_digest))?;
+    if delta_hash(&bytes) != receipt.delta_digest {
+        return Err(err("delta hash mismatch"));
+    }
+    let delta: crate::api::ingest::InputDelta = serde_json::from_slice(&bytes).map_err(err)?;
+    if delta.points.len() != receipt.added || delta.flags.len() != receipt.breaks {
+        return Err(err("delta count mismatch"));
+    }
+    Ok(delta)
+}
+
+/// Load only a delta linked to a committed receipt in an independently verified journal.
+pub fn load_input_delta(
+    root: &Path,
+    head: &TrustedHead,
+    journal: &[u8],
+    operation_id: &str,
+) -> Result<crate::api::ingest::InputDelta> {
+    let root = private_root(root)?;
+    let chain = super::verify_journal(Some(head), Some(journal))
+        .map_err(|e| err(format!("held: {e:?}")))?;
+    let receipt = chain
+        .records
+        .iter()
+        .filter(|r| matches!(r.state, RecordState::Committed))
+        .filter_map(|r| r.input_receipt.as_ref())
+        .find(|r| r.operation_id == operation_id)
+        .ok_or_else(|| err("input receipt missing"))?;
+    read_delta(&root, receipt)
+}
+
+fn request_digest(kind: &[u8], request: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-deletion-request-v1\0");
+    hash.update(kind);
+    hash.update(b"\0");
+    hash.update(request);
+    super::hex(&hash.finalize())
+}
+
+fn committed(p: &Record) -> Record {
+    Record {
+        identity: p.identity.clone(),
+        generation: p.generation,
+        revision: p.revision,
+        predecessor: Some(record_hash(p)),
+        digest: p.digest.clone(),
+        state: RecordState::Committed,
+        receipt: p.receipt.clone(),
+        deletion_receipt: p.deletion_receipt.clone(),
+        input_receipt: p.input_receipt.clone(),
+    }
+}
+fn settled(c: &Record) -> TrustedHead {
+    let hash = record_hash(c);
+    TrustedHead {
+        identity: c.identity.clone(),
+        generation: c.generation,
+        revision: c.revision,
+        committed_hash: hash.clone(),
+        journal_tip: hash,
+    }
+}
+fn private_root(path: &Path) -> Result<PathBuf> {
+    let canonical = fs::canonicalize(path).map_err(err)?;
+    if canonical != path
+        || !canonical.is_dir()
+        || fs::metadata(&canonical).map_err(err)?.permissions().mode() & 0o077 != 0
+    {
+        return Err(err("root must be canonical and private"));
+    }
+    Ok(canonical)
+}
+fn durable_db(conn: &Connection, root: &Path) -> Result<PathBuf> {
+    if !conn.is_autocommit() {
+        return Err(err("database transaction already open"));
+    }
+    let path: String = conn
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name='main'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(err)?;
+    if path.is_empty() {
+        return Err(err("database must be persistent under journal root"));
+    }
+    let path = fs::canonicalize(path).map_err(err)?;
+    if !path.starts_with(root) {
+        return Err(err("database must be persistent under journal root"));
+    }
+    let mode: String = conn
+        .pragma_query_value(None, "journal_mode", |r| r.get(0))
+        .map_err(err)?;
+    let sync: i64 = conn
+        .pragma_query_value(None, "synchronous", |r| r.get(0))
+        .map_err(err)?;
+    if matches!(mode.to_ascii_lowercase().as_str(), "off" | "memory") || sync < 2 {
+        return Err(err("database durability disabled"));
+    }
+    Ok(path)
+}
+
+/// Whether SQLite's recovery marker is exactly the one `record` binds.
+fn marker_is(conn: &Connection, record: &Record) -> Result<bool> {
+    let marker: Option<(String, i64, i64, String)> = conn
+        .query_row(
+            "SELECT identity, generation, revision, digest FROM recovery_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(
+        marker.is_some_and(|(identity, generation, revision, digest)| {
+            identity == record.identity
+                && u64::try_from(generation).ok() == Some(record.generation)
+                && u64::try_from(revision).ok() == Some(record.revision)
+                && digest == record.digest
+        }),
+    )
+}
+
+// A visible commit after process interruption may still be in the OS cache. Let SQLite
+// checkpoint the WAL so the connection retains ownership of its database descriptors and locks.
+// In rollback mode FULL syncs database pages before invalidating its journal.
+fn seal_interrupted_database(conn: &Connection, path: &Path) -> Result<()> {
+    let mode: String = conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(err)?;
+    if mode.eq_ignore_ascii_case("wal") {
+        let (busy, frames, copied): (i64, i64, i64) = conn
+            .query_row("PRAGMA main.wal_checkpoint(FULL)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(err)?;
+        if busy != 0 || frames < 0 || frames != copied {
+            return Err(err("SQLite WAL checkpoint incomplete"));
+        }
+    } else {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push("-journal");
+        match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(Path::new(&sidecar))
+        {
+            Ok(file) => {
+                if !file.metadata().map_err(err)?.is_file() {
+                    return Err(err("unsafe SQLite recovery file"));
+                }
+                file.sync_all().map_err(err)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    sync_database_parent(path)
+}
+
+// FULL rollback mode does not guarantee that a journal unlink was synced.
+fn sync_database_parent(path: &Path) -> Result<()> {
+    let parent = path.parent().ok_or_else(|| err("database has no parent"))?;
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .map_err(err)
+}
+
+fn sync_journal(root: &Path) -> Result<()> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join("journal.json"))
+        .map_err(err)?;
+    let meta = file.metadata().map_err(err)?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(err("unsafe witness file"));
+    }
+    file.sync_all().map_err(err)?;
+    File::open(root).and_then(|d| d.sync_all()).map_err(err)
+}
+fn read_private(path: &Path) -> Result<Vec<u8>> {
+    let mut f = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(err)?;
+    let meta = f.metadata().map_err(err)?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err(err("unsafe witness file"));
+    }
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).map_err(err)?;
+    Ok(bytes)
+}
+fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    let temp = root.join(format!(".{}-{}", name, crate::auth::token::new_uuid()));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temp)
+        .map_err(err)?;
+    let result = (|| {
+        f.write_all(bytes).map_err(err)?;
+        f.sync_all().map_err(err)?;
+        fs::rename(&temp, root.join(name)).map_err(err)?;
+        File::open(root).and_then(|d| d.sync_all()).map_err(err)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
+}
+
+fn has_artifacts(root: &Path, name: &str) -> Result<bool> {
+    for entry in fs::read_dir(root).map_err(err)? {
+        let name_os = entry.map_err(err)?.file_name();
+        let candidate = name_os.to_string_lossy();
+        if candidate == name || candidate.starts_with(&format!(".{name}-")) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}

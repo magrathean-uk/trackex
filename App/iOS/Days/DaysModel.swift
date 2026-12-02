@@ -38,6 +38,7 @@ final class DaysModel {
     private(set) var revision = 0
     /// True when the last read ended while the phone knew it had no network path ("Offline").
     private(set) var offline = false
+    private(set) var recoveryHeld = false
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
@@ -81,14 +82,6 @@ final class DaysModel {
         self.deletions = deletions
         self.isOffline = isOffline
     }
-
-    var months: [DaysMonth] { DaysMonth.groups(days) }
-
-    func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary {
-        DaysSummary(days: days, today: today, calendar: .current)
-    }
-
-    var isSaved: Bool { origin == .cache }
 
     /// Reads the day index, the tracks and the clip circles. One read runs at a time; a call during a read
     /// queues one more read after it, because that read may have started before the change that asked.
@@ -172,7 +165,9 @@ final class DaysModel {
             fetchedAt = copy.fetchedAt
             saved = copy
         }
-        let (index, windows) = await indexReader.read()
+        let read = await indexReader.read()
+        let index = read.value
+        recoveryHeld = read.recoveryHeld
         let indexTime = clock.now - started
         let pending = await pendingDeletions()
         let gone = pending.days.union(deletedDuringRead)
@@ -182,6 +177,8 @@ final class DaysModel {
             origin = index.origin
             cacheCause = index.origin == .cache ? (index.cacheCause ?? .unreachable) : nil
             fetchedAt = index.fetchedAt
+        } else if recoveryHeld {
+            holdRecoveredDays()
         } else {
             remove(gone)
             if areaPending { days = days.map(Self.updating) }
@@ -191,16 +188,26 @@ final class DaysModel {
         let shown = Set(days.map(\.date))
         setTracks(tracks.filter { shown.contains($0.key) })
         // The circles may have changed with the history (a deletion confirmed, a zone saved elsewhere).
-        if !listOnly {
+        if !listOnly && !recoveryHeld {
             rebuildThumbnails()
             readTracks()
         }
         let source = index.map { $0.origin == .cache ? "saved" : "hub" } ?? "failed"
         log?.record(DiagnosticsEvent(kind: .session, fields: [
             "event": .string("days_load"), "index_ms": .int(indexTime.wholeMilliseconds), "rows": .int(days.count),
-            "index_from": .string(source), "saved_first": .bool(saved != nil), "windows": .bool(windows),
+            "index_from": .string(source), "saved_first": .bool(saved != nil), "windows": .bool(read.windows),
             "list_only": .bool(listOnly)
         ]))
+    }
+
+    private func holdRecoveredDays() {
+        phase = .failed
+        origin = nil
+        cacheCause = nil
+        fetchedAt = nil
+        days = []
+        trackGeneration &+= 1
+        trackTask?.cancel()
     }
 
     /// The rows of an index, without the deleted days and with every figure updating while an area deletion is
@@ -333,12 +340,6 @@ final class DaysModel {
 // MARK: Thumbnail geometry
 
 extension DaysModel {
-    /// The years whose thumbnails need geometry: those with a listed day not covered by a geometry read yet, or
-    /// whose figures changed since (a day the read found no route for counts as covered). Newest first.
-    static func yearsNeedingTracks(_ days: [DaySummary], readWith summaries: [LocalDay: DaySummary]) -> [Int] {
-        Set(days.filter { summaries[$0.date] != $0 }.map(\.date.year)).sorted(by: >)
-    }
-
     /// Reads the coarsest routes one year at a time, only for the years `yearsNeedingTracks` names, newest first,
     /// so no request spans the whole history and a refresh that changed nothing reads none (#179). Runs apart
     /// from the index read; the routes are applied together once every year has answered, to the days listed

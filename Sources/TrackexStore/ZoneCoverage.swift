@@ -48,36 +48,72 @@ enum ZoneCoverage {
         // queued again by `markBreak`. A run with nothing after it leaves the break owed by the stream.
         for source in Set(covered.map { $0["source"] as String }) {
             let start = covered.filter { $0["source"] as String == source }.map { $0["t_ms"] as Int64 }.min() ?? 0
-            var breaks: [Int64] = []
-            var owed = false
-            var lastInstall: String?
-            let walk = try Row.fetchCursor(
-                db, sql: """
-                    SELECT id, lat, lon, watch_install, upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
-                    ORDER BY t_ms
-                    """,
-                arguments: [source, start])
-            while let next = try walk.next() {
-                if next["upload_withdrawn"] as Bool || active.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) {
-                    owed = true
-                    lastInstall = next["watch_install"]
-                } else if owed {
-                    breaks.append(next["id"])
-                    owed = false
-                }
-            }
-            for id in breaks { try PhoneStore.markBreak(id, db) }
-            if owed, let stream = Self.stream(source: source, watchInstall: lastInstall) {
-                try FilterStateRows.oweBreak(stream, db)
-            }
+            try markWithdrawnBreaks(source: source, start: start, active: active, db)
         }
         // A queued or refused batch left with nothing to send is removed.
         try db.execute(sql: """
             DELETE FROM outbox_operation WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
               AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE batch_id = outbox_operation.id)
-              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE held_by = outbox_operation.id)
+              AND NOT EXISTS (SELECT 1 FROM area_delete_hold WHERE operation_id = outbox_operation.id)
               AND NOT EXISTS (SELECT 1 FROM outbox_operation r WHERE r.root_id = outbox_operation.id)
             """)
+    }
+
+    /// Resolve tied rows as one group: both orders are possible in the hub's source sequence.
+    private static func markWithdrawnBreaks(source: String, start: Int64, active: ZoneSet, _ db: Database) throws {
+        var owed = false
+        var owedInstalls: Set<String> = []
+        var breaks: [Int64] = []
+        func finish(_ group: CoverageGroup) {
+            owedInstalls.formUnion(group.installs)
+            if owed || group.covered { breaks.append(contentsOf: group.outside) }
+            if group.covered {
+                owed = true
+            } else if !group.outside.isEmpty {
+                owed = false
+                owedInstalls.removeAll()
+            }
+        }
+        do {
+            let walk = try Row.fetchCursor(db, sql: """
+                SELECT id, t_ms, lat, lon, watch_install, upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
+                ORDER BY t_ms
+                """, arguments: [source, start])
+            var time: Int64?
+            var group = CoverageGroup()
+            while let row = try walk.next() {
+                let rowTime: Int64 = row["t_ms"]
+                if let time, time != rowTime {
+                    finish(group)
+                    group = CoverageGroup()
+                }
+                group.add(row, active: active)
+                time = rowTime
+            }
+            if time != nil { finish(group) }
+        }
+        for id in breaks { try PhoneStore.markBreak(id, db) }
+        guard owed else { return }
+        if source == PointSource.watch.rawValue {
+            for install in owedInstalls { try FilterStateRows.oweBreak("watch:\(install)", db) }
+        } else if let stream = Self.stream(source: source, watchInstall: nil) {
+            try FilterStateRows.oweBreak(stream, db)
+        }
+    }
+
+    private struct CoverageGroup {
+        var covered = false
+        var outside: [Int64] = []
+        var installs: Set<String> = []
+
+        mutating func add(_ row: Row, active: ZoneSet) {
+            if row["upload_withdrawn"] as Bool || active.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) {
+                covered = true
+                if let install: String = row["watch_install"] { installs.insert(install) }
+            } else {
+                outside.append(row["id"])
+            }
+        }
     }
 
     /// The fixes of one batch, for the recheck at its handoff.

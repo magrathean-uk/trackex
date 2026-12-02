@@ -1,0 +1,407 @@
+#![cfg(unix)]
+use hub::{
+    api::ingest::{WatchPrivacyGap, parse_timestamp},
+    backup,
+    recovery::{
+        self,
+        replay::{self, Effects, FlagChange, Key, Removal, Revision},
+        witness::Witness,
+    },
+    store::{
+        migrations,
+        points::{NewPoint, Source, insert_point},
+    },
+};
+use rusqlite::Connection;
+use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
+struct Temp(PathBuf);
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+fn point(ts: i64) -> NewPoint {
+    NewPoint {
+        device_id: "import".into(),
+        ts_ms: ts,
+        utc_offset_min: 0,
+        lat: 1.,
+        lon: 2.,
+        altitude: None,
+        horizontal_accuracy: 1.,
+        speed: 0.,
+        course: 0.,
+        source: Source::Gpx,
+        event: None,
+        synthetic: false,
+        break_before: false,
+        keep: false,
+        import_run: Some("run-1".into()),
+    }
+}
+fn key(ts: i64) -> Key {
+    Key {
+        device_id: "import".into(),
+        ts_ms: ts,
+        source: "gpx".into(),
+    }
+}
+#[test]
+fn replay_is_atomic_and_preserves_later_input() {
+    let root =
+        Temp(std::env::temp_dir().join(format!("trackex-replay-{}", hub::auth::token::new_uuid())));
+    fs::create_dir(&root.0).unwrap();
+    let root_path = fs::canonicalize(&root.0).unwrap();
+    let (authority, journal_dir, out) = (
+        root_path.join("authority"),
+        root_path.join("journal"),
+        root_path.join("out"),
+    );
+    for dir in [&authority, &journal_dir, &out] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate(&mut db).unwrap();
+    let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
+    witness.enrol_fresh(&mut db, true).unwrap();
+    witness
+        .issue(&mut db, |tx| {
+            insert_point(tx, &point(1)).unwrap();
+            insert_point(tx, &point(10)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO devices VALUES ('old', 'old', X'01', 1, 2, 3, NULL, NULL, NULL);
+         INSERT INTO invitations VALUES (X'02', 1, 2, 1, 'old');
+         INSERT INTO hub_secret VALUES (1, zeroblob(32));
+         INSERT INTO day_geometry VALUES ('1970-01-01', 0, 'stale', 1);
+         INSERT INTO day_line_boxes VALUES ('1970-01-01', 0, X'01');
+         INSERT INTO day_summary VALUES ('1970-01-01', 1, 10, 1, 1, 99);
+         INSERT INTO tiles (z, x, y, etag, payload) VALUES (2, 0, 0, 'stale', X'01');
+         UPDATE day_index SET point_count=99;
+         INSERT INTO day_bounds VALUES (123, 100, 101, 50, 51, '1970-01-01');",
+    )
+    .unwrap();
+    // Recreate a v11 snapshot in this private fixture after enrolling with the current binary. The empty
+    // migration leaves its journal binding unchanged, so the same witness can verify the historical copy.
+    db.execute_batch(
+        "DROP VIEW watch_gap_successor; DROP TABLE watch_privacy_gap; PRAGMA user_version=11;",
+    )
+    .unwrap();
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
+    let before = fs::read(package.join("snapshot.sqlite")).unwrap();
+    assert_eq!(migrations::migrate(&mut db).unwrap(), 1);
+    witness
+        .issue(&mut db, |tx| {
+            tx.execute("DELETE FROM points WHERE ts_ms=1", [])?;
+            tx.execute("INSERT INTO deleted_keys VALUES ('import',1,'gpx')", [])?;
+            tx.execute(
+                "UPDATE points SET break_before=1, keep=1 WHERE ts_ms=10",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // Valid at the ingest boundary. Its UTC year is earlier than its four-digit local year.
+    let (later_timestamp, later_offset) = parse_timestamp("0001-01-01T00:00:00+14:00").unwrap();
+    let mut later = point(later_timestamp);
+    later.utc_offset_min = later_offset;
+    witness
+        .issue(&mut db, |tx| {
+            insert_point(tx, &later).unwrap();
+            tx.execute("INSERT INTO watch_privacy_gap VALUES ('watch-a',2)", [])?;
+            Ok(())
+        })
+        .unwrap();
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let journal_before = fs::read(journal_dir.join("journal.json")).unwrap();
+    let chain = recovery::verify_journal(Some(&head), Some(&journal)).unwrap();
+    let hashes: Vec<_> = chain
+        .records
+        .iter()
+        .filter(|r| matches!(r.state, recovery::RecordState::Committed))
+        .map(recovery::record_hash)
+        .collect();
+    let changes = vec![
+        Revision {
+            committed_hash: hashes[2].clone(),
+            effects: Effects::Deletion {
+                removals: vec![Removal::Exact {
+                    key: key(1),
+                    expected_import_run: Some("run-1".into()),
+                }],
+                suppress: vec![key(1)],
+                flags: vec![FlagChange {
+                    key: key(10),
+                    old_break: false,
+                    old_keep: false,
+                    new_break: true,
+                    new_keep: true,
+                }],
+            },
+        },
+        Revision {
+            committed_hash: hashes[3].clone(),
+            effects: Effects::Input {
+                points: vec![later],
+                flags: vec![],
+                watch_privacy_gaps: vec![WatchPrivacyGap {
+                    device_id: "watch-a".into(),
+                    after_ms: 2,
+                }],
+            },
+        },
+    ];
+    assert!(replay::stage(&package, &head, &journal, &changes[..1], &out, "gap").is_err());
+    let mut wrong_run = changes.clone();
+    if let Effects::Deletion { removals, .. } = &mut wrong_run[0].effects {
+        *removals = vec![Removal::ImportRun {
+            key: key(1),
+            run: "other-run".into(),
+        }];
+    }
+    assert!(replay::stage(&package, &head, &journal, &wrong_run, &out, "wrong-run").is_err());
+    let mut revived = changes.clone();
+    if let Effects::Input { points, .. } = &mut revived[1].effects {
+        *points = vec![point(1)];
+    }
+    assert!(replay::stage(&package, &head, &journal, &revived, &out, "revived").is_err());
+    let mut overflow = changes.clone();
+    if let Effects::Input { points, .. } = &mut overflow[1].effects {
+        points[0].ts_ms = i64::MAX;
+    }
+    assert!(replay::stage(&package, &head, &journal, &overflow, &out, "overflow").is_err());
+    let mut bad = changes.clone();
+    if let Effects::Input { points, .. } = &mut bad[1].effects {
+        points[0].ts_ms = 3;
+    }
+    assert_eq!(
+        replay::stage(&package, &head, &journal, &bad, &out, "retry").unwrap_err(),
+        "replayed digest mismatch"
+    );
+    assert!(!out.join("retry").exists());
+    let staged = replay::stage(&package, &head, &journal, &changes, &out, "retry").unwrap();
+    assert!(replay::stage(&package, &head, &journal, &changes, &out, "retry").is_err());
+    let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    assert_eq!(
+        copy.query_row(
+            "SELECT t_ms FROM watch_privacy_gap WHERE device_id='watch-a'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )
+        .unwrap(),
+        2
+    );
+    for table in [
+        "invitations",
+        "devices",
+        "hub_secret",
+        "day_geometry",
+        "day_line_boxes",
+        "day_summary",
+        "tiles",
+    ] {
+        let count: i64 = copy
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    assert_eq!(
+        copy.query_row("SELECT sum(point_count) FROM day_index", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        copy.query_row("SELECT count(*) FROM day_bounds WHERE id=123", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(hub::store::tiles::cache_size(&copy).unwrap(), (0, 0));
+    assert!(
+        !hub::store::tiles::day_boxes(&copy, "1970-01-01")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        copy.query_row(
+            "SELECT day FROM points WHERE ts_ms=?1",
+            [later_timestamp],
+            |r| { r.get::<_, String>(0) }
+        )
+        .unwrap(),
+        "0001-01-01"
+    );
+    assert_eq!(
+        copy.query_row("SELECT count(*) FROM deleted_keys", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        copy.query_row(
+            "SELECT break_before AND keep FROM points WHERE ts_ms=10",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap(),
+        true
+    );
+    assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), before);
+    assert_eq!(
+        fs::read(journal_dir.join("journal.json")).unwrap(),
+        journal_before
+    );
+}
+
+#[test]
+fn witnessed_replay_consumes_writer_receipts_and_private_deltas() {
+    use hub::api::{delete::Circle, delete_keys::KeySet};
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-witness-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    fs::create_dir(&root.0).unwrap();
+    let root_path = fs::canonicalize(&root.0).unwrap();
+    let (authority, journal_dir, out, deltas) = (
+        root_path.join("authority"),
+        root_path.join("journal"),
+        root_path.join("out"),
+        root_path.join("deltas"),
+    );
+    for dir in [&authority, &journal_dir, &out, &deltas] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate(&mut db).unwrap();
+    let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
+    witness.enrol_fresh(&mut db, true).unwrap();
+    witness
+        .issue(&mut db, |tx| {
+            insert_point(tx, &point(1)).unwrap();
+            insert_point(tx, &point(2)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
+    let original = fs::read(package.join("snapshot.sqlite")).unwrap();
+    witness
+        .import_undo(
+            &mut db,
+            "undo-1",
+            &KeySet {
+                source: Source::Gpx,
+                run: "run-1".into(),
+                ts_ms: vec![1, 5],
+            },
+        )
+        .unwrap();
+    let mut later = point(86_400_001);
+    later.device_id = "phone".into();
+    later.source = Source::Phone;
+    later.import_run = None;
+    let receipt = witness
+        .accept_input(&mut db, &deltas, "input-1", &[later])
+        .unwrap();
+    witness.delete_day(&mut db, "day-1", "1970-01-01").unwrap();
+    witness
+        .delete_area(
+            &mut db,
+            "area-1",
+            &Circle {
+                lat: 1.,
+                lon: 2.,
+                radius_m: 100.,
+            },
+        )
+        .unwrap();
+    let mut survived = point(3);
+    survived.device_id = "watch".into();
+    survived.source = Source::Watch;
+    survived.import_run = None;
+    let mut duplicate = survived.clone();
+    duplicate.break_before = true;
+    witness
+        .accept_input(&mut db, &deltas, "input-2", &[survived, duplicate])
+        .unwrap();
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let delta_path = deltas.join(&receipt.delta_digest);
+    let delta = fs::read(&delta_path).unwrap();
+    fs::remove_file(&delta_path).unwrap();
+    assert!(replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "missing").is_err());
+    fs::write(&delta_path, b"incorrect proof").unwrap();
+    fs::set_permissions(&delta_path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "bad").is_err());
+    assert!(!out.join("bad").exists());
+    fs::write(&delta_path, delta).unwrap();
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good").unwrap();
+    let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    assert!(
+        copy.query_row(
+            "SELECT break_before FROM points WHERE device_id='watch' AND ts_ms=3",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), original);
+    drop(copy);
+
+    let ticket = witness
+        .prepare_activation(&mut db, &staged.join("staged.sqlite"))
+        .unwrap();
+    db = witness.publish_activation(db, ticket).unwrap();
+    let mut after_activation = point(172_800_001);
+    after_activation.device_id = "phone".into();
+    after_activation.source = Source::Phone;
+    after_activation.import_run = None;
+    witness
+        .accept_input(&mut db, &deltas, "input-3", &[after_activation])
+        .unwrap();
+    let (active_head, active_journal) = witness.proof(&mut db).unwrap();
+    assert_eq!(active_head.generation, head.generation + 1);
+    let restaged = replay::stage_witnessed(
+        &package,
+        &active_head,
+        &active_journal,
+        &deltas,
+        &out,
+        "after-activation",
+    )
+    .unwrap();
+    let mut restaged_db = Connection::open(restaged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut restaged_db, Some(&active_head), Some(&active_journal)).unwrap();
+    assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), original);
+
+    witness.issue(&mut db, |_| Ok(())).unwrap();
+    let (generic_head, generic_journal) = witness.proof(&mut db).unwrap();
+    assert!(
+        replay::stage_witnessed(
+            &package,
+            &generic_head,
+            &generic_journal,
+            &deltas,
+            &out,
+            "generic"
+        )
+        .is_err()
+    );
+    assert!(!out.join("generic").exists());
+    assert!(
+        replay::stage_witnessed(
+            &package,
+            &head,
+            &generic_journal,
+            &deltas,
+            &out,
+            "wrong-head"
+        )
+        .is_err()
+    );
+}

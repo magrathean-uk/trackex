@@ -1,0 +1,203 @@
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::PathBuf;
+
+use rusqlite::{Connection, OpenFlags};
+
+use super::{CliError, lock_database};
+use crate::backup::recovery as backup;
+use crate::config::Config;
+use crate::recovery::{TrustedHead, replay, witness::Witness};
+use crate::store::migrations;
+
+pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <command>
+  enrol --fresh                    enrol a new empty managed database
+  snapshot <directory> <name>      write an independently witnessed snapshot
+  stage <package> <directory> <name>
+                                   build a private stage from the anchored history
+  activate <staged.sqlite>         reserve a generation and publish the verified stage
+  resume-activation                finish an interrupted verified database publication
+  settle                           finish an independently proved interrupted revision
+  abort-prepare                    abort an interrupted revision whose database still holds
+                                   its exact predecessor
+  status                           print only the settled generation and revision
+
+Stop the hub first. These commands refuse a running hub on the configured database.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryCommand {
+    Help,
+    EnrolFresh,
+    Snapshot(PathBuf, String),
+    Stage(PathBuf, PathBuf, String),
+    Activate(PathBuf),
+    ResumeActivation,
+    Settle,
+    AbortPrepare,
+    Status,
+}
+
+impl RecoveryCommand {
+    pub(super) fn parse(arguments: &[OsString]) -> Result<Self, String> {
+        let (verb, rest) = arguments.split_first().ok_or(USAGE)?;
+        let name = |value: &OsString| {
+            value
+                .to_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .ok_or(USAGE)
+        };
+        match (verb.to_str(), rest) {
+            (Some("help" | "--help" | "-h"), []) => Ok(Self::Help),
+            (Some("enrol"), [flag]) if flag == "--fresh" => Ok(Self::EnrolFresh),
+            (Some("snapshot"), [out, label]) => {
+                Ok(Self::Snapshot(PathBuf::from(out), name(label)?))
+            }
+            (Some("stage"), [package, out, label]) => Ok(Self::Stage(
+                PathBuf::from(package),
+                PathBuf::from(out),
+                name(label)?,
+            )),
+            (Some("activate"), [database]) => Ok(Self::Activate(PathBuf::from(database))),
+            (Some("resume-activation"), []) => Ok(Self::ResumeActivation),
+            (Some("settle"), []) => Ok(Self::Settle),
+            (Some("abort-prepare"), []) => Ok(Self::AbortPrepare),
+            (Some("status"), []) => Ok(Self::Status),
+            _ => Err(USAGE.to_owned()),
+        }
+    }
+}
+
+pub(super) fn recovery_error(error: impl std::fmt::Display) -> CliError {
+    CliError(format!("recovery held: {error}"))
+}
+
+pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliError> {
+    let recovery = config
+        .recovery
+        .as_ref()
+        .ok_or_else(|| recovery_error("missing [recovery] configuration"))?;
+    check_paths(config, recovery)?;
+    let _offline = lock_database(&config.database)?;
+    let mut conn = open_database(config, matches!(command, RecoveryCommand::EnrolFresh))?;
+    let mut witness =
+        Witness::lock(&recovery.authority, &recovery.journal, &conn).map_err(recovery_error)?;
+    match command {
+        RecoveryCommand::Help => println!("{USAGE}"),
+        RecoveryCommand::EnrolFresh => report(
+            witness
+                .enrol_fresh(&mut conn, true)
+                .map_err(recovery_error)?,
+        ),
+        RecoveryCommand::Snapshot(out, name) => {
+            let package =
+                backup::snapshot(&mut conn, &witness, out, name).map_err(recovery_error)?;
+            println!("{}", package.display());
+        }
+        RecoveryCommand::Stage(package, out, name) => {
+            let (head, journal) = witness.independent_proof().map_err(recovery_error)?;
+            let staged =
+                replay::stage_witnessed(package, &head, &journal, &recovery.deltas, out, name)
+                    .map_err(recovery_error)?;
+            println!("{}", staged.join("staged.sqlite").display());
+        }
+        RecoveryCommand::Activate(staged) => {
+            let ticket = witness
+                .prepare_activation(&mut conn, staged)
+                .map_err(recovery_error)?;
+            let mut active = witness
+                .publish_activation(conn, ticket)
+                .map_err(recovery_error)?;
+            report(witness.read(&mut active).map_err(recovery_error)?);
+        }
+        RecoveryCommand::ResumeActivation => {
+            let mut active = witness.resume_activation(conn).map_err(recovery_error)?;
+            report(witness.read(&mut active).map_err(recovery_error)?);
+        }
+        RecoveryCommand::Settle => report(
+            witness
+                .resume_pending(&mut conn, &recovery.deltas)
+                .map_err(recovery_error)?,
+        ),
+        RecoveryCommand::AbortPrepare => {
+            report(witness.abort_prepare(&mut conn).map_err(recovery_error)?)
+        }
+        RecoveryCommand::Status => report(witness.read(&mut conn).map_err(recovery_error)?),
+    }
+    Ok(())
+}
+
+fn report(head: TrustedHead) {
+    println!("generation {} revision {}", head.generation, head.revision);
+}
+
+fn check_paths(config: &Config, recovery: &crate::config::RecoveryConfig) -> Result<(), CliError> {
+    let parent = config
+        .database
+        .parent()
+        .ok_or_else(|| recovery_error("database has no parent"))?;
+    let journal = fs::canonicalize(&recovery.journal)?;
+    let authority = fs::canonicalize(&recovery.authority)?;
+    if !parent.starts_with(&journal)
+        || fs::canonicalize(parent)? != parent
+        || journal != recovery.journal
+        || authority != recovery.authority
+        || journal.starts_with(&authority)
+        || authority.starts_with(&journal)
+    {
+        return Err(recovery_error(
+            "database and recovery roots are not separate canonical paths",
+        ));
+    }
+    for root in [&journal, &authority] {
+        let mode = fs::metadata(root)?;
+        if !mode.is_dir() || mode.permissions().mode() & 0o077 != 0 {
+            return Err(recovery_error("recovery roots must be private directories"));
+        }
+    }
+    Ok(())
+}
+
+fn open_database(config: &Config, enrol_fresh: bool) -> Result<Connection, CliError> {
+    let path = &config.database;
+    let recovery = config
+        .recovery
+        .as_ref()
+        .expect("managed configuration checked");
+    let created = if enrol_fresh
+        && matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        for proof in [
+            recovery.authority.join("authority.json"),
+            recovery.journal.join("journal.json"),
+        ] {
+            if !matches!(fs::symlink_metadata(proof), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(recovery_error(
+                    "existing authority or journal requires an explicit restore",
+                ));
+            }
+        }
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        true
+    } else {
+        false
+    };
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(recovery_error("database is not a private regular file"));
+    }
+    let mut conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    if created {
+        migrations::migrate(&mut conn).map_err(recovery_error)?;
+    }
+    Ok(conn)
+}

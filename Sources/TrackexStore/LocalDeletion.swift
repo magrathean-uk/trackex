@@ -10,12 +10,15 @@ extension PhoneStore {
     /// (a batch in flight finishes first) and records the permanent tombstone with `deleted_at` now.
     /// The ticket's id is the delete operation's id. An area delete first sets breaks on points held in
     /// batches and marks the ones to hold back from Send again (`AreaDeleteHolds`).
-    public func deleteLocally(_ target: DeletionTarget) async throws -> DeletionTicket {
+    public func deleteLocally(
+        _ target: DeletionTarget, recovery: HubRecoveryMutation? = nil, holdForRecovery: Bool = false
+    ) async throws -> DeletionTicket {
         if case .area(let circle) = target { try validateRadius(circle.radiusMetres) }
         let nowMs = clock().storeMilliseconds
         let store = self
         return try await writer.write { db in
-            try Self.deleteLocally(target, nowMs: nowMs, store: store, db)
+            try Self.deleteLocally(target, nowMs: nowMs, store: store,
+                                   admission: (recovery, holdForRecovery), db)
         }
     }
 
@@ -27,22 +30,29 @@ extension PhoneStore {
     }
 
     private static func deleteLocally(
-        _ target: DeletionTarget, nowMs: Int64, store: PhoneStore, _ db: Database
+        _ target: DeletionTarget, nowMs: Int64, store: PhoneStore,
+        admission: (HubRecoveryMutation?, Bool), _ db: Database
     ) throws -> DeletionTicket {
         let removed: Int
-        var heldBack: Set<Int64> = []
+        let day: String?, circle: ZoneCircle?
+        var heldBack: [Int64: Bool] = [:]
         switch target {
-        case .day(let day):
-            try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day.description])
+        case .day(let localDay):
+            day = localDay.description
+            circle = nil
+            try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day])
             removed = db.changesCount
             // A day already deleted here, waiting for the hub or acknowledged by it, gets no second hub
             // delete and tombstone: nothing new was removed, so the earlier ticket stands and reports the
             // day as deleted (R1-ALERTS rounds 3 and 4). A quarantined one may be deleted again.
-            if removed == 0, let earlier = try earlierDayDelete(day, db) {
+            if removed == 0, !admission.1,
+               let earlier = try earlierDayDelete(localDay, recovery: admission.0?.position, db) {
                 return DeletionTicket(id: DeletionID(rawValue: earlier), target: target, localDeleted: 0)
             }
-        case .area(let circle):
-            (removed, heldBack) = try removePoints(inside: circle, db)
+        case .area(let area):
+            day = nil
+            circle = area
+            (removed, heldBack) = try removePoints(inside: area, db)
         }
         try store.step(.matchingPointsDeleted)
 
@@ -53,24 +63,18 @@ extension PhoneStore {
             """)
         try store.step(.unsentBatchesPruned)
 
-        let day: String?
-        let circle: ZoneCircle?
-        switch target {
-        case .day(let d): day = d.description; circle = nil
-        case .area(let c): day = nil; circle = c
-        }
         try db.execute(
             sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
                                               delete_radius_m, local_deleted)
                 VALUES ('delete', 'queued', ?, ?, ?, ?, ?, ?)
                 """,
-            arguments: [
-                nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed
-            ])
+            arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed])
         let operation = db.lastInsertedRowID
-        for id in heldBack {
-            try db.execute(sql: "UPDATE pending_upload SET held_by = ? WHERE point_id = ?", arguments: [operation, id])
+        try saveRecoveryDelete(operation, recovery: admission.0, hold: admission.1, db)
+        for (id, removedGap) in heldBack {
+            try db.execute(sql: "INSERT INTO area_delete_hold (point_id, operation_id, removed_gap) VALUES (?, ?, ?)",
+                           arguments: [id, operation, removedGap])
         }
         try store.step(.deleteOperationQueued)
 
@@ -87,9 +91,40 @@ extension PhoneStore {
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
     }
 
+    static func saveRecoveryDelete(
+        _ operation: Int64, recovery: HubRecoveryMutation?, hold: Bool, _ db: Database
+    ) throws {
+        if let recovery {
+            guard let generation = Int64(exactly: recovery.position.generation),
+                  let revision = Int64(exactly: recovery.position.revision) else {
+                throw StoreError.operationNotAvailable(operation)
+            }
+            try db.execute(sql: """
+                INSERT INTO recovery_delete (operation_id, receipt_id, recovery_id, generation, revision)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [operation, recovery.operationID, recovery.position.identity, generation, revision])
+        } else if hold {
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'quarantined', error_code = 'history_unavailable' WHERE id = ?
+                """, arguments: [operation])
+        }
+    }
+
     /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.
-    private static func earlierDayDelete(_ day: LocalDay, _ db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: """
+    private static func earlierDayDelete(_ day: LocalDay, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int64? {
+        if let recovery {
+            guard let generation = Int64(exactly: recovery.generation),
+                  let revision = Int64(exactly: recovery.revision) else { return nil }
+            // Repeated taps while this exact operation is pending reuse it. Once acknowledged, fresh
+            // authorisation can cover records that were accepted after the original operation.
+            return try Int64.fetchOne(db, sql: """
+                SELECT o.id FROM outbox_operation o JOIN recovery_delete r ON r.operation_id = o.id
+                WHERE o.kind = 'delete' AND o.delete_day = ? AND o.state IN ('queued', 'in_flight')
+                  AND r.recovery_id = ? AND r.generation = ? AND r.revision = ?
+                ORDER BY o.id DESC LIMIT 1
+                """, arguments: [day.description, recovery.identity, generation, revision])
+        }
+        return try Int64.fetchOne(db, sql: """
             SELECT id FROM outbox_operation
             WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight', 'acknowledged')
             ORDER BY id DESC LIMIT 1
@@ -98,7 +133,7 @@ extension PhoneStore {
 
     /// Removes the area's points after setting the breaks `AreaDeleteHolds` finds for points held in
     /// batches; returns how many were removed and the held points to hold back from Send again.
-    private static func removePoints(inside circle: ZoneCircle, _ db: Database) throws -> (Int, Set<Int64>) {
+    private static func removePoints(inside circle: ZoneCircle, _ db: Database) throws -> (Int, [Int64: Bool]) {
         let ids = try pointIDs(inside: circle, db)
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
@@ -111,7 +146,40 @@ extension PhoneStore {
         for id in ids {
             try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
         }
-        return (ids.count, plan.held)
+        return (ids.count, Dictionary(uniqueKeysWithValues: plan.held.map { ($0, plan.removedGapHolds.contains($0)) }))
+    }
+
+    /// Finds safe carriers for a withdrawn fix on either side of an ambiguous time tie.
+    private static func breakCarriers(source: String, time: Int64, excluding id: Int64, zones: ZoneSet, _ db: Database) throws -> [Int64] {
+        let later = try Row.fetchCursor(db, sql: """
+            SELECT id, t_ms, lat, lon FROM point WHERE source = ? AND t_ms >= ? AND id != ?
+              AND upload_withdrawn = 0 ORDER BY t_ms
+            """, arguments: [source, time, id])
+        var ids: [Int64] = []
+        var carrierTime: Int64?
+        while let next = try later.next() {
+            let nextTime: Int64 = next["t_ms"]
+            if let carrierTime, nextTime > carrierTime, carrierTime > time { break }
+            guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
+            ids.append(next["id"])
+            carrierTime = nextTime
+        }
+        return ids
+    }
+
+    /// A Watch repair must not queue a covered or withdrawn carrier, even if it was already acknowledged.
+    static func markEligibleBreak(_ id: Int64, zones: ZoneSet, _ db: Database) throws {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT source, t_ms, lat, lon, upload_withdrawn FROM point WHERE id = ?
+            """, arguments: [id]) else { return }
+        let source: String = row["source"]
+        let covered = zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"]))
+        guard source == PointSource.watch.rawValue, covered, !(row["upload_withdrawn"] as Bool) else {
+            try markBreak(id, db)
+            return
+        }
+        let carriers = try breakCarriers(source: source, time: row["t_ms"], excluding: id, zones: zones, db)
+        for carrier in carriers { try markBreak(carrier, db) }
     }
 
     /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
@@ -121,7 +189,7 @@ extension PhoneStore {
     /// flag. Every change goes through here, so a point with the flag and no pending-upload row has had it
     /// acknowledged by the hub in an upload that carried it (#84).
     ///
-    /// A point in flight that an area delete holds back (`held_by`, the delete not refused) was judged as reaching
+    /// A point in flight that an area delete holds back (by a delete not refused) was judged as reaching
     /// the hub before that delete, so it is never left for `formBatch` (which skips held rows): it goes again in a
     /// batch of its own in the in-flight batch's place in the FIFO, ahead of the delete. Should that batch be
     /// refused, the hold keeps it out of Send again once the hub may have run the delete.
@@ -134,14 +202,10 @@ extension PhoneStore {
             // The next fix that can carry it: not withdrawn and outside every zone, since a covered fix already sent is
             // never queued again either. With none stored yet, the live stream owes the break.
             let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-            let later = try Row.fetchCursor(
-                db, sql: "SELECT id, lat, lon FROM point WHERE source = ? AND t_ms > ? AND upload_withdrawn = 0 ORDER BY t_ms",
-                arguments: [withdrawn["source"] as String, withdrawn["t_ms"] as Int64])
-            while let next = try later.next() {
-                guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
-                try markBreak(next["id"], db)
-                return
-            }
+            let time: Int64 = withdrawn["t_ms"]
+            let carriers = try breakCarriers(source: withdrawn["source"], time: time, excluding: id, zones: zones, db)
+            for carrier in carriers { try markBreak(carrier, db) }
+            if !carriers.isEmpty { return }
             if let stream = ZoneCoverage.stream(source: withdrawn["source"], watchInstall: withdrawn["watch_install"]) {
                 try FilterStateRows.oweBreak(stream, db)
             }
@@ -150,10 +214,9 @@ extension PhoneStore {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT p.break_before, u.point_id IS NOT NULL AS pending, o.state, o.created_ms,
                    COALESCE(o.order_key, o.id) AS place,
-                   u.held_by IS NOT NULL AND COALESCE(d.state, '') != 'quarantined' AS held
+                   \(heldByDelete(point: "p.id", excludingStates: "'quarantined'")) AS held
             FROM point p
             LEFT JOIN pending_upload u ON u.point_id = p.id LEFT JOIN outbox_operation o ON o.id = u.batch_id
-            LEFT JOIN outbox_operation d ON d.id = u.held_by
             WHERE p.id = ?
             """, arguments: [id]), !(row["break_before"] as Bool)
         else { return }

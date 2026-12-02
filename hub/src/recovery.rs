@@ -1,0 +1,484 @@
+//! Offline admission and local witness publication. This module does not open routes.
+//!
+//! The caller must obtain `TrustedHead` from a current independent authority that survives
+//! replacement of the database and journal. This type cannot prove its own freshness. The caller
+//! must serialize admission with writers and journal publication, and keep that exclusion until
+//! the admitted operation completes. The writer must publish a held tip to that authority before
+//! making the prepare durable and keep it held until the SQLite and journal commits are durable.
+
+#[cfg(unix)]
+pub mod replay;
+#[cfg(unix)]
+pub mod witness;
+
+#[cfg(all(test, unix))]
+mod crash_tests;
+
+use rusqlite::{Connection, OptionalExtension, types::ValueRef};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedHead {
+    pub identity: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub committed_hash: String,
+    /// The independently attested tip, including an outstanding prepare.
+    pub journal_tip: String,
+}
+
+/// Version 1 has a committed genesis at revision zero, then a prepare and matching commit
+/// for each consecutive revision. Each record links to its immediate predecessor. A prepare
+/// whose SQLite commit never happened may instead be followed by an abort record, which restates
+/// the predecessor revision and digest; the next prepare then reuses the aborted revision number.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Journal {
+    pub version: u32,
+    pub records: Vec<Record>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub identity: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub predecessor: Option<String>,
+    pub digest: String,
+    pub state: RecordState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<ImportUndoReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_receipt: Option<DeletionReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_receipt: Option<InputReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointKey {
+    pub device_id: String,
+    pub ts_ms: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputReceipt {
+    pub operation_id: String,
+    pub request_digest: String,
+    pub delta_digest: String,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub received: usize,
+    pub added: usize,
+    pub dropped_deleted: usize,
+    pub breaks: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletionReceipt {
+    pub operation_id: String,
+    pub request_digest: String,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub removed: Vec<PointKey>,
+    pub suppressed: Vec<PointKey>,
+    pub flags: Vec<UndoFlag>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportUndoReceipt {
+    pub operation_id: String,
+    pub source: String,
+    pub run: String,
+    pub requested: Vec<i64>,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub removed: Vec<i64>,
+    pub suppressed: Vec<i64>,
+    pub kept: Vec<i64>,
+    pub flags: Vec<UndoFlag>,
+}
+
+/// Aggregate committed input receipt. Private replay hashes and point contents stay in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InputReceiptSummary {
+    pub recovery_id: String,
+    pub operation_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub received: usize,
+    pub added: usize,
+    pub dropped_deleted: usize,
+    pub breaks: usize,
+}
+
+/// A proved delete outcome with no point keys, coordinates or geometry in its public shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionReceiptSummary {
+    pub identity: String,
+    pub operation_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub removed: usize,
+    pub suppressed: usize,
+    pub kept: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UndoFlag {
+    pub device_id: String,
+    pub ts_ms: i64,
+    pub source: String,
+    pub old_break: bool,
+    pub old_keep: bool,
+    pub new_break: bool,
+    pub new_keep: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordState {
+    Committed,
+    Prepared,
+    /// Settles an unacknowledged prepare without effect. It restates the predecessor's
+    /// identity, generation, revision and digest, and carries no receipt.
+    Aborted,
+}
+
+impl RecordState {
+    /// A record that can be the settled head of a journal: a commit or an abort.
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Self::Committed | Self::Aborted)
+    }
+}
+
+fn operation_id(record: &Record) -> Option<&str> {
+    record
+        .receipt
+        .as_ref()
+        .map(|r| r.operation_id.as_str())
+        .or_else(|| {
+            record
+                .deletion_receipt
+                .as_ref()
+                .map(|r| r.operation_id.as_str())
+        })
+        .or_else(|| {
+            record
+                .input_receipt
+                .as_ref()
+                .map(|r| r.operation_id.as_str())
+        })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    MissingTrustedHead,
+    MissingJournal,
+    MalformedJournal,
+    InvalidChain,
+    UnresolvedTail,
+    HeadMismatch,
+    MissingMarker,
+    MarkerMismatch,
+    StateMismatch,
+    DatabaseError,
+}
+
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Hashes a record's fixed-field JSON encoding, with a domain separator.
+pub fn record_hash(record: &Record) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-recovery-record-v1\0");
+    hash.update(serde_json::to_vec(record).expect("record serialization is infallible"));
+    hex(&hash.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Digest a stable logical snapshot, including canonical keys, every point field and tombstones.
+/// SQLite row IDs, caches and authentication are deliberately excluded. Value types and lengths
+/// are framed; binary ordering avoids locale or query-planner-dependent ordering. Callers that
+/// bind this to other database state must use the same read transaction and serialize writers.
+pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-recovery-state-v1\0");
+    for sql in [
+        "SELECT device_id, ts_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep, import_run FROM points ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+        "SELECT device_id, ts_ms, source FROM deleted_keys ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+    ] {
+        hash.update(b"table\0");
+        let mut stmt = conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            hash.update(b"row\0");
+            for i in 0..columns {
+                match row.get_ref(i)? {
+                    ValueRef::Null => hash.update([0]),
+                    ValueRef::Integer(n) => {
+                        hash.update([1]);
+                        hash.update(n.to_be_bytes());
+                    }
+                    ValueRef::Real(n) => {
+                        hash.update([2]);
+                        hash.update(n.to_bits().to_be_bytes());
+                    }
+                    ValueRef::Text(s) => {
+                        hash.update([3]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                    ValueRef::Blob(s) => {
+                        hash.update([4]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                }
+            }
+        }
+    }
+    hash_watch_privacy_gaps(conn, &mut hash)?;
+    Ok(hex(&hash.finalize()))
+}
+
+/// An empty table preserves the digest of an older, otherwise equivalent snapshot.
+fn hash_watch_privacy_gaps(conn: &Connection, hash: &mut Sha256) -> rusqlite::Result<()> {
+    let has_table = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_privacy_gap')",
+        [], |row| row.get::<_, bool>(0),
+    )?;
+    if !has_table {
+        return Ok(());
+    }
+    let mut statement = conn.prepare(
+        "SELECT device_id, t_ms FROM watch_privacy_gap ORDER BY device_id COLLATE BINARY, t_ms",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut first = true;
+    while let Some(row) = rows.next()? {
+        if first {
+            hash.update(b"watch-privacy-gaps\0");
+            first = false;
+        }
+        let device: String = row.get(0)?;
+        let time: i64 = row.get(1)?;
+        hash.update((device.len() as u64).to_be_bytes());
+        hash.update(device.as_bytes());
+        hash.update(time.to_be_bytes());
+    }
+    Ok(())
+}
+
+/// Verify the entire journal against a separately retained current head.
+pub fn verify_journal(
+    trusted: Option<&TrustedHead>,
+    journal: Option<&[u8]>,
+) -> Result<Journal, Held> {
+    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
+    let bytes = journal.ok_or(Held::MissingJournal)?;
+    let journal: Journal = serde_json::from_slice(bytes).map_err(|_| Held::MalformedJournal)?;
+    if journal.version != 1
+        || journal.records.is_empty()
+        || trusted.identity.is_empty()
+        || !valid_hash(&trusted.committed_hash)
+        || !valid_hash(&trusted.journal_tip)
+    {
+        return Err(Held::MalformedJournal);
+    }
+    if trusted.journal_tip != trusted.committed_hash {
+        return Err(Held::UnresolvedTail);
+    }
+    let genesis = &journal.records[0];
+    if genesis.identity != trusted.identity
+        || !valid_hash(&genesis.digest)
+        || genesis.revision != 0
+        || genesis.predecessor.is_some()
+        || !matches!(genesis.state, RecordState::Committed)
+    {
+        return Err(Held::InvalidChain);
+    }
+    if genesis.receipt.is_some()
+        || genesis.deletion_receipt.is_some()
+        || genesis.input_receipt.is_some()
+    {
+        return Err(Held::InvalidChain);
+    }
+    let mut operation_ids = std::collections::HashSet::new();
+    let mut last = genesis;
+    let mut last_hash = record_hash(genesis);
+    let mut records = journal.records[1..].iter();
+    while let Some(prepare) = records.next() {
+        let generation_valid = prepare.generation == last.generation
+            || last.generation.checked_add(1) == Some(prepare.generation);
+        if !matches!(prepare.state, RecordState::Prepared)
+            || prepare.identity != last.identity
+            || !valid_hash(&prepare.digest)
+            || last.revision.checked_add(1) != Some(prepare.revision)
+            || !generation_valid
+            || prepare.predecessor.as_deref() != Some(last_hash.as_str())
+        {
+            return Err(Held::InvalidChain);
+        }
+        if prepare.generation != last.generation
+            && (prepare.digest != last.digest
+                || prepare.receipt.is_some()
+                || prepare.deletion_receipt.is_some()
+                || prepare.input_receipt.is_some())
+        {
+            return Err(Held::InvalidChain);
+        }
+        if let Some(receipt) = &prepare.receipt {
+            if !crate::store::points::is_run_token(&receipt.operation_id)
+                || !crate::store::points::is_run_token(&receipt.run)
+                || !matches!(receipt.source.as_str(), "health" | "gpx" | "timeline")
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || receipt.requested.is_empty()
+                || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
+                || !receipt
+                    .requested
+                    .iter()
+                    .copied()
+                    .all(crate::api::delete_keys::valid_utc_key_millis)
+                || !receipt.requested.windows(2).all(|w| w[0] < w[1])
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
+        if let Some(receipt) = &prepare.deletion_receipt {
+            if prepare.receipt.is_some()
+                || !crate::store::points::is_run_token(&receipt.operation_id)
+                || !valid_hash(&receipt.request_digest)
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
+        if let Some(receipt) = &prepare.input_receipt {
+            if prepare.receipt.is_some()
+                || prepare.deletion_receipt.is_some()
+                || !crate::store::points::is_run_token(&receipt.operation_id)
+                || !valid_hash(&receipt.request_digest)
+                || !valid_hash(&receipt.delta_digest)
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || receipt.received > crate::api::ingest::MAX_FEATURES
+                || receipt
+                    .added
+                    .checked_add(receipt.dropped_deleted)
+                    .is_none_or(|n| n > receipt.received)
+                || receipt.breaks > receipt.received
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
+        let Some(commit) = records.next() else {
+            return Err(Held::UnresolvedTail);
+        };
+        let prepare_hash = record_hash(prepare);
+        match commit.state {
+            RecordState::Committed => {
+                if commit.identity != prepare.identity
+                    || commit.generation != prepare.generation
+                    || commit.revision != prepare.revision
+                    || commit.receipt != prepare.receipt
+                    || commit.deletion_receipt != prepare.deletion_receipt
+                    || commit.input_receipt != prepare.input_receipt
+                    || commit.digest != prepare.digest
+                    || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
+                {
+                    return Err(Held::InvalidChain);
+                }
+            }
+            RecordState::Aborted => {
+                // Only an ordinary revision can be aborted; the abort restates its predecessor.
+                if prepare.generation != last.generation
+                    || commit.identity != last.identity
+                    || commit.generation != last.generation
+                    || commit.revision != last.revision
+                    || commit.digest != last.digest
+                    || commit.receipt.is_some()
+                    || commit.deletion_receipt.is_some()
+                    || commit.input_receipt.is_some()
+                    || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
+                {
+                    return Err(Held::InvalidChain);
+                }
+                // The aborted operation never took effect, so its ID is free for the retry.
+                if let Some(id) = operation_id(prepare) {
+                    operation_ids.remove(id);
+                }
+            }
+            RecordState::Prepared => return Err(Held::InvalidChain),
+        }
+        last = commit;
+        last_hash = record_hash(commit);
+    }
+    if trusted.revision != last.revision
+        || trusted.generation != last.generation
+        || last_hash != trusted.committed_hash
+    {
+        return Err(Held::HeadMismatch);
+    }
+    Ok(journal)
+}
+
+/// Checks supplied journal bytes against a separately trusted head, then binds the marker and
+/// logical state in one SQLite read transaction. No proof means held, including a missing table.
+pub fn admit(
+    conn: &mut Connection,
+    trusted: Option<&TrustedHead>,
+    journal: Option<&[u8]>,
+) -> Result<TrustedHead, Held> {
+    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
+    let journal = verify_journal(Some(trusted), journal)?;
+    let last = journal.records.last().ok_or(Held::InvalidChain)?;
+    verify_binding(conn, last)?;
+    Ok(trusted.clone())
+}
+
+/// Bind a database to a committed record already verified on an anchored journal.
+pub(crate) fn verify_binding(conn: &mut Connection, record: &Record) -> Result<(), Held> {
+    let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
+    let marker: Option<(String, i64, i64, String)> = tx
+        .query_row(
+            "SELECT identity, generation, revision, digest FROM recovery_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|_| Held::DatabaseError)?;
+    let (identity, generation, revision, digest) = marker.ok_or(Held::MissingMarker)?;
+    if identity != record.identity
+        || u64::try_from(generation).ok() != Some(record.generation)
+        || u64::try_from(revision).ok() != Some(record.revision)
+        || digest != record.digest
+    {
+        return Err(Held::MarkerMismatch);
+    }
+    if logical_digest(&tx).map_err(|_| Held::DatabaseError)? != digest {
+        return Err(Held::StateMismatch);
+    }
+    tx.commit().map_err(|_| Held::DatabaseError)?;
+    Ok(())
+}

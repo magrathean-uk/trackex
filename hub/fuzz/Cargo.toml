@@ -1,0 +1,59 @@
+# cargo-fuzz targets for the hub's untrusted wire decoders. Separate workspace, nightly only:
+#   cargo +nightly fuzz run <target>
+# Seeds: cargo run --example make_seeds (stable) writes synthetic inputs under corpus/.
+[package]
+name = "trackex-hub-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+hub = { package = "trackex-hub", path = ".." }
+libfuzzer-sys = "0.4"
+rusqlite = { version = "0.42", features = ["bundled"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt"] }
+tower = { version = "0.5", features = ["util"] }
+
+[[bin]]
+name = "ingest_overland"
+path = "fuzz_targets/ingest_overland.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ingest_routes"
+path = "fuzz_targets/ingest_routes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "timestamp"
+path = "fuzz_targets/timestamp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_journal"
+path = "fuzz_targets/recovery_journal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "delete_bodies"
+path = "fuzz_targets/delete_bodies.rs"
+test = false
+doc = false
+bench = false

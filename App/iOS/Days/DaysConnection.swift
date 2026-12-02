@@ -39,8 +39,11 @@ enum DaysStateText {
     }
 
     /// The unavailable message when nothing could be read and nothing is saved.
-    static func unavailable(offline: Bool) -> Message {
-        offline
+    static func unavailable(offline: Bool, recoveryHeld: Bool = false) -> Message {
+        if recoveryHeld {
+            return Message(symbol: "lock.shield", title: "History is held", detail: "Trackex could not verify the hub’s recovery.")
+        }
+        return offline
             ? Message(symbol: "wifi.slash", title: "Offline", detail: "No saved days on this iPhone.")
             : Message(symbol: "wifi.exclamationmark", title: "Hub unreachable", detail: "Days could not be loaded.")
     }
@@ -50,6 +53,7 @@ enum DaysStateText {
         switch cause {
         case .slow: "Hub catching up"
         case .unreachable: offline ? "Offline" : "Hub unreachable"
+        case .recoveryHeld: "History is held"
         case .notPaired, .unauthorized, .pinMismatch: "Pairing needed"
         }
     }
@@ -58,7 +62,7 @@ enum DaysStateText {
     static func needsPairing(_ cause: HistoryCacheCause) -> Bool {
         switch cause {
         case .notPaired, .unauthorized, .pinMismatch: true
-        case .slow, .unreachable: false
+        case .slow, .unreachable, .recoveryHeld: false
         }
     }
 
@@ -74,9 +78,13 @@ enum DaysStateText {
 enum DaysUITest {
     static let argument = "-trackexUITestDays"
 
+    static var mode: DaysUITestHistory.Mode? {
+        UITestArguments.value(of: argument).flatMap(DaysUITestHistory.Mode.init(rawValue:))
+    }
+
     /// The history Days reads: `base`, or the override's stand-in.
     static func history(_ base: any HistoryReading) -> any HistoryReading {
-        guard let raw = UITestArguments.value(of: argument), let mode = DaysUITestHistory.Mode(rawValue: raw) else { return base }
+        guard let mode else { return base }
         return DaysUITestHistory(base: base, mode: mode)
     }
 }

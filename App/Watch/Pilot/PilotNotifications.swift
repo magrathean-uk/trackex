@@ -7,7 +7,7 @@ import WatchKit
 @MainActor
 final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let reArmIdentifier = "trackex.rearm"
-    /// Pending while armed and pushed forward by the running app; it fires only if the app stopped running.
+    /// Pending during active recording and pushed forward while the recording app runs.
     nonisolated static let deadManIdentifier = "trackex.rearm.check"
 
     /// The re-arm notification was tapped (the tap opens the app).
@@ -68,8 +68,8 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// otherwise the error text.
     func scheduleDeadMan(after seconds: TimeInterval) async -> String? {
         let content = UNMutableNotificationContent()
-        content.title = "Trackex needs re-arming"
-        content.body = "Watch tracking has stopped. Tap to start it again."
+        content.title = "Check Trackex recording"
+        content.body = "Open Trackex to check that Watch recording is still running."
         content.sound = .default
         let trigger = UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
         return await post(Self.deadManIdentifier, content, trigger: trigger)
@@ -115,11 +115,19 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let identifier = response.notification.request.identifier
+        let isReArm = identifier == Self.reArmIdentifier || identifier == Self.deadManIdentifier
         let opened = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        guard identifier == Self.reArmIdentifier || identifier == Self.deadManIdentifier, opened else { return }
-        await MainActor.run { self.onReArmTapped?() }
+        // Keep the system's notification-response completion on the UI actor too.
+        nonisolated(unsafe) let completeOnMain = completionHandler
+        Task { @MainActor in
+            defer { completeOnMain() }
+            if isReArm && opened { onReArmTapped?() }
+        }
     }
 
     nonisolated func userNotificationCenter(

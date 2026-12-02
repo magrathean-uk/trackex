@@ -79,8 +79,45 @@ actor ScriptedHub: HubAPI {
         case deleteKeys(PointSource, Int)
     }
 
+    private var recoveryStatus: HubHistoryStatus = .legacy
+    private var recoveryError: HubError?
+    private var recoveryKnown = false
+    private var recoveryReceipts: [String: HubDeletionReceipt] = [:]
+    private var recoveryInputReceipts: [String: HubInputReceipt] = [:]
+    private(set) var deletionBindings: [HubRecoveryMutation] = []
+    private(set) var inputBindings: [HubRecoveryMutation] = []
+    private(set) var inputReceiptQueries: [String] = []
+
+    func setRecovery(_ status: HubHistoryStatus, known: Bool = true) {
+        recoveryStatus = status
+        recoveryKnown = known
+        recoveryError = nil
+    }
+
+    func setRecoveryError(_ error: HubError, known: Bool = false) {
+        recoveryError = error
+        recoveryKnown = known
+    }
+
+    func historyStatus() async throws -> HubHistoryStatus {
+        if let recoveryError { throw recoveryError }
+        return recoveryStatus
+    }
+
+    func managedHistoryKnown() async -> Bool { recoveryKnown }
+
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? {
+        recoveryReceipts[operationID]
+    }
+
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? {
+        inputReceiptQueries.append(operationID)
+        return recoveryInputReceipts[operationID]
+    }
+
     private var replies: [Reply] = []
     private(set) var calls: [Call] = []
+    private(set) var submittedWatchPrivacyGaps: [[WatchPrivacyGap]] = []
     private(set) var stored: [HubKey: Point] = [:]
     /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
     private(set) var undoneKeys: Set<UndoneKey> = []
@@ -162,6 +199,19 @@ actor ScriptedHub: HubAPI {
         if case .applyThenLose = reply { throw SimulatedCrash() }
     }
 
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        submittedWatchPrivacyGaps.append(watchPrivacyGaps)
+        let binding = HubRecoveryMutation.current
+        if let binding { inputBindings.append(binding) }
+        do {
+            try await ingest(points, identity: identity)
+        } catch is SimulatedCrash {
+            if let binding { recoveryInputReceipts[binding.operationID] = try syntheticInputReceipt(binding, count: points.count) }
+            throw SimulatedCrash()
+        }
+        if let binding { recoveryInputReceipts[binding.operationID] = try syntheticInputReceipt(binding, count: points.count) }
+    }
+
     /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.
     func landLate() {
         for (points, identity) in late {
@@ -186,6 +236,13 @@ actor ScriptedHub: HubAPI {
     func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
         let reply = await receive(.deleteKeys(source, timestamps.count))
         if case .fail(let error) = reply { throw error }
+        if case .managed(let current) = recoveryStatus {
+            guard let binding = HubRecoveryMutation.current, binding.position.identity == current.identity,
+                  binding.position.generation == current.generation, binding.position.revision <= current.revision else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
+            }
+            deletionBindings.append(binding)
+        }
         var deleted = 0
         var kept = 0
         for t in timestamps {
@@ -200,6 +257,10 @@ actor ScriptedHub: HubAPI {
             }
             undoneKeys.insert(named)
         }
+        if case .managed(let current) = recoveryStatus, let binding = HubRecoveryMutation.current {
+            try recordRecoveryDelete(binding, revision: current.revision + 1, removed: deleted,
+                                     suppressed: timestamps.count - kept, kept: kept)
+        }
         if case .applyThenLose = reply { throw SimulatedCrash() }
         return DeleteKeysReply(deleted: deleted, kept: kept)
     }
@@ -207,10 +268,33 @@ actor ScriptedHub: HubAPI {
     private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {
         let reply = await receive(call)
         if case .fail(let error) = reply { throw error }
+        if case .managed(let current) = recoveryStatus {
+            guard let binding = HubRecoveryMutation.current, binding.position == current else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
+            }
+            deletionBindings.append(binding)
+        }
         let keys = stored.filter { matching($0.value) }.map(\.key)
         for key in keys { stored[key] = nil }
+        if let binding = HubRecoveryMutation.current {
+            try recordRecoveryDelete(binding, revision: binding.position.revision + 1,
+                                     removed: keys.count, suppressed: keys.count, kept: 0)
+        }
         if case .applyThenLose = reply { throw SimulatedCrash() }
         return keys.count
+    }
+
+    private func recordRecoveryDelete(
+        _ binding: HubRecoveryMutation, revision: UInt64, removed: Int, suppressed: Int, kept: Int
+    ) throws {
+        let data = try JSONSerialization.data(withJSONObject: [
+            "recovery_id": binding.position.identity, "operation_id": binding.operationID,
+            "generation": binding.position.generation, "revision": revision,
+            "removed": removed, "suppressed": suppressed, "kept": kept
+        ])
+        recoveryReceipts[binding.operationID] = try JSONDecoder().decode(HubDeletionReceipt.self, from: data)
+        recoveryStatus = .managed(.init(identity: binding.position.identity,
+                                        generation: binding.position.generation, revision: revision))
     }
 
     var ingestCalls: Int { calls.count { if case .ingest = $0 { true } else { false } } }

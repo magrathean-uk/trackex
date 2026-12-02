@@ -3,6 +3,42 @@ import XCTest
 // MARK: First run
 
 extension TrackexAppUITests {
+    /// Runs before the sample and pairing walks, and returns the fresh installation to Welcome.
+    func testAccessibilityFirstUseCapture() {
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+            "-trackexUITestReduceMotion", "on",
+            "-trackexUITestLocationRequest", "denied"
+        ]
+        app.launch()
+
+        let primary = app.buttons["onboarding.primary"]
+        let sample = app.buttons["onboarding.sample"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 30), "Welcome is reachable at the largest text size")
+        XCTAssertTrue(sample.isHittable)
+        XCTAssertEqual(primary.label, "Get started")
+        XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
+        designShot(app, "design-welcome-large-text-reduce-motion")
+
+        primary.tap()
+        let allowLocation = NSPredicate(format: "label == %@", "Allow location")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: allowLocation, evaluatedWith: primary)], timeout: 10), .completed)
+        primary.tap()
+        let denied = app.staticTexts.matching(identifier: "onboarding.title").firstMatch
+        let deniedTitle = NSPredicate(format: "label == %@", "Allow background tracking")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: deniedTitle, evaluatedWith: denied)], timeout: 10), .completed)
+        XCTAssertEqual(primary.label, "Open Settings")
+        XCTAssertTrue(primary.isHittable)
+        XCTAssertTrue(app.buttons["onboarding.secondary"].isHittable, "Continue anyway stays available")
+        designShot(app, "design-onboarding-location-denied")
+
+        let back = app.buttons["onboarding.back"]
+        XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(sample.waitForExistence(timeout: 10), "The following first-run tests start at Welcome")
+    }
+
     /// A first run through all eight pages (`walkOnboarding`), pairing on Connect, ending on the tab bar.
     func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) {
         let (typed, seen) = walkOnboarding(app, invite: invite, shots: shots)
@@ -48,8 +84,11 @@ extension TrackexAppUITests {
         let secondary = app.buttons["onboarding.secondary"]
         switch step {
         case 1:
-            // Welcome offers sample data beside "Get started" (App Review needs a way in without a hub).
-            XCTAssertTrue(app.buttons["onboarding.sample"].exists, "Welcome offers Try with sample data")
+            let sample = app.buttons["onboarding.sample"]
+            XCTAssertEqual(sample.label, "Try with sample data")
+            XCTAssertGreaterThanOrEqual(sample.frame.height, 44)
+            XCTAssertEqual(primary.label, "Get started")
+            XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
             if primary.exists, primary.isEnabled { primary.tap() }
         case 2:
             // "Continue anyway": the system Location prompt never shows.

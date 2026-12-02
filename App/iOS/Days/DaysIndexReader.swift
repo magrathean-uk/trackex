@@ -3,6 +3,18 @@ import TrackexCore
 import TrackexUI
 
 extension DaysModel {
+    var months: [DaysMonth] { DaysMonth.groups(days) }
+    var isSaved: Bool { origin == .cache }
+
+    func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary {
+        DaysSummary(days: days, today: today, calendar: .current)
+    }
+
+    /// Years with an uncovered or changed row whose thumbnail needs geometry, newest first.
+    static func yearsNeedingTracks(_ days: [DaySummary], readWith summaries: [LocalDay: DaySummary]) -> [Int] {
+        Set(days.filter { summaries[$0.date] != $0 }.map(\.date.year)).sorted(by: >)
+    }
+
     /// The whole day index in one read and one saved copy, so a new year or decade never needs a window
     /// that was not saved. Every `LocalDay` lies in it.
     static let wholeIndex = (LocalDay(year: 1, month: 1, day: 1)!, LocalDay(year: 9999, month: 12, day: 31)!)
@@ -18,6 +30,12 @@ extension DaysModel {
 /// Reads the Days index from the history: the whole range at once, or an older hub's windows.
 @MainActor
 struct DaysIndexReader {
+    struct Read {
+        let value: HistoryValue<[DaySummary]>?
+        let windows: Bool
+        var recoveryHeld = false
+    }
+
     let history: any HistoryReading
     let today: @MainActor () -> LocalDay
 
@@ -25,13 +43,16 @@ struct DaysIndexReader {
     /// refusal is not remembered past this read, so a hub updated since is asked for the whole range again at
     /// the next load (one cheap 400 at most per load against an older hub). Nil when any part failed: a missing
     /// window would make partial records. `windows` says whether this read used them.
-    func read() async -> (value: HistoryValue<[DaySummary]>?, windows: Bool) {
+    func read() async -> Read {
         do {
-            return (try await history.days(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1), false)
+            let value = try await history.days(from: DaysModel.wholeIndex.0, to: DaysModel.wholeIndex.1)
+            return Read(value: value, windows: false)
         } catch HubError.rejected(let status, _, _) where status == 400 {
             // An older hub: read its windows below.
+        } catch let error as HubError where error.holdsRecoveredHistory {
+            return Read(value: nil, windows: false, recoveryHeld: true)
         } catch {
-            return (nil, false)
+            return Read(value: nil, windows: false)
         }
         let history = history
         let windows = DaysModel.olderHubWindows(today: today())
@@ -50,7 +71,7 @@ struct DaysIndexReader {
             // In date order, whatever order they arrived in.
             return parts.sorted { $0.key < $1.key }.map(\.value)
         }
-        return (parts.map(Self.joined), true)
+        return Read(value: parts.map(Self.joined), windows: true)
     }
 
     /// The saved copy of the index read `read` would make, without asking the hub: the whole range, else an

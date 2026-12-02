@@ -35,7 +35,7 @@ import TrackexCore
         #expect(try await store.batchPoints(batch.id).count == 2)
 
         try await store.releaseHandoff(batch.id)
-        let resent = try store.withCurrentBatch(batch.id) { $0.points }
+        let resent = try store.withCurrentBatch(batch.id) { $0 }
         #expect(resent.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
         // The fix outside stays queued with its break (the zone write moved it out of the batch then in flight).
         let pending = try await store.pendingPoints()
@@ -81,7 +81,7 @@ import TrackexCore
         _ = try store.withCurrentBatch(batch.id) { $0 }
         // The transport ended without telling the store (a process that died): the mark is still set.
         try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
-        #expect(try store.withCurrentBatch(batch.id) { $0.points }.isEmpty)
+        #expect(try store.withCurrentBatch(batch.id) { $0 }.isEmpty)
     }
 
     @Test func aNewProcessHandsOffOnlyTheBatchesALiveTaskHolds() async throws {

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexStore
 @testable import TrackexHubClient
 
 private let pairReply = """
@@ -9,12 +10,14 @@ private let pairReply = """
 """
 
 /// A paired client in front of a stub that answers every non-pairing request with `responder`.
-private func paired(_ responder: @escaping TLSStub.Responder) async throws -> (HubClient, TLSStub) {
+func paired(
+    secure: InMemorySecureItemStore = InMemorySecureItemStore(), _ responder: @escaping TLSStub.Responder
+) async throws -> (HubClient, TLSStub) {
     let certificate = try StubCertificate.hub.get()
     let stub = try await TLSStub(certificate: certificate) { request in
         request.path == "/v1/pair" ? .json(200, pairReply) : responder(request)
     }
-    let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+    let client = HubClient(secureStore: secure, requestTimeout: 5)
     let invitation = HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
                                    expiresAt: Date(timeIntervalSinceNow: 600))
     _ = try await client.pair(invitation, deviceName: "G iPhone")
@@ -52,12 +55,80 @@ struct HubClientRequestTests {
     /// DEC-059: a watch point goes out under the watch install it came from.
     @Test func ingestSendsWatchPointsUnderTheirWatchInstall() async throws {
         let (client, stub) = try await paired { _ in .file(200, fixture("hub/valid/ingest-ok--reply.json")) }
-        let watch = samplePoint(source: .watch)
+        var watch = samplePoint(source: .watch)
+        watch.uploadDeviceID = "watch-1"
         let points = [samplePoint(), watch, samplePoint(source: .health)]
-        try await client.ingest(points, identity: UploadIdentity(install: "install-1", watchInstalls: [watch.timestamp: "watch-1"]))
+        try await client.ingest(points, identity: UploadIdentity(install: "install-1"))
         let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
-        #expect(records.map(\.point) == points)
         #expect(records.map(\.deviceID) == ["install-1", "watch-1", "import"])
+    }
+
+    @Test func foregroundSplitPreservesEqualTimeWatchInstallsAndLegacyFallback() async throws {
+        let (client, stub) = try await paired { request in
+            if request.path == "/v1/history/status" {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+            }
+            let count = (try? OverlandCodec.decode(request.body).count) ?? 0
+            return count == 3
+                ? .json(422, #"{"error":{"code":"invalid_feature","message":"split"}}"#)
+                : .json(200, #"{"result":"ok"}"#)
+        }
+        let store = try PhoneStore.inMemory()
+        let watch = samplePoint(source: .watch)
+        let installs = [UUID(), UUID()]
+        // A Watch point stored without a Watch origin models a legacy row with null watch_install.
+        #expect(try await store.pointSink.commit([watch], origin: .phone, endOfStream: true).stored == 1)
+        for install in installs {
+            let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            #expect(try await store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
+        }
+        let expected = Set(installs.map(\.uuidString) + ["phone-install"])
+        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
+        await outbox.flush()
+
+        let requests = stub.requests.filter { $0.path == "/v1/ingest/overland" }
+        #expect(requests.count == 3)
+        #expect(stub.requests.filter { $0.path == "/v1/history/status" }.count == 1)
+        let original = try OverlandCodec.decode(try #require(requests.first).body)
+        #expect(original.count == 3)
+        #expect(original.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        #expect(Set(original.map(\.deviceID)) == expected)
+        let repacked = try requests.dropFirst().flatMap { try OverlandCodec.decode($0.body) }
+        #expect(repacked.count == 3)
+        #expect(repacked.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        #expect(Set(repacked.map(\.deviceID)) == expected)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    @Test func anUnverifiedQueueChecksTheProtocolBeforeSendingAnyInput() async throws {
+        let (client, stub) = try await paired { _ in
+            .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "fixture-recovery-id", "Trackex-Restore-Generation": "0", "Trackex-History-Revision": "0"
+            ])
+        }
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit([samplePoint()], origin: .phone, endOfStream: true)
+        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
+        await outbox.flush()
+
+        #expect(stub.requests.map(\.path) == ["/v1/pair", "/v1/history/status"])
+        #expect(try await store.operations().first?.errorCode == "input_recovery_unproved")
+        #expect(try await store.pendingPoints().count == 1)
+    }
+
+    @Test func ingestPreservesEachRescuedRecordsDeviceID() async throws {
+        let (client, stub) = try await paired { _ in .json(200, #"{"result":"ok"}"#) }
+        var watchA = samplePoint(source: .watch)
+        watchA.uploadDeviceID = "watch-a"
+        var watchB = watchA
+        watchB.uploadDeviceID = "watch-b"
+        var phone = samplePoint(source: .phone)
+        phone.uploadDeviceID = "old-phone"
+        var imported = samplePoint(source: .gpx)
+        imported.uploadDeviceID = "old-import"
+        try await client.ingest([watchA, watchB, phone, imported], identity: UploadIdentity(install: "new-phone"))
+        let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
+        #expect(records.map(\.deviceID) == ["watch-a", "watch-b", "old-phone", "old-import"])
     }
 
     @Test(arguments: ["ingest-ok--not-ok.json", "ingest-ok--extra-member.json"])
@@ -225,6 +296,9 @@ struct HubClientRequestTests {
         }
     }
 
+}
+
+extension HubClientRequestTests {
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

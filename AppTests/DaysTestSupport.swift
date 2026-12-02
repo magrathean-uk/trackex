@@ -15,6 +15,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         var savedRanges: [(LocalDay, LocalDay)]?
         var tracks: [DayTrack] = []
         var daysFail = false
+        var recoveryHeld = false
         var tracksFail = false
         var circlesFail = false
         var circles: [ZoneCircle] = []
@@ -36,6 +37,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     }
     var tracks: [DayTrack] { get { lock.withLock { state.tracks } } set { lock.withLock { state.tracks = newValue } } }
     var daysFail: Bool { get { lock.withLock { state.daysFail } } set { lock.withLock { state.daysFail = newValue } } }
+    var recoveryHeld: Bool { get { lock.withLock { state.recoveryHeld } } set { lock.withLock { state.recoveryHeld = newValue } } }
     var tracksFail: Bool { get { lock.withLock { state.tracksFail } } set { lock.withLock { state.tracksFail = newValue } } }
     var circlesFail: Bool { get { lock.withLock { state.circlesFail } } set { lock.withLock { state.circlesFail = newValue } } }
     var refuseLongRanges: Bool {
@@ -87,6 +89,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
             return (state.daysFail, state.index, state.holdIndexAfterRead)
         }
         if holdAfter { await park() }
+        if recoveryHeld { throw HubError.server(status: 503, code: "history_unavailable") }
         if fail { throw Failed() }
         return HistoryValue(value: index.filter { start <= $0.date && $0.date <= end }, origin: .hub, fetchedAt: Date())
     }

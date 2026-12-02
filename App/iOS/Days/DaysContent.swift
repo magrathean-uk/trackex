@@ -23,7 +23,7 @@ struct DaysContent: View {
                 case .loading:
                     DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
                 case .failed:
-                    let message = DaysStateText.unavailable(offline: days.offline)
+                    let message = DaysStateText.unavailable(offline: days.offline, recoveryHeld: days.recoveryHeld)
                     DaysMessage(
                         identifier: "days.unavailable", symbol: message.symbol, title: message.title,
                         detail: message.detail, retry: { retry() })
@@ -44,7 +44,8 @@ struct DaysContent: View {
         .onChange(of: days.revision) {
             guard announceNext else { return }
             announceNext = false
-            let text = days.phase == .failed ? DaysStateText.unavailable(offline: days.offline).title : "Days updated"
+            let message = DaysStateText.unavailable(offline: days.offline, recoveryHeld: days.recoveryHeld)
+            let text = days.phase == .failed ? message.title : "Days updated"
             AccessibilityNotification.Announcement(text).post()
         }
         .accessibilityIdentifier("days.list")

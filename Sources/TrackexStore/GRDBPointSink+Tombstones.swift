@@ -25,6 +25,20 @@ extension GRDBPointSink {
         return (kept, gaps + open.values)
     }
 
+    static func applyAreaGaps(
+        _ gaps: [Point], watchInstall: String?, state: inout ZoneFilterState, receipt: inout PointSinkReceipt, _ db: Database
+    ) throws {
+        for gap in gaps {
+            if gap.source == .watch, let watchInstall {
+                if try WatchPrivacyGapRows.record(install: watchInstall, after: gap.timestamp.storeMilliseconds, db) {
+                    receipt.queuedGapCarrier = true
+                }
+            } else {
+                try breakAfter(gap, state: &state, db)
+            }
+        }
+    }
+
     /// A point an area tombstone dropped lay between its neighbours, and the hub never saw it, so the next point
     /// of its source must start a new segment or the hub joins the two across the deleted area (#19): the
     /// stream's held point when that comes first (it is stored by a later commit), otherwise the next stored
@@ -33,20 +47,34 @@ extension GRDBPointSink {
         let after = gap.timestamp.storeMilliseconds
         // With nothing of the source before it, there is no line to break.
         guard try Bool.fetchOne(
-            db, sql: "SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND t_ms < ?)",
-            arguments: [gap.source.rawValue, after]) ?? false
+            db, sql: "SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND (t_ms < ? OR (source = 'watch' AND t_ms = ?)))",
+            arguments: [gap.source.rawValue, after, after]) ?? false
         else { return }
-        let next = try Row.fetchOne(
-            db, sql: "SELECT id, t_ms FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 1",
-            arguments: [gap.source.rawValue, after])
+        let next = try Row.fetchAll(db, sql: """
+            SELECT id, t_ms FROM point WHERE source = ? AND t_ms IN (
+                SELECT MIN(t_ms) FROM point WHERE source = ? AND (t_ms > ? OR (source = 'watch' AND t_ms = ?))
+                UNION SELECT MIN(t_ms) FROM point WHERE source = ? AND t_ms > ?)
+            ORDER BY t_ms
+            """, arguments: [gap.source.rawValue, gap.source.rawValue, after, after, gap.source.rawValue, after])
         if var held = state.held, held.source == gap.source {
             let heldMs = held.timestamp.storeMilliseconds
-            if heldMs > after, next.map({ heldMs < ($0["t_ms"] as Int64) }) ?? true {
+            let watch = gap.source == .watch
+            let later = next.first { ($0["t_ms"] as Int64) > after }
+            let precedesLater = later.map {
+                let nextMs: Int64 = $0["t_ms"]
+                return heldMs < nextMs || (watch && heldMs == nextMs)
+            } ?? true
+            if heldMs > after || (watch && heldMs == after), precedesLater {
                 held.breakBefore = true
                 state.held = held
-                return
+                if heldMs > after && next.allSatisfy({ ($0["t_ms"] as Int64) > heldMs }) { return }
             }
         }
-        if let id: Int64 = next?["id"] { try PhoneStore.markBreak(id, db) }
+        if gap.source == .watch {
+            let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+            for row in next { try PhoneStore.markEligibleBreak(row["id"], zones: zones, db) }
+        } else {
+            for row in next { try PhoneStore.markBreak(row["id"], db) }
+        }
     }
 }

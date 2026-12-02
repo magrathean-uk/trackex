@@ -2,9 +2,9 @@
 
 import SwiftUI
 
-// The Trackex palette (docs/design/DESIGN.md, "Colour tokens"). The app is dark
-// only: every colour set in Colors.xcassets holds one value, used for every
-// appearance. The hex values live in the colour sets, nowhere else in Swift.
+// The Trackex palette (docs/design/DESIGN.md, "Colour tokens"). Colour sets
+// resolve the appearance for native chrome. The dark map and its route palette
+// keep fixed colours. Component values live in Colors.xcassets.
 
 public extension Color {
     // Surfaces and text.
@@ -16,14 +16,18 @@ public extension Color {
     static let textSecondary = Color("TextSecondary", bundle: .module)
     /// Hints, disabled, axis labels; never for essential text.
     static let textTertiary = Color("TextTertiary", bundle: .module)
-    /// White at 8 %: separators and the floating-surface border.
+    /// Appearance-aware separator and floating-surface border at 8%.
     static let hairline = Color("Hairline", bundle: .module)
 
     // Accent, route and status.
     /// The accent: primary buttons, selected chips, active toggles, zone rings.
     static let trackexAccent = Color("TrackexAccent", bundle: .module)
-    /// Text and glyphs on any accent or status fill.
+    /// Ink for a text action on a neutral surface.
+    static let trackexActionInk = Color("TrackexActionInk", bundle: .module)
+    /// Text and glyphs on the amber primary fill.
     static let onFill = Color("OnFill", bundle: .module)
+    /// Text and glyphs on a filled error action.
+    static let onErrorFill = Color("OnErrorFill", bundle: .module)
     /// The all-time glow colour.
     static let routeGlow = Color("RouteGlow", bundle: .module)
     /// Something waits: unsent points, pending deletion, cached map, notifications off.

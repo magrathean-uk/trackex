@@ -1,7 +1,7 @@
 import GRDB
 
-/// The phone store's numbered migrations. A migration is never edited once released; a schema
-/// change is a new numbered migration appended at the end.
+// The phone store's numbered migrations are immutable once released; append schema changes.
+// swiftlint:disable:next type_body_length
 enum Schema {
     static let zoneRecordsMigration = "0016-zone-records"
 
@@ -11,7 +11,8 @@ enum Schema {
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
-        "0021-outbox-landing-window"
+        "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
+        "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -287,7 +288,79 @@ enum Schema {
             try db.execute(sql: "ALTER TABLE point ADD COLUMN upload_withdrawn INTEGER NOT NULL DEFAULT 0")
         }
         registerOutboxMigrations(&m)
+        registerIdentityAndPurgeMigrations(&m)
+        registerRecoveryDeleteMigration(&m)
+        registerWatchPrivacyGapMigration(&m)
+        registerManagedInputMigration(&m)
         return m
+    }
+}
+
+extension Schema {
+    private static func registerIdentityAndPurgeMigrations(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0022-watch-point-identity") { db in
+            // GRDB defers foreign-key checks while rebuilding, then validates before committing.
+            let sequence = try Int64.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name = 'point'")
+            try db.execute(sql: """
+                CREATE TABLE point_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    t_ms INTEGER NOT NULL, utc_offset_min INTEGER NOT NULL, day TEXT NOT NULL,
+                    lat REAL NOT NULL, lon REAL NOT NULL, altitude REAL,
+                    horizontal_accuracy REAL NOT NULL, speed REAL NOT NULL, course REAL NOT NULL,
+                    source TEXT NOT NULL, event TEXT, synthetic INTEGER NOT NULL,
+                    break_before INTEGER NOT NULL, keep INTEGER NOT NULL, import_id INTEGER,
+                    watch_install TEXT, upload_withdrawn INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO point_new (
+                    id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course,
+                    source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn
+                )
+                SELECT id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course,
+                       source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn
+                FROM point;
+                DROP TABLE point;
+                ALTER TABLE point_new RENAME TO point;
+                CREATE INDEX point_day ON point(day);
+                CREATE INDEX point_lat_lon ON point(lat, lon);
+                CREATE INDEX point_import ON point(import_id) WHERE import_id IS NOT NULL;
+                CREATE INDEX point_time_source ON point(t_ms, source);
+                CREATE UNIQUE INDEX point_identity_unknown ON point(t_ms, source)
+                    WHERE source != 'watch' OR watch_install IS NULL;
+                CREATE UNIQUE INDEX point_identity_watch ON point(t_ms, source, watch_install)
+                    WHERE source = 'watch' AND watch_install IS NOT NULL;
+                """)
+            if let sequence {
+                try db.execute(sql: "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'point'", arguments: [sequence])
+                try db.execute(sql: """
+                    INSERT INTO sqlite_sequence (name, seq) SELECT 'point', ?
+                    WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'point')
+                    """, arguments: [sequence])
+            }
+        }
+        m.registerMigration("0023-area-delete-holds") { db in
+            try db.execute(sql: """
+                CREATE TABLE area_delete_hold (
+                    point_id INTEGER NOT NULL REFERENCES pending_upload(point_id) ON DELETE CASCADE,
+                    operation_id INTEGER NOT NULL, removed_gap INTEGER NOT NULL CHECK (removed_gap IN (0, 1)),
+                    PRIMARY KEY (point_id, operation_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX area_delete_hold_operation ON area_delete_hold(operation_id);
+                INSERT INTO area_delete_hold (point_id, operation_id, removed_gap)
+                SELECT point_id, held_by, 1 FROM pending_upload WHERE held_by IS NOT NULL;
+                """)
+        }
+    }
+
+    private static func registerRecoveryDeleteMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0024-recovery-deletes") { db in
+            try db.execute(sql: """
+                CREATE TABLE recovery_delete (
+                    operation_id INTEGER PRIMARY KEY REFERENCES outbox_operation(id) ON DELETE CASCADE,
+                    receipt_id TEXT NOT NULL UNIQUE, recovery_id TEXT NOT NULL,
+                    generation INTEGER NOT NULL, revision INTEGER NOT NULL
+                );
+                """)
+        }
     }
 }
 

@@ -38,10 +38,11 @@ extension PhoneStore {
     /// Every point with a pending-upload row, in commit order.
     public func pendingPoints() async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id
                 """).map(PointRows.point)
+            return try WatchPrivacyGapRows.apply(to: points, db)
         }
     }
 
@@ -49,26 +50,28 @@ extension PhoneStore {
     /// bounded so an offline import of millions of points is never read for a draw.
     public func recentPendingPoints(limit: Int) async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id DESC LIMIT ?
                 """, arguments: [max(0, limit)]).map(PointRows.point).reversed()
+            return try WatchPrivacyGapRows.apply(to: Array(points), db)
         }
     }
 
     /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
     public func pendingPoints(on day: LocalDay) async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 WHERE point.day = ? ORDER BY point.id
                 """, arguments: [day.description]).map(PointRows.point)
+            return try WatchPrivacyGapRows.apply(to: points, db)
         }
     }
 
     /// The points of one batch operation, in commit order, each import point with its run's token.
     public func batchPoints(_ id: Int64) async throws -> [Point] {
-        try await writer.read { db in try Self.batchUpload(id, db).points }
+        try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
     /// The one handoff of a batch to a transport (round 4 blocker 1). Runs `body` with the batch's points as they
@@ -80,17 +83,72 @@ extension PhoneStore {
     /// process), so its mark is cleared before the recheck. No deletion or import undo commits between the read and
     /// the task either (DEC-060). Synchronous on purpose: nothing can suspend between the read and the task.
     public func withCurrentBatch<T>(
-        _ id: Int64, _ body: ((points: [Point], watchInstalls: [Date: String])) throws -> T
+        _ id: Int64, _ body: ([Point]) throws -> T
+    ) throws -> T {
+        try withCurrentBatchAndWatchGaps(id) { points, _ in try body(points) }
+    }
+
+    /// Reads the gap markers and their matching safe carrier points under the handoff write lock.
+    public func withCurrentBatchAndWatchGaps<T>(
+        _ id: Int64, _ body: ([Point], [WatchPrivacyGap]) throws -> T
     ) throws -> T {
         let nowMs = clock().storeMilliseconds
         return try writer.write { db in
             try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
-            let result = try body(Self.batchUpload(id, db))
+            let points = try Self.batchUpload(id, db)
+            let gaps = try WatchPrivacyGapRows.pending(for: points, db)
+            let submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
+            let result = try body(points, submitted)
             try Self.markHandedOff(id, db)
             return result
         }
+    }
+
+    public func managedInputPosition(for batch: Int64) async throws -> HubRecoveryPosition? {
+        try await writer.read { db in try ManagedInputRows.position(for: batch, db) }
+    }
+
+    public func managedInputAttempt(for batch: Int64) async throws -> ManagedInputAttempt? {
+        try await writer.read { db in try ManagedInputRows.attempt(for: batch, db) }
+    }
+
+    public func withCurrentBatchAndInput<T>(
+        _ id: Int64,
+        _ body: (
+            [Point], [WatchPrivacyGap], HubRecoveryPosition?, ManagedInputAttempt?,
+            (ManagedInputAttempt) throws -> Void
+        ) throws -> T
+    ) throws -> T {
+        let nowMs = clock().storeMilliseconds
+        return try writer.write { db in
+            try Self.openLandingWindow(id, nowMs: nowMs, db)
+            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
+            try Self.withdrawCovered(batch: id, db)
+            let points = try Self.batchUpload(id, db)
+            let pending = try WatchPrivacyGapRows.pending(for: points, db)
+            let gaps = Array(pending.prefix(Contract.maxOverlandFeatures))
+            let position = try ManagedInputRows.position(for: id, db)
+            let previous = try ManagedInputRows.attempt(for: id, db)
+            if let previous {
+                guard previous.position == position, previous.received == points.count else {
+                    throw StoreError.inputAttemptChanged(id)
+                }
+            }
+            let reserve: (ManagedInputAttempt) throws -> Void = { attempt in
+                try ManagedInputRows.reserve(
+                    attempt, batch: id, points: points, gaps: gaps, position: position, nowMs: nowMs, db)
+            }
+            let result = try body(points, gaps, position, previous, reserve)
+            try Self.markHandedOff(id, db)
+            return result
+        }
+    }
+
+    /// A preliminary handoff decision; the transport reads again inside the handoff transaction.
+    public func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
+        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db) }
     }
 
     /// A transport that finished without the hub confirming the batch (a failed in-process send, a background task that
@@ -168,29 +226,24 @@ extension PhoneStore {
     }
 
     /// The points of one batch operation, in commit order, each import point with its run's token, with the watch
-    /// install each watch point came from (by timestamp, which names one watch point in the store), so each goes out
+    /// install each watch point came from on the point itself, so each goes out
     /// under its own `device_id` (DEC-059). A watch point stored before that has none and goes out under the phone
     /// install.
-    public func batchUpload(_ id: Int64) async throws -> (points: [Point], watchInstalls: [Date: String]) {
+    public func batchUpload(_ id: Int64) async throws -> [Point] {
         try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
-    private static func batchUpload(_ id: Int64, _ db: Database) throws -> (points: [Point], watchInstalls: [Date: String]) {
-        var watchInstalls: [Date: String] = [:]
-        let points = try Row.fetchAll(db, sql: """
-            SELECT \(PointRows.columns), point.watch_install, import_run.token AS import_token
+    private static func batchUpload(_ id: Int64, _ db: Database) throws -> [Point] {
+        try Row.fetchAll(db, sql: """
+            SELECT \(PointRows.columns), import_run.token AS import_token
             FROM point JOIN pending_upload ON pending_upload.point_id = point.id
             LEFT JOIN import_run ON import_run.id = point.import_id
             WHERE pending_upload.batch_id = ? ORDER BY point.id
             """, arguments: [id]).map { row in
             var point = PointRows.point(row)
             point.importRun = row["import_token"]
-            if point.source == .watch, let install: String = row["watch_install"] {
-                watchInstalls[point.timestamp] = install
-            }
             return point
         }
-        return (points, watchInstalls)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
@@ -213,33 +266,22 @@ extension PhoneStore {
     /// A pending-upload row no area delete holds back: a held point is never batched while held, since it would go
     /// after the delete that judged it as already on the hub (`AreaDeleteHolds`, `markBreak`). A refused delete holds
     /// nothing.
-    static let notHeld = """
-        (pending_upload.held_by IS NULL OR EXISTS (SELECT 1 FROM outbox_operation d
-            WHERE d.id = pending_upload.held_by AND d.state = 'quarantined'))
+    /// The same hold lookup is used when forming batches, retrying and marking in-flight points.
+    /// A missing operation fails closed, including for a migrated legacy hold.
+    static func heldByDelete(point: String, excludingStates: String) -> String {
         """
+        EXISTS (SELECT 1 FROM area_delete_hold h LEFT JOIN outbox_operation d ON d.id = h.operation_id
+            WHERE h.point_id = \(point) AND COALESCE(d.state, '') NOT IN (\(excludingStates)))
+        """
+    }
+
+    static let notHeld = "NOT (\(heldByDelete(point: "pending_upload.point_id", excludingStates: "'quarantined'")))"
 
     func formBatch(limit: Int, liveScanWindow: Int) async throws -> OutboxOperation? {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
-            var ids = try Int64.fetchAll(
-                db, sql: """
-                    SELECT window.point_id
-                    FROM (SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld)
-                          ORDER BY point_id DESC LIMIT ?) AS window
-                    JOIN point ON point.id = window.point_id
-                    WHERE point.source IN ('phone', 'watch')
-                    ORDER BY window.point_id LIMIT ?
-                    """,
-                arguments: [liveScanWindow, limit])
-            if ids.count < limit {
-                // The oldest `limit` unbatched rows hold at least `limit - ids.count` that are not yet chosen.
-                let chosen = Set(ids)
-                let rest = try Int64.fetchAll(
-                    db, sql: "SELECT point_id FROM pending_upload WHERE batch_id IS NULL AND \(Self.notHeld) ORDER BY point_id LIMIT ?",
-                    arguments: [limit])
-                ids += rest.filter { !chosen.contains($0) }.prefix(limit - ids.count)
-            }
+            let ids = try ManagedInputRows.formCohort(limit: limit, liveScanWindow: liveScanWindow, db) ?? []
             guard !ids.isEmpty else { return nil }
             try db.execute(
                 sql: "INSERT INTO outbox_operation (kind, state, created_ms) VALUES ('batch', 'queued', ?)", arguments: [nowMs])
@@ -269,7 +311,7 @@ extension PhoneStore {
     }
 
     /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state.
-    public func acknowledgeBatch(_ id: Int64) async throws {
+    public func acknowledgeBatch(_ id: Int64, watchPrivacyGaps: [WatchPrivacyGap] = []) async throws {
         let nowMs = clock().storeMilliseconds
         try await writer.write { db in
             try db.execute(
@@ -279,7 +321,15 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            let unsent = try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db)
+            for gap in watchPrivacyGaps {
+                try db.execute(sql: "UPDATE watch_privacy_gap SET pending = 0 WHERE watch_install = ? AND after_ms = ?",
+                               arguments: [gap.deviceID, gap.afterMilliseconds])
+            }
             try db.execute(sql: "DELETE FROM pending_upload WHERE batch_id = ?", arguments: [id])
+            for gap in unsent where !watchPrivacyGaps.contains(gap) {
+                _ = try WatchPrivacyGapRows.queueCarrier(install: gap.deviceID, after: gap.afterMilliseconds, db)
+            }
         }
     }
 

@@ -24,18 +24,19 @@ struct UploadDeviceIDTests {
         #expect(Contract.uploadDeviceID(for: source, install: "install-1", watchInstall: "watch-1") == expected)
     }
 
-    @Test func anUploadIdentityMapsEachWatchPointByTimestamp() {
+    @Test func anUploadIdentityUsesEachPointsOwnership() {
         let t = Date(timeIntervalSince1970: 1_800_000_000)
-        func point(_ source: PointSource, _ offset: TimeInterval) -> Point {
-            Point(timestamp: t + offset, utcOffsetMinutes: 0, latitude: 50, longitude: 10, altitude: nil,
-                  horizontalAccuracy: 5, speed: 1, course: 0, source: source)
+        func point(_ source: PointSource, _ id: String? = nil) -> Point {
+            Point(timestamp: t, utcOffsetMinutes: 0, latitude: 50, longitude: 10, altitude: nil,
+                  horizontalAccuracy: 5, speed: 1, course: 0, source: source, uploadDeviceID: id)
         }
-        let identity = UploadIdentity(install: "phone", watchInstalls: [t: "watch-a", t + 1: "watch-b"])
-        #expect(identity.deviceID(for: point(.watch, 0)) == "watch-a")
-        #expect(identity.deviceID(for: point(.watch, 1)) == "watch-b")
-        #expect(identity.deviceID(for: point(.watch, 2)) == "phone", "a watch point stored before DEC-059")
-        #expect(identity.deviceID(for: point(.phone, 0)) == "phone")
-        #expect(identity.deviceID(for: point(.gpx, 1)) == "import")
+        let identity = UploadIdentity(install: "phone")
+        #expect(identity.deviceID(for: point(.watch, "watch-a")) == "watch-a")
+        #expect(identity.deviceID(for: point(.watch, "watch-b")) == "watch-b")
+        #expect(identity.deviceID(for: point(.watch)) == "phone")
+        #expect(identity.deviceID(for: point(.phone)) == "phone")
+        #expect(identity.deviceID(for: point(.gpx)) == "import")
+        #expect(identity.deviceID(for: point(.phone, "original-phone")) == "original-phone")
     }
 
     @Test func theImportIdentifierIsTheContractLiteral() {

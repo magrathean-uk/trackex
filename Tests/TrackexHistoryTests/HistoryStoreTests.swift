@@ -229,6 +229,23 @@ import TrackexStore
         await #expect(throws: HubError.malformedReply) { try await rig.history.days(from: day1, to: day10) }
     }
 
+    @Test func equalTimeWatchInstallsRemainAlongsideOldHubDetail() async throws {
+        let rig = try Rig(clock: TestClock(noon(day2) + 3600))
+        let a = UUID(), b = UUID()
+        var point = makePoint(noon(day2), metresNorth: 0)
+        point.source = .watch
+        await rig.hub.setDay(day2, [.init(nil, [point], nil, "p-1")])
+        for id in [a, b] {
+            _ = try await rig.store.pointSink.commit([point], origin: .watch(WatchBatchKey(installID: id, seq: 1)), endOfStream: true)
+        }
+        let points = try await rig.history.day(day2).value.points
+        #expect(points.count == 3)
+        #expect(Set(points.compactMap(\.uploadDeviceID)) == Set([a.uuidString, b.uuidString]))
+        let early = [points.first { $0.uploadDeviceID == a.uuidString }!]
+        let late = [points.first { $0.uploadDeviceID == b.uuidString }!]
+        #expect(HistoryStore.pendingUnion(early: early, late: late, undone: []).count == 2)
+    }
+
     @Test func pendingPointsMergeIntoTheirDay() async throws {
         let clock = TestClock(noon(day2) + 3600)
         let rig = try Rig(clock: clock)
@@ -248,6 +265,9 @@ import TrackexStore
         #expect(offline.value.points == uploaded + later)
     }
 
+}
+
+extension HistoryStoreTests {
     @Test func aDayReadsOnlyItsOwnPendingPoints() async throws {
         let rig = try Rig(clock: TestClock(noon(day2) + 3600))
         await rig.hub.setDay(day2, [.init(nil, [], nil, "p-1")])

@@ -7,6 +7,7 @@
     report.py outing --logs <dir> [--hub]    every phone-less outing meets the takeover rules (--hub: delivery
                                              read from the hub database, read-only over ssh)
     report.py zone-sleep --logs <dir>        every zone stay sleeps GPS and recovers near the edge
+    report.py candidate --logs <dir>         aggregate candidate evidence with field observations
 
 Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always fails.
 """
@@ -754,6 +755,48 @@ def cmd_summary(args):
     return 0
 
 
+def cmd_candidate(args):
+    events = load_events([args.logs])
+    builds = {(e.build, e.commit) for e in events}
+    if len(builds) != 1:
+        raise InputError("candidate logs must name one build and commit")
+    build, commit = next(iter(builds))
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", str(build)) or not re.fullmatch(r"[0-9a-f]{7,40}", str(commit)):
+        raise InputError("candidate build or commit has an unexpected format")
+    account = []
+    health = []
+    for e in events:
+        if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received" and e.f("committed") is True:
+            account.append("Watch batch committed")
+        if e.kind == "alert" and e.device == "phone" and e.f("watchdog") == "notification_presented":
+            account.append("Foreground alert presented")
+        if e.device != "phone" or e.f("feature") != "health-import":
+            continue
+        if e.kind == "import":
+            seconds = e.f("seconds")
+            if type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < 0:
+                raise InputError("Health elapsed seconds are missing or invalid")
+            health.append({"routes": count(e, "workouts"), "stored": count(e, "stored"), "seconds": seconds})
+            account.append("Health routes imported")
+        if e.kind == "wake" and e.f("reason") == "protected-data-available":
+            account.append("Health retried after protected data became available")
+    facts = {"outstanding_batches": args.outstanding_batches, "alert": args.alert, "map": args.map,
+             "health_progress": args.health_progress, "foreground_response": args.foreground_response}
+    missing = [name for name, value in facts.items() if value is None]
+    missing.extend(sorted({"phone", "watch"} - {e.device for e in events}))
+    if not health:
+        missing.append("health import totals")
+    print(json.dumps({"build": build, "commit": commit, "mode": args.mode, "receipt": "incomplete" if missing else "recorded",
+                      "event_order": account, "health_runs": health, "observed": facts, "missing": missing}, indent=2))
+    return 1 if missing else 0
+
+
+def nonnegative_int(value):
+    if not value.isdecimal():
+        raise argparse.ArgumentTypeError("expected a non-negative whole number")
+    return int(value)
+
+
 def clean(value):
     return value.strip().strip("`*_").strip()
 
@@ -829,8 +872,17 @@ def main(argv=None):
     zone = sub.add_parser("zone-sleep", help="check every zone stay")
     zone.add_argument("--logs", required=True)
     zone.add_argument("--since", help="only lines at or after this ISO 8601 time")
+    candidate = sub.add_parser("candidate", help="write coordinate-free candidate evidence")
+    candidate.add_argument("--logs", required=True)
+    candidate.add_argument("--mode", choices=("synthetic", "field"), required=True)
+    candidate.add_argument("--outstanding-batches", type=nonnegative_int)
+    candidate.add_argument("--alert", choices=("shown", "absent"))
+    candidate.add_argument("--map", choices=("updated", "saved", "held", "failed"))
+    candidate.add_argument("--health-progress", choices=("counted", "unchanged"))
+    candidate.add_argument("--foreground-response", choices=("responsive", "blocked"))
     args = parser.parse_args(argv)
-    handlers = {"summary": cmd_summary, "check": cmd_check, "outing": cmd_outing, "zone-sleep": cmd_zone_sleep}
+    handlers = {"summary": cmd_summary, "check": cmd_check, "outing": cmd_outing, "zone-sleep": cmd_zone_sleep,
+                "candidate": cmd_candidate}
     try:
         return handlers[args.command](args)
     except InputError as error:

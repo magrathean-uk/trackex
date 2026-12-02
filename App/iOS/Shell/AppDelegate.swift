@@ -46,16 +46,20 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     }
 
     nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
-    ) async {
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let reason = response.notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
-        guard let model = await ShellLauncher.shared.ready() else { return }
-        await MainActor.run {
+        // The callback updates UIKit's restoration state. Build 18's async bridge returned it off the main actor.
+        nonisolated(unsafe) let completeOnMain = completionHandler
+        Task { @MainActor in
+            defer { completeOnMain() }
+            guard let model = await ShellLauncher.shared.ready() else { return }
             model.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
                 "watchdog": .string("notification_tapped"), "reason": .string(reason ?? "unknown")
             ]))
+            await model.handleNotificationTap(reason: reason)
         }
-        await model.handleNotificationTap(reason: reason)
     }
 
     nonisolated func userNotificationCenter(

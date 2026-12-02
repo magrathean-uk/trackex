@@ -39,6 +39,18 @@ Then run `report.py outing --logs <dir>` and `report.py zone-sleep --logs <dir>`
 
 With a phone left at home that can still answer through Wi-Fi or Apple's relay, a near verdict needs the two positions to be close, so the outing is taken over once the watch is more than about 150 m away and the phone reports a current fix; if the phone cannot say where it is, the watch stays dormant, and the phase 2 walk will show which happens. A far verdict also needs a watch fix no older than 30 s, and a dormant watch gets a fix only every 50 m or so, so over a relay the takeover can come several hundred metres later than over Bluetooth alone; the `presence_answer` lines record both fix ages and the distance for that judgement.
 
+## Candidate field receipt
+
+Use one run's phone and Watch logs and the observations recorded on the field sheet:
+
+```sh
+python3 tools/pilot/report.py candidate --logs /path/to/run --mode field \
+  --outstanding-batches 0 --alert shown --map updated \
+  --health-progress counted --foreground-response responsive
+```
+
+Omit a flag when its observation is missing. A receipt reports those omissions and exits 1. Use `--mode synthetic` for a dry run. The output contains aggregate observations, selected event order and Health timings. The field sheet carries the distance, gaps and intervention thresholds separately.
+
 ## Log vocabulary
 
 Every line is `{"t","device","build","commit","kind","fields"}` as written by `JSONLinesDiagnosticsLog` (interface 9); `t` is ISO 8601 UTC. The report reads these `fields`; any other field is ignored. Times in fields are UTC epoch milliseconds (`ts`). Positions are `lat` and `lon` in degrees.

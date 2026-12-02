@@ -86,6 +86,12 @@ struct WatchStatusView: View {
 
     private func control(for status: WatchStatus) -> some View {
         let filled = !luminanceReduced
+        let shape = RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
+        let ink: Color = switch (filled, status.control) {
+        case (true, .arm): .onFill
+        case (true, .reArm): .onErrorFill
+        default: .textPrimary
+        }
         return Button { model.perform() } label: {
             Text(status.controlTitle)
                 .font(TTType.watchControl)
@@ -94,15 +100,15 @@ struct WatchStatusView: View {
                 .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
         }
         .buttonStyle(.plain)
-        .foregroundStyle(filled && status.control != .stop ? Color.onFill : Color.textPrimary)
+        .foregroundStyle(ink)
         .background {
             if filled {
-                Capsule().fill(fill(for: status.control))
+                shape.fill(fill(for: status.control))
             } else {
-                Capsule().strokeBorder(Color.textSecondary)
+                shape.strokeBorder(Color.textSecondary)
             }
         }
-        .contentShape(Capsule())
+        .contentShape(shape)
         .accessibilityLabel(status.controlAccessibilityLabel)
         .accessibilityIdentifier("watch.control")
     }

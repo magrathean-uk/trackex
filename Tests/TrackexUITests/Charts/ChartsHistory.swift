@@ -5,6 +5,7 @@ import TrackexCore
 actor ChartsHistory: HistoryReading {
     var points: [Point]
     var failing = false
+    private var recoveryHeld = false
     var failClip = false
     var failDays = false
     private var wholeIndexOnly = false
@@ -33,6 +34,7 @@ actor ChartsHistory: HistoryReading {
     func releaseDay() { held?.resume(); held = nil }
     func purgedAreas() async throws -> [PurgedArea] { purged }
     func setFailing(_ value: Bool) { failing = value }
+    func setRecoveryHeld() { recoveryHeld = true }
     func setFailClip(_ value: Bool) { failClip = value }
     func setFailDays(_ value: Bool) { failDays = value }
     /// The ranges with a saved copy of the index, by exact key (as the history cache keeps them).
@@ -59,6 +61,7 @@ actor ChartsHistory: HistoryReading {
         return HistoryValue(value: inRange, origin: origin, fetchedAt: Date())
     }
     func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> {
+        if recoveryHeld { throw HubError.server(status: 503, code: "history_unavailable") }
         if failing { throw ChartsStubError() }
         let snapshot = points
         if let areas = purgeDuringRead {

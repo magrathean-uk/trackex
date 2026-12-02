@@ -17,7 +17,7 @@ Read `RELEASE.txt` for the version. There are no automatic updates; to find out 
 
 Your hub holds the uploaded history. Back it up somewhere else so you can recover it if the hub fails. `trackex-hub backup --out <dir>` writes a consistent snapshot, `trackex-<UTC time>.sqlite`, while the hub runs. Do not copy the live database file itself: a copy taken mid-write can be unusable.
 
-Also keep a copy of the certificate and key beside the database (`trackex-hub-cert.pem` and `trackex-hub-key.pem`) and of `config.toml`, kept as private as the data. Phones pin that certificate: restore the same files and they reconnect, lose them and every phone has to pair again.
+Also keep a copy of the certificate and key beside the database (`trackex-hub-cert.pem` and `trackex-hub-key.pem`) and of `config.toml`, kept as private as the data. Phones pin that certificate. It preserves transport trust after recovery, and losing it means every phone has to pair again.
 
 **pipx**
 
@@ -59,9 +59,27 @@ docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
 
 ### Restore
 
-Stop the hub (pipx: `trackex-hub setup --uninstall`, which keeps the data, and `trackex-hub setup` to start it again afterwards; if it prints "the hub also runs as a system service", that service is `trackex-hub-<user>.service` (your login name) and uninstall has not stopped it: run the stop command it prints and carry on only when that command succeeds; Mac app: **Stop Hub**; Debian: `sudo systemctl stop trackex-hub`; Docker: `docker compose stop hub`). Before replacing anything, check that no hub still has the database: `systemctl is-active trackex-hub-<user>.service` (pipx fallback) or `systemctl is-active trackex-hub` (Debian) must print `inactive` or say the unit does not exist, and `ps aux | grep trackex-hub` must show no hub started in a terminal. Replace the database with the snapshot under the database's own name, delete any `-wal` and `-shm` files beside it, put back the certificate and key, keep the owner and the private permissions (Debian: `sudo chown trackex-hub: <file>` and `chmod 600`), then start the hub again. The hub refuses to start on a database or folder that others can read, and says which `chmod` fixes it.
+The current backup command produces a historical SQLite copy. If it predates a confirmed deletion, the deleted history can reappear in Days or on the map when the copy is served, including to a newly paired phone. A matching certificate or a successful SQLite check cannot establish that the copy includes all later deletions and visits. Keep an unverified copy offline, preserve the original database and its sidecar files, and use a separate private working copy for inspection. Leave the restored copy offline if you cannot verify continuity from independently surviving history. Repeating a broad area delete against a restored database can remove later visits.
 
-A snapshot does not hold deletions made after it was taken (#216). Restore one older than a deletion and the hub has that history again; the phone, which saw the hub confirm the deletion, shows it again in the day list and on the map (a day's own points stay hidden). The phone cannot tell a restored hub from the one that confirmed the deletion, so it does not send the deletion again by itself, and deleting the same day again on the phone sends nothing new. Restore the newest snapshot, and back up again after deleting anything you want gone for good. If an older snapshot is all there is, you can delete the affected places again on the phone as areas, which are always sent, but an area deletion removes every point inside the circle on every day, not just the day you meant, so keep the circle tight or accept losing other visits there.
+For an independently verified recovery copy, stop all hub processes before replacing files. For pipx, `trackex-hub setup --uninstall` keeps the data. If it reports an additional system service, follow its stop command and check that `systemctl is-active trackex-hub-<user>.service` reports `inactive` or a missing unit. In the Mac app choose **Stop Hub**. For Debian use `sudo systemctl stop trackex-hub` and verify it is inactive. In Docker use `docker compose stop hub`. Check for a hub launched separately in a terminal as well.
+
+Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+
+#### Managed recovery
+
+The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories. `journal` contains the active database and journal. `authority` holds the current independent checkpoint. `deltas` holds protected input needed for replay. Use distinct directories and keep the authority outside the rollback set for both the database and its backup. Keep an independently retained current copy of it for host loss.
+
+On a new empty managed hub, stop the service and run `trackex-hub recovery enrol --fresh`. To take a witnessed backup while the service is stopped, run `trackex-hub recovery snapshot <backup-directory> <name>`. Keep the manifest and SQLite image together. Preserve the journal, authority and the required protected input independently.
+
+For a restore, stop the service and keep an unmodified copy of the old database and any sidecars. If the active file is missing, place a private working copy at its configured path while the service is stopped. Stage from the original witnessed backup package under a separate private directory outside the journal. Use the matching certificate and key for same-trust recovery.
+
+```sh
+trackex-hub recovery stage <backup-directory>/<name> <stage-directory> <new-name>
+trackex-hub recovery activate <stage-directory>/<new-name>/staged.sqlite
+trackex-hub recovery status
+```
+
+Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
 
 ## Uninstall
 

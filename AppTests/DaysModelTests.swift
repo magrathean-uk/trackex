@@ -63,6 +63,23 @@ import TrackexUI
         #expect(days.thumbnails.isEmpty)
     }
 
+    @Test func aRecoveryHoldWithdrawsDisplayedRowsAndThumbnails() async {
+        let history = FakeDaysHistory()
+        history.index = [summary(d1)]
+        history.tracks = [track(d1)]
+        let days = model(history)
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.days.count == 1)
+        history.recoveryHeld = true
+        await days.load()
+        #expect(days.phase == .failed)
+        #expect(days.recoveryHeld)
+        #expect(days.days.isEmpty)
+        #expect(days.thumbnails.isEmpty)
+        #expect(DaysStateText.unavailable(offline: true, recoveryHeld: days.recoveryHeld).title == "History is held")
+    }
+
     /// Round 2, ruling 4: no fixed decade windows. A day in 2030 or 1989 is listed, from one read whose
     /// saved copy does not change with the date.
     @Test func aDayInAnyYearIsListedFromOneWholeIndexRead() async {

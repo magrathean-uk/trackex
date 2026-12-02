@@ -14,6 +14,66 @@ extension HubTileFetching {
     }
 }
 
+/// Why the map is withholding hub history while its recovery state is not safe to use.
+public enum RouteTileRecoveryHold: Sendable, Hashable {
+    case recoveryInProgress
+    case historyChanged
+    case cannotVerify
+
+    public var mapCaption: String {
+        switch self {
+        case .recoveryInProgress: "The hub is holding history during recovery."
+        case .historyChanged: "Hub history changed while the map was loading. Try again to verify it."
+        case .cannotVerify: "Saved history is hidden because the hub recovery state could not be verified."
+        }
+    }
+
+    public init(_ error: HubError) {
+        switch error {
+        case .server(status: 503, code: "history_unavailable"):
+            self = .recoveryInProgress
+        case .rejected(status: 409, code: "history_recovery_changed", message: _):
+            self = .historyChanged
+        default:
+            self = .cannotVerify
+        }
+    }
+}
+
+/// Recovery state attached to one map refresh. Managed positions are scalar values so the refresh remains
+/// hashable without making `HubRecoveryPosition` a cache type.
+public enum RouteTileRecovery: Sendable, Hashable {
+    case unverified
+    case legacy
+    case managed(identity: String, generation: UInt64, revision: UInt64)
+    case held(RouteTileRecoveryHold)
+
+    public var position: HubRecoveryPosition? {
+        guard case let .managed(identity, generation, revision) = self else { return nil }
+        return HubRecoveryPosition(identity: identity, generation: generation, revision: revision)
+    }
+
+    public var hold: RouteTileRecoveryHold? {
+        guard case let .held(reason) = self else { return nil }
+        return reason
+    }
+
+    /// The recovery boundary: a managed position without its revision. Uploads move the revision on every few
+    /// seconds while recording; that is new history, which the summary's revalidation follows, so caches and drawn
+    /// geometry are dropped only when the boundary changes (another identity or generation, a hold, legacy).
+    public var boundary: RouteTileRecovery {
+        guard case let .managed(identity, generation, _) = self else { return self }
+        return .managed(identity: identity, generation: generation, revision: 0)
+    }
+
+    public var isVerified: Bool {
+        switch self {
+        case .legacy, .managed: true
+        case .unverified, .held: false
+        }
+    }
+}
+
 /// The phone's deletions as the tile cache needs them: `fingerprint` changes whenever a deletion or
 /// import undo is made or confirmed (the cache is then dropped), and `hasUnconfirmed` is true while a
 /// day deletion or an undo has not been confirmed by the hub (its data may still be in the hub's
@@ -46,11 +106,14 @@ public struct RouteTileRefresh: Sendable, Hashable {
     /// without it. While it is known the map decides tile mode and fits the view from it, and reads no
     /// whole-history tracks while it draws from tiles.
     public var summary: RouteTileSummary?
+    /// The exact recovery boundary admitted for this map refresh, or the reason history is being held.
+    public var recovery: RouteTileRecovery
 
     public init(
         tilesAllowed: Bool, pending: [DayTrack], hasCache: Bool = false, deletionSequence: Int64 = 0,
-        summary: RouteTileSummary? = nil
+        summary: RouteTileSummary? = nil, recovery: RouteTileRecovery = .legacy
     ) {
+        self.recovery = recovery
         self.summary = summary
         self.deletionSequence = deletionSequence
         self.tilesAllowed = tilesAllowed
@@ -58,7 +121,7 @@ public struct RouteTileRefresh: Sendable, Hashable {
         self.hasCache = hasCache
     }
 
-    public static let none = RouteTileRefresh(tilesAllowed: false, pending: [])
+    public static let none = RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .unverified)
 }
 
 /// Route tiles for the all-time map. `cachedTile` is called from MapKit's drawing threads and must not
@@ -89,12 +152,18 @@ public protocol RouteTileProviding: AnyObject, Sendable {
     func retryDate(for keys: [RouteTileKey]) -> Date?
     /// Empties the memory cache (memory warning, background).
     func trimMemory()
+    /// Drops every hub-derived map cache after a recovery hold discovered by the track reader.
+    func holdForRecovery(_ reason: RouteTileRecoveryHold)
+    /// Reports a recovery hold found later by a tile request to the map model.
+    func observeRecoveryHolds(_ observer: @escaping @Sendable (RouteTileRecoveryHold) -> Void)
 }
 
 extension RouteTileProviding {
     public func checkDeletions() async -> Bool { true }
     public func noteHubDays(_ days: Set<LocalDay>) async {}
     public func retryDate(for keys: [RouteTileKey]) -> Date? { nil }
+    public func holdForRecovery(_ reason: RouteTileRecoveryHold) {}
+    public func observeRecoveryHolds(_ observer: @escaping @Sendable (RouteTileRecoveryHold) -> Void) {}
 
     public func load(_ keys: [RouteTileKey], onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
         let changed = await load(keys)

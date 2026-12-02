@@ -17,17 +17,23 @@ import TrackexCore
 /// otherwise, below a watch floor, it is committed.
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
+    let managedInputAcceptance: @Sendable () async -> HubInputAcceptance?
     /// The import run the points this sink stores belong to; nil for tracking and plain commits.
     let importRun: ImportRunTag?
 
     public init(store: PhoneStore) {
         self.store = store
         importRun = nil
+        managedInputAcceptance = { nil }
     }
 
-    init(store: PhoneStore, importRun: ImportRunTag?) {
+    init(
+        store: PhoneStore, importRun: ImportRunTag? = nil,
+        managedInputAcceptance: @escaping @Sendable () async -> HubInputAcceptance? = { nil }
+    ) {
         self.store = store
         self.importRun = importRun
+        self.managedInputAcceptance = managedInputAcceptance
     }
 
     /// The newest import runs, newest first (`PhoneStore.importRuns`).
@@ -45,13 +51,17 @@ public struct GRDBPointSink: PointSink {
     /// recorded under one import run, created by the first commit that stores a point, so the run can
     /// be listed and undone as a whole (IMP-12).
     public func importing(_ source: PointSource, title: String) -> GRDBPointSink {
-        GRDBPointSink(store: store, importRun: ImportRunTag(token: UUID().uuidString, source: source, title: title))
+        GRDBPointSink(
+            store: store, importRun: ImportRunTag(token: UUID().uuidString, source: source, title: title),
+            managedInputAcceptance: managedInputAcceptance)
     }
 
     public func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let nowMs = store.clock().storeMilliseconds
+        let acceptance = points.isEmpty ? nil : await managedInputAcceptance()
         return try await store.writer.write { db in
-            try self.commit(points, origin: origin, endOfStream: endOfStream, nowMs: nowMs, db)
+            try self.commit(points, origin: origin, endOfStream: endOfStream, nowMs: nowMs,
+                            acceptance: acceptance, db)
         }
     }
 
@@ -69,12 +79,14 @@ public struct GRDBPointSink: PointSink {
     // MARK: Transaction body
 
     fileprivate func commit(
-        _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64, _ db: Database
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64,
+        acceptance: HubInputAcceptance? = nil, _ db: Database
     ) throws -> PointSinkReceipt {
         guard case .watch(let key) = origin else {
             var receipt = PointSinkReceipt()
             try store.step(.batchChecked)
-            try write(points, stream: Self.streamKey(origin), endOfStream: endOfStream, into: &receipt, db)
+            try write(points, stream: Self.streamKey(origin), endOfStream: endOfStream,
+                      inputAcceptance: acceptance, into: &receipt, db)
             return receipt
         }
         guard (1...Contract.maxWatchSeq).contains(key.seq) else { throw StoreError.invalidSequence(key.seq) }
@@ -90,23 +102,26 @@ public struct GRDBPointSink: PointSink {
         let install = key.installID.uuidString
         if key.seq <= current {
             // Below the watch's floor: committed and recorded; the acknowledgement already covers it.
-            try write(points, stream: stream, watchInstall: install, endOfStream: endOfStream, into: &receipt, db)
+            try write(points, stream: stream, watchInstall: install, endOfStream: endOfStream,
+                      inputAcceptance: acceptance, into: &receipt, db)
             receipt.ackedSeq = try record(key, nowMs: nowMs, db)
             return receipt
         }
         guard key.seq == current + 1 else {
             // A later batch that arrives first is held, without its fixes inside a zone, until the gap below it
             // closes, so `ZoneFilter` sees the stream in sequence order whatever the arrival order.
-            try HeldBatchRows.hold(key, points: points, nowMs: nowMs, db)
+            try HeldBatchRows.hold(key, points: points, nowMs: nowMs, acceptance: acceptance, db)
             try store.step(.batchHeld)
             return PointSinkReceipt(ackedSeq: current)
         }
-        try write(points, stream: stream, watchInstall: install, endOfStream: endOfStream, into: &receipt, db)
+        try write(points, stream: stream, watchInstall: install, endOfStream: endOfStream,
+                  inputAcceptance: acceptance, into: &receipt, db)
         var acked = try record(key, nowMs: nowMs, db)
         // The gap is closed: commit every held batch that now follows on, in sequence order.
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
-            try write(held.points, stream: stream, watchInstall: install, endOfStream: endOfStream, into: &receipt, db)
-            if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: endOfStream,
+                      inputAcceptance: held.acceptance, into: &receipt, db)
+            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
             acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
@@ -132,31 +147,41 @@ public struct GRDBPointSink: PointSink {
         for seq in below {
             let key = WatchBatchKey(installID: installID, seq: seq)
             if let held = try HeldBatchRows.take(key, db) {
-                try write(held.points, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
-                if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+                try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: true,
+                          inputAcceptance: held.acceptance, into: &receipt, db)
+                if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
                 _ = try record(key, nowMs: nowMs, db)
             }
         }
         // Nothing above the old ack was recorded (only a batch that follows on is), so the ack is the floor here.
         var acked = ackedThrough
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: installID, seq: acked + 1), db) {
-            try write(held.points, stream: stream, watchInstall: install, endOfStream: true, into: &receipt, db)
-            if held.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: true,
+                      inputAcceptance: held.acceptance, into: &receipt, db)
+            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
             acked = try record(WatchBatchKey(installID: installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
         return receipt
     }
 
-    /// Zones, tombstones, points with markers and one pending-upload row each, and the stream's new
-    /// filter state; adds its counts to `receipt`.
+    // Zones, tombstones, points with markers and pending rows, and the stream filter state.
+    // The filtering and admission state commit atomically with the points.
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
     private func write(
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
+        inputAcceptance: HubInputAcceptance? = nil,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
         let late = try watchInstall != nil && Self.isLate(points, stream: stream, db)
+        let oldState = try FilterStateRows.load(stream, db)
+        let oldAdmissions = try FilterStateRows.admissions(stream, db)
+        let filteredInput = admissionBoundaries(
+            in: points, acceptance: inputAcceptance,
+            previousRaw: oldState.previousRaw, previousRawPosition: oldAdmissions.previousRaw,
+            held: oldState.held, heldPosition: oldAdmissions.held)
         let (filtered, zoneState) = try zoneFiltered(
-            points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
+            filteredInput, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
@@ -173,6 +198,13 @@ public struct GRDBPointSink: PointSink {
             if let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
                 ids.append(id)
                 days.append(p.day)
+                let position: HubRecoveryPosition?
+                if sameStoredFix(p, oldState.held), oldState.held != nil {
+                    position = oldAdmissions.held
+                } else {
+                    position = admittedPosition(for: p, acceptance: inputAcceptance)
+                }
+                try ManagedInputRows.record(id, position: position, db)
                 if let event = p.event { markers.append((id, event)) }
                 if stream == Self.streamKey(.phone), p.source == .phone, !p.synthetic, p.event == nil,
                    receipt.insertedPhoneFix.map({ p.timestamp > $0.timestamp }) ?? true {
@@ -180,7 +212,7 @@ public struct GRDBPointSink: PointSink {
                 }
             } else {
                 receipt.duplicates += 1
-                if let stored = try Self.breakCarrier(of: p, db) { duplicateBreaks.append(stored) }
+                if let stored = try Self.breakCarrier(of: p, watchInstall: watchInstall, db) { duplicateBreaks.append(stored) }
             }
         }
         receipt.stored += ids.count
@@ -199,12 +231,23 @@ public struct GRDBPointSink: PointSink {
             try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
         }
         try store.step(.pendingRowsWritten)
-        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], db)
+        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
 
-        for gap in areaGaps {
-            try Self.breakAfter(gap, state: &state, db)
+        try Self.applyAreaGaps(areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
+        let previousPosition: HubRecoveryPosition?
+        let heldPosition: HubRecoveryPosition?
+        if sameStoredFix(state.previousRaw, oldState.previousRaw) {
+            previousPosition = oldAdmissions.previousRaw
+        } else {
+            previousPosition = state.previousRaw.flatMap { admittedPosition(for: $0, acceptance: inputAcceptance) }
         }
-        try FilterStateRows.save(state, stream: stream, db)
+        if sameStoredFix(state.held, oldState.held) {
+            heldPosition = oldAdmissions.held
+        } else {
+            heldPosition = state.held.flatMap { admittedPosition(for: $0, acceptance: inputAcceptance) }
+        }
+        try FilterStateRows.save(
+            state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition), db)
         try store.step(.filterStateWritten)
     }
 
@@ -212,64 +255,25 @@ public struct GRDBPointSink: PointSink {
     /// adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded here
     /// too, so a withdrawn copy passes it to a fix later in the same delivery whatever the wire order (round 4
     /// medium 1).
-    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], _ db: Database) throws {
+    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, _ db: Database) throws {
         for id in duplicates { try PhoneStore.markBreak(id, db) }
-        if !late.isEmpty { try breakLateEdges(late, db) }
+        if !late.isEmpty { try breakLateEdges(late, watchInstall: watchInstall, db) }
     }
 
     /// The stored row a duplicate's break goes onto, when the copy carries one: the stored row keeps its key, and a
     /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
     /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
     /// medium 1).
-    private static func breakCarrier(of p: Point, _ db: Database) throws -> Int64? {
+    private static func breakCarrier(of p: Point, watchInstall: String?, _ db: Database) throws -> Int64? {
         guard p.breakBefore else { return nil }
         return try Int64.fetchOne(
-            db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ?",
-            arguments: [p.timestamp.storeMilliseconds, p.source.rawValue])
+            db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",
+            arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
 
-    // MARK: Import preview
+}
 
-    /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
-    /// keys in `seen` (the earlier routes of the same preview) had been stored. It runs the commit's own
-    /// zone, tombstone and duplicate rules in a read transaction and writes nothing: no point, filter state
-    /// or pending row. The result's `keys` are the idempotency keys the commit would store, for the caller
-    /// to add to `seen` before the next route.
-    public func preview(
-        _ points: [Point], origin: PointOrigin, endOfStream: Bool = true, excluding seen: Set<StoredPointKey> = []
-    ) async throws -> CommitPreview {
-        let stream = Self.streamKey(origin)
-        return try await store.writer.read { db in
-            let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, db).kept
-            var result = CommitPreview()
-            result.receipt.droppedInZone = filtered.droppedInZone
-            result.receipt.droppedByTombstone = filtered.points.count - kept.count
-            var added: Set<StoredPointKey> = []
-            let statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM point WHERE t_ms = ? AND source = ?)")
-            for p in kept {
-                let key = StoredPointKey(p)
-                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue]) ?? false
-                if stored || seen.contains(key) || !added.insert(key).inserted {
-                    result.receipt.duplicates += 1
-                } else {
-                    result.keys.append(key)
-                }
-            }
-            result.receipt.stored = result.keys.count
-            return result
-        }
-    }
-
-    /// The zones and deletions a commit applies, as they stand now. An import preview captures it before
-    /// its dry run; the import's commit compares it with the current one, so a zone edited, a day or area
-    /// deleted or an import undone since the preview is never committed under counts the owner did not see.
-    /// It is a persisted counter that every such write raises, so an edit that is later reverted still
-    /// counts as a change.
-    public func rulesRevision() async throws -> StoreRulesRevision {
-        try await store.writer.read { db in try Self.rulesRevision(db) }
-    }
-
+extension GRDBPointSink {
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches `1...n` are
     /// all recorded or below the watch's floor. `committed_seq` moves over every batch recorded in sequence, and
     /// records at or below it are pruned, since it alone identifies them as committed.
@@ -335,14 +339,16 @@ public struct GRDBPointSink: PointSink {
     }
 }
 
-/// A stored point's idempotency key on the phone: (timestamp in milliseconds, source).
+/// A stored point's idempotency key on the phone, including a known Watch install.
 public struct StoredPointKey: Sendable, Hashable {
     public var milliseconds: Int64
     public var source: PointSource
+    public var watchInstall: String?
 
-    public init(_ point: Point) {
+    public init(_ point: Point, watchInstall: String? = nil) {
         milliseconds = point.timestamp.storeMilliseconds
         source = point.source
+        self.watchInstall = point.source == .watch ? watchInstall : nil
     }
 }
 
@@ -364,9 +370,11 @@ extension GRDBPointSink {
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, rules: StoreRulesRevision
     ) async throws -> PointSinkReceipt {
         let nowMs = store.clock().storeMilliseconds
+        let acceptance = points.isEmpty ? nil : await managedInputAcceptance()
         return try await store.writer.write { db in
             guard try Self.rulesRevision(db) == rules else { throw StoreError.rulesChanged }
-            return try self.commit(points, origin: origin, endOfStream: endOfStream, nowMs: nowMs, db)
+            return try self.commit(
+                points, origin: origin, endOfStream: endOfStream, nowMs: nowMs, acceptance: acceptance, db)
         }
     }
 

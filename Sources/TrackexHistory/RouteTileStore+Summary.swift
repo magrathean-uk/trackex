@@ -32,9 +32,19 @@ extension RouteTileStore {
     /// (404 or 400) or a reply that does not decode: nil, and the saved one is removed.
     func readSummary() async -> RouteTileSummary? {
         let stored = storedSummary()
+        let recovery = state.withLock { $0.recovery }
         do {
             let summary: RouteTileSummary?
-            switch try await hub.tileSummary(ifNoneMatch: stored?.tag) {
+            let validator = recovery.position == nil ? stored?.tag : nil
+            let reply: HubResult<Data>
+            if let position = recovery.position {
+                reply = try await HubRecoveryRead.$position.withValue(position) {
+                    try await hub.tileSummary(ifNoneMatch: nil)
+                }
+            } else {
+                reply = try await hub.tileSummary(ifNoneMatch: validator)
+            }
+            switch reply {
             case .notModified:
                 // Read again after the wait: what was saved before it may have been replaced meanwhile.
                 summary = storedSummary()?.summary
@@ -51,6 +61,9 @@ extension RouteTileStore {
             return summary
         } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
             dropSummary()
+            return nil
+        } catch let error as HubError where error.holdsRecoveredHistory {
+            holdForRecovery(RouteTileRecoveryHold(error))
             return nil
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
             let until = clock().addingTimeInterval(backoff)
@@ -163,7 +176,7 @@ extension RouteTileStore {
             state.summary.stored = (summary, tag)
             state.summary.didRead = true
         }
-        guard let tag, let fingerprint = knownFingerprint() else {
+        guard state.withLock({ $0.recovery.position == nil }), let tag, let fingerprint = knownFingerprint() else {
             try? FileManager.default.removeItem(at: summaryFile)
             return
         }

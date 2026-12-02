@@ -5,7 +5,7 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// #31 and #32: a stale owner confirmation and a failed local adoption never lose a record from the item.
+/// #31 and #32: a late sync and a failed local adoption preserve records from the item.
 @Suite struct ZoneBackupStaleStateTests {
     /// An upgraded (settled) store whose zone apply fails whenever `fail()` says so.
     private func faultingStore(_ fail: @escaping @Sendable () -> Bool) throws -> PhoneStore {
@@ -17,7 +17,7 @@ import TrackexCore
         })
     }
 
-    @Test func aReplaceConfirmedWhileUnreadableKeepsARecordThatArrivedMeanwhile() async throws {
+    @Test func aSyncAfterRecoveryMergesTheReadableItem() async throws {
         let vault = MemoryVault()
         vault.damage(Data("not a snapshot".utf8))
         let store = try upgradedStore()
@@ -25,17 +25,16 @@ import TrackexCore
         try await store.zoneStore.save(mine)
         let (_, backup) = try phone(vault, store: store)
         #expect(backup.status.backup == .unreadable)
-        // The owner is looking at the confirmation when a readable copy with another phone's zone arrives.
+        // The next foreground check sees another phone's now-readable copy.
         let theirs = backupZone("Theirs", metresNorth: 600)
         vault.put(ZoneSnapshot(records: [ZoneRecord(zone: theirs, version: 1, modifiedMs: 1)]))
-        #expect(backup.replaceBackup().backup == .saved)
+        #expect(backup.sync().backup == .saved)
         #expect(Set(vault.kept?.zones ?? []) == [mine, theirs])
         #expect(Set(try await store.zoneStore.zones()) == [mine, theirs])
     }
 
-    /// The review's case: Replace Backup has read the unreadable bytes when a readable item with a new zone and a
-    /// newer tombstone for one of this phone's zones arrives, before the write. Neither is dropped.
-    @Test func aReadableItemArrivingBeforeTheReplaceWriteIsMergedNotOverwritten() async throws {
+    /// The vault's load and save are separate operations, like the production Keychain wrapper.
+    @Test func aReadableItemArrivingDuringAnUnreadableReadSurvivesUntilTheNextSync() async throws {
         let vault = MemoryVault()
         vault.damage(Data("not a snapshot".utf8))
         let store = try upgradedStore()
@@ -51,7 +50,10 @@ import TrackexCore
             .tombstone(id: gone.id, version: 5, modifiedMs: 2)
         ])
         vault.afterNextLoad { vault.put(arriving) }
-        #expect(backup.replaceBackup().backup == .saved)
+        #expect(backup.sync().backup == .unreadable)
+        #expect(vault.kept == arriving)
+        #expect(vault.writes == 0)
+        #expect(backup.sync().backup == .saved)
         #expect(Set(vault.kept?.zones ?? []) == [mine, theirs])
         #expect(vault.kept?.record(gone.id)?.deleted == true)
         #expect(Set(try await store.zoneStore.zones()) == [mine, theirs])

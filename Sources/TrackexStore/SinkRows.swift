@@ -49,22 +49,49 @@ enum HeldBatchRows {
             arguments: [key.installID.uuidString, key.seq]) ?? false
     }
 
-    static func hold(_ key: WatchBatchKey, points: [Point], nowMs: Int64, _ db: Database) throws {
+    static func hold(
+        _ key: WatchBatchKey, points: [Point], nowMs: Int64, acceptance: HubInputAcceptance?, _ db: Database
+    ) throws {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
         let batch = HeldBatch(points: points, breakAfter: false).withoutInterior(zones)
         try db.execute(
-            sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, ?, ?, ?)",
-            arguments: [key.installID.uuidString, key.seq, try batch.encoded(), nowMs])
+            sql: """
+                INSERT INTO watch_held (
+                    install_id, seq, points, received_ms, recovery_identity, recovery_generation,
+                    recovery_revision, recorded_after_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+            arguments: [
+                key.installID.uuidString, key.seq, try batch.encoded(), nowMs,
+                acceptance?.position.identity, acceptance.map { Int64($0.position.generation) },
+                acceptance.map { Int64($0.position.revision) },
+                acceptance?.recordedAtOrAfter.map { $0.storeMilliseconds }
+            ])
     }
 
     /// Removes and returns the held batch; nil when that batch is not held.
-    static func take(_ key: WatchBatchKey, _ db: Database) throws -> HeldBatch? {
+    static func take(_ key: WatchBatchKey, _ db: Database) throws -> (batch: HeldBatch, acceptance: HubInputAcceptance?)? {
         let args: StatementArguments = [key.installID.uuidString, key.seq]
-        guard let data = try Data.fetchOne(
-            db, sql: "SELECT points FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
+        guard let row = try Row.fetchOne(
+            db, sql: """
+                SELECT points, recovery_identity, recovery_generation, recovery_revision, recorded_after_ms
+                FROM watch_held WHERE install_id = ? AND seq = ?
+                """, arguments: args)
         else { return nil }
         try db.execute(sql: "DELETE FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
-        return try HeldBatch.decoded(data)
+        let identity: String? = row["recovery_identity"]
+        let generation: Int64? = row["recovery_generation"]
+        let revision: Int64? = row["recovery_revision"]
+        let acceptance: HubInputAcceptance?
+        if let identity, let generation, let revision {
+            let cutoffMs: Int64? = row["recorded_after_ms"]
+            acceptance = HubInputAcceptance(
+                position: HubRecoveryPosition(identity: identity, generation: UInt64(generation), revision: UInt64(revision)),
+                recordedAtOrAfter: cutoffMs.map { Date(storeMilliseconds: $0) })
+        } else {
+            acceptance = nil
+        }
+        return (try HeldBatch.decoded(row["points"]), acceptance)
     }
 
     /// Removes the fixes inside the current zones and `areas` from every held batch.
@@ -89,10 +116,17 @@ enum FilterStateRows {
         var previousRaw: Point?
         var previousRawInside: Bool
         var held: Point?
+        var previousRawPosition: HubRecoveryPosition?
+        var heldPosition: HubRecoveryPosition?
         /// A watch stream's latest raw fix time taken in, in store milliseconds: no position, and kept when a scrub
         /// leaves the state with nothing but an owed break, so a late batch is still known to be late (round 3
         /// medium 2). Absent in rows an older build wrote.
         var latestRawMs: Int64?
+    }
+
+    struct Admissions: Equatable {
+        var previousRaw: HubRecoveryPosition?
+        var held: HubRecoveryPosition?
     }
 
     /// The latest raw fix time the stream has taken in, for lateness; nil when nothing is known.
@@ -109,6 +143,13 @@ enum FilterStateRows {
         else { return ZoneFilterState() }
         let s = try JSONDecoder().decode(Stored.self, from: data)
         return ZoneFilterState(previousRaw: s.previousRaw, previousRawInside: s.previousRawInside, held: s.held)
+    }
+
+    static func admissions(_ stream: String, _ db: Database) throws -> Admissions {
+        guard let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream])
+        else { return Admissions(previousRaw: nil, held: nil) }
+        let stored = try JSONDecoder().decode(Stored.self, from: data)
+        return Admissions(previousRaw: stored.previousRawPosition, held: stored.heldPosition)
     }
 
     /// Rewrites every stored state so none holds a fix inside the current zones or `areas` (#89): states an older
@@ -137,7 +178,15 @@ enum FilterStateRows {
     }
 
     /// A fresh state (after `finish`) removes the row, unless a watch stream has a watermark to keep.
-    static func save(_ state: ZoneFilterState, stream: String, _ db: Database) throws {
+    static func save(
+        _ state: ZoneFilterState, stream: String, admissions supplied: Admissions? = nil, _ db: Database
+    ) throws {
+        let existing: Stored?
+        if let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]) {
+            existing = try? JSONDecoder().decode(Stored.self, from: data)
+        } else {
+            existing = nil
+        }
         let mark: Int64? = stream.hasPrefix("watch:")
             ? [try watermark(stream, db), state.previousRaw?.timestamp.storeMilliseconds, state.held?.timestamp.storeMilliseconds]
                 .compactMap { $0 }.max()
@@ -146,13 +195,28 @@ enum FilterStateRows {
             try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
             return
         }
+        let previousPosition: HubRecoveryPosition?
+        let heldPosition: HubRecoveryPosition?
+        if let supplied {
+            previousPosition = supplied.previousRaw
+            heldPosition = supplied.held
+        } else {
+            previousPosition = sameFixKey(state.previousRaw, existing?.previousRaw) ? existing?.previousRawPosition : nil
+            heldPosition = sameFixKey(state.held, existing?.held) ? existing?.heldPosition : nil
+        }
         let data = try JSONEncoder().encode(Stored(
-            previousRaw: state.previousRaw, previousRawInside: state.previousRawInside, held: state.held, latestRawMs: mark))
+            previousRaw: state.previousRaw, previousRawInside: state.previousRawInside, held: state.held,
+            previousRawPosition: previousPosition, heldPosition: heldPosition, latestRawMs: mark))
         try db.execute(
             sql: """
                 INSERT INTO filter_state (stream, state) VALUES (?, ?)
                 ON CONFLICT (stream) DO UPDATE SET state = excluded.state
                 """,
             arguments: [stream, data])
+    }
+
+    private static func sameFixKey(_ left: Point?, _ right: Point?) -> Bool {
+        guard let left, let right else { return false }
+        return left.timestamp.storeMilliseconds == right.timestamp.storeMilliseconds && left.source == right.source
     }
 }

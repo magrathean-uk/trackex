@@ -20,7 +20,7 @@ extension HubClient {
     /// owner can still remove the device with `trackex-hub revoke`).
     func revokeReplaced(_ replaced: HubDeviceCredential) async {
         do {
-            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke"),
+            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke", recoveryAware: true),
                                           to: replaced.hubURL, pin: replaced.tlsPin, bearer: replaced)
             // 401: the hub already treats that bearer as revoked.
             guard (200..<300).contains(response.status) || response.status == 401 else {

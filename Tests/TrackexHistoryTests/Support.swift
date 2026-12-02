@@ -99,10 +99,13 @@ actor ScriptedHub: HubAPI {
         var ifNoneMatch: String?
     }
 
-    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed }
+    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed, recoveryHeld }
 
     var failure: Failure?
+    private var managedHistory = false
+    private var position: HubRecoveryPosition?
     private(set) var requests: [Request] = []
+    private(set) var observedRecoveryPositions: [HubRecoveryPosition] = []
     private var days: [String?: (page: DaysPage, etag: String)] = [:]
     private var details: [LocalDay: [String?: (page: DayDetailPage, etag: String)]] = [:]
     private var tracks: [String: [String?: (page: TracksPage, etag: String)]] = [:]
@@ -116,6 +119,14 @@ actor ScriptedHub: HubAPI {
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    /// Moves the managed revision on before each first page is answered, as an upload landing during every read.
+    private var landsUploads = false
+    /// Continuation cursors answered with 409 `history_recovery_changed`, with how many times each.
+    private var refusedContinuations: [String: Int] = [:]
+    /// Status checks still to pass before `pendingDeletion` lands (another phone deleting history), with the days
+    /// the hub serves after it.
+    private var statusChecksBeforeDeletion = 0
+    private var pendingDeletion: [Scripted<DaySummary>]?
 
     private let onPairingRead: @Sendable () async -> Void
 
@@ -126,6 +137,30 @@ actor ScriptedHub: HubAPI {
     // MARK: Scripting
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
+    func markManagedHistoryKnown() { managedHistory = true }
+    func managedHistoryKnown() async -> Bool { managedHistory }
+    func setRecoveryPosition(_ position: HubRecoveryPosition) {
+        managedHistory = true
+        self.position = position
+    }
+    func historyStatus() async throws -> HubHistoryStatus {
+        if let deleted = pendingDeletion {
+            if statusChecksBeforeDeletion == 0, let current = position {
+                pendingDeletion = nil
+                setDays(deleted)
+                position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
+            } else {
+                statusChecksBeforeDeletion -= 1
+            }
+        }
+        return position.map(HubHistoryStatus.managed) ?? .legacy
+    }
+
+    /// Another phone's deletion lands (revision on, `days` served from then) just before status check `after + 1`.
+    func landADeletion(beforeStatusCheck after: Int, leaving days: [Scripted<DaySummary>]) {
+        statusChecksBeforeDeletion = after
+        pendingDeletion = days
+    }
 
     func setDays(_ pages: [Scripted<DaySummary>]) {
         days = Dictionary(uniqueKeysWithValues: pages.map { ($0.cursor, (DaysPage(days: $0.items, cursor: $0.next), $0.etag)) })
@@ -149,6 +184,10 @@ actor ScriptedHub: HubAPI {
     }
 
     func clearRequests() { requests = [] }
+
+    func landAnUploadOnEveryFirstPage() { landsUploads = true }
+
+    func refuseContinuation(_ cursor: String, times: Int) { refusedContinuations[cursor] = times }
 
     /// Answers 304 even without a matching `If-None-Match`, as a broken hub would.
     func answerNotModifiedAlways() { notModifiedAlways = true }
@@ -188,7 +227,8 @@ actor ScriptedHub: HubAPI {
 
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage> {
-        try await answer("days", days, cursor: cursor, ifNoneMatch: ifNoneMatch)
+        if let expected = HubRecoveryRead.position { observedRecoveryPositions.append(expected) }
+        return try await answer("days", days, cursor: cursor, ifNoneMatch: ifNoneMatch)
     }
 
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
@@ -210,6 +250,7 @@ actor ScriptedHub: HubAPI {
         case .malformed: throw HubError.malformedReply
         case .unreachable: throw HubError.unreachable
         case .server: throw HubError.server(status: 503, code: "not_ready")
+        case .recoveryHeld: throw HubError.server(status: 503, code: "history_unavailable")
         case nil: break
         }
     }
@@ -230,6 +271,11 @@ actor ScriptedHub: HubAPI {
         if stalling { try await Task.sleep(for: .seconds(60)) }
         if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
         try throwFailure()
+        if cursor == nil { try serveAtHead() }
+        if let cursor, let left = refusedContinuations[cursor], left > 0 {
+            refusedContinuations[cursor] = left - 1
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        }
         if let cursor, rejectAlways.contains(cursor) || rejectOnce.remove(cursor) != nil {
             throw HubError.rejected(status: 400, code: "invalid_cursor", message: "cursor not issued for this query")
         }
@@ -238,6 +284,19 @@ actor ScriptedHub: HubAPI {
         }
         if notModifiedAlways || reply.etag == ifNoneMatch { return .notModified }
         return .fresh(reply.page, etag: reply.etag.isEmpty ? nil : reply.etag)
+    }
+
+    /// A fresh page is served at the head, after any upload landing with it; like `HubClient`, another recovery is
+    /// refused and the head recorded.
+    private func serveAtHead() throws {
+        if landsUploads, let current = position {
+            position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
+        }
+        guard let position else { return }
+        if let expected = HubRecoveryRead.position, !expected.admitsFreshRead(servedAt: position) {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        }
+        HubRecoveryRead.served?.record(position)
     }
 
     // MARK: Not used by history

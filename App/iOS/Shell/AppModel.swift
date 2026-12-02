@@ -152,8 +152,7 @@ final class AppModel {
         let engine = services.engine
         if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
         checkLocationAccess(trigger: "foreground")
-        let outbox = services.outbox
-        Task { await outbox.flush(trigger: .relaunch) }
+        Task { await resumeUploads() }
         Task {
             await refreshNotificationAnswer()
             await router.refresh()
@@ -211,7 +210,7 @@ final class AppModel {
         let events = pendingSessionEvents
         pendingSessionEvents = []
         for item in events { await deliver(item) }
-        await services.outbox.flush(trigger: .relaunch)
+        await resumeUploads()
     }
 
     private func deliver(_ events: SessionEvents) async {
@@ -275,8 +274,7 @@ final class AppModel {
         BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
         await router.refresh()
-        let outbox = services.outbox
-        Task { await outbox.flush(trigger: .relaunch) }
+        Task { await resumeUploads() }
         ImportFeature.hubPaired(environment)
     }
 
@@ -336,5 +334,14 @@ final class AppModel {
             fields["lon"] = .double(fix.longitude)
         }
         services.log.record(DiagnosticsEvent(kind: .session, fields: fields))
+    }
+}
+
+extension AppModel {
+    private func resumeUploads() async {
+        if case .paired = await services.hub.pairingState() {
+            _ = try? await services.hub.historyStatus()
+        }
+        await services.outbox.flush(trigger: .relaunch)
     }
 }

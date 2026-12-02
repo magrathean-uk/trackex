@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/ingest/watch-gaps request",
+  "description": "Overland points and a coordinate-free boundary for each intentionally omitted Watch fix. Each marker needs a later Watch point of the same install in this batch.",
+  "allOf": [ { "$ref": "overland-batch.schema.json" } ],
+  "type": "object",
+  "properties": {
+    "watch_privacy_gaps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "required": ["device_id", "after_ms"],
+        "properties": {
+          "device_id": { "type": "string", "pattern": "^[A-Za-z0-9-]{1,64}$" },
+          "after_ms": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["watch_privacy_gaps"]
+}

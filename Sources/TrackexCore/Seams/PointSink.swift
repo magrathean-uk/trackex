@@ -52,12 +52,16 @@ public struct PointSinkReceipt: Sendable, Hashable {
     public var insertedPhoneFix: Point?
     /// For `raiseFloor`: the stored `acked_seq` moved up to the watch's floor.
     public var floorRaised: Bool
+    /// A previously uploaded safe Watch point was requeued to carry a newly recorded privacy gap.
+    public var queuedGapCarrier: Bool
 
     public init(
         stored: Int = 0, droppedInZone: Int = 0, droppedByTombstone: Int = 0, duplicates: Int = 0,
-        ackedSeq: Int? = nil, repeatedBatch: Bool = false, insertedPhoneFix: Point? = nil, floorRaised: Bool = false
+        ackedSeq: Int? = nil, repeatedBatch: Bool = false, insertedPhoneFix: Point? = nil, floorRaised: Bool = false,
+        queuedGapCarrier: Bool = false
     ) {
         self.floorRaised = floorRaised
+        self.queuedGapCarrier = queuedGapCarrier
         self.insertedPhoneFix = insertedPhoneFix
         self.stored = stored
         self.droppedInZone = droppedInZone

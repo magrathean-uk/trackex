@@ -7,20 +7,24 @@ public struct CapsuleButtonStyle: ButtonStyle {
 
     public let kind: Kind
     public let height: CGFloat
+    private let cornerRadius: CGFloat?
     @Environment(\.isEnabled) private var isEnabled
 
-    public init(kind: Kind = .accent, height: CGFloat = TTLayout.buttonHeight) {
+    public init(kind: Kind = .accent, height: CGFloat = TTLayout.buttonHeight, cornerRadius: CGFloat? = nil) {
         self.kind = kind
         self.height = height
+        self.cornerRadius = cornerRadius
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = cornerRadius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) }
+            ?? AnyShape(Capsule())
+        return configuration.label
             .font(TTType.bodyEmphasized)
             .foregroundStyle(isEnabled ? (kind == .accent ? Color.onFill : Color.textPrimary) : Color.textSecondary)
             .frame(maxWidth: .infinity, minHeight: height)
-            .background(isEnabled && kind == .accent ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
-            .contentShape(Capsule())
+            .background(isEnabled && kind == .accent ? Color.trackexAccent : Color.surfaceControl, in: shape)
+            .contentShape(shape)
             .opacity(isEnabled && configuration.isPressed ? TTOpacity.activeControl : 1)
     }
 }

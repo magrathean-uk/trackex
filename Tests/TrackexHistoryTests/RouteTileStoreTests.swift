@@ -18,9 +18,11 @@ actor TileHub: HubTileFetching {
     private(set) var requests: [(key: RouteTileKey, ifNoneMatch: String?)] = []
     /// Requests for `RouteTileStore.probeKey`, kept apart from `requests`.
     private(set) var probes = 0
+    private(set) var tilePositions: [HubRecoveryPosition?] = []
     /// The tile summary body (its `ETag` is the revision); nil answers 404, as a hub built before it.
     var summaryRevision: String?
     private(set) var summaryRequests: [String?] = []
+    private(set) var summaryPositions: [HubRecoveryPosition?] = []
     /// The summary's days and hub deletion sequence.
     var summaryDays = ["2025-06-01"]
     var summaryDeletions: Int64 = 0
@@ -52,6 +54,7 @@ actor TileHub: HubTileFetching {
 
     func tileSummary(ifNoneMatch: String?) async throws -> HubResult<Data> {
         summaryRequests.append(ifNoneMatch)
+        summaryPositions.append(HubRecoveryRead.position)
         if let hook = summaryHook {
             summaryHook = nil
             hook()
@@ -65,6 +68,7 @@ actor TileHub: HubTileFetching {
     }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {
+        tilePositions.append(HubRecoveryRead.position)
         if key == RouteTileStore.probeKey { probes += 1 } else { requests.append((key, ifNoneMatch)) }
         guard reachable, !tilesUnreachable else { throw HubError.unreachable }
         if withoutTiles { throw HubError.rejected(status: 404, code: "not_found", message: "") }
@@ -74,6 +78,12 @@ actor TileHub: HubTileFetching {
         if tile.etag == ifNoneMatch { return .notModified }
         return .fresh(tile.payload, etag: tile.etag)
     }
+}
+
+final class TileRecoveryFixture: Sendable {
+    let status = Mutex<HubHistoryStatus>(.legacy)
+    let known = Mutex(false)
+    let failure = Mutex<HubError?>(nil)
 }
 
 /// Payload v1 for `key` with `segments` short segments.
@@ -101,11 +111,19 @@ final class DeletionBox: Sendable {
 func makeStore(
     _ hub: TileHub, _ directory: TempDirectory, clock: TestClock = TestClock(),
     limits: RouteTileStore.Limits = .forDevice(), diskLimit: Int = RouteTileStore.defaultDiskLimit,
-    deletions: DeletionBox = DeletionBox(), revalidateInterval: TimeInterval = 0
+    deletions: DeletionBox = DeletionBox(), revalidateInterval: TimeInterval = 0,
+    recovery: TileRecoveryFixture? = nil
 ) -> RouteTileStore {
     RouteTileStore(
         hub: hub, directory: directory.url, limits: limits, diskLimit: diskLimit, backoff: 60, clock: clock.function,
-        deletionState: { deletions.state.withLock { $0 } }, revalidateInterval: revalidateInterval)
+        deletionState: { deletions.state.withLock { $0 } },
+        historyStatus: {
+            guard let recovery else { return .legacy }
+            if let failure = recovery.failure.withLock({ $0 }) { throw failure }
+            return recovery.status.withLock { $0 }
+        },
+        managedHistoryKnown: { recovery?.known.withLock { $0 } ?? false },
+        requiresRecoveryStatus: recovery != nil, revalidateInterval: revalidateInterval)
 }
 
 @Suite struct RouteTileStoreTests {
@@ -255,10 +273,11 @@ func makeStore(
         let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.url.path)) ?? []
         #expect(!files.contains { $0.hasSuffix(".tile") })
     }
+
 }
 
 /// A hub whose reply waits until the test opens it.
-private actor GatedTileHub: HubTileFetching {
+actor GatedTileHub: HubTileFetching {
     private var gate: CheckedContinuation<Void, Never>?
     private var requested: CheckedContinuation<Void, Never>?
     private var didRequest = false

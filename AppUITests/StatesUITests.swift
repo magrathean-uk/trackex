@@ -36,6 +36,19 @@ extension TrackexAppUITests {
 
     private func checkDaysState(_ app: XCUIApplication, _ item: DaysCase) throws {
         try launchPaired(app, location: "always", extra: item.extra)
+        selectTab(app, "tab.map", "Map")
+        let mapIdentifier = switch item.identifier {
+        case "days.empty": "map.historyEmpty"
+        case "days.saved": "map.historySaved"
+        default: "map.historyUnavailable"
+        }
+        XCTAssertTrue(app.descendants(matching: .any)[mapIdentifier].firstMatch.waitForExistence(timeout: 30))
+        if mapIdentifier == "map.historyUnavailable" {
+            XCTAssertTrue(app.buttons["map.historyRetry"].exists)
+        } else if mapIdentifier == "map.historyEmpty" {
+            XCTAssertTrue(app.buttons["map.speedLegend.toggle"].isHittable)
+            designShot(app, "design-map-empty")
+        }
         selectTab(app, "tab.days", "Days")
         let state = app.descendants(matching: .any)[item.identifier].firstMatch
         XCTAssertTrue(state.waitForExistence(timeout: 30), "Days shows \(item.identifier)")

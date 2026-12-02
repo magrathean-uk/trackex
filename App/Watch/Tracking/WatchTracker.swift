@@ -54,6 +54,7 @@ final class WatchTracker {
     /// How the current press reached the app (`action_button`, `complication`, `app`), for `tracking_start`.
     @ObservationIgnored var deadManScheduled: Date?
     @ObservationIgnored var deadManCleared = false
+    @ObservationIgnored var recordingCheckUpdate: Task<Void, Never>?
     /// The state file exists but could not be read at launch: saving waits until it has been read.
     @ObservationIgnored var stateLoadPending = false
     /// Every fix arrives here; only the screens' own fields are observed. Cleared when the location session
@@ -168,10 +169,7 @@ final class WatchTracker {
 
     func becameActive() {
         start()
-        if !Self.skipsPermissionPrompts {
-            location.requestAuthorization()
-            notifications.requestAuthorization()
-        }
+        locationAccessChanged()
         refreshNotificationAccess()
         // A session the background launch could not start begins now that the app is in the foreground.
         location.restartSession()

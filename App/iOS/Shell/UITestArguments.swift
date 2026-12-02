@@ -6,6 +6,10 @@ import Foundation
 enum UITestArguments {
     /// `-trackexUITestTracking paused` shows a confirmed runtime stop; `zoneSleep` a healthy zone sleep.
     static let tracking = "-trackexUITestTracking"
+    static let reduceMotion = "-trackexUITestReduceMotion"
+    static let locationRequest = "-trackexUITestLocationRequest"
+
+    static var reducesMotion: Bool { value(of: reduceMotion) == "on" }
 
     static func value(of argument: String, in arguments: [String] = ProcessInfo.processInfo.arguments) -> String? {
         #if DEBUG

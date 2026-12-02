@@ -32,6 +32,9 @@ use crate::config::{self, Config};
 use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
+mod recovery_commands;
+pub use recovery_commands::RecoveryCommand;
+
 /// The configuration file read on Linux when `--config` is not given.
 pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
 
@@ -121,6 +124,7 @@ commands:
   migrate               apply pending schema migrations (needs the configured
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
+  recovery <command>   offline witnessed recovery. See `recovery help` for commands.
   remove-data --yes     delete the directory holding the config and the database
                         (the Mac app's layout), holding the hub's lock: refused
                         while a hub uses the database
@@ -157,6 +161,7 @@ pub enum Command {
     Backup {
         out: PathBuf,
     },
+    Recovery(RecoveryCommand),
     RemoveData,
 }
 
@@ -221,6 +226,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             out: PathBuf::from(dir),
         },
         ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("recovery", rest) => Command::Recovery(RecoveryCommand::parse(rest)?),
         ("remove-data", [flag]) if flag == "--yes" => Command::RemoveData,
         ("remove-data", _) => return Err("remove-data needs --yes".to_owned()),
         ("help" | "version" | "serve" | "status" | "devices" | "migrate", _) => {
@@ -398,10 +404,25 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
             return crate::setup::run_uninstall(*delete_data, &mut crate::setup::RealSystem);
         }
         Command::RemoveData => return remove_data(&invocation.config),
+        Command::Recovery(RecoveryCommand::Help) => {
+            println!("{}", recovery_commands::USAGE);
+            return Ok(());
+        }
         _ => {}
     }
     let config = Config::load(&invocation.config)
         .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
+    if config.recovery.is_some()
+        && !matches!(
+            &invocation.command,
+            Command::Serve | Command::Invite { .. } | Command::Recovery(_)
+        )
+    {
+        return Err(CliError(
+            "recovery-managed history is available only through verified serving operations"
+                .to_owned(),
+        ));
+    }
     match &invocation.command {
         Command::Help
         | Command::Version
@@ -410,6 +431,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         | Command::Uninstall { .. }
         | Command::RemoveData => Ok(()),
         Command::Serve => serve(&config),
+        Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
         Command::Devices => devices(&config),
@@ -444,9 +466,18 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
     let dir = given
         .canonicalize()
         .map_err(|e| refuse(format!("cannot resolve the config's directory: {e}")))?;
-    let database = match Config::load(config_path) {
-        Ok(config) => resolved_database(&config.database)?,
-        Err(_) => dir.join("trackex.sqlite"),
+    let config_text = std::fs::read_to_string(config_path).ok();
+    if config_text.as_deref().is_some_and(config_mentions_recovery) {
+        return Err(refuse(
+            "the config names recovery-managed history".to_owned(),
+        ));
+    }
+    let loaded = config_text
+        .as_deref()
+        .and_then(|text| Config::from_toml(text).ok());
+    let database = match loaded {
+        Some(config) => resolved_database(&config.database)?,
+        None => dir.join("trackex.sqlite"),
     };
     if database.parent() != Some(dir.as_path()) {
         return Err(refuse(format!(
@@ -493,6 +524,17 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
     remove(&dir, std::fs::remove_dir(&dir))?;
     println!("deleted {}", dir.display());
     Ok(())
+}
+
+fn config_mentions_recovery(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        let table = line.trim_start_matches('[').trim_end_matches(']').trim();
+        (line.starts_with('[') && (table == "recovery" || table.starts_with("recovery.")))
+            || line
+                .strip_prefix("recovery")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+    })
 }
 
 /// What `remove-data` deletes: the hub's regular files, snapshot files included, and the
@@ -1372,7 +1414,17 @@ mod owner_tests {
         write(&older, "older");
         let fresh = dir.join("trackex-20260101T000000Z.sqlite");
         write(&fresh, "fresh");
+        let initial = std::fs::metadata(&database).unwrap();
+        let initial_owner = (initial.uid(), initial.gid());
         std::os::unix::fs::chown(&database, Some(uid), Some(gid)).unwrap();
+        let actual = std::fs::metadata(&database).unwrap();
+        let actual_owner = (actual.uid(), actual.gid());
+        if actual_owner == initial_owner && actual_owner != (uid, gid) {
+            eprintln!("skipped: fixture filesystem did not apply ownership change");
+            std::fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        assert_eq!(actual_owner, (uid, gid), "database fixture ownership");
         let before = std::fs::metadata(&older).unwrap().gid();
 
         hand_run_files_to_owner(&dir, true, Some(&fresh), &database).unwrap();
@@ -1496,7 +1548,22 @@ pub fn invitation_lifetime_ms(qr: bool, minutes: Option<u32>) -> i64 {
 pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
-    let conn = open_existing(&config.database)?;
+    let mut conn = open_existing(&config.database)?;
+    let _witness = match &config.recovery {
+        Some(recovery) => {
+            let witness = crate::recovery::witness::Witness::lock(
+                &recovery.authority,
+                &recovery.journal,
+                &conn,
+            )
+            .map_err(recovery_commands::recovery_error)?;
+            witness
+                .read(&mut conn)
+                .map_err(recovery_commands::recovery_error)?;
+            Some(witness)
+        }
+        None => None,
+    };
     let code = token::new_secret();
     let now = now_ms();
     let expires = now.saturating_add(invitation_lifetime_ms(qr, minutes));
@@ -1919,8 +1986,22 @@ fn serve(config: &Config) -> Result<(), CliError> {
              and every phone would have to pair again)"
         );
     }
-    backup_before_upgrade(config)?;
-    drop(Store::open(&config.database)?);
+    if config.recovery.is_none() {
+        backup_before_upgrade(config)?;
+        drop(Store::open(&config.database)?);
+    }
+    let recovery = config
+        .recovery
+        .clone()
+        .map(|recovery| api::recovery_gate::RecoveryGate::new(config.database.clone(), recovery));
+    if let Some(gate) = &recovery {
+        // A revision interrupted before the last stop is settled with the offline proofs; a
+        // failed proof is logged and the history stays held (503) until an operator acts.
+        match gate.settle_interrupted() {
+            Ok(settlement) => api::recovery_gate::log_settlement(settlement.as_ref()),
+            Err(error) => eprintln!("trackex-hub: interrupted revision held: {error}"),
+        }
+    }
     let peers = if config.filters_peers() {
         server::Peers::Only(config::is_private_peer)
     } else {
@@ -1942,7 +2023,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
             listener,
             tls_config,
             peers,
-            app_warming(config.database.clone()),
+            app_warming(config.database.clone(), recovery),
             shutdown_signal(),
         )
         .await?;
@@ -1977,23 +2058,49 @@ pub fn app(database: PathBuf) -> Router {
     app_with(ApiState::new(database.clone()), database)
 }
 
-/// [`app`] with the background day geometry warmer started on a first pass, which builds what a
-/// migration or an earlier run left cold; `serve` calls it inside its runtime after migrating.
-fn app_warming(database: PathBuf) -> Router {
-    let state = ApiState::new(database.clone());
-    state.nudge_warmer(Vec::new());
-    app_with(state, database)
+/// [`app`] with the legacy background warmer started on a first pass. Managed recovery starts
+/// without a warmer so a history read cannot trigger background database work.
+fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryGate>) -> Router {
+    let managed = recovery.is_some();
+    let state = if managed {
+        ApiState::with_clock(database.clone(), api::system_clock())
+    } else {
+        ApiState::new(database.clone())
+    };
+    if !managed {
+        state.nudge_warmer(Vec::new());
+    }
+    app_configured(state, database, recovery)
 }
 
 /// [`app`] with explicit API state (tests pass a controllable clock).
 pub fn app_with(state: ApiState, database: PathBuf) -> Router {
+    app_configured(state, database, None)
+}
+
+fn app_configured(
+    state: ApiState,
+    database: PathBuf,
+    recovery: Option<api::recovery_gate::RecoveryGate>,
+) -> Router {
     server::router()
         .merge(
             Router::new()
                 .route("/readyz", get(readyz))
-                .with_state(Arc::new(database)),
+                .with_state(Arc::new(ReadyState {
+                    database,
+                    recovery: recovery.clone(),
+                })),
         )
-        .merge(api::router(state))
+        .merge(match recovery {
+            Some(gate) => api::managed_router(state, gate),
+            None => api::router(state),
+        })
+}
+
+struct ReadyState {
+    database: PathBuf,
+    recovery: Option<api::recovery_gate::RecoveryGate>,
 }
 
 #[derive(Serialize)]
@@ -2012,7 +2119,15 @@ struct ErrorDetail {
     message: String,
 }
 
-async fn readyz(State(database): State<Arc<PathBuf>>) -> Response {
+async fn readyz(State(state): State<Arc<ReadyState>>) -> Response {
+    if let Some(gate) = &state.recovery {
+        return if gate.ready().await {
+            Json(Ready { status: "ready" }).into_response()
+        } else {
+            not_ready()
+        };
+    }
+    let database = state.database.clone();
     let checked = tokio::task::spawn_blocking(move || database_ready(&database)).await;
     match checked {
         Ok(Ok(())) => Json(Ready { status: "ready" }).into_response(),

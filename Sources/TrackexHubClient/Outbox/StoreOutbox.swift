@@ -236,15 +236,7 @@ public actor StoreOutbox: Outbox {
             case .delete(let target):
                 try await sendDelete(operation.id, target: target)
             case .undoImport:
-                try await waitForLandings(operation.id)
-                // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
-                var reply = DeleteKeysReply(deleted: 0, kept: 0)
-                if let keys = try await store.undoKeys(operation: operation.id) {
-                    reply = try await hub.deleteKeys(source: keys.source, run: keys.run, timestamps: keys.timestamps)
-                    noteReach(nil)
-                }
-                try await step(.replied(operation.id))
-                try await settleDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
+                try await sendImportUndo(operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).
@@ -255,6 +247,11 @@ public actor StoreOutbox: Outbox {
     }
 
     private func sendBatch(_ operation: OutboxOperation) async throws {
+        if try await requiresManagedInput(operation.id) {
+            if let uploader, await uploader.isUploading(operation.id) { throw OutboxWaiting() }
+            try await sendManagedInput(operation.id)
+            return
+        }
         // A refused rescue waits for the original task's own report; once a later process finds that
         // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
         if let uploader, operation.state == .inFlight, let code = operation.errorCode {

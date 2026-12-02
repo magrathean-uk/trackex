@@ -1,0 +1,490 @@
+//! Managed HTTP admission and receipt round trips use only a synthetic local database.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
+use hub::api::{ApiState, recovery_gate::RecoveryGate};
+use hub::auth::token;
+use hub::config::RecoveryConfig;
+use hub::recovery::witness::Witness;
+use hub::store::{Store, invitations};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+const NOW: i64 = 1_781_434_800_000;
+
+struct Fixture {
+    dir: PathBuf,
+    database: PathBuf,
+    recovery: RecoveryConfig,
+    old_invitation: String,
+    fresh_invitation: String,
+}
+
+fn private_dir(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn fixture(tag: &str) -> Fixture {
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "trackex-recovery-http-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    private_dir(&dir);
+    let authority = dir.join("authority");
+    let journal = dir.join("journal");
+    let deltas = dir.join("deltas");
+    private_dir(&authority);
+    private_dir(&journal);
+    private_dir(&deltas);
+    let database = journal.join("history.sqlite");
+
+    drop(Store::open(&database).unwrap());
+    let mut conn = Connection::open(&database).unwrap();
+    let mut witness = Witness::lock(&authority, &journal, &conn).unwrap();
+    witness.enrol_fresh(&mut conn, true).unwrap();
+    drop(witness);
+
+    let old_invitation = token::new_secret();
+    let fresh_invitation = token::new_secret();
+    invitations::insert_invitation(
+        &conn,
+        &token::sha256(old_invitation.as_bytes()),
+        NOW,
+        NOW + 3_600_000,
+    )
+    .unwrap();
+    invitations::insert_invitation(
+        &conn,
+        &token::sha256(fresh_invitation.as_bytes()),
+        NOW,
+        NOW + 3_600_000,
+    )
+    .unwrap();
+    drop(conn);
+
+    Fixture {
+        dir,
+        database,
+        recovery: RecoveryConfig {
+            authority: authority.canonicalize().unwrap(),
+            journal: journal.canonicalize().unwrap(),
+            deltas: deltas.canonicalize().unwrap(),
+        },
+        old_invitation,
+        fresh_invitation,
+    }
+}
+
+fn app(fixture: &Fixture) -> axum::Router {
+    let clock = Arc::new(|| NOW);
+    hub::api::managed_router(
+        ApiState::with_clock(fixture.database.clone(), clock),
+        RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone()),
+    )
+}
+
+fn headers(values: &[(&str, &str)]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in values {
+        headers.insert(
+            HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            HeaderValue::from_str(value).unwrap(),
+        );
+    }
+    headers
+}
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    path: &str,
+    request_headers: HeaderMap,
+    body: &str,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    *request.headers_mut() = request_headers;
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let response_headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1_048_576)
+        .await
+        .unwrap();
+    let json = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, response_headers, json)
+}
+
+async fn pair(app: &axum::Router, invitation: &str) -> (String, String, String) {
+    let (status, response_headers, body) = send(
+        app,
+        "POST",
+        "/v1/pair",
+        headers(&[("Trackex-Recovery", "1")]),
+        &json!({ "code": invitation, "device_name": "synthetic client" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let identity = response_headers
+        .get("Trackex-Recovery-Id")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let generation = response_headers
+        .get("Trackex-Restore-Generation")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    (
+        body["token"].as_str().unwrap().to_owned(),
+        identity,
+        generation,
+    )
+}
+
+fn aware_headers(bearer: &str, identity: &str, generation: &str) -> HeaderMap {
+    headers(&[
+        ("Authorization", &format!("Bearer {bearer}")),
+        ("Trackex-Recovery", "1"),
+        ("Trackex-Recovery-Id", identity),
+        ("Trackex-Restore-Generation", generation),
+    ])
+}
+
+fn checkpoint(database: &Path) {
+    let conn = Connection::open(database).unwrap();
+    let (busy, _, _): (i64, i64, i64) = conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(busy, 0);
+}
+
+fn drop_sidecars(database: &Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut path = database.as_os_str().to_owned();
+        path.push(suffix);
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[tokio::test]
+async fn stale_copy_holds_existing_history_and_fresh_pairing_before_auth_or_store() {
+    let fixture = fixture("stale-copy");
+    let initial_app = app(&fixture);
+    let (bearer, identity, generation) = pair(&initial_app, &fixture.old_invitation).await;
+    drop(initial_app);
+
+    checkpoint(&fixture.database);
+    let stale = fixture.dir.join("stale.sqlite");
+    std::fs::copy(&fixture.database, &stale).unwrap();
+    let mut conn = Connection::open(&fixture.database).unwrap();
+    let mut witness = Witness::lock(
+        &fixture.recovery.authority,
+        &fixture.recovery.journal,
+        &conn,
+    )
+    .unwrap();
+    let receipt = witness
+        .delete_day(&mut conn, "advance-frontier", "2026-06-14")
+        .unwrap();
+    assert_eq!(receipt.revision, 1);
+    drop(witness);
+    drop(conn);
+    checkpoint(&fixture.database);
+
+    drop_sidecars(&fixture.database);
+    std::fs::remove_file(&fixture.database).unwrap();
+    std::fs::copy(&stale, &fixture.database).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&fixture.database, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let stale_app = app(&fixture);
+    let existing_headers = aware_headers(&bearer, &identity, &generation);
+    let (status, response_headers, body) = send(
+        &stale_app,
+        "GET",
+        "/v1/history/status",
+        existing_headers,
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "history_unavailable");
+    assert_eq!(response_headers.get("cache-control").unwrap(), "no-store");
+    assert!(response_headers.get("ETag").is_none());
+    assert!(response_headers.get("Trackex-History-Revision").is_none());
+
+    let (status, _, body) = send(
+        &stale_app,
+        "POST",
+        "/v1/pair",
+        headers(&[("Trackex-Recovery", "1")]),
+        &json!({ "code": fixture.fresh_invitation, "device_name": "fresh client" }).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["code"], "history_unavailable");
+    assert!(body.get("token").is_none());
+    let (status, _, body) = send(
+        &stale_app,
+        "POST",
+        "/v1/device/rotate",
+        aware_headers(&bearer, &identity, &generation),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    drop(stale_app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
+    let fixture = fixture("receipt-retry");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    let (status, response_headers, status_body) =
+        send(&app, "GET", "/v1/history/status", auth.clone(), "").await;
+    assert_eq!(status, StatusCode::OK, "{status_body}");
+    assert_eq!(status_body["identity"], identity);
+    assert_eq!(status_body["generation"], 0);
+    assert_eq!(status_body["revision"], 0);
+    assert_eq!(
+        response_headers
+            .get("Trackex-Recovery-Id")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        identity.as_str()
+    );
+    assert_eq!(
+        response_headers
+            .get("Trackex-Restore-Generation")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "0"
+    );
+    assert_eq!(
+        response_headers.get("Trackex-History-Revision").unwrap(),
+        "0"
+    );
+
+    let operation_id = "input-operation-1";
+    let mut ingest_headers = auth.clone();
+    ingest_headers.insert(
+        "Trackex-Operation-Id",
+        HeaderValue::from_static(operation_id),
+    );
+    let payload = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1276,51.5072]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"phone-old"}}]}"#;
+    let (status, response_headers, ingest_body) =
+        send(&app, "POST", "/v1/ingest/overland", ingest_headers, payload).await;
+    assert_eq!(status, StatusCode::OK, "{ingest_body}");
+    assert_eq!(ingest_body["receipt_id"], operation_id);
+    assert_eq!(ingest_body["applied_revision"], 1);
+    assert_eq!(ingest_body["received"], 1);
+    assert_eq!(ingest_body["added"], 1);
+    assert_eq!(
+        response_headers.get("Trackex-History-Revision").unwrap(),
+        "1"
+    );
+
+    let receipt_path = format!("/v1/history/inputs/{operation_id}");
+    let (status, response_headers, receipt) =
+        send(&app, "GET", &receipt_path, auth.clone(), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(response_headers["cache-control"], "no-store");
+    assert_eq!(
+        receipt,
+        json!({
+            "recovery_id": identity, "operation_id": operation_id,
+            "generation": 0, "revision": 1, "received": 1, "added": 1, "dropped_deleted": 0, "breaks": 0
+        })
+    );
+
+    let operation_id = "delete-operation-1";
+    let mut delete_headers = auth.clone();
+    delete_headers.insert(
+        "Trackex-Operation-Id",
+        HeaderValue::from_static(operation_id),
+    );
+    let run = |revision: &'static str| {
+        let app = app.clone();
+        let mut delete_headers = delete_headers.clone();
+        delete_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_static(revision),
+        );
+        async move { send(&app, "DELETE", "/v1/days/2026-06-14", delete_headers, "").await }
+    };
+    let (status, _, held) = run("0").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    let (status, response_headers, first) = run("1").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["receipt_id"], operation_id);
+    assert_eq!(first["applied_revision"], 2);
+    assert_eq!(first["deleted"], 1);
+    assert_eq!(
+        response_headers.get("Trackex-History-Revision").unwrap(),
+        "2"
+    );
+
+    let (status, _, held) = run("1").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    let (status, response_headers, retry) = run("2").await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry["receipt_id"], operation_id);
+    assert_eq!(retry["applied_revision"], 2);
+    assert_eq!(retry["deleted"], 1);
+    assert_eq!(
+        response_headers.get("Trackex-History-Revision").unwrap(),
+        "2"
+    );
+
+    let receipt_path = format!("/v1/history/deletions/{operation_id}");
+    let (status, _, receipt) = send(&app, "GET", &receipt_path, auth, "").await;
+    assert_eq!(status, StatusCode::OK, "{receipt}");
+    assert_eq!(receipt["recovery_id"], identity);
+    assert_eq!(receipt["operation_id"], operation_id);
+    assert_eq!(receipt["generation"], 0);
+    assert_eq!(receipt["revision"], 2);
+    assert_eq!(receipt["removed"], 1);
+    assert_eq!(receipt["suppressed"], 1);
+    assert_eq!(receipt["kept"], 0);
+
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn managed_credentials_can_rotate_and_revoke_after_verified_admission() {
+    let fixture = fixture("rotate-revoke");
+    let app = app(&fixture);
+    let (bearer, identity, _) = pair(&app, &fixture.old_invitation).await;
+    let auth = |bearer: &str| {
+        headers(&[
+            ("Authorization", &format!("Bearer {bearer}")),
+            ("Trackex-Recovery", "1"),
+        ])
+    };
+    let (status, _, receipt) = send(&app, "POST", "/v1/device/rotate", auth(&bearer), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let successor = receipt["token"].as_str().unwrap();
+    assert!(successor != bearer);
+    let (status, _, receipt) = send(&app, "GET", "/v1/history/status", auth(successor), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(receipt["identity"], identity);
+    assert_eq!(receipt["revision"], 0);
+    let (status, _, _) = send(&app, "POST", "/v1/device/revoke", auth(successor), "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(&app, "GET", "/v1/history/status", auth(successor), "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn managed_watch_gap_marks_only_its_install_and_follows_the_nearest_late_successor() {
+    use hub::api::ingest::{WATCH_GAPS_PATH, parse_timestamp};
+
+    let fixture = fixture("watch-gap");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let marker_time = parse_timestamp("2026-06-14T11:00:20Z").unwrap().0;
+    let watch = |install: &str, second: u32| {
+        json!({
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [-0.1, 51.5]},
+            "properties": {"timestamp": format!("2026-06-14T11:00:{second:02}Z"), "device_id": install, "trackex_source": "watch"}
+        })
+    };
+    let mutation = |id: &'static str| {
+        let mut result = aware_headers(&bearer, &identity, &generation);
+        result.insert("Trackex-Operation-Id", HeaderValue::from_static(id));
+        result
+    };
+    let gap_payload = json!({
+        "locations": [watch("watch-a", 10), watch("watch-a", 40), watch("watch-b", 30)],
+        "watch_privacy_gaps": [{"device_id": "watch-a", "after_ms": marker_time}]
+    })
+    .to_string();
+    let (status, _, _) = send(
+        &app,
+        "POST",
+        "/v1/ingest/overland",
+        mutation("wrong-route"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, first) = send(
+        &app,
+        "POST",
+        WATCH_GAPS_PATH,
+        mutation("first-gap"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, _, again) = send(
+        &app,
+        "POST",
+        WATCH_GAPS_PATH,
+        mutation("first-gap"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again, first);
+    let conn = Connection::open(&fixture.database).unwrap();
+    let broken = || {
+        hub::store::geometry::day_points_page(&conn, "2026-06-14", 0, 50)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.break_before)
+            .map(|p| (p.device_id, (p.ts_ms - marker_time) / 1_000))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(broken(), vec![("watch-a".to_owned(), 20)]);
+
+    let later = json!({"locations":[watch("watch-a",30)]}).to_string();
+    let (status, _, result) = send(
+        &app,
+        "POST",
+        "/v1/ingest/overland",
+        mutation("earlier-successor"),
+        &later,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(broken(), vec![("watch-a".to_owned(), 10)]);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM watch_privacy_gap", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(conn);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}

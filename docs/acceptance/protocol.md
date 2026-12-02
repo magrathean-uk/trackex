@@ -1,6 +1,6 @@
 # Acceptance protocol
 
-This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the release-candidate on-device build (installed directly with `tools/release/install-device.sh`, DEC-015; TestFlight is not used). It gives phases and conditions only. There are no durations or schedules: G decides when a phase has produced enough to judge, and moves on, repeats it or skips it.
+This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the signed candidate. Record the installation method alongside the build and commit. The phases below can also be used independently. The December field receipt combines the owner checks in one sitting.
 
 Each phase names the master-plan success criteria it shows (SC1 to SC13, listed at the end). Tracking is mechanism A: the watch takes over by itself, with no touch.
 
@@ -9,6 +9,37 @@ Each phase names the master-plan success criteria it shows (SC1 to SC13, listed 
 - Both devices run the release-candidate build. On the Diagnostics screen of each, confirm the build number and commit match the ones in `docs/acceptance/release-1.md`.
 - Location is set to Always, Motion and notifications are allowed, the complication is on the watch face, and both apps are logging diagnostics.
 - Keep notes on paper and logs in `~/dev/machine/records/trackex/acceptance/`, never in the repository. Coordinates never go into this repository.
+
+## December candidate field receipt
+
+Before the sitting, provide an authorised signed candidate, the commit and build manifest, a fresh-install demonstration setup, a synthetic Health fixture and a private place to save the receipt. Run the synthetic fixture first so its progress and completion are observable before any device work.
+
+| Minutes | Check | Record |
+|---:|---|---|
+| 5 | Install or open the candidate on both devices. | Build, commit, iOS and watchOS versions, installation method and starting upload or Watch batch counts. |
+| 8 | Exercise first-run permissions and pair to the designated test hub. | Permission choices, steps requiring touch, and the outcome of pairing and the sample map. |
+| 20 | Leave the phone behind with its screen locked, then reunite the devices. | Time and distance to first automatic Watch fix against 300 m, maximum moving gap against 60 s, first fix after an exercised zone exit against 150 m, and whether a route crosses the excluded area. Record manual touches. |
+| 10 | Check arrival, queue recovery and alert delivery, and open a busy day. | Delivered and outstanding batch counts, whether the device displayed the expected alert, and time to readable map and day states. |
+| 7 | Pan and zoom the large-history map and check large type and Watch legibility. | Responsiveness, observed memory pressure and any unreadable or cut-off control. |
+| 5 | Give a disposition for the named build. | Pass, fail or unobserved for each condition, with one named next check for a failure. |
+
+For Health, record fixture count, elapsed time, visible progress, whether another screen stays responsive, and whether progress resumes without duplicates after interruption. If a small naturally occurring workout is already suitable, record the same aggregates during the sitting. Leave any unexercised condition marked unobserved.
+
+Keep only aggregate distance, time, event order, receipt identifiers and counts in the field receipt. Omit coordinates, exported zones, activity descriptions and route screenshots. Store any original diagnostic material in the private pilot records.
+
+## Migration and recovery rehearsal
+
+Before a device candidate, rehearse migration 0022 using synthetic data and a scratch hub. An older app binary is not a supported writer for a database migrated to 0022. Keep a consistent pre-upgrade copy with the writer stopped; if that copy must be restored, either keep writes frozen until it is upgraded again or retain and explicitly replay every later input and deletion in order. A copy alone cannot recover input accepted after it was taken. Do not downgrade or restore the pilot database for this rehearsal.
+
+The focused `WatchMigrationTests.migratedCopyReplaysAndRecoversToTheHub` case starts a hub on loopback, migrates two copies of a seeded 0021 database, uploads the retained legacy marker and queued batch, deletes a day, and checks two same-millisecond Watch identities and a later sequence across replay. It compares canonical local and hub keys in the test and checks aggregate counts. `MigrationTests.failedPointMigrationRollsBack` covers the separate aborted schema transaction. Device acceptance and a rehearsal against safe representative data remain release checks.
+
+With the candidate hub binary built at the path below, run the opt-in case through the shared Xcode gate and retain its test output as evidence:
+
+```sh
+TRACKEX_TEST_HUB_BINARY="$CLEAN_DEV_BUILDS/trackex/cargo/debug/trackex-hub" scripts/swift-test.sh TrackexE2ETests --filter migratedCopyReplaysAndRecoversToTheHub
+```
+
+Confirm the named test ran and passed, with no skip; without `TRACKEX_TEST_HUB_BINARY` it is deliberately disabled. The portable store regression is `scripts/swift-test.sh TrackexStoreTests --filter equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed`. Run it on both the older baseline and candidate to establish the regression result.
 
 ## Phase 1: ordinary use with phone and watch
 
@@ -49,6 +80,7 @@ Run each case separately, one at a time, and let the episode end before the next
 - Phone app ended (not relaunched by G) and left until iOS or the alert reacts.
 - Phone reboot without opening the app, and "exit in background" from Diagnostics without opening the app (both checked separately; tracking should resume).
 - Watch restart under A without opening the watch app: the watch shows its own single re-arm notification, and its tap restores tracking.
+- Leave the armed, dormant Watch quiet for over an hour. Normal suspension and privacy-zone sleep leave it armed and produce no re-arm prompt. An interrupted active recording can instead ask the user to check recording.
 
 Watch for: exactly one notification per episode; tapping it restores tracking; no second notification while the same episode lasts; no other notification from trackex.
 

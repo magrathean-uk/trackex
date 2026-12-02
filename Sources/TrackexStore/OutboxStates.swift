@@ -228,10 +228,8 @@ extension PhoneStore {
     public static let deletedAreaCode = "deleted_area"
 
     /// A `pending_upload` row held back by an area delete the hub may have run.
-    private static let heldBackByDelete = """
-        pending_upload.held_by IS NOT NULL AND NOT EXISTS (SELECT 1 FROM outbox_operation d
-            WHERE d.id = pending_upload.held_by AND d.state IN ('queued', 'quarantined'))
-        """
+    private static let heldBackByDelete = heldByDelete(
+        point: "pending_upload.point_id", excludingStates: "'queued', 'quarantined'")
 
     private static func insertBatch(_ db: Database, createdMs: Int64, place: Int64, root: Int64?) throws -> Int64 {
         try db.execute(

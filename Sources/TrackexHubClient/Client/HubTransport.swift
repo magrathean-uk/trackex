@@ -13,6 +13,10 @@ struct HubTransportResponse: Sendable {
     let etag: String?
     /// True when `Cache-Control` says `no-store`: the reply must not be kept as final.
     var noStore = false
+    var recoveryIdentity: String?
+    var recoveryGeneration: String?
+    var historyRevision: String?
+    var managedMutation: ManagedMutationReply?
 }
 
 /// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).
@@ -53,7 +57,10 @@ struct HubTransport: Sendable {
             let cacheControl = http.value(forHTTPHeaderField: "Cache-Control")?.lowercased() ?? ""
             return HubTransportResponse(
                 status: http.statusCode, body: data, etag: http.value(forHTTPHeaderField: "ETag"),
-                noStore: cacheControl.contains("no-store"))
+                noStore: cacheControl.contains("no-store"),
+                recoveryIdentity: http.value(forHTTPHeaderField: "Trackex-Recovery-Id"),
+                recoveryGeneration: http.value(forHTTPHeaderField: "Trackex-Restore-Generation"),
+                historyRevision: http.value(forHTTPHeaderField: "Trackex-History-Revision"))
         } catch let error as HubError {
             throw error
         } catch {

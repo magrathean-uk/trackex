@@ -6,13 +6,13 @@ use std::fmt;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, ApiState, device_prefix, log_stderr};
+use crate::api::{ApiError, ApiState, device_prefix, log_stderr, recovery_gate};
 use crate::auth::Device;
 use crate::store::points::{self, Event, NewPoint, Source};
 use crate::store::{StoreError, geometry};
@@ -26,16 +26,34 @@ pub const MAX_FEATURES: usize = 1000;
 /// Longest accepted `device_id`.
 pub const MAX_DEVICE_ID_LEN: usize = 128;
 
+/// This route proves that the Hub understood the coordinate-free gaps before accepting the batch.
+pub const WATCH_GAPS_PATH: &str = "/v1/ingest/watch-gaps";
+
 /// The only success reply.
 #[derive(Serialize)]
 pub struct IngestOk {
     result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_deleted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    breaks: Option<usize>,
 }
 
 /// The handler: all or nothing, then `{"result":"ok"}`.
 pub async fn overland(
     State(state): State<ApiState>,
     axum::Extension(device): axum::Extension<Device>,
+    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    uri: Uri,
+    headers: HeaderMap,
     body: Body,
 ) -> Result<Json<IngestOk>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
@@ -45,22 +63,86 @@ pub async fn overland(
             format!("body above {BODY_LIMIT} bytes"),
         )
     })?;
-    let batch = parse_batch(&bytes)?;
+    let (batch, gaps) = parse_batch_for_route(&bytes, uri.path() == WATCH_GAPS_PATH)?;
     let received = batch.len();
-    let counts = state
-        .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
-        .await?;
+    let (counts, receipt_fields) = if let Some(Extension(admission)) = admission {
+        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "a stable operation ID is required for this mutation",
+            )
+        })?;
+        let deltas = admission.deltas().to_path_buf();
+        let receipt = state
+            .with_recovery_store(admission, move |store, witness, head| {
+                let receipt = witness
+                    .accept_input_with_gaps(store.conn_mut(), &deltas, &operation_id, &batch, &gaps)
+                    .map_err(ApiError::recovery)?;
+                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                Ok(receipt)
+            })
+            .await?;
+        (
+            BatchCounts {
+                added: receipt.added,
+                dropped_deleted: receipt.dropped_deleted,
+            },
+            Some((
+                receipt.operation_id,
+                receipt.revision,
+                receipt.received,
+                receipt.added,
+                receipt.dropped_deleted,
+                receipt.breaks,
+            )),
+        )
+    } else {
+        let counts = state
+            .with_store(move |store| store_batch_with_gaps(store.conn_mut(), &batch, &gaps))
+            .await?;
+        (counts, None)
+    };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: {}",
         ingest_line(&device_prefix(&device.device_id), received, counts)
     ));
-    Ok(Json(IngestOk { result: "ok" }))
+    let receipt_fields = receipt_fields.map(
+        |(receipt_id, revision, received, added, dropped_deleted, breaks)| {
+            (
+                Some(receipt_id),
+                Some(revision),
+                Some(received),
+                Some(added),
+                Some(dropped_deleted),
+                Some(breaks),
+            )
+        },
+    );
+    let (receipt_id, applied_revision, received, added, dropped_deleted, breaks) =
+        receipt_fields.unwrap_or((None, None, None, None, None, None));
+    Ok(Json(IngestOk {
+        result: "ok",
+        receipt_id,
+        applied_revision,
+        received,
+        added,
+        dropped_deleted,
+        breaks,
+    }))
 }
 
 /// Parses and validates a request body into points in batch order. Any failure rejects the
 /// whole batch: 400 `too_many_features` above [`MAX_FEATURES`], otherwise 400 `invalid_body`.
 pub fn parse_batch(bytes: &[u8]) -> Result<Vec<NewPoint>, ApiError> {
+    parse_batch_for_route(bytes, false).map(|(points, _)| points)
+}
+
+fn parse_batch_for_route(
+    bytes: &[u8],
+    accepts_gaps: bool,
+) -> Result<(Vec<NewPoint>, Vec<WatchPrivacyGap>), ApiError> {
     // Pass 1: well-formed JSON without duplicate member names at any depth.
     let Json(NoDuplicates) = Json::<NoDuplicates>::from_bytes(bytes)
         .map_err(|e| ApiError::invalid_body(e.body_text()))?;
@@ -82,15 +164,38 @@ pub fn parse_batch(bytes: &[u8]) -> Result<Vec<NewPoint>, ApiError> {
     // Pass 3: types, then the value rules.
     let batch =
         Json::<Batch>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
-    batch
-        .0
-        .locations
+    let Batch {
+        locations,
+        watch_privacy_gaps,
+    } = batch.0;
+    let locations = locations
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
             feature_point(f).map_err(|m| ApiError::invalid_body(format!("locations[{i}]: {m}")))
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if accepts_gaps == watch_privacy_gaps.is_empty() || watch_privacy_gaps.len() > MAX_FEATURES {
+        return Err(ApiError::invalid_body(
+            "wrong route or count for Watch privacy gaps",
+        ));
+    }
+    let mut seen = HashSet::new();
+    for gap in &watch_privacy_gaps {
+        if !points::is_run_token(&gap.device_id)
+            || !seen.insert((&gap.device_id, gap.after_ms))
+            || !locations.iter().any(|point| {
+                point.source == Source::Watch
+                    && point.device_id == gap.device_id
+                    && point.ts_ms > gap.after_ms
+            })
+        {
+            return Err(ApiError::invalid_body(
+                "Watch privacy gap requires a later point owned by the same Watch install",
+            ));
+        }
+    }
+    Ok((locations, watch_privacy_gaps))
 }
 
 /// Whether the idempotency key belongs to a deleted point (interface 5).
@@ -142,32 +247,137 @@ pub fn store_batch_counts(
     conn: &mut Connection,
     batch: &[NewPoint],
 ) -> Result<BatchCounts, StoreError> {
+    store_batch_with_gaps(conn, batch, &[])
+}
+
+fn store_batch_with_gaps(
+    conn: &mut Connection,
+    batch: &[NewPoint],
+    gaps: &[WatchPrivacyGap],
+) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
+    let (counts, _) = store_batch_tx(&tx, batch, gaps)?;
+    tx.commit()?;
+    Ok(counts)
+}
+
+/// Apply a batch inside the caller's transaction and capture its exact durable effects.
+pub(crate) fn store_batch_tx(
+    conn: &Connection,
+    batch: &[NewPoint],
+    gaps: &[WatchPrivacyGap],
+) -> Result<(BatchCounts, InputDelta), StoreError> {
+    let mut delta = InputDelta {
+        points: Vec::new(),
+        flags: Vec::new(),
+        watch_privacy_gaps: Vec::new(),
+    };
     let mut days = BTreeSet::new();
+    let mut changed_gap_days = BTreeSet::new();
     let mut added = 0;
     let mut dropped_deleted = 0;
     for p in batch {
-        if is_deleted(&tx, &p.device_id, p.ts_ms, p.source)? {
+        if is_deleted(conn, &p.device_id, p.ts_ms, p.source)? {
             dropped_deleted += 1;
             continue;
         }
-        if points::insert_point(&tx, p)? {
+        if points::insert_point(conn, p)? {
             added += 1;
+            delta.points.push(p.clone());
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+            if p.source == Source::Watch {
+                watch_gap_successor_changed(conn, &p.device_id, p.ts_ms, &mut changed_gap_days)?;
+            }
         } else if p.break_before
-            && let Some(day) = points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?
+            && let Some(day) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
+            let keep: bool = conn.query_row(
+                "SELECT keep FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
+                params![p.device_id, p.ts_ms, p.source.as_str()],
+                |r| r.get(0),
+            )?;
+            delta.flags.push(crate::recovery::UndoFlag {
+                device_id: p.device_id.clone(),
+                ts_ms: p.ts_ms,
+                source: p.source.as_str().into(),
+                old_break: false,
+                old_keep: keep,
+                new_break: true,
+                new_keep: keep,
+            });
             days.insert(day);
         }
     }
-    for day in &days {
-        geometry::clear_day(&tx, day)?;
+    for gap in gaps {
+        if conn.execute(
+            "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            params![gap.device_id, gap.after_ms],
+        )? != 0 {
+            delta.watch_privacy_gaps.push(gap.clone());
+            if let Some(day) = watch_successor_day(conn, &gap.device_id, gap.after_ms)? {
+                changed_gap_days.insert(day);
+            }
+        }
     }
-    tx.commit()?;
-    Ok(BatchCounts {
-        added,
-        dropped_deleted,
-    })
+    for day in changed_gap_days {
+        geometry::bump_generation(conn, &day)?;
+        days.insert(day);
+    }
+    for day in &days {
+        geometry::clear_day(conn, day)?;
+    }
+    Ok((
+        BatchCounts {
+            added,
+            dropped_deleted,
+        },
+        delta,
+    ))
+}
+
+/// Earlier Watch input can move the derived break away from the next existing point's day.
+pub(crate) fn watch_gap_successor_changed(
+    conn: &Connection,
+    device: &str,
+    at: i64,
+    days: &mut BTreeSet<String>,
+) -> Result<(), StoreError> {
+    let has_gap: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM watch_privacy_gap WHERE device_id=?1 AND t_ms<?2)",
+        )?
+        .query_row(params![device, at], |row| row.get(0))?;
+    if has_gap && let Some(day) = watch_successor_day(conn, device, at)? {
+        days.insert(day);
+    }
+    Ok(())
+}
+
+fn watch_successor_day(
+    conn: &Connection,
+    device: &str,
+    after: i64,
+) -> Result<Option<String>, StoreError> {
+    Ok(conn.prepare_cached(
+        "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1",
+    )?.query_row(params![device, after], |row| row.get(0)).optional()?)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputDelta {
+    pub points: Vec<NewPoint>,
+    pub flags: Vec<crate::recovery::UndoFlag>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watch_privacy_gaps: Vec<WatchPrivacyGap>,
+}
+
+/// A coordinate-free boundary on one known Watch install's stream.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WatchPrivacyGap {
+    pub device_id: String,
+    pub after_ms: i64,
 }
 
 #[derive(Deserialize)]
@@ -178,6 +388,8 @@ struct Shape {
 #[derive(Deserialize)]
 struct Batch {
     locations: Vec<Feature>,
+    #[serde(default)]
+    watch_privacy_gaps: Vec<WatchPrivacyGap>,
 }
 
 #[derive(Deserialize)]

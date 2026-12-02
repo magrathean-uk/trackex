@@ -23,7 +23,19 @@ extension ImportModel {
             return
         }
         do {
-            let removed = try await recorder.undoImport(run.id)
+            let position: HubRecoveryPosition?
+            if case let .managed(verified)? = try? await runtime.environment.hub.historyStatus() {
+                position = verified
+            } else {
+                position = nil
+            }
+            guard !undoBlocked else {
+                undoNote = "An import is running. Undo it when the import has finished."
+                return
+            }
+            let removed = try await ImportUndoRecovery.$position.withValue(position) {
+                try await recorder.undoImport(run.id)
+            }
             undoCount += 1
             runtime.requestUpload()
             undoNote = "Removed \(removed.formatted()) point\(removed == 1 ? "" : "s") of \(run.title) from this iPhone. "

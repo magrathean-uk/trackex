@@ -5,11 +5,11 @@ import TrackexUI
 
 /// The pure all-time map (docs/design/DESIGN.md, "Pure Map"), the root of the Map tab's `NavigationStack`:
 /// every clipped, speed-coloured route edge to edge under the status area and the tab bar, with no bar,
-/// filter, strip, speed switch or banner. The one control is the route speed key (`MapSpeedLegend`), anchored
+/// filter, strip or speed switch. The route speed key (`MapSpeedLegend`) is anchored
 /// bottom-leading inside the safe area above the tab bar, with a row left free below it for MapKit's logo and
 /// Legal link; it shows in every state, loading and empty included. A tapped route pushes the `DayFeature`
 /// entry for its day; coming back reads the history again, so a day deleted there is gone. Loading, failure
-/// and emptiness are spoken as the map's accessibility value; Days owns their visible states. The overlay
+/// and emptiness are spoken as the map's accessibility value. Paired history states appear above the map. The overlay
 /// draws with `GlowRenderCore` itself rather than
 /// `environment.renderer`, which the shell still fills with a stand-in that draws nothing.
 struct MapRoot: View {
@@ -22,7 +22,8 @@ struct MapRoot: View {
     init(environment: AppEnvironment) {
         self.environment = environment
         _model = State(initialValue: MapModel(
-            history: environment.history, zones: SampleReaderZones.of(environment), tiles: environment.routeTiles))
+            history: DaysUITest.history(environment.history), zones: SampleReaderZones.of(environment),
+            tiles: DaysUITest.mode == nil ? environment.routeTiles : nil))
     }
 
     var body: some View {
@@ -36,7 +37,17 @@ struct MapRoot: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
         .overlay(alignment: .topLeading) {
-            if DemoMode.isOnNow { SampleDataChip() }
+            if DemoMode.isOnNow {
+                SampleDataChip()
+            } else if model.recoveryHold != nil {
+                historyNotice
+                    .padding(.horizontal, TTSpace.screenPadding)
+                    .padding(.top, TTSpace.s)
+            } else if shellStatus.isPaired, shellStatus.pairingLoss == nil {
+                historyNotice
+                    .padding(.horizontal, TTSpace.screenPadding)
+                    .padding(.top, TTSpace.s)
+            }
         }
         .toolbar(.hidden, for: .navigationBar)
         .navigationDestination(item: $model.openedDay) { day in
@@ -78,11 +89,52 @@ struct MapRoot: View {
         .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
     }
 
+    @ViewBuilder private var historyNotice: some View {
+        switch model.phase {
+        case .loading:
+            EmptyView()
+        case .failed(let message) where model.recoveryHold != nil:
+            notice(model.recoveryHold?.mapCaption ?? message, identifier: "map.historyHeld", retry: true)
+        case .failed:
+            notice(NetworkPath.shared.isOffline ? "Offline. Check your connection and try again." : "Map history could not be loaded.",
+                   identifier: "map.historyUnavailable", retry: true)
+        case .ready where model.isStale:
+            notice(model.staleCause?.mapCaption ?? "Showing saved history", identifier: "map.historySaved")
+        case .ready where model.recordedDayCount == 0:
+            notice("Your first recorded day will appear here.", identifier: "map.historyEmpty")
+        case .ready:
+            EmptyView()
+        }
+    }
+
+    private func notice(_ message: String, identifier: String, retry: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: TTSpace.xs) {
+            Text(message)
+                .font(TTType.bodyText)
+                .foregroundStyle(Color.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            if retry {
+                Button("Try again") { Task { await model.reload() } }
+                    .font(TTType.bodyEmphasized)
+                    .foregroundStyle(Color.trackexActionInk)
+                    .ttMinimumTapTarget()
+                    .accessibilityLabel("Try loading map history again")
+                    .accessibilityIdentifier("map.historyRetry")
+            }
+        }
+        .padding(TTSpace.m)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(identifier)
+    }
+
     /// Loading, failed, empty, saved history or the number of recorded days, for VoiceOver and the UI tests.
     private var accessibilityValue: String {
         switch model.phase {
         case .loading: return "Loading history"
-        case .failed: return "History could not be loaded"
+        case .failed:
+            if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
+            return "History could not be loaded"
         case .ready:
             let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }

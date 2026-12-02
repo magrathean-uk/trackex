@@ -79,7 +79,11 @@ struct DayMapScreen: View {
                 ProgressView()
             case let .failed(message):
                 ContentUnavailableView {
-                    Label("No day", systemImage: "calendar.badge.exclamationmark")
+                    if model.cacheCause == .recoveryHeld {
+                        Label("History is held", systemImage: "lock.shield")
+                    } else {
+                        Label("No day", systemImage: "calendar.badge.exclamationmark")
+                    }
                 } description: {
                     Text(message)
                 } actions: {

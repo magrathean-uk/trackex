@@ -12,7 +12,7 @@ extension RouteTileStore {
     /// A tile file without an ETag (written before partial tiles were kept off disk) is not final and is
     /// removed. Nothing is read while a clear removes the files.
     func readDisk(_ key: RouteTileKey) -> (RouteTile, String?)? {
-        guard state.withLock({ $0.clearingDisk == 0 }) else { return nil }
+        guard state.withLock({ $0.clearingDisk == 0 && $0.recoveryVerified && $0.recovery.position == nil }) else { return nil }
         guard let data = try? Data(contentsOf: file(key)), data.count >= 2 else { return nil }
         let length = Int(data[data.startIndex]) | Int(data[data.startIndex + 1]) << 8
         guard length > 0, data.count >= 2 + length else {
@@ -31,6 +31,7 @@ extension RouteTileStore {
 
     /// Writes a final tile (one with an ETag), then trims the folder when it is past `diskLimit`.
     func writeDisk(_ key: RouteTileKey, payload: Data, etag: String, epoch: Int) {
+        guard state.withLock({ $0.epoch == epoch && $0.recoveryVerified && $0.recovery.position == nil }) else { return }
         let tag = Data(etag.utf8.prefix(Int(UInt16.max)))
         var data = Data([UInt8(tag.count & 0xFF), UInt8(tag.count >> 8)])
         data.append(tag)

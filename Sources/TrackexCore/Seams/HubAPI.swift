@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 /// The single-use invitation printed by `trackex-hub invite` (interface 6).
@@ -170,11 +171,137 @@ public enum HubError: Error, Sendable, Hashable {
     case server(status: Int, code: String?)
     /// A 2xx reply that does not match its schema.
     case malformedReply
+
+    public var holdsRecoveredHistory: Bool {
+        switch self {
+        case .server(status: 503, code: "history_unavailable"), .rejected(status: 409, code: "history_recovery_changed", message: _):
+            true
+        default:
+            false
+        }
+    }
+}
+
+/// The exact verified boundary reported by a recovery-aware hub.
+public struct HubRecoveryPosition: Sendable, Equatable, Codable {
+    public let identity: String
+    public let generation: UInt64
+    public let revision: UInt64
+
+    public init(identity: String, generation: UInt64, revision: UInt64) {
+        self.identity = identity
+        self.generation = generation
+        self.revision = revision
+    }
+
+    /// The same recovery identity and generation. A revision advance inside one recovery is new history (an
+    /// upload or a deletion landing), never a recovery.
+    public func isSameRecovery(as other: HubRecoveryPosition) -> Bool {
+        identity == other.identity && generation == other.generation
+    }
+
+    /// A fresh read bound to this position may be answered at `served`: the same recovery at this revision or
+    /// later, since the hub serves a fresh read at its current head.
+    public func admitsFreshRead(servedAt served: HubRecoveryPosition) -> Bool {
+        isSameRecovery(as: served) && served.revision >= revision
+    }
+}
+
+public enum HubHistoryStatus: Sendable, Equatable {
+    case legacy
+    case managed(HubRecoveryPosition)
+}
+
+/// A current authenticated boundary and the earliest live measurement it may admit.
+public struct HubInputAcceptance: Sendable, Equatable, Codable {
+    public let position: HubRecoveryPosition
+    public let recordedAtOrAfter: Date?
+
+    public init(position: HubRecoveryPosition, recordedAtOrAfter: Date? = nil) {
+        self.position = position
+        self.recordedAtOrAfter = recordedAtOrAfter
+    }
+}
+
+public struct HubDeletionReceipt: Sendable, Equatable, Decodable {
+    public let recoveryID: String
+    public let operationID: String
+    public let generation: UInt64
+    public let revision: UInt64
+    public let removed: Int
+    public let suppressed: Int
+    public let kept: Int
+
+    enum CodingKeys: String, CodingKey {
+        case recoveryID = "recovery_id"
+        case operationID = "operation_id"
+        case generation, revision, removed, suppressed, kept
+    }
+}
+
+/// The aggregate outcome of a committed input operation, with its original revision.
+public struct HubInputReceipt: Sendable, Equatable, Decodable {
+    public let recoveryID: String
+    public let operationID: String
+    public let generation: UInt64
+    public let revision: UInt64
+    public let received: Int
+    public let added: Int
+    public let droppedDeleted: Int
+    public let breaks: Int
+
+    enum CodingKeys: String, CodingKey {
+        case recoveryID = "recovery_id"
+        case operationID = "operation_id"
+        case droppedDeleted = "dropped_deleted"
+        case generation, revision, received, added, breaks
+    }
+}
+
+/// Binds every request in one managed history read to the validated revision.
+public enum HubRecoveryRead {
+    @TaskLocal public static var position: HubRecoveryPosition?
+    /// Receives the position each managed read is served at, so a cursor continuation can be bound to the
+    /// revision its earlier page was served at.
+    @TaskLocal public static var served: HubRecoveryServed?
+}
+
+/// The position the latest managed history read was served at. A fresh read is served at the hub's current
+/// head, which uploads move on; a continuation of it (its cursor) is valid only at that same head.
+public final class HubRecoveryServed: Sendable {
+    private let latest = Mutex<HubRecoveryPosition?>(nil)
+
+    public init() {}
+
+    public var position: HubRecoveryPosition? { latest.withLock { $0 } }
+
+    public func record(_ position: HubRecoveryPosition) {
+        latest.withLock { $0 = position }
+    }
+}
+
+/// A durable outbox operation supplies its own identity and original admitted generation.
+public struct HubRecoveryMutation: Sendable {
+    public let position: HubRecoveryPosition
+    public let operationID: String
+
+    public init(position: HubRecoveryPosition, operationID: String) {
+        self.position = position
+        self.operationID = operationID
+    }
+
+    @TaskLocal public static var current: HubRecoveryMutation?
 }
 
 /// The hub over the pinned HTTPS session (interfaces 2, 4, 5 and 6).
 public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
+    func historyStatus() async throws -> HubHistoryStatus
+    func managedHistoryKnown() async -> Bool
+    /// The pinned protocol to use before submitting an otherwise unbound input batch.
+    func inputUploadsUseManagedRecovery() async throws -> Bool
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt?
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt?
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
     /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
@@ -184,6 +311,8 @@ public protocol HubAPI: Sendable {
     /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`. Each point goes out
     /// under `identity.deviceID(for:)`, part of the idempotency key.
     func ingest(_ points: [Point], identity: UploadIdentity) async throws
+    /// Sends stored privacy gaps through the explicit versioned route. An older Hub does not acknowledge them.
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage>
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
@@ -196,6 +325,19 @@ public protocol HubAPI: Sendable {
     /// `source`) of an undone import that its own run (`run`, the `trackex_import_run` token) wrote or that the
     /// hub does not hold yet; 1 to 1000 timestamps of one import source, no coordinates.
     func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
+}
+
+public extension HubAPI {
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        guard watchPrivacyGaps.isEmpty else { throw HubError.server(status: 503, code: "watch_privacy_gap_unavailable") }
+        try await ingest(points, identity: identity)
+    }
+
+    func historyStatus() async throws -> HubHistoryStatus { .legacy }
+    func managedHistoryKnown() async -> Bool { false }
+    func inputUploadsUseManagedRecovery() async throws -> Bool { await managedHistoryKnown() }
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }
+    func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? { nil }
 }
 
 /// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because

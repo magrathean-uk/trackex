@@ -40,28 +40,45 @@ extension GRDBPointSink {
     /// A late watch batch was filtered on its own, but it lies between stored points of its source: an edge from
     /// the stored predecessor to its first point, or from its last point to the stored successor, that crosses a
     /// zone gets a break on the later end, or history would join them through the zone (round 2 review).
-    static func breakLateEdges(_ kept: [Point], _ db: Database) throws {
+    static func breakLateEdges(_ kept: [Point], watchInstall: String?, _ db: Database) throws {
         guard let first = kept.first, let last = kept.last else { return }
         let circles = try GRDBZoneStore.circles(db)
         guard !circles.isEmpty else { return }
+        let zones = ZoneSet(circles: circles)
         func crosses(_ a: Coordinate, _ b: Coordinate) -> Bool {
             circles.contains { CircleClip.crosses(from: a, to: b, circle: $0) }
         }
         let source = first.source.rawValue
-        if let next = try Row.fetchOne(
-            db, sql: "SELECT id, lat, lon FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 1",
-            arguments: [source, last.timestamp.storeMilliseconds]),
-            crosses(last.coordinate, Coordinate(latitude: next["lat"], longitude: next["lon"])) {
-            try PhoneStore.markBreak(next["id"], db)
+        func neighbours(_ time: Int64, before: Bool) throws -> [Row] {
+            let comparison = before ? "<=" : ">="
+            let aggregate = before ? "MAX" : "MIN"
+            let strict = before ? "<" : ">"
+            return try Row.fetchAll(db, sql: """
+                SELECT id, lat, lon, t_ms FROM point WHERE source = ? AND t_ms IN (
+                    SELECT \(aggregate)(t_ms) FROM point WHERE source = ? AND t_ms \(comparison) ?
+                    AND NOT (t_ms = ? AND (source != 'watch' OR watch_install IS ?))
+                    UNION SELECT \(aggregate)(t_ms) FROM point WHERE source = ? AND t_ms \(strict) ?)
+                """, arguments: [source, source, time, time, watchInstall, source, time])
         }
-        if let before = try Row.fetchOne(
-            db, sql: "SELECT lat, lon FROM point WHERE source = ? AND t_ms < ? ORDER BY t_ms DESC LIMIT 1",
-            arguments: [source, first.timestamp.storeMilliseconds]),
-            crosses(Coordinate(latitude: before["lat"], longitude: before["lon"]), first.coordinate),
-            let id = try Int64.fetchOne(
-                db, sql: "SELECT id FROM point WHERE source = ? AND t_ms = ?",
-                arguments: [source, first.timestamp.storeMilliseconds]) {
-            try PhoneStore.markBreak(id, db)
+        let firstTime = first.timestamp.storeMilliseconds
+        let lastTime = last.timestamp.storeMilliseconds
+        let firstID = try Int64.fetchOne(db, sql: """
+            SELECT id FROM point WHERE source = ? AND t_ms = ? AND (source != 'watch' OR watch_install IS ?)
+            """, arguments: [source, firstTime, watchInstall])
+        let lastID = try Int64.fetchOne(db, sql: """
+            SELECT id FROM point WHERE source = ? AND t_ms = ? AND (source != 'watch' OR watch_install IS ?)
+            """, arguments: [source, lastTime, watchInstall])
+        for row in try neighbours(lastTime, before: false) {
+            let id: Int64 = row["id"]
+            guard id != lastID, crosses(last.coordinate, Coordinate(latitude: row["lat"], longitude: row["lon"])) else { continue }
+            try PhoneStore.markEligibleBreak(id, zones: zones, db)
+            if (row["t_ms"] as Int64) == lastTime, let lastID { try PhoneStore.markEligibleBreak(lastID, zones: zones, db) }
+        }
+        for row in try neighbours(firstTime, before: true) {
+            let id: Int64 = row["id"]
+            guard id != firstID, crosses(Coordinate(latitude: row["lat"], longitude: row["lon"]), first.coordinate) else { continue }
+            if let firstID { try PhoneStore.markEligibleBreak(firstID, zones: zones, db) }
+            if (row["t_ms"] as Int64) == firstTime { try PhoneStore.markEligibleBreak(id, zones: zones, db) }
         }
     }
 }

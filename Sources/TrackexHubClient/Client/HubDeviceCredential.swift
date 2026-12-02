@@ -3,6 +3,14 @@
 import Foundation
 import TrackexCore
 
+/// The pairing as the app's settings show it. `rePairRequired` means the hub answered 401 on a bearer route
+/// (the bearer is revoked or expired): every bearer call fails with `HubError.unauthorized` until G pairs again.
+public enum HubConnectionState: Sendable, Hashable {
+    case unpaired
+    case paired(HubCredential)
+    case rePairRequired(HubCredential)
+}
+
 /// The Keychain record of a pairing. Deliberately not Codable and redacted in every description:
 /// only the private payload below serialises the bearer, and only into the `SecureItemStore`.
 struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -79,6 +87,7 @@ enum HubCredentialStoreError: Error, Equatable, Sendable {
 /// without another write (a new pairing, "Pair again", a rotation, a 401) landing in between.
 struct HubCredentialStore: Sendable {
     static let account = "device.v1"
+    private static let recoveryAccount = "history.recovery.v1"
     let secureStore: any SecureItemStore
     private static let writes = NSLock()
 
@@ -106,6 +115,100 @@ struct HubCredentialStore: Sendable {
             try write(change(current))
             return true
         }
+    }
+
+    /// Keep verified boundaries independent of disk caches and of rotating or clearing the bearer.
+    func recordHistoryStatus(
+        _ status: HubHistoryStatus, ifStill expected: HubDeviceCredential, observedAt: Date = Date()
+    ) throws -> HubInputAcceptance? {
+        try Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected), !current.rePairRequired else {
+                throw HubError.unauthorized
+            }
+            var record = try recoveryRecord()
+            let held = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            guard case let .managed(position) = status else {
+                if record.managedPins.contains(current.tlsPin) { throw held }
+                return nil
+            }
+            if let saved = record.positions[position.identity] {
+                guard position.generation >= saved.generation, position.revision >= saved.revision,
+                      position.generation == saved.generation || position.revision > saved.revision else { throw held }
+            }
+            var inputBoundaries = record.inputBoundaries ?? [:]
+            let previous = inputBoundaries[position.identity]
+            let inputBoundary = if let previous, previous.generation == position.generation {
+                previous
+            } else {
+                InputBoundary(generation: position.generation, firstObservedAt: observedAt)
+            }
+            let pinChanged = record.pinIdentities?[current.tlsPin] != position.identity
+            let changed = pinChanged || record.managedPins.insert(current.tlsPin).inserted
+                || record.positions[position.identity] != position || previous != inputBoundary
+            if changed {
+                record.managedPins.insert(current.tlsPin)
+                var pinIdentities = record.pinIdentities ?? [:]
+                pinIdentities[current.tlsPin] = position.identity
+                record.pinIdentities = pinIdentities
+                record.positions[position.identity] = position
+                inputBoundaries[position.identity] = inputBoundary
+                record.inputBoundaries = inputBoundaries
+                try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
+            }
+            return HubInputAcceptance(position: position, recordedAtOrAfter: inputBoundary.firstObservedAt)
+        }
+    }
+
+    func markHistoryHeld(ifStill expected: HubDeviceCredential) throws {
+        try Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { throw HubError.unauthorized }
+            var record = try recoveryRecord()
+            if record.managedPins.insert(current.tlsPin).inserted {
+                try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
+            }
+        }
+    }
+
+    func managedHistoryKnown() -> Bool {
+        do {
+            return try Self.writes.withLock {
+                let record = try recoveryRecord()
+                guard let current = try load() else { return !record.managedPins.isEmpty }
+                return record.managedPins.contains(current.tlsPin)
+            }
+        } catch {
+            return true
+        }
+    }
+
+    func provisionalInputAcceptance(for expected: HubDeviceCredential) -> HubInputAcceptance? {
+        try? Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { return nil }
+            let record = try recoveryRecord()
+            let legacyIdentity = record.managedPins == [current.tlsPin] && record.positions.count == 1
+                ? record.positions.keys.first : nil
+            guard let identity = record.pinIdentities?[current.tlsPin] ?? legacyIdentity,
+                  let position = record.positions[identity], let boundary = record.inputBoundaries?[identity],
+                  boundary.generation == position.generation else { return nil }
+            return HubInputAcceptance(position: position, recordedAtOrAfter: boundary.firstObservedAt)
+        }
+    }
+
+    private func recoveryRecord() throws -> RecoveryRecord {
+        try secureStore.load(account: Self.recoveryAccount)
+            .map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) } ?? RecoveryRecord()
+    }
+
+    private struct RecoveryRecord: Codable {
+        var positions: [String: HubRecoveryPosition] = [:]
+        var managedPins: Set<String> = []
+        var inputBoundaries: [String: InputBoundary]?
+        var pinIdentities: [String: String]?
+    }
+
+    private struct InputBoundary: Codable, Equatable {
+        let generation: UInt64
+        let firstObservedAt: Date
     }
 
     private func write(_ credential: HubDeviceCredential?) throws {

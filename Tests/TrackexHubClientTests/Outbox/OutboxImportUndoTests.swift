@@ -25,6 +25,28 @@ import TrackexStore
         return try #require(try await store.importRuns().first { $0.title == title }).id
     }
 
+    @Test func managedImportUndoRetainsItsKeysAndSettlesFromAReceiptAfterRestore() async throws {
+        let rig = try OutboxRig()
+        let run = try await importRun(rig.store, gpx(from: 0, count: 3), title: "fixture.gpx")
+        await rig.outbox.flush()
+        let original = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(original))
+        let removed = try await ImportUndoRecovery.$position.withValue(original) { try await rig.store.undoImport(run) }
+        #expect(removed == 3)
+        let operation = try #require(try await rig.store.operations().first)
+        let binding = try #require(try await rig.store.recoveryDelete(operation.id))
+        #expect(binding.position == original)
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 2, revision: 12)))
+        await rig.hub.script(.applyThenLose)
+        await rig.outbox.flush()
+        #expect(await rig.hub.deletionBindings.map(\.operationID) == [binding.operationID])
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 3, revision: 14)))
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.calls == [.ingest(3), .deleteKeys(.gpx, 3)])
+        #expect(try await rig.store.operations().isEmpty)
+        #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .done)
+    }
+
     @Test func aBatchInFlightIsUploadedFirstAndThenItsKeysAreDeleted() async throws {
         let rig = try OutboxRig()
         let a = gpx(from: 0, count: 6)

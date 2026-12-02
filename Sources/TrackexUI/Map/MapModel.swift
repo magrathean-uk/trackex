@@ -2,17 +2,8 @@ import Foundation
 import Observation
 import TrackexCore
 
-/// State of the all-time map (build 13: pure map, speed colour only, no period filter or time strip).
-/// It loads every day's tracks once per simplification level (`period: .all`) and keeps them in memory. The
-/// level follows the zoom; a level not loaded yet is fetched once while the current one stays on screen.
-/// While the routes are drawn from hub tiles (`drawsFromTiles`) zooming fetches nothing finer. With the hub's
-/// tile summary (`RouteTileRefresh.summary`) tile mode reads no whole-history tracks at all: the summary decides
-/// tile mode and gives the fit, and only today's tracks are read, at the coarsest level, for what the phone
-/// strokes on top of the tiles (`wantedPeriod`). A hub without the summary keeps the coarsest level loaded for
-/// the decision, the fit, the tap fallback and the saved copy (`wantedLevel`). Clip
-/// circles are the zones plus the history clip circles; a loaded level is drawn with every deleted area that
-/// applies to it cut out of the days recorded before it (`PurgedArea.clip`), so geometry read before a purge
-/// never shows the purged interior, also once its zone is removed (#75).
+/// State for the all-time map. It fetches track levels on demand as zoom changes and uses hub tiles for large
+/// histories when their summary is verified. Zones and local area purges clip the geometry in either mode.
 @MainActor
 @Observable
 public final class MapModel {
@@ -26,40 +17,41 @@ public final class MapModel {
     /// The day a tap opened; the map pushes the `DayFeature` entry while it is set.
     public var openedDay: LocalDay?
 
-    public private(set) var phase: Phase = .loading
+    public internal(set) var phase: Phase = .loading
     /// The level the zoom asks for.
     public private(set) var requestedLevel = MapSimplification.coarsest
     /// The level on screen; it trails `requestedLevel` until that level is loaded.
-    public private(set) var displayedLevel: Int?
+    public internal(set) var displayedLevel: Int?
     /// True while the drawn history came from the disk cache because the hub was unreachable.
-    public private(set) var isStale = false
+    public internal(set) var isStale = false
     /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
-    public private(set) var staleCause: HistoryCacheCause?
+    public internal(set) var staleCause: HistoryCacheCause?
     /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
-    public private(set) var displayedFreshness: HistoryFreshness?
+    public internal(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.
-    public private(set) var contentRevision = 0
+    public internal(set) var contentRevision = 0
     /// When the last read of the tracks was answered by the hub; nil before. A read served from the
     /// saved copy does not count, so the next reload is never held back by the throttle.
-    public private(set) var lastFetchedAt: Date?
+    public internal(set) var lastFetchedAt: Date?
     /// True while a level of tracks is being fetched.
     public var isFetching: Bool { !inFlight.isEmpty }
     /// Hub route tiles (v1.1); nil draws every route from the loaded tracks (`MapTiles.swift`).
     public let routeTiles: (any RouteTileProviding)?
     /// What the last reload learnt from `routeTiles`: whether tiles may be drawn, and the points pending upload.
-    public private(set) var tileRefresh = RouteTileRefresh.none
+    public internal(set) var tileRefresh = RouteTileRefresh.none
 
-    private(set) var loaded: [Int: HistoryValue<TrackSet>] = [:]
+    var loaded: [Int: HistoryValue<TrackSet>] = [:]
     /// Each loaded level's days as drawn: oldest first, deleted areas cut out (`redraw`).
-    private var drawn: [Int: [DayTrack]] = [:]
+    var drawn: [Int: [DayTrack]] = [:]
     /// Whether the coarsest level's whole-history days (`MapTileMode.isLarge`) are large enough for tiles.
     /// Decided from the coarsest level whenever it is read or redrawn, so one history gives one answer at every
     /// zoom; it survives a trim that drops the coarsest level. Not observed: `contentRevision` carries every
     /// change. The tile summary overrides it (`historyIsLarge`).
-    @ObservationIgnored private(set) var coarsestIsLarge = false
+    @ObservationIgnored var coarsestIsLarge = false
     /// Deletion checks that refused tiles; a tile refresh that waited across one does not turn them back on.
     @ObservationIgnored private var tilesRefused = 0
+    @ObservationIgnored var recoveryEpoch = 0
     private var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
@@ -89,6 +81,9 @@ public final class MapModel {
         self.zones = zones
         self.sleep = sleep
         self.now = now
+        tiles?.observeRecoveryHolds { [weak self] reason in
+            Task { @MainActor [weak self] in self?.holdRecoveredHistory(reason, clearTiles: false) }
+        }
     }
 
     // MARK: What is drawn
@@ -283,41 +278,30 @@ public final class MapModel {
 extension MapModel {
 
     private func fetch(_ level: Int, period: TrackPeriod = .all, force: Bool = false) async {
+        guard tileRefresh.recovery.hold == nil else { return }
         guard force || !holds(Slot(level: level, period: period)), !inFlight.contains(level) else { return }
         inFlight.insert(level)
         defer { inFlight.remove(level) }
+        let requestedRecoveryEpoch = recoveryEpoch
         do {
             let value = try await history.tracks(period: period, level: level)
-            // A day the hub no longer lists drops the tile cache before the new days are drawn. With the tile
-            // summary the tile source follows its day list itself. A partial reply says nothing about gone days.
-            if period == .all, value.origin == .hub, !value.incomplete, tileRefresh.summary == nil, let routeTiles {
-                await routeTiles.noteHubDays(Set(value.value.days.map(\.date)))
+            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            if value.origin == .cache, tileRefresh.recovery.position != nil {
+                holdRecoveredHistory(.cannotVerify)
+                return
             }
-            let previous = drawn[level]
-            loaded[level] = value
-            redraw(level)
-            let unchanged = previous == drawn[level]
-            if value.origin == .hub { lastFetchedAt = now() }
-            if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
-                show(level, redraw: !unchanged)
-            }
+            await noteHubDaysIfNeeded(value, period: period)
+            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            accept(value, at: level)
         } catch {
-            guard displayedLevel == nil else { return }
-            guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
-            // Today alone is unreadable and not saved: tiles in the cache still draw; without them the caller's
-            // `showWantedLevel` reads the whole history's saved copy.
-            isStale = true
-            staleCause = .unreachable
-            if drawsFromTiles {
-                phase = .ready
-                contentRevision += 1
-            }
+            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            handleFetchFailure(error, period: period)
         }
     }
 
     /// `redraw: false` keeps `contentRevision` when the same days are already on screen, so the map does
     /// not repaint every tile for a read that changed nothing; the stale flag and the phase still update.
-    private func show(_ level: Int, redraw: Bool = true) {
+    func show(_ level: Int, redraw: Bool = true) {
         guard let value = loaded[level] else { return }
         let levelChanged = displayedLevel != level
         displayedLevel = level
@@ -363,11 +347,22 @@ extension MapModel {
     private func refreshTiles() async {
         guard let routeTiles else { return }
         let refused = tilesRefused
+        let previousRecovery = tileRefresh.recovery
         var next = await routeTiles.refresh()
         if tilesRefused != refused { next.tilesAllowed = false }
         guard next != tileRefresh else { return }
         tileRefresh = next
-        contentRevision += 1
+        if recoveryBoundaryChanged(from: previousRecovery, to: next.recovery) {
+            clearHistoryGeometry()
+            if let reason = next.recovery.hold {
+                phase = .failed(reason.mapCaption)
+            } else {
+                phase = .loading
+            }
+        } else {
+            contentRevision += 1
+            if let reason = next.recovery.hold { phase = .failed(reason.mapCaption) }
+        }
     }
 
     /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
@@ -380,7 +375,7 @@ extension MapModel {
     }
 
     /// The level's days as drawn, from what is loaded and the deleted areas known now.
-    private func redraw(_ level: Int) {
+    func redraw(_ level: Int) {
         guard let value = loaded[level] else {
             drawn[level] = nil
             return

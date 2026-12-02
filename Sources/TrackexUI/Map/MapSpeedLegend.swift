@@ -17,8 +17,8 @@ public struct MapSpeedLegend: View {
     @State private var expanded = false
 
     /// The collapsed and expanded widths at Large, growing with the text size.
-    @ScaledMetric(relativeTo: .caption2) private var collapsedWidth: CGFloat = 174
-    @ScaledMetric(relativeTo: .caption2) private var expandedWidth: CGFloat = 292
+    @ScaledMetric(relativeTo: .caption) private var collapsedWidth: CGFloat = 174
+    @ScaledMetric(relativeTo: .caption) private var expandedWidth: CGFloat = 292
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -60,18 +60,35 @@ public struct MapSpeedLegend: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: TTSpace.xs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Route speed").font(TTType.mapPill).foregroundStyle(Color.textPrimary)
-                Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: TTSpace.xs) {
+                        headerTitle.fixedSize()
+                        headerUnit.fixedSize()
+                    }
+                    VStack(alignment: .leading, spacing: TTSpace.xs) {
+                        headerTitle.fixedSize(horizontal: false, vertical: true)
+                        headerUnit.fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 Spacer(minLength: TTSpace.xs)
                 Image(systemName: "chevron.up")
                     .font(TTType.stripLabel)
                     .foregroundStyle(Color.textSecondary)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
+                    .accessibilityHidden(true)
             }
             SpeedBandScale()
         }
         .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
         .contentShape(Rectangle())
+    }
+
+    private var headerTitle: some View {
+        Text("Route speed").font(TTType.mapPill).foregroundStyle(Color.textPrimary)
+    }
+
+    private var headerUnit: some View {
+        Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TTType.caption).foregroundStyle(Color.textSecondary)
     }
 
     private var keyBody: some View {
@@ -105,7 +122,7 @@ public struct SpeedBandScale: View {
     public init() {}
 
     @Environment(\.locale) private var locale
-    @ScaledMetric(relativeTo: .caption2) private var tickRowHeight: CGFloat = 16
+    @ScaledMetric(relativeTo: .caption) private var tickRowHeight: CGFloat = 16
 
     public var body: some View {
         VStack(spacing: 3) {
