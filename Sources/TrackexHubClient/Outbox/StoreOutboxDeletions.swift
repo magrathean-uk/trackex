@@ -32,7 +32,7 @@ extension StoreOutbox {
         }
     }
 
-    // swiftlint:disable function_body_length
+    // swiftlint:disable function_body_length cyclomatic_complexity
     /// Sends one delete in flight and acknowledges it on the hub's reply.
     func sendDelete(_ operation: Int64, target: DeletionTarget) async throws {
         try await waitForLandings(operation)
@@ -80,9 +80,12 @@ extension StoreOutbox {
                 }
             }
         } catch HubError.rejected(let status, let code, _) where status == 409 && code == "history_recovery_changed" {
-            // The hub cannot prove this original authorisation; a new tap is required.
-            try await store.quarantine(operation, errorCode: "history_recovery_changed")
-            return
+            if let removed = try await recoveredDeleteReceipt(binding) {
+                deleted = removed
+            } else {
+                try await store.quarantine(operation, errorCode: "history_recovery_changed")
+                return
+            }
         } catch {
             diagnostics.record("delete_failed", operation: operation, fields: diagnostics.failure(error))
             throw error
@@ -93,7 +96,19 @@ extension StoreOutbox {
         try await settleDelete(operation, hubDeleted: max(0, deleted - previouslyRecorded))
     }
 
-    // swiftlint:enable function_body_length
+    // swiftlint:enable function_body_length cyclomatic_complexity
+    private func recoveredDeleteReceipt(_ binding: HubRecoveryMutation?) async throws -> Int? {
+        guard let binding else { return nil }
+        guard case .managed(let current) = try await hub.historyStatus(),
+              current.identity == binding.position.identity,
+              current.generation == binding.position.generation else {
+            throw HubError.server(status: 503, code: "history_unavailable")
+        }
+        guard let receipt = try await hub.deletionReceipt(binding.operationID, at: current),
+              receipt.generation == binding.position.generation, receipt.revision > binding.position.revision else { return nil }
+        return receipt.removed
+    }
+
     private func deleteOwnOperations(
         _ operation: Int64, binding: HubRecoveryMutation, current: HubRecoveryPosition
     ) async throws -> [String] {

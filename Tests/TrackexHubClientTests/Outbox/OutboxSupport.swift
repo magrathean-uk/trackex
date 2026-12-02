@@ -67,6 +67,7 @@ actor ScriptedHub: HubAPI {
         case waitForCancellation
         /// The hub applies the request, then the reply never reaches the phone.
         case applyThenLose
+        case applyThenReject
         /// The hub has read the whole request but commits it only at `landLate()`; the phone's wait ends as unreachable
         /// first (#91).
         case landLater
@@ -87,6 +88,7 @@ actor ScriptedHub: HubAPI {
     func setCachedAcceptance(_ position: HubRecoveryPosition) {
         cachedAcceptance = HubInputAcceptance(position: position)
     }
+    func setAcceptance(_ acceptance: HubInputAcceptance) { cachedAcceptance = acceptance }
     func inputAcceptance() async -> HubInputAcceptance? { cachedAcceptance }
 
     private var recoveryReceipts: [String: HubDeletionReceipt] = [:]
@@ -304,6 +306,9 @@ actor ScriptedHub: HubAPI {
                                      removed: keys.count, suppressed: keys.count, kept: 0)
         }
         if case .applyThenLose = reply { throw SimulatedCrash() }
+        if case .applyThenReject = reply {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "re-paired")
+        }
         return keys.count
     }
 

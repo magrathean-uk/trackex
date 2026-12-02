@@ -160,8 +160,16 @@ enum ManagedInputRows {
             throw StoreError.invalidInputAttempt
         }
         if let existing = try Self.attempt(for: batch, db) {
-            guard existing == attempt else { throw StoreError.inputAttemptChanged(batch) }
-            return
+            if existing == attempt { return }
+            // Keep the old operation discoverable by later managed deletes. A request whose
+            // receipt was absent can still land after the replacement is reserved.
+            try db.execute(sql: """
+                INSERT INTO outbox_operation (kind, state, created_ms)
+                VALUES ('batch', 'acknowledged', ?)
+                """, arguments: [nowMs])
+            let archivedBatch = db.lastInsertedRowID
+            try db.execute(sql: "UPDATE managed_input_attempt SET batch_id = ? WHERE batch_id = ?",
+                           arguments: [archivedBatch, batch])
         }
         let storedGaps = try JSONEncoder().encode(attempt.watchPrivacyGaps.map {
             StoredGap(deviceID: $0.deviceID, afterMilliseconds: $0.afterMilliseconds)

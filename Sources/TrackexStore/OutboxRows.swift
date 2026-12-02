@@ -131,11 +131,6 @@ extension PhoneStore {
             let gaps = Array(pending.prefix(Contract.maxOverlandFeatures))
             let position = try ManagedInputRows.position(for: id, db)
             let previous = try ManagedInputRows.attempt(for: id, db)
-            if let previous {
-                guard previous.position == position, previous.received == points.count else {
-                    throw StoreError.inputAttemptChanged(id)
-                }
-            }
             let reserve: (ManagedInputAttempt) throws -> Void = { attempt in
                 try ManagedInputRows.reserve(
                     attempt, batch: id, points: points, gaps: gaps, position: position, nowMs: nowMs, db)
