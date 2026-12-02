@@ -13,6 +13,7 @@ All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_D
 ## Project rules
 - Local gates only: no hosted CI service is referenced anywhere. GitHub is a private repository used as storage only.
 - The hub is deployed only in the infra-service shape approved in Q17: native service under its own service user, a port registered in the infra `ports.tsv` and bound to the WireGuard address only, its SQLite database in the nightly backup, and no DNS, resolver, WireGuard or network configuration touched.
+- No third-party marks (Tesla, TeslaMate, Arc, Google and the like) in product names, subtitles, keywords or marketing copy (G, 2 Dec 2026); rules in `~/dev/records/research/legal/trademarks.md`.
 - Never: reference a hosted CI service, write build output outside `$CLEAN_DEV_BUILDS/trackex`, or commit pilot logs, exported zones or coordinates.
 
 ## Done when
