@@ -124,7 +124,7 @@ public actor HistoryStore: HistoryReading {
         }
         let (entry, served) = try await read(key, scrub: { $0.tracks($1) }, fetch: fetch)
         var (days, dayFetchedAt) = (entry.items.map(\.value), [LocalDay: Date]())
-        if served.incomplete { (days, dayFetchedAt) = try await filledFromSaved(days, key: key) }
+        if served.incomplete && !served.managed { (days, dayFetchedAt) = try await filledFromSaved(days, key: key) }
         return HistoryValue(
             value: TrackSet(period: period, level: level, days: days),
             origin: served.origin, fetchedAt: entry.fetchedAt, cacheCause: served.cause,
@@ -179,6 +179,7 @@ public actor HistoryStore: HistoryReading {
         var deletionSequence: Int64 = 0
         /// The hub's reply was partial: served, not saved.
         var incomplete = false
+        var managed = false
     }
 
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
@@ -190,8 +191,8 @@ public actor HistoryStore: HistoryReading {
     ) async throws -> (CacheEntry<Item>, Served) {
         try await read(key, scrubAll: { scrubber, pages in pages.map { scrub(scrubber, $0) } }, fetch: fetch)
     }
-    private func read<Item>(
-        _ key: CacheKey, undoneOn day: LocalDay? = nil, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+    private func readLegacy<Item>(
+        _ key: CacheKey, undoneOn day: LocalDay?, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         let readSequence = readOrder.begin(key)
@@ -319,6 +320,45 @@ public actor HistoryStore: HistoryReading {
 }
 
 extension HistoryStore {
+    private func read<Item>(
+        _ key: CacheKey, undoneOn day: LocalDay? = nil, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+        fetch: @escaping PageFetch<Item>
+    ) async throws -> (CacheEntry<Item>, Served) {
+        if !(await hub.managedHistoryKnown()) {
+            do {
+                return try await readLegacy(key, undoneOn: day, scrubAll: scrubAll, fetch: fetch)
+            } catch let error as HubError where error.holdsRecoveredHistory {
+                // First contact with a recovery-aware hub rejects the unbound read.
+            }
+        }
+        return try await readManaged(key, undoneOn: day, scrubAll: scrubAll, fetch: fetch)
+    }
+
+    private func readManaged<Item>(
+        _ key: CacheKey, undoneOn day: LocalDay?, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+        fetch: @escaping PageFetch<Item>
+    ) async throws -> (CacheEntry<Item>, Served) {
+        let held = HubError.server(status: 503, code: "history_unavailable")
+        do {
+            guard case let .managed(position) = try await hub.historyStatus() else { throw held }
+            let fetched = try await HubRecoveryRead.$position.withValue(position) {
+                try await fetchAll(cached: [], fetch: fetch)
+            }
+            let tombstones = try await store.historyTombstones()
+            let undone = if let day { try await store.historyUndoneKeys(on: day) } else { [HistoryUndoneKey]() }
+            guard try await hub.historyStatus() == .managed(position) else { throw held }
+            let pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), fetched.pages)
+            let served = Served(origin: .hub, deletionSequence: tombstones.map(\.sequence).max() ?? 0,
+                                incomplete: fetched.partial, managed: true)
+            lastCacheCause = nil
+            return (CacheEntry(key: key, fetchedAt: clock(), pages: pages), served)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw held
+        }
+    }
+
     /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
     /// a revoked, expired or removed pairing and a changed certificate. Refusals (4xx) and replies that do
     /// not match their schema are real errors.

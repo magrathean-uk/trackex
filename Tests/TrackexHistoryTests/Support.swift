@@ -103,7 +103,9 @@ actor ScriptedHub: HubAPI {
 
     var failure: Failure?
     private var managedHistory = false
+    private var position: HubRecoveryPosition?
     private(set) var requests: [Request] = []
+    private(set) var observedRecoveryPositions: [HubRecoveryPosition] = []
     private var days: [String?: (page: DaysPage, etag: String)] = [:]
     private var details: [LocalDay: [String?: (page: DayDetailPage, etag: String)]] = [:]
     private var tracks: [String: [String?: (page: TracksPage, etag: String)]] = [:]
@@ -129,6 +131,11 @@ actor ScriptedHub: HubAPI {
     func setFailure(_ failure: Failure?) { self.failure = failure }
     func markManagedHistoryKnown() { managedHistory = true }
     func managedHistoryKnown() -> Bool { managedHistory }
+    func setRecoveryPosition(_ position: HubRecoveryPosition) {
+        managedHistory = true
+        self.position = position
+    }
+    func historyStatus() -> HubHistoryStatus { position.map(HubHistoryStatus.managed) ?? .legacy }
 
     func setDays(_ pages: [Scripted<DaySummary>]) {
         days = Dictionary(uniqueKeysWithValues: pages.map { ($0.cursor, (DaysPage(days: $0.items, cursor: $0.next), $0.etag)) })
@@ -191,7 +198,8 @@ actor ScriptedHub: HubAPI {
 
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage> {
-        try await answer("days", days, cursor: cursor, ifNoneMatch: ifNoneMatch)
+        if let expected = HubRecoveryRead.position { observedRecoveryPositions.append(expected) }
+        return try await answer("days", days, cursor: cursor, ifNoneMatch: ifNoneMatch)
     }
 
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
