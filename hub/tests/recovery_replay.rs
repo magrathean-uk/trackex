@@ -62,10 +62,7 @@ fn replay_is_atomic_and_preserves_later_input() {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     }
     let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
-    for sql in &migrations::MIGRATIONS[..11] {
-        db.execute_batch(sql).unwrap();
-    }
-    db.pragma_update(None, "user_version", 11).unwrap();
+    migrations::migrate(&mut db).unwrap();
     let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
     witness.enrol_fresh(&mut db, true).unwrap();
     witness
@@ -85,6 +82,12 @@ fn replay_is_atomic_and_preserves_later_input() {
          INSERT INTO tiles (z, x, y, etag, payload) VALUES (2, 0, 0, 'stale', X'01');
          UPDATE day_index SET point_count=99;
          INSERT INTO day_bounds VALUES (123, 100, 101, 50, 51, '1970-01-01');",
+    )
+    .unwrap();
+    // Recreate a v11 snapshot in this private fixture after enrolling with the current binary. The empty
+    // migration leaves its journal binding unchanged, so the same witness can verify the historical copy.
+    db.execute_batch(
+        "DROP VIEW watch_gap_successor; DROP TABLE watch_privacy_gap; PRAGMA user_version=11;",
     )
     .unwrap();
     let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
