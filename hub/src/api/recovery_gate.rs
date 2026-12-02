@@ -111,8 +111,7 @@ impl RecoveryGate {
             if version != crate::store::migrations::LATEST {
                 return Err(format!("database schema version {version} is not current"));
             }
-            let mut witness =
-                Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
+            let witness = Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
             let (head, _) = witness.proof(&mut conn).map_err(witness_message)?;
             Ok((head, witness))
         })

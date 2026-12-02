@@ -8,8 +8,8 @@
 //! exact independently reserved candidate is published and its journal commit is durable.
 
 use super::{
-    Journal, Record, RecordState, TrustedHead, admit, hex, logical_digest, record_hash,
-    verify_journal,
+    DeletionReceiptSummary, Journal, Record, RecordState, TrustedHead, admit, hex, logical_digest,
+    record_hash, verify_journal,
 };
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
