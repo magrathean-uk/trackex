@@ -2,7 +2,8 @@
 //! The caller supplies a fresh independent settled head, complete journal and authenticated
 //! effects, and must keep the package and private output root stable and exclude other writers.
 use super::{
-    RecordState, TrustedHead, logical_digest, record_hash, verify_binding, verify_journal,
+    ChangeCapture, RecordState, TrustedHead, logical_digest, record_hash, verify_binding_state,
+    verify_journal,
 };
 use crate::{
     backup::recovery::copy_replay_image,
@@ -256,9 +257,9 @@ pub fn stage_witnessed(
                 flags: receipt.flags.iter().map(receipt_flag).collect(),
             }
         } else if let Some(receipt) = &record.input_receipt {
-            let delta =
-                super::witness::load_input_delta(delta_root, head, journal, &receipt.operation_id)
-                    .map_err(err)?;
+            // The receipt comes from the chain verified above; reverifying it per input would
+            // make staging quadratic in the journal length.
+            let delta = super::witness::read_committed_delta(delta_root, receipt).map_err(err)?;
             Effects::Input {
                 points: delta.points,
                 flags: delta.flags.iter().map(receipt_flag).collect(),
@@ -329,7 +330,8 @@ pub fn stage(
         let db_path = dir.join("staged.sqlite");
         copy_replay_image(package, &base, &db_path)?;
         let mut db = Connection::open(&db_path).map_err(err)?;
-        verify_binding(&mut db, base_record).map_err(|e| format!("held: {e:?}"))?;
+        let mut state =
+            verify_binding_state(&mut db, base_record).map_err(|e| format!("held: {e:?}"))?;
         let mode: String = db
             .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
             .map_err(err)?;
@@ -338,7 +340,7 @@ pub fn stage(
         }
         db.pragma_update(None, "synchronous", "FULL").map_err(err)?;
         if crate::store::migrations::migrate(&mut db).map_err(err)? > 0 {
-            verify_binding(&mut db, base_record)
+            state = verify_binding_state(&mut db, base_record)
                 .map_err(|e| format!("held after stage migration: {e:?}"))?;
         }
         let tx = db.transaction().map_err(err)?;
@@ -348,8 +350,12 @@ pub fn stage(
             {
                 return Err("replayed generation mismatch".into());
             }
+            // The base was proved by a full scan; each revision updates that state from the rows
+            // it changed, and the sanitised result is rescanned in full below.
+            let capture = ChangeCapture::begin(&tx).map_err(err)?;
             apply(&tx, &revision.effects)?;
-            if logical_digest(&tx).map_err(err)? != record.digest {
+            capture.finish(&tx, &mut state).map_err(err)?;
+            if state.digest() != record.digest {
                 return Err("replayed digest mismatch".into());
             }
             let n = tx

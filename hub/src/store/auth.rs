@@ -174,6 +174,12 @@ pub fn authenticate(
     }))
 }
 
+/// Whether `hash` is the bearer of a current or grace device at `now`, without sliding its
+/// expiry or writing anything. Recovery admission uses it before any proof work.
+pub fn recognises(conn: &Connection, hash: &[u8], now: Now<'_>) -> Result<bool, StoreError> {
+    Ok(device_by_bearer(conn, hash)?.is_some_and(|row| classify(&row, now()).is_some()))
+}
+
 /// The outcome of a rotation request.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Rotation {
