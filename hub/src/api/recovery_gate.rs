@@ -1,0 +1,450 @@
+//! Read-only HTTP admission for an explicitly configured recovery history.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex as BlockingMutex, PoisonError};
+use std::{fs, path::Path};
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
+use tokio::sync::Mutex;
+
+use crate::config::RecoveryConfig;
+use crate::recovery::TrustedHead;
+use crate::recovery::witness::{Error as WitnessError, Witness};
+
+const RECOVERY_OPT_IN: &str = "trackex-recovery";
+const RECOVERY_ID: &str = "trackex-recovery-id";
+const RESTORE_GENERATION: &str = "trackex-restore-generation";
+const HISTORY_REVISION: &str = "trackex-history-revision";
+const OPERATION_ID: &str = "trackex-operation-id";
+
+#[derive(Clone)]
+pub struct RecoveryGate {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    database: PathBuf,
+    authority: PathBuf,
+    journal: PathBuf,
+    serial: Mutex<()>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreflightAuthority {
+    version: u32,
+    head: TrustedHead,
+    pending: Option<serde_json::Value>,
+    enrolling: bool,
+    #[serde(default)]
+    activation: Option<serde_json::Value>,
+}
+
+/// Per-request recovery authority. The middleware keeps this handle alive until the response
+/// finishes and exposes it to managed handlers, which use the already-held witness lock instead
+/// of trying to acquire the process flock again.
+pub struct ManagedAdmission {
+    head: BlockingMutex<TrustedHead>,
+    witness: BlockingMutex<Witness>,
+}
+
+impl ManagedAdmission {
+    pub(crate) fn head(&self) -> TrustedHead {
+        self.head
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn with_witness<T>(&self, f: impl FnOnce(&mut Witness, &mut TrustedHead) -> T) -> T {
+        let mut witness = self.witness.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut head = self.head.lock().unwrap_or_else(PoisonError::into_inner);
+        f(&mut witness, &mut head)
+    }
+}
+
+impl RecoveryGate {
+    pub fn new(database: PathBuf, config: RecoveryConfig) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                database,
+                authority: config.authority,
+                journal: config.journal,
+                serial: Mutex::new(()),
+            }),
+        }
+    }
+
+    /// A readiness check shares the request lock and validates without opening a writer.
+    pub async fn ready(&self) -> bool {
+        let _serial = self.inner.serial.lock().await;
+        self.verify().await.is_ok()
+    }
+
+    async fn verify(&self) -> Result<(TrustedHead, Witness), String> {
+        let database = self.inner.database.clone();
+        let authority = self.inner.authority.clone();
+        let journal = self.inner.journal.clone();
+        tokio::task::spawn_blocking(move || {
+            let database = preflight(&database, &authority, &journal)?;
+            let mut conn = Connection::open_with_flags(
+                &database,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| e.to_string())?;
+            let version: u32 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            if version != crate::store::migrations::LATEST {
+                return Err(format!("database schema version {version} is not current"));
+            }
+            let mut witness =
+                Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
+            let (head, _) = witness.proof(&mut conn).map_err(witness_message)?;
+            Ok((head, witness))
+        })
+        .await
+        .map_err(|e| format!("recovery admission task failed: {e}"))?
+    }
+}
+
+fn preflight(database: &Path, authority: &Path, journal: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let authority = private_root(authority)?;
+    let journal = private_root(journal)?;
+    if authority.starts_with(&journal) || journal.starts_with(&authority) {
+        return Err("recovery roots overlap".to_owned());
+    }
+
+    let authority_bytes = read_private(&authority.join("authority.json"))?;
+    let trusted: PreflightAuthority = serde_json::from_slice(&authority_bytes)
+        .map_err(|error| format!("cannot read recovery authority: {error}"))?;
+    if trusted.version != 1
+        || trusted.enrolling
+        || trusted.pending.is_some()
+        || trusted.activation.is_some()
+    {
+        return Err("recovery authority is held".to_owned());
+    }
+    let journal_bytes = read_private(&journal.join("journal.json"))?;
+    crate::recovery::verify_journal(Some(&trusted.head), Some(&journal_bytes))
+        .map_err(|error| format!("recovery journal is held: {error:?}"))?;
+
+    let metadata = fs::symlink_metadata(database).map_err(|error| error.to_string())?;
+    if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("database path is not a private regular file".to_owned());
+    }
+    let database = fs::canonicalize(database).map_err(|error| error.to_string())?;
+    if !database.starts_with(&journal) {
+        return Err("database is outside the recovery journal root".to_owned());
+    }
+    Ok(database)
+}
+
+fn private_root(path: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let canonical = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    if canonical != path
+        || !canonical.is_dir()
+        || fs::metadata(&canonical)
+            .map_err(|error| error.to_string())?
+            .permissions()
+            .mode()
+            & 0o077
+            != 0
+    {
+        return Err("recovery root must be canonical and private".to_owned());
+    }
+    Ok(canonical)
+}
+
+fn read_private(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|error| error.to_string())?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("recovery proof file is not private".to_owned());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn witness_message(error: WitnessError) -> String {
+    error.to_string()
+}
+
+fn is_v1(path: &str) -> bool {
+    path == "/v1" || path.starts_with("/v1/")
+}
+
+fn is_history_read(method: &Method, path: &str) -> bool {
+    matches!(*method, Method::GET | Method::HEAD)
+        && (path == "/v1/history/status"
+            || path == "/v1/days"
+            || path
+                .strip_prefix("/v1/days/")
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'))
+            || path == "/v1/tracks"
+            || path == "/v1/tiles/summary"
+            || path.strip_prefix("/v1/tiles/").is_some_and(|tail| {
+                let parts: Vec<_> = tail.split('/').collect();
+                parts.len() == 3 && parts.iter().all(|part| !part.is_empty())
+            }))
+}
+
+fn is_history_mutation(method: &Method, path: &str) -> bool {
+    (method == Method::POST
+        && matches!(
+            path,
+            "/v1/ingest/overland" | "/v1/points/delete-area" | "/v1/points/delete-keys"
+        ))
+        || (method == Method::DELETE
+            && path
+                .strip_prefix("/v1/days/")
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/')))
+}
+
+fn held(message: &'static str) -> Response {
+    let mut response = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        axum::Json(serde_json::json!({"error":{"code":"history_unavailable","message":message}})),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn changed() -> Response {
+    let mut response = (
+        StatusCode::CONFLICT,
+        axum::Json(serde_json::json!({"error":{"code":"history_recovery_changed","message":"history recovery changed"}})),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn value<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
+    let all = headers.get_all(name);
+    let mut values = all.iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn response_metadata(response: &mut Response, head: &TrustedHead) {
+    let generation = head.generation.to_string();
+    let revision = head.revision.to_string();
+    for (name, value) in [
+        (RECOVERY_ID, head.identity.as_str()),
+        (RESTORE_GENERATION, generation.as_str()),
+        (HISTORY_REVISION, revision.as_str()),
+    ] {
+        if let Ok(value) = HeaderValue::from_str(value) {
+            if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
+                response.headers_mut().insert(name, value);
+            }
+        }
+    }
+}
+
+fn canonical_revision(value: &str) -> Option<u64> {
+    let revision = value.parse::<u64>().ok()?;
+    (revision <= i64::MAX as u64 && revision.to_string() == value).then_some(revision)
+}
+
+fn query_has_cursor(uri: &Uri) -> bool {
+    uri.query().is_some_and(|query| {
+        query.split('&').any(|field| {
+            let key = field.split_once('=').map_or(field, |(key, _)| key);
+            decode_query_key(key).is_some_and(|key| key == b"cursor")
+        })
+    })
+}
+
+fn decode_query_key(key: &str) -> Option<Vec<u8>> {
+    let bytes = key.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => decoded.push(b' '),
+            b'%' => {
+                let high = hex_nibble(*bytes.get(index + 1)?)?;
+                let low = hex_nibble(*bytes.get(index + 2)?)?;
+                decoded.push((high << 4) | low);
+                index += 2;
+            }
+            byte => decoded.push(byte),
+        }
+        index += 1;
+    }
+    Some(decoded)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub async fn admit_request(
+    State(gate): State<RecoveryGate>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if !is_v1(request.uri().path()) {
+        return next.run(request).await;
+    }
+
+    let _serial = gate.inner.serial.lock().await;
+    let (head, witness) = match gate.verify().await {
+        Ok(verified) => verified,
+        Err(_) => return held("history recovery proof is unavailable"),
+    };
+    let path = request.uri().path().to_owned();
+    let method = request.method().clone();
+    if value(request.headers(), RECOVERY_OPT_IN) != Some("1") {
+        return held("client has not opted in to recovery-aware history");
+    }
+    let is_status = path == "/v1/history/status";
+    if !is_status {
+        let supplied_id = value(request.headers(), RECOVERY_ID);
+        let supplied_generation = value(request.headers(), RESTORE_GENERATION);
+        let expected_generation = head.generation.to_string();
+        if supplied_id.is_none() || supplied_generation.is_none() {
+            return held("expected recovery identity and generation are required");
+        }
+        if supplied_id != Some(head.identity.as_str())
+            || supplied_generation != Some(expected_generation.as_str())
+        {
+            return changed();
+        }
+
+        if is_history_mutation(&method, &path) {
+            let Some(operation_id) = value(request.headers(), OPERATION_ID) else {
+                return held("a stable operation ID is required for this mutation");
+            };
+            if !crate::store::points::is_run_token(operation_id) {
+                return held("the stable operation ID is invalid");
+            }
+            return held("history mutations are held pending witnessed writer support");
+        }
+
+        if !is_history_read(&method, &path) {
+            return held("history operations are held pending recovery-aware support");
+        }
+
+        let has_cursor = query_has_cursor(request.uri());
+        let has_cache_validator = request.headers().contains_key(header::IF_NONE_MATCH)
+            || request.headers().contains_key(header::IF_MODIFIED_SINCE);
+        let supplied_revision = value(request.headers(), HISTORY_REVISION);
+        let expected_revision = head.revision.to_string();
+        if has_cursor || has_cache_validator {
+            if supplied_revision.is_none() {
+                return held("history revision is required to reuse a cursor or cache validator");
+            }
+            if supplied_revision != Some(expected_revision.as_str()) {
+                return changed();
+            }
+        } else if supplied_revision.is_some_and(|value| canonical_revision(value).is_none()) {
+            return changed();
+        }
+
+        // Existing ETags cover response bytes but not the recovery generation. Until the wire
+        // validator binds that generation, return a fresh page instead of reusing a stale 304.
+        request.headers_mut().remove(header::IF_NONE_MATCH);
+        request.headers_mut().remove(header::IF_MODIFIED_SINCE);
+    }
+
+    request.extensions_mut().insert(head.clone());
+    let admission = Arc::new(ManagedAdmission {
+        head: BlockingMutex::new(head.clone()),
+        witness: BlockingMutex::new(witness),
+    });
+    request.extensions_mut().insert(Arc::clone(&admission));
+    let mut response = next.run(request).await;
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        response_metadata(&mut response, &admission.head());
+    }
+    drop(admission);
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_history_reads_are_admitted() {
+        assert!(is_history_read(&Method::GET, "/v1/history/status"));
+        assert!(is_history_read(&Method::GET, "/v1/days/2026-12-02"));
+        assert!(is_history_read(&Method::GET, "/v1/tiles/4/3/2"));
+        assert!(!is_history_read(&Method::POST, "/v1/pair"));
+        assert!(!is_history_read(&Method::POST, "/v1/ingest/overland"));
+        assert!(!is_history_read(&Method::GET, "/v1/days/2026-12-02/extra"));
+        assert!(!is_history_read(&Method::GET, "/v1/device/rotate"));
+        assert!(is_history_mutation(&Method::POST, "/v1/ingest/overland"));
+        assert!(is_history_mutation(&Method::DELETE, "/v1/days/2026-12-02"));
+        assert!(!is_history_mutation(&Method::POST, "/v1/pair"));
+    }
+
+    #[test]
+    fn held_and_generation_changed_replies_are_uncacheable() {
+        let unavailable = held("held");
+        assert_eq!(unavailable.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(unavailable.headers()[header::CACHE_CONTROL], "no-store");
+        let conflict = changed();
+        assert_eq!(conflict.status(), StatusCode::CONFLICT);
+        assert_eq!(conflict.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[test]
+    fn cursor_query_detection_decodes_only_parameter_names() {
+        let uri = |query: &str| format!("/v1/days?{query}").parse::<Uri>().unwrap();
+        assert!(query_has_cursor(&uri("cursor=abc")));
+        assert!(query_has_cursor(&uri("from=2026-01-01&%63ursor=abc")));
+        assert!(!query_has_cursor(&uri("from=cursor&other=1")));
+        assert!(!query_has_cursor(&uri("Cursor=abc")));
+    }
+
+    #[test]
+    fn revisions_are_canonical_and_bounded() {
+        assert_eq!(canonical_revision("0"), Some(0));
+        assert_eq!(canonical_revision("12"), Some(12));
+        assert_eq!(canonical_revision("012"), None);
+        assert_eq!(canonical_revision("+12"), None);
+        assert_eq!(canonical_revision("9223372036854775808"), None);
+    }
+
+    #[test]
+    fn security_headers_must_be_single_valued() {
+        let mut headers = HeaderMap::new();
+        headers.append(RECOVERY_ID, HeaderValue::from_static("identity-a"));
+        assert_eq!(value(&headers, RECOVERY_ID), Some("identity-a"));
+        headers.append(RECOVERY_ID, HeaderValue::from_static("identity-b"));
+        assert_eq!(value(&headers, RECOVERY_ID), None);
+    }
+}

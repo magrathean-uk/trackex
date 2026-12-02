@@ -8,6 +8,7 @@ pub mod delete;
 pub mod delete_keys;
 pub mod history;
 pub mod ingest;
+pub mod recovery_gate;
 pub mod tiles;
 pub mod warm;
 
@@ -16,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::Request;
+use axum::extract::{Extension, Request};
 use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -162,6 +163,36 @@ impl ApiState {
             }
             let store = guard.as_mut().expect("store opened above");
             f(store).map_err(ApiError::internal)
+        })
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
+    }
+
+    /// Runs a recovery-aware store operation while using the witness lock admitted by the
+    /// outer request middleware. The callback must not reacquire the witness flock.
+    pub(crate) async fn with_recovery_store<T, F>(
+        &self,
+        admission: Arc<recovery_gate::ManagedAdmission>,
+        f: F,
+    ) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(
+                &mut Store,
+                &mut crate::recovery::witness::Witness,
+                &mut crate::recovery::TrustedHead,
+            ) -> Result<T, ApiError>
+            + Send
+            + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
+            if guard.is_none() {
+                *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
+            }
+            let store = guard.as_mut().expect("store opened above");
+            admission.with_witness(|witness, head| f(store, witness, head))
         })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
@@ -383,7 +414,11 @@ async fn not_found() -> ApiError {
 
 /// The `/v1/` routes, with bearer authentication on all but `POST /v1/pair`.
 pub fn router(state: ApiState) -> Router {
-    Router::new()
+    router_with_recovery_status(state, false)
+}
+
+fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
+    let routes = Router::new()
         .route("/v1/pair", post(auth::pair))
         .route("/v1/device/rotate", post(auth::rotate))
         .route("/v1/device/revoke", post(auth::revoke))
@@ -397,7 +432,13 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/points/delete-keys", post(delete_keys::keys))
         .route("/v1/tracks", get(history::tracks))
         .route("/v1/tiles/summary", get(tiles::summary))
-        .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile))
+        .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));
+    let routes = if include_recovery_status {
+        routes.route("/v1/history/status", get(recovery_status))
+    } else {
+        routes
+    };
+    routes
         .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -405,6 +446,34 @@ pub fn router(state: ApiState) -> Router {
         ))
         .layer(middleware::from_fn(log_request))
         .with_state(state)
+}
+
+#[derive(Serialize)]
+struct RecoveryStatus {
+    identity: String,
+    generation: u64,
+    revision: u64,
+}
+
+async fn recovery_status(
+    Extension(head): Extension<crate::recovery::TrustedHead>,
+) -> Json<RecoveryStatus> {
+    Json(RecoveryStatus {
+        identity: head.identity,
+        generation: head.generation,
+        revision: head.revision,
+    })
+}
+
+/// Routes for a configured recovery history. Admission is outermost, so an absent proof blocks
+/// pairing and bearer checks before either can open the SQLite database.
+pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+    Router::new()
+        .merge(router_with_recovery_status(state, true))
+        .layer(middleware::from_fn_with_state(
+            gate,
+            recovery_gate::admit_request,
+        ))
 }
 
 #[cfg(test)]

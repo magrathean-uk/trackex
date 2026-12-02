@@ -86,6 +86,22 @@ fn the_private_network_shape_parses_unchanged() {
 }
 
 #[test]
+fn recovery_roots_are_explicit_and_absolute() {
+    let config = Config::from_toml(
+        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"/srv/recovery/authority\"\njournal = \"/srv/recovery/journal\"\n",
+    )
+    .unwrap();
+    let recovery = config.recovery.unwrap();
+    assert_eq!(recovery.authority, "/srv/recovery/authority");
+    assert_eq!(recovery.journal, "/srv/recovery/journal");
+    let relative = Config::from_toml(
+        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"authority\"\njournal = \"/srv/recovery/journal\"\n",
+    )
+    .unwrap_err();
+    assert!(matches!(relative, ConfigError::InvalidRecoveryRoots));
+}
+
+#[test]
 fn lan_mode_allows_all_interfaces_only_with_an_advertised_host() {
     let config = Config::from_toml(
         "bind = \"0.0.0.0:8443\"\nlan = true\nadvertise_host = \"192.168.1.20\"\n",

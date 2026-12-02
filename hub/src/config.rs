@@ -52,6 +52,19 @@ pub struct Config {
     /// applies a schema migration to an existing database.
     #[serde(default)]
     pub backup_before_upgrade: bool,
+    /// Independently provisioned recovery authority for the managed history API.
+    #[serde(default)]
+    pub recovery: Option<RecoveryConfig>,
+}
+
+/// Private roots which keep the current recovery head separate from the SQLite history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryConfig {
+    /// Private directory holding the current authority file and its process lock.
+    pub authority: PathBuf,
+    /// Private directory holding the current journal and active database.
+    pub journal: PathBuf,
 }
 
 /// The database path used when the configuration names none.
@@ -76,6 +89,8 @@ pub enum ConfigError {
     InvalidAdvertiseHost(String),
     /// `advertise_host` is an IP address the listener does not accept connections on.
     UnreachableAdvertiseHost { host: IpAddr, bind: SocketAddr },
+    /// Recovery roots must be independently named absolute paths.
+    InvalidRecoveryRoots,
 }
 
 impl fmt::Display for ConfigError {
@@ -112,6 +127,12 @@ impl fmt::Display for ConfigError {
                 "advertise_host {host} is not reachable on the listener {bind}: bind {host} itself, \
                  or all interfaces with `lan = true`"
             ),
+            Self::InvalidRecoveryRoots => {
+                write!(
+                    f,
+                    "recovery authority and journal must be distinct absolute paths"
+                )
+            }
         }
     }
 }
@@ -134,6 +155,13 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if self.recovery.as_ref().is_some_and(|recovery| {
+            !recovery.authority.is_absolute()
+                || !recovery.journal.is_absolute()
+                || recovery.authority == recovery.journal
+        }) {
+            return Err(ConfigError::InvalidRecoveryRoots);
+        }
         let ip = self.bind.ip();
         if let Some(host) = &self.advertise_host
             && !is_valid_host(host)
