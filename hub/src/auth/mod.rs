@@ -163,7 +163,7 @@ fn is_public(path: &str) -> bool {
     path == "/v1/pair" || !(path == "/v1" || path.starts_with("/v1/"))
 }
 
-fn bearer_from(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer_from(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     (scheme.eq_ignore_ascii_case("bearer") && token::is_bearer_shaped(token)).then_some(token)

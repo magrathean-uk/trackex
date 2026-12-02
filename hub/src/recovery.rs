@@ -177,78 +177,249 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Digest a stable logical snapshot, including canonical keys, every point field and tombstones.
-/// SQLite row IDs, caches and authentication are deliberately excluded. Value types and lengths
-/// are framed; binary ordering avoids locale or query-planner-dependent ordering. Callers that
-/// bind this to other database state must use the same read transaction and serialize writers.
-pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
-    let mut hash = Sha256::new();
-    hash.update(b"trackex-recovery-state-v1\0");
-    for sql in [
-        "SELECT device_id, ts_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep, import_run FROM points ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
-        "SELECT device_id, ts_ms, source FROM deleted_keys ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
-    ] {
-        hash.update(b"table\0");
-        let mut stmt = conn.prepare(sql)?;
-        let columns = stmt.column_count();
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            hash.update(b"row\0");
-            for i in 0..columns {
-                match row.get_ref(i)? {
-                    ValueRef::Null => hash.update([0]),
-                    ValueRef::Integer(n) => {
-                        hash.update([1]);
-                        hash.update(n.to_be_bytes());
-                    }
-                    ValueRef::Real(n) => {
-                        hash.update([2]);
-                        hash.update(n.to_bits().to_be_bytes());
-                    }
-                    ValueRef::Text(s) => {
-                        hash.update([3]);
-                        hash.update((s.len() as u64).to_be_bytes());
-                        hash.update(s);
-                    }
-                    ValueRef::Blob(s) => {
-                        hash.update([4]);
-                        hash.update((s.len() as u64).to_be_bytes());
-                        hash.update(s);
-                    }
-                }
-            }
+/// Columns bound by the logical digest, per table. Each row is framed by its table tag and these
+/// values only; SQLite row IDs, caches and authentication are deliberately excluded.
+const POINT_COLUMNS: &[&str] = &[
+    "device_id",
+    "ts_ms",
+    "utc_offset_min",
+    "day",
+    "lat",
+    "lon",
+    "altitude",
+    "horizontal_accuracy",
+    "speed",
+    "course",
+    "source",
+    "event",
+    "synthetic",
+    "break_before",
+    "keep",
+    "import_run",
+];
+const DELETED_KEY_COLUMNS: &[&str] = &["device_id", "ts_ms", "source"];
+const WATCH_GAP_COLUMNS: &[&str] = &["device_id", "t_ms"];
+/// `(tag, table, columns, required)`. An absent optional table hashes like an empty one, so an
+/// older snapshot keeps its digest after an additive migration.
+const DIGEST_TABLES: [(u8, &str, &[&str], bool); 3] = [
+    (1, "points", POINT_COLUMNS, true),
+    (2, "deleted_keys", DELETED_KEY_COLUMNS, true),
+    (3, "watch_privacy_gap", WATCH_GAP_COLUMNS, false),
+];
+const MAX_DIGEST_COLUMNS: usize = 16;
+const LANES: usize = 16;
+
+/// Order-independent multiset hash of the logical history (version 2). Every row maps to a
+/// 1024-bit vector derived from SHA-512 of its framed values; the state is the lane-wise sum
+/// modulo 2^64. Adding or removing a row is therefore a constant-time update, so a writer can
+/// derive the next digest from the rows its transaction changed instead of rescanning history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StateAccumulator([u64; LANES]);
+
+impl StateAccumulator {
+    fn apply(&mut self, lanes: &[u64; LANES], add: bool) {
+        for (lane, value) in self.0.iter_mut().zip(lanes) {
+            *lane = if add {
+                lane.wrapping_add(*value)
+            } else {
+                lane.wrapping_sub(*value)
+            };
         }
     }
-    hash_watch_privacy_gaps(conn, &mut hash)?;
-    Ok(hex(&hash.finalize()))
+
+    /// The 64-hex digest stored in the marker and journal records.
+    pub fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"trackex-recovery-state-v2\0");
+        for lane in self.0 {
+            hash.update(lane.to_be_bytes());
+        }
+        hex(&hash.finalize())
+    }
 }
 
-/// An empty table preserves the digest of an older, otherwise equivalent snapshot.
-fn hash_watch_privacy_gaps(conn: &Connection, hash: &mut Sha256) -> rusqlite::Result<()> {
-    let has_table = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_privacy_gap')",
-        [], |row| row.get::<_, bool>(0),
-    )?;
-    if !has_table {
-        return Ok(());
-    }
-    let mut statement = conn.prepare(
-        "SELECT device_id, t_ms FROM watch_privacy_gap ORDER BY device_id COLLATE BINARY, t_ms",
-    )?;
-    let mut rows = statement.query([])?;
-    let mut first = true;
-    while let Some(row) = rows.next()? {
-        if first {
-            hash.update(b"watch-privacy-gaps\0");
-            first = false;
+fn frame_value(hash: &mut sha2::Sha512, value: ValueRef<'_>) {
+    match value {
+        ValueRef::Null => hash.update([0]),
+        ValueRef::Integer(n) => {
+            hash.update([1]);
+            hash.update(n.to_be_bytes());
         }
-        let device: String = row.get(0)?;
-        let time: i64 = row.get(1)?;
-        hash.update((device.len() as u64).to_be_bytes());
-        hash.update(device.as_bytes());
-        hash.update(time.to_be_bytes());
+        ValueRef::Real(n) => {
+            hash.update([2]);
+            hash.update(n.to_bits().to_be_bytes());
+        }
+        ValueRef::Text(s) => {
+            hash.update([3]);
+            hash.update((s.len() as u64).to_be_bytes());
+            hash.update(s);
+        }
+        ValueRef::Blob(s) => {
+            hash.update([4]);
+            hash.update((s.len() as u64).to_be_bytes());
+            hash.update(s);
+        }
     }
-    Ok(())
+}
+
+/// Lanes for one row: columns `offset..offset + count` of `row`, framed with the table tag.
+fn row_lanes(
+    tag: u8,
+    row: &rusqlite::Row<'_>,
+    offset: usize,
+    count: usize,
+) -> rusqlite::Result<[u64; LANES]> {
+    use sha2::Sha512;
+    let mut hash = Sha512::new();
+    hash.update(b"trackex-recovery-row-v2\0");
+    hash.update([tag, count as u8]);
+    for index in offset..offset + count {
+        frame_value(&mut hash, row.get_ref(index)?);
+    }
+    let first = hash.finalize();
+    let mut expand = Sha512::new();
+    expand.update(b"trackex-recovery-row-v2-lanes\0");
+    expand.update(&first[..]);
+    let second = expand.finalize();
+    let mut lanes = [0u64; LANES];
+    for (index, chunk) in first
+        .chunks_exact(8)
+        .chain(second.chunks_exact(8))
+        .enumerate()
+    {
+        lanes[index] = u64::from_be_bytes(chunk.try_into().expect("eight-byte chunk"));
+    }
+    Ok(lanes)
+}
+
+fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )
+}
+
+/// Full scan of the logical history. Callers that bind this to other database state must use the
+/// same read transaction and serialize writers.
+pub fn state_accumulator(conn: &Connection) -> rusqlite::Result<StateAccumulator> {
+    let mut state = StateAccumulator::default();
+    for (tag, table, columns, required) in DIGEST_TABLES {
+        if !required && !table_exists(conn, table)? {
+            continue;
+        }
+        let mut stmt = conn.prepare(&format!("SELECT {} FROM main.{table}", columns.join(", ")))?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            state.apply(&row_lanes(tag, row, 0, columns.len())?, true);
+        }
+    }
+    Ok(state)
+}
+
+/// Digest a stable logical snapshot, including canonical keys, every point field, tombstones and
+/// Watch privacy-gap markers. Value types and lengths are framed per row and rows are combined
+/// order-independently, so neither locale nor query plan affects the result. An empty optional
+/// table preserves the digest of an older, otherwise equivalent snapshot.
+pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
+    state_accumulator(conn).map(|state| state.digest())
+}
+
+/// Records the logical rows one write transaction changes, through connection-local temporary
+/// triggers, so the writer can update the digest without rescanning history. Begin and finish
+/// inside the same transaction and on the connection that makes every change; a rollback also
+/// removes the temporary triggers.
+pub(crate) struct ChangeCapture {
+    tables: Vec<(u8, &'static str, &'static [&'static str])>,
+}
+
+const CAPTURE_LOG: &str = "trackex_digest_log";
+
+impl ChangeCapture {
+    pub(crate) fn begin(conn: &Connection) -> rusqlite::Result<Self> {
+        let mut tables = Vec::new();
+        for (tag, table, columns, required) in DIGEST_TABLES {
+            if required || table_exists(conn, table)? {
+                tables.push((tag, table, columns));
+            }
+        }
+        let capture = Self { tables };
+        capture.drop_objects(conn)?;
+        let slots: Vec<String> = (0..MAX_DIGEST_COLUMNS).map(|i| format!("c{i}")).collect();
+        let mut sql = format!(
+            "CREATE TEMP TABLE {CAPTURE_LOG} (seq INTEGER PRIMARY KEY, sign INTEGER NOT NULL, tag INTEGER NOT NULL, {});",
+            slots.join(", ")
+        );
+        for (tag, table, columns) in &capture.tables {
+            let names = slots[..columns.len()].join(", ");
+            let values = |alias: &str| {
+                columns
+                    .iter()
+                    .map(|column| format!("{alias}.{column}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let insert = |sign: i8, alias: &str| {
+                format!(
+                    "INSERT INTO temp.{CAPTURE_LOG} (sign, tag, {names}) VALUES ({sign}, {tag}, {});",
+                    values(alias)
+                )
+            };
+            sql.push_str(&format!(
+                "CREATE TEMP TRIGGER {CAPTURE_LOG}_{table}_insert AFTER INSERT ON main.{table} BEGIN {} END;\
+                 CREATE TEMP TRIGGER {CAPTURE_LOG}_{table}_delete AFTER DELETE ON main.{table} BEGIN {} END;\
+                 CREATE TEMP TRIGGER {CAPTURE_LOG}_{table}_update AFTER UPDATE ON main.{table} BEGIN {} {} END;",
+                insert(1, "NEW"),
+                insert(-1, "OLD"),
+                insert(-1, "OLD"),
+                insert(1, "NEW"),
+            ));
+        }
+        conn.execute_batch(&sql)?;
+        Ok(capture)
+    }
+
+    /// Apply the captured changes to `state` and remove the capture objects.
+    pub(crate) fn finish(
+        self,
+        conn: &Connection,
+        state: &mut StateAccumulator,
+    ) -> rusqlite::Result<()> {
+        {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT sign, tag, {} FROM temp.{CAPTURE_LOG} ORDER BY seq",
+                (0..MAX_DIGEST_COLUMNS)
+                    .map(|i| format!("c{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let sign: i64 = row.get(0)?;
+                let tag: u8 = row.get(1)?;
+                let (_, _, columns) = self
+                    .tables
+                    .iter()
+                    .find(|(candidate, _, _)| *candidate == tag)
+                    .ok_or(rusqlite::Error::InvalidQuery)?;
+                state.apply(&row_lanes(tag, row, 2, columns.len())?, sign > 0);
+            }
+        }
+        self.drop_objects(conn)
+    }
+
+    fn drop_objects(&self, conn: &Connection) -> rusqlite::Result<()> {
+        let mut sql = String::new();
+        for (_, table, _, _) in DIGEST_TABLES {
+            for event in ["insert", "delete", "update"] {
+                sql.push_str(&format!(
+                    "DROP TRIGGER IF EXISTS temp.{CAPTURE_LOG}_{table}_{event};"
+                ));
+            }
+        }
+        sql.push_str(&format!("DROP TABLE IF EXISTS temp.{CAPTURE_LOG};"));
+        conn.execute_batch(&sql)
+    }
 }
 
 /// Verify the entire journal against a separately retained current head.
@@ -256,12 +427,19 @@ pub fn verify_journal(
     trusted: Option<&TrustedHead>,
     journal: Option<&[u8]>,
 ) -> Result<Journal, Held> {
-    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
-    let bytes = journal.ok_or(Held::MissingJournal)?;
-    let journal: Journal = serde_json::from_slice(bytes).map_err(|_| Held::MalformedJournal)?;
-    if journal.version != 1
-        || journal.records.is_empty()
-        || trusted.identity.is_empty()
+    verify_journal_tip(trusted, journal).map(|(journal, _)| journal)
+}
+
+/// The verified end of a journal chain: extending it checks only the appended records.
+#[derive(Debug, Clone)]
+pub(crate) struct ChainTip {
+    last: Record,
+    last_hash: String,
+    operation_ids: std::collections::HashSet<String>,
+}
+
+fn check_trusted(trusted: &TrustedHead) -> Result<(), Held> {
+    if trusted.identity.is_empty()
         || !valid_hash(&trusted.committed_hash)
         || !valid_hash(&trusted.journal_tip)
     {
@@ -270,119 +448,160 @@ pub fn verify_journal(
     if trusted.journal_tip != trusted.committed_hash {
         return Err(Held::UnresolvedTail);
     }
-    let genesis = &journal.records[0];
-    if genesis.identity != trusted.identity
-        || !valid_hash(&genesis.digest)
-        || genesis.revision != 0
-        || genesis.predecessor.is_some()
-        || !matches!(genesis.state, RecordState::Committed)
-    {
-        return Err(Held::InvalidChain);
+    Ok(())
+}
+
+/// [`verify_journal`], also returning the verified tip for later append-only verification.
+pub(crate) fn verify_journal_tip(
+    trusted: Option<&TrustedHead>,
+    journal: Option<&[u8]>,
+) -> Result<(Journal, ChainTip), Held> {
+    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
+    let bytes = journal.ok_or(Held::MissingJournal)?;
+    let journal: Journal = serde_json::from_slice(bytes).map_err(|_| Held::MalformedJournal)?;
+    if journal.version != 1 || journal.records.is_empty() {
+        return Err(Held::MalformedJournal);
     }
-    if genesis.receipt.is_some()
-        || genesis.deletion_receipt.is_some()
-        || genesis.input_receipt.is_some()
-    {
-        return Err(Held::InvalidChain);
-    }
-    let mut operation_ids = std::collections::HashSet::new();
-    let mut last = genesis;
-    let mut last_hash = record_hash(genesis);
-    let mut records = journal.records[1..].iter();
-    while let Some(prepare) = records.next() {
-        let generation_valid = prepare.generation == last.generation
-            || last.generation.checked_add(1) == Some(prepare.generation);
-        if !matches!(prepare.state, RecordState::Prepared)
-            || prepare.identity != last.identity
-            || !valid_hash(&prepare.digest)
-            || last.revision.checked_add(1) != Some(prepare.revision)
-            || !generation_valid
-            || prepare.predecessor.as_deref() != Some(last_hash.as_str())
+    check_trusted(trusted)?;
+    let mut tip = ChainTip::genesis(&journal.records[0], trusted)?;
+    tip.extend(&journal.records[1..])?;
+    tip.check_head(trusted)?;
+    Ok((journal, tip))
+}
+
+impl ChainTip {
+    fn genesis(genesis: &Record, trusted: &TrustedHead) -> Result<Self, Held> {
+        if genesis.identity != trusted.identity
+            || !valid_hash(&genesis.digest)
+            || genesis.revision != 0
+            || genesis.predecessor.is_some()
+            || !matches!(genesis.state, RecordState::Committed)
         {
             return Err(Held::InvalidChain);
         }
-        if prepare.generation != last.generation
-            && (prepare.digest != last.digest
-                || prepare.receipt.is_some()
-                || prepare.deletion_receipt.is_some()
-                || prepare.input_receipt.is_some())
+        if genesis.receipt.is_some()
+            || genesis.deletion_receipt.is_some()
+            || genesis.input_receipt.is_some()
         {
             return Err(Held::InvalidChain);
         }
-        if let Some(receipt) = &prepare.receipt {
-            if !crate::store::points::is_run_token(&receipt.operation_id)
-                || !crate::store::points::is_run_token(&receipt.run)
-                || !matches!(receipt.source.as_str(), "health" | "gpx" | "timeline")
-                || receipt.cutoff != last.revision
-                || receipt.revision != prepare.revision
-                || receipt.requested.is_empty()
-                || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
-                || !receipt
-                    .requested
-                    .iter()
-                    .copied()
-                    .all(crate::api::delete_keys::valid_utc_key_millis)
-                || !receipt.requested.windows(2).all(|w| w[0] < w[1])
-                || !operation_ids.insert(receipt.operation_id.clone())
+        Ok(Self {
+            last: genesis.clone(),
+            last_hash: record_hash(genesis),
+            operation_ids: std::collections::HashSet::new(),
+        })
+    }
+
+    /// The last committed record, already verified.
+    pub(crate) fn last(&self) -> &Record {
+        &self.last
+    }
+
+    /// Continue from a verified committed tip: every record must form a prepare and commit pair.
+    pub(crate) fn extend(&mut self, appended: &[Record]) -> Result<(), Held> {
+        let mut records = appended.iter();
+        while let Some(prepare) = records.next() {
+            let last = &self.last;
+            let generation_valid = prepare.generation == last.generation
+                || last.generation.checked_add(1) == Some(prepare.generation);
+            if !matches!(prepare.state, RecordState::Prepared)
+                || prepare.identity != last.identity
+                || !valid_hash(&prepare.digest)
+                || last.revision.checked_add(1) != Some(prepare.revision)
+                || !generation_valid
+                || prepare.predecessor.as_deref() != Some(self.last_hash.as_str())
             {
                 return Err(Held::InvalidChain);
             }
-        }
-        if let Some(receipt) = &prepare.deletion_receipt {
-            if prepare.receipt.is_some()
-                || !crate::store::points::is_run_token(&receipt.operation_id)
-                || !valid_hash(&receipt.request_digest)
-                || receipt.cutoff != last.revision
-                || receipt.revision != prepare.revision
-                || !operation_ids.insert(receipt.operation_id.clone())
+            if prepare.generation != last.generation
+                && (prepare.digest != last.digest
+                    || prepare.receipt.is_some()
+                    || prepare.deletion_receipt.is_some()
+                    || prepare.input_receipt.is_some())
             {
                 return Err(Held::InvalidChain);
             }
-        }
-        if let Some(receipt) = &prepare.input_receipt {
-            if prepare.receipt.is_some()
-                || prepare.deletion_receipt.is_some()
-                || !crate::store::points::is_run_token(&receipt.operation_id)
-                || !valid_hash(&receipt.request_digest)
-                || !valid_hash(&receipt.delta_digest)
-                || receipt.cutoff != last.revision
-                || receipt.revision != prepare.revision
-                || receipt.received > crate::api::ingest::MAX_FEATURES
-                || receipt
-                    .added
-                    .checked_add(receipt.dropped_deleted)
-                    .is_none_or(|n| n > receipt.received)
-                || receipt.breaks > receipt.received
-                || !operation_ids.insert(receipt.operation_id.clone())
+            if let Some(receipt) = &prepare.receipt {
+                if !crate::store::points::is_run_token(&receipt.operation_id)
+                    || !crate::store::points::is_run_token(&receipt.run)
+                    || !matches!(receipt.source.as_str(), "health" | "gpx" | "timeline")
+                    || receipt.cutoff != last.revision
+                    || receipt.revision != prepare.revision
+                    || receipt.requested.is_empty()
+                    || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
+                    || !receipt
+                        .requested
+                        .iter()
+                        .copied()
+                        .all(crate::api::delete_keys::valid_utc_key_millis)
+                    || !receipt.requested.windows(2).all(|w| w[0] < w[1])
+                    || !self.operation_ids.insert(receipt.operation_id.clone())
+                {
+                    return Err(Held::InvalidChain);
+                }
+            }
+            if let Some(receipt) = &prepare.deletion_receipt {
+                if prepare.receipt.is_some()
+                    || !crate::store::points::is_run_token(&receipt.operation_id)
+                    || !valid_hash(&receipt.request_digest)
+                    || receipt.cutoff != last.revision
+                    || receipt.revision != prepare.revision
+                    || !self.operation_ids.insert(receipt.operation_id.clone())
+                {
+                    return Err(Held::InvalidChain);
+                }
+            }
+            if let Some(receipt) = &prepare.input_receipt {
+                if prepare.receipt.is_some()
+                    || prepare.deletion_receipt.is_some()
+                    || !crate::store::points::is_run_token(&receipt.operation_id)
+                    || !valid_hash(&receipt.request_digest)
+                    || !valid_hash(&receipt.delta_digest)
+                    || receipt.cutoff != last.revision
+                    || receipt.revision != prepare.revision
+                    || receipt.received > crate::api::ingest::MAX_FEATURES
+                    || receipt
+                        .added
+                        .checked_add(receipt.dropped_deleted)
+                        .is_none_or(|n| n > receipt.received)
+                    || receipt.breaks > receipt.received
+                    || !self.operation_ids.insert(receipt.operation_id.clone())
+                {
+                    return Err(Held::InvalidChain);
+                }
+            }
+            let Some(commit) = records.next() else {
+                return Err(Held::UnresolvedTail);
+            };
+            if !matches!(commit.state, RecordState::Committed)
+                || commit.identity != prepare.identity
+                || commit.generation != prepare.generation
+                || commit.revision != prepare.revision
+                || commit.receipt != prepare.receipt
+                || commit.deletion_receipt != prepare.deletion_receipt
+                || commit.input_receipt != prepare.input_receipt
+                || commit.digest != prepare.digest
+                || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
             {
                 return Err(Held::InvalidChain);
             }
+            self.last = commit.clone();
+            self.last_hash = record_hash(commit);
         }
-        let Some(commit) = records.next() else {
-            return Err(Held::UnresolvedTail);
-        };
-        if !matches!(commit.state, RecordState::Committed)
-            || commit.identity != prepare.identity
-            || commit.generation != prepare.generation
-            || commit.revision != prepare.revision
-            || commit.receipt != prepare.receipt
-            || commit.deletion_receipt != prepare.deletion_receipt
-            || commit.input_receipt != prepare.input_receipt
-            || commit.digest != prepare.digest
-            || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
+        Ok(())
+    }
+
+    /// The verified tip must be exactly the separately trusted committed head.
+    pub(crate) fn check_head(&self, trusted: &TrustedHead) -> Result<(), Held> {
+        check_trusted(trusted)?;
+        if trusted.revision != self.last.revision
+            || trusted.generation != self.last.generation
+            || self.last_hash != trusted.committed_hash
         {
-            return Err(Held::InvalidChain);
+            return Err(Held::HeadMismatch);
         }
-        last = commit;
-        last_hash = record_hash(commit);
+        Ok(())
     }
-    if trusted.revision != last.revision
-        || trusted.generation != last.generation
-        || last_hash != trusted.committed_hash
-    {
-        return Err(Held::HeadMismatch);
-    }
-    Ok(journal)
 }
 
 /// Checks supplied journal bytes against a separately trusted head, then binds the marker and
@@ -401,8 +620,27 @@ pub fn admit(
 
 /// Bind a database to a committed record already verified on an anchored journal.
 pub(crate) fn verify_binding(conn: &mut Connection, record: &Record) -> Result<(), Held> {
+    verify_binding_state(conn, record).map(|_| ())
+}
+
+/// [`verify_binding`] by a full scan, returning the proved state for incremental updates.
+pub(crate) fn verify_binding_state(
+    conn: &mut Connection,
+    record: &Record,
+) -> Result<StateAccumulator, Held> {
     let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
-    let marker: Option<(String, i64, i64, String)> = tx
+    check_marker(&tx, record)?;
+    let state = state_accumulator(&tx).map_err(|_| Held::DatabaseError)?;
+    if state.digest() != record.digest {
+        return Err(Held::StateMismatch);
+    }
+    tx.commit().map_err(|_| Held::DatabaseError)?;
+    Ok(state)
+}
+
+/// The SQLite marker must name exactly the verified committed record.
+pub(crate) fn check_marker(conn: &Connection, record: &Record) -> Result<(), Held> {
+    let marker: Option<(String, i64, i64, String)> = conn
         .query_row(
             "SELECT identity, generation, revision, digest FROM recovery_state WHERE singleton = 1",
             [],
@@ -418,9 +656,5 @@ pub(crate) fn verify_binding(conn: &mut Connection, record: &Record) -> Result<(
     {
         return Err(Held::MarkerMismatch);
     }
-    if logical_digest(&tx).map_err(|_| Held::DatabaseError)? != digest {
-        return Err(Held::StateMismatch);
-    }
-    tx.commit().map_err(|_| Held::DatabaseError)?;
     Ok(())
 }

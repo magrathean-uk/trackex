@@ -582,9 +582,14 @@ async fn input_receipt(
         .ok_or_else(unknown)
 }
 
-/// Routes for a configured recovery history. Admission is outermost, so an absent proof blocks
-/// pairing and bearer checks before either can open the SQLite database.
+/// Routes for a configured recovery history. Admission is outermost: a held authority answers
+/// before anything opens the SQLite database, an unrecognised bearer is refused through a
+/// read-only lookup before any proof work, and pairing and the store open only after the proof.
 pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+    let gate = recovery_gate::GateState {
+        gate,
+        clock: state.clock(),
+    };
     Router::new()
         .merge(router_with_recovery_status(state, true))
         .layer(middleware::from_fn_with_state(
