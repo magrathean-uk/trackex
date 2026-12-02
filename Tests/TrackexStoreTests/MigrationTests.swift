@@ -198,9 +198,13 @@ import TrackexCore
             try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
         }
         try queue.read { db in
-            #expect(try db.columns(in: "point").contains { $0.name == "watch_install" })
-            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = '0022-watch-point-identity'") == 0)
-            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM pragma_foreign_key_check") == 0)
+            let columns = try db.columns(in: "point")
+            let completed = try Int.fetchOne(
+                db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = '0022-watch-point-identity'")
+            let violations = try Int.fetchOne(db, sql: "SELECT count(*) FROM pragma_foreign_key_check")
+            #expect(columns.contains { $0.name == "watch_install" })
+            #expect(completed == 0)
+            #expect(violations == 0)
         }
     }
 
