@@ -88,6 +88,7 @@ impl Circle {
 pub async fn day(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
+    Extension(device): Extension<crate::auth::Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -108,7 +109,7 @@ pub async fn day(
                 .map_err(|e| ApiError::invalid_body(e.body_text()))?;
             body.own_operations
         };
-        let authorisation = authorisation(&headers, own)?;
+        let authorisation = authorisation(&headers, own, &device.device_id)?;
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
@@ -148,6 +149,7 @@ pub async fn day(
 /// `POST /v1/points/delete-area` with `{"lat","lon","radius_m"}`.
 pub async fn area(
     State(state): State<ApiState>,
+    Extension(device): Extension<crate::auth::Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -162,7 +164,7 @@ pub async fn area(
             lon: body.lon,
             radius_m: body.radius_m,
         })?;
-        let authorisation = authorisation(&headers, body.own_operations)?;
+        let authorisation = authorisation(&headers, body.own_operations, &device.device_id)?;
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
@@ -245,11 +247,13 @@ fn managed_operation_id(headers: &HeaderMap) -> Result<String, ApiError> {
     })
 }
 
-/// The authorised revision the gate admitted plus the listed own operations; an invalid list is
-/// 400 `invalid_body`.
+/// The authorised revision the gate admitted, the listed own operations and the authenticated
+/// device, which must have submitted every listed operation; an invalid list is 400
+/// `invalid_body`.
 fn authorisation(
     headers: &HeaderMap,
     own_operations: Vec<String>,
+    device_id: &str,
 ) -> Result<crate::recovery::witness::DeletionAuthorisation, ApiError> {
     let revision = recovery_gate::authorised_revision(headers).ok_or_else(|| {
         ApiError::new(
@@ -258,12 +262,13 @@ fn authorisation(
             "an authorised history revision is required for this deletion",
         )
     })?;
-    crate::recovery::witness::DeletionAuthorisation::new(revision, own_operations).map_err(|_| {
-        ApiError::invalid_body(format!(
-            "own_operations must list at most {} distinct operation IDs",
-            crate::recovery::witness::MAX_OWN_OPERATIONS
-        ))
-    })
+    crate::recovery::witness::DeletionAuthorisation::new(revision, own_operations, device_id)
+        .map_err(|_| {
+            ApiError::invalid_body(format!(
+                "own_operations must list at most {} distinct operation IDs",
+                crate::recovery::witness::MAX_OWN_OPERATIONS
+            ))
+        })
 }
 
 fn invalid_date() -> ApiError {

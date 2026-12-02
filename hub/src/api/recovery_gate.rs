@@ -642,8 +642,10 @@ pub(crate) async fn admit_request(
         if is_history_mutation(&method, &path) {
             // Day and area predicates have no measurement-time cutoff. They name the revision the
             // owner authorised; the witness keeps every point input revisions after it inserted
-            // (except the caller's listed own batches), and refuses a revision ahead of the head
-            // only after a same-ID retry has had its stored receipt.
+            // (except listed batches the calling device submitted itself), and only after a
+            // same-ID retry has had its stored receipt refuses a revision ahead of the head, or one
+            // whose committed record is not under this identity and generation. This gate has no
+            // journal, so it checks the revision is canonical only.
             if method == Method::DELETE || path == "/v1/points/delete-area" {
                 let Some(revision) = value(request.headers(), HISTORY_REVISION) else {
                     return held("an authorised history revision is required for this deletion");

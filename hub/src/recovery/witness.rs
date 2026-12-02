@@ -1699,7 +1699,20 @@ impl Witness {
         operation_id: &str,
         batch: &[crate::store::points::NewPoint],
     ) -> Result<super::InputReceipt> {
-        self.accept_input_with_gaps(conn, backup_root, operation_id, batch, &[])
+        self.accept_input_with_gaps(conn, backup_root, operation_id, batch, &[], None)
+    }
+
+    /// [`Witness::accept_input`] submitted by the paired device `submitter`, which alone may then
+    /// list the operation as its own in an authorised deletion.
+    pub fn accept_input_from(
+        &mut self,
+        conn: &mut Connection,
+        backup_root: &Path,
+        operation_id: &str,
+        batch: &[crate::store::points::NewPoint],
+        submitter: &str,
+    ) -> Result<super::InputReceipt> {
+        self.accept_input_with_gaps(conn, backup_root, operation_id, batch, &[], Some(submitter))
     }
 
     pub(crate) fn accept_input_with_gaps(
@@ -1709,8 +1722,10 @@ impl Witness {
         operation_id: &str,
         batch: &[crate::store::points::NewPoint],
         gaps: &[crate::api::ingest::WatchPrivacyGap],
+        submitter: Option<&str>,
     ) -> Result<super::InputReceipt> {
         if !crate::store::points::is_run_token(operation_id)
+            || submitter.is_some_and(|device| !crate::store::points::is_run_token(device))
             || batch.is_empty()
             || batch.len() > crate::api::ingest::MAX_FEATURES
             || batch.iter().any(|p| {
@@ -1798,6 +1813,7 @@ impl Witness {
                 added: counts.added,
                 dropped_deleted: counts.dropped_deleted,
                 breaks: delta.flags.len(),
+                submitter: submitter.map(str::to_owned),
             };
             outcome = Some(receipt.clone());
             Ok((None, None, Some(receipt)))
@@ -1965,8 +1981,12 @@ impl Witness {
 
     /// The keys inserted by committed input revisions after the authorised revision up to the
     /// proved head, read from their private input deltas, less those of the listed own operations.
-    /// Any committed revision in that range with another generation or no replay evidence, an
-    /// authorised revision ahead of the head or too far behind it is refused as a changed history.
+    /// Refused as a changed history: an authorised revision ahead of the head or too far behind
+    /// it, an authorised revision whose committed record is missing or under another identity or
+    /// generation, any committed revision in the range with another identity or generation or no
+    /// replay evidence, and a listed operation in the range that the deleting device did not
+    /// submit (another device's batch, or one with no recorded submitter). The whole request is
+    /// refused rather than the entry ignored, so the owner authorises again at the new head.
     fn protected_since(
         &self,
         proved: &Proved,
@@ -1982,11 +2002,22 @@ impl Witness {
         if authorisation.revision == head.revision {
             return Ok(protected);
         }
+        let records = &proved.journal.journal.records;
+        let mut base = records.iter().filter(|record| {
+            matches!(record.state, RecordState::Committed)
+                && record.revision == authorisation.revision
+        });
+        let base_matches = base.next().is_some_and(|record| {
+            record.identity == head.identity && record.generation == head.generation
+        }) && base.next().is_none();
+        if !base_matches {
+            return Err(err(HISTORY_CHANGED));
+        }
         let root = self
             .records
             .as_ref()
             .ok_or_else(|| err("input deltas unavailable"))?;
-        for record in proved.journal.journal.records.iter().filter(|record| {
+        for record in records.iter().filter(|record| {
             matches!(record.state, RecordState::Committed)
                 && record.revision > authorisation.revision
         }) {
@@ -1995,6 +2026,9 @@ impl Witness {
             }
             if let Some(receipt) = &record.input_receipt {
                 if authorisation.own_operations.contains(&receipt.operation_id) {
+                    if receipt.submitter.as_deref() != Some(authorisation.submitter.as_str()) {
+                        return Err(err(HISTORY_CHANGED));
+                    }
                     continue;
                 }
                 let delta = read_delta(root, receipt)?;
@@ -2320,30 +2354,35 @@ pub const MAX_OWN_OPERATIONS: usize = 64;
 pub const MAX_AUTHORISED_LAG: u64 = 16_384;
 
 /// What a managed day or area deletion was authorised against: the history revision the owner
-/// saw, and the caller's own input operations, accepted after it, whose points the predicate may
-/// still remove (the phone's batches queued ahead of the delete).
+/// saw, the paired device sending the deletion, and that device's own input operations, accepted
+/// after the revision, whose points the predicate may still remove (the phone's batches queued
+/// ahead of the delete).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletionAuthorisation {
     revision: u64,
     own_operations: std::collections::BTreeSet<String>,
+    /// The authenticated bearer's device; a listed operation counts only if it submitted it.
+    submitter: String,
 }
 
 impl DeletionAuthorisation {
-    /// Valid when the revision fits SQLite's integer range and the list has at most
-    /// [`MAX_OWN_OPERATIONS`] distinct operation IDs.
-    pub fn new(revision: u64, own_operations: Vec<String>) -> Result<Self> {
+    /// Valid when the revision fits SQLite's integer range, the list has at most
+    /// [`MAX_OWN_OPERATIONS`] distinct operation IDs and the submitter is a device ID token.
+    pub fn new(revision: u64, own_operations: Vec<String>, submitter: &str) -> Result<Self> {
         let count = own_operations.len();
         let own: std::collections::BTreeSet<String> = own_operations.into_iter().collect();
         if revision > i64::MAX as u64
             || count > MAX_OWN_OPERATIONS
             || own.len() != count
             || !own.iter().all(|id| crate::store::points::is_run_token(id))
+            || !crate::store::points::is_run_token(submitter)
         {
             return Err(err("invalid deletion authorisation"));
         }
         Ok(Self {
             revision,
             own_operations: own,
+            submitter: submitter.to_owned(),
         })
     }
 

@@ -85,6 +85,11 @@ pub struct InputReceipt {
     pub added: usize,
     pub dropped_deleted: usize,
     pub breaks: usize,
+    /// The paired device whose bearer submitted the batch. Only that device may list the operation
+    /// as its own in an authorised day or area deletion. Absent on receipts written before it was
+    /// recorded and on offline input, which no deletion may then claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitter: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -670,6 +675,10 @@ impl ChainTip {
                         .checked_add(receipt.dropped_deleted)
                         .is_none_or(|n| n > receipt.received)
                     || receipt.breaks > receipt.received
+                    || receipt
+                        .submitter
+                        .as_deref()
+                        .is_some_and(|device| !crate::store::points::is_run_token(device))
                     || !self.operation_ids.insert(receipt.operation_id.clone())
                 {
                     return Err(Held::InvalidChain);

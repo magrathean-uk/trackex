@@ -947,3 +947,96 @@ async fn an_authorised_area_delete_keeps_later_input_and_checks_its_list() {
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
+
+/// H3: `own_operations` names only the deleting device's own batches. Phone A cannot list phone
+/// B's batch accepted after R to delete it: the whole request is 409 and nothing is removed.
+/// Without the listing B's later fix survives, and B itself may list its own batch.
+#[tokio::test]
+async fn an_authorised_delete_refuses_another_devices_operation() {
+    let fixture = fixture("authorised-foreign");
+    let app = app(&fixture);
+    let (bearer_a, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let (bearer_b, _, _) = pair(&app, &fixture.fresh_invitation).await;
+    let auth_a = aware_headers(&bearer_a, &identity, &generation);
+    let auth_b = aware_headers(&bearer_b, &identity, &generation);
+    let r = ingest(
+        &app,
+        &auth_a,
+        "a-batch-1",
+        &overland("phone-a", "2026-06-14T09:00:00Z", -0.10),
+    )
+    .await;
+    ingest(
+        &app,
+        &auth_b,
+        "b-batch-1",
+        &overland("phone-b", "2026-06-14T10:00:00Z", -0.11),
+    )
+    .await;
+    let delete = |auth: &HeaderMap, operation_id: &'static str| {
+        let mut request_headers = auth.clone();
+        request_headers.insert(
+            "Trackex-Operation-Id",
+            HeaderValue::from_static(operation_id),
+        );
+        request_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_str(&r.to_string()).unwrap(),
+        );
+        request_headers
+    };
+    let foreign = json!({"own_operations": ["b-batch-1"]}).to_string();
+
+    let (status, _, held) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_a, "a-day-1"),
+        &foreign,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    let area =
+        json!({"lat": 51.5, "lon": -0.11, "radius_m": 5000, "own_operations": ["b-batch-1"]})
+            .to_string();
+    let (status, _, held) = send(
+        &app,
+        "POST",
+        "/v1/points/delete-area",
+        delete(&auth_a, "a-area-1"),
+        &area,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    assert_eq!(stored(&fixture.database), ["phone-a", "phone-b"]);
+
+    // Without the listing A's delete keeps B's later fix.
+    let (status, _, deleted) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_a, "a-day-2"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], 1);
+    assert_eq!(stored(&fixture.database), ["phone-b"]);
+
+    // B may list its own batch.
+    let (status, _, deleted) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_b, "b-day-1"),
+        &foreign,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], 1);
+    assert!(stored(&fixture.database).is_empty());
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}

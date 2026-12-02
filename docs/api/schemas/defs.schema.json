@@ -66,7 +66,7 @@
     },
     "own_operations": {
       "type": "array",
-      "description": "A managed deletion's own input operation IDs accepted after its authorised revision; their points are not protected.",
+      "description": "A managed deletion's own input operation IDs accepted after its authorised revision; their points are not protected. Each must have been submitted by the deleting bearer's paired device, otherwise the request is 409 history_recovery_changed.",
       "items": {
         "type": "string",
         "pattern": "^[A-Za-z0-9-]{1,64}$"
