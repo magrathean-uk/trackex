@@ -268,6 +268,8 @@ public protocol HubAPI: Sendable {
     /// `POST /v1/ingest/overland`; returns only when the hub replied exactly `{"result":"ok"}`. Each point goes out
     /// under `identity.deviceID(for:)`, part of the idempotency key.
     func ingest(_ points: [Point], identity: UploadIdentity) async throws
+    /// Sends stored privacy gaps through the explicit versioned route. An older Hub does not acknowledge them.
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage>
     func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
@@ -283,6 +285,11 @@ public protocol HubAPI: Sendable {
 }
 
 public extension HubAPI {
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+        guard watchPrivacyGaps.isEmpty else { throw HubError.server(status: 503, code: "watch_privacy_gap_unavailable") }
+        try await ingest(points, identity: identity)
+    }
+
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
     func managedHistoryKnown() async -> Bool { false }
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }

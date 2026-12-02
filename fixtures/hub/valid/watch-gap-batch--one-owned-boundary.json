@@ -1,0 +1,1 @@
+{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1,51.5]},"properties":{"timestamp":"2026-06-14T11:00:40Z","device_id":"watch-a","trackex_source":"watch"}}],"watch_privacy_gaps":[{"device_id":"watch-a","after_ms":1781434820000}]}

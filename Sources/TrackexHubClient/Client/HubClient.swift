@@ -193,15 +193,26 @@ public actor HubClient: HubAPI {
 
     /// Uploads `points`, each under `identity.deviceID(for:)` (`Contract.uploadDeviceID`).
     public func ingest(_ points: [Point], identity: UploadIdentity) async throws {
+        try await ingest(points, identity: identity, watchPrivacyGaps: [])
+    }
+
+    public func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
         let body: Data
         do {
-            body = try OverlandCodec.encodeUpload(points, identity: identity)
+            body = try OverlandCodec.encodeUpload(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
         } catch OverlandCodecError.tooManyFeatures(let count) {
             throw HubError.rejected(status: 400, code: "too_many_features", message: "\(count) features")
         } catch {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "\(error)")
         }
-        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/ingest/overland", body: body))
+        let path = watchPrivacyGaps.isEmpty ? "/v1/ingest/overland" : "/v1/ingest/watch-gaps"
+        let response: HubTransportResponse
+        do {
+            response = try await authorised(HubRequest(method: "POST", path: path, body: body)).1
+        } catch HubError.rejected(status: 404, code: "not_found", message: _) where !watchPrivacyGaps.isEmpty {
+            // A Hub without gap support must leave this upload queued with its original boundary.
+            throw HubError.server(status: 503, code: "watch_privacy_gap_unavailable")
+        }
         if let managed = response.managedMutation {
             guard managed.result == "ok" else { throw HubError.malformedReply }
             return
@@ -289,7 +300,7 @@ extension HubClient {
         case "/v1/tracks": "tracks"
         case "/v1/history/status": "history_status"
         case "/v1/device/rotate": "rotate"
-        case "/v1/ingest/overland": "ingest"
+        case "/v1/ingest/overland", "/v1/ingest/watch-gaps": "ingest"
         case "/v1/points/delete-area": "delete_area"
         case "/v1/points/delete-keys": "delete_keys"
         case let path where path.hasPrefix("/v1/tiles/"): "tiles"

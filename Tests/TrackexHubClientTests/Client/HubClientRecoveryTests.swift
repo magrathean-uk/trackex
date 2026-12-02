@@ -126,6 +126,24 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(stub.requests.last?.header("Trackex-History-Revision") == "13")
     }
 
+    @Test func anOlderHubCannotAcknowledgeAnUploadWithAWatchPrivacyGap() async throws {
+        let (client, stub) = try await paired { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+        }
+        var watch = samplePoint(source: .watch)
+        watch.uploadDeviceID = "watch-1"
+        let gap = WatchPrivacyGap(deviceID: "watch-1", afterMilliseconds: watch.timestamp.epochMilliseconds - 1)
+        let error = HubError.server(status: 503, code: "watch_privacy_gap_unavailable")
+        await #expect(throws: error) {
+            try await client.ingest([watch], identity: UploadIdentity(install: "phone-1"), watchPrivacyGaps: [gap])
+        }
+        let request = try #require(stub.requests.last)
+        #expect(request.path == "/v1/ingest/watch-gaps")
+        let body = try #require(String(data: request.body, encoding: .utf8))
+        #expect(body.contains("watch_privacy_gaps") && body.contains("after_ms"))
+        #expect(stub.requests.count == 2)
+    }
+
     @Test func managedMutationRequiresAndVerifiesItsStableOperationID() async throws {
         let position = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in

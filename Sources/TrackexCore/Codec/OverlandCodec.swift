@@ -11,6 +11,17 @@ public struct OverlandRecord: Sendable, Hashable {
     }
 }
 
+/// A deliberately dropped fix contributes only a boundary on its Watch install's stream.
+public struct WatchPrivacyGap: Sendable, Hashable {
+    public let deviceID: String
+    public let afterMilliseconds: Int64
+
+    public init(deviceID: String, afterMilliseconds: Int64) {
+        self.deviceID = deviceID
+        self.afterMilliseconds = afterMilliseconds
+    }
+}
+
 public enum OverlandCodecError: Error, Equatable, CustomStringConvertible {
     /// More than `Contract.maxOverlandFeatures` features (the hub answers 400 `too_many_features`).
     case tooManyFeatures(Int)
@@ -50,11 +61,20 @@ public enum OverlandCodec {
         try decode(data).map(\.point)
     }
 
-    public static func encode(_ records: [OverlandRecord]) throws -> Data {
+    public static func encode(_ records: [OverlandRecord], watchPrivacyGaps: [WatchPrivacyGap] = []) throws -> Data {
         guard !records.isEmpty else { throw OverlandCodecError.invalid("locations is empty") }
         guard records.count <= Contract.maxOverlandFeatures else { throw OverlandCodecError.tooManyFeatures(records.count) }
         let features = try records.map(feature)
-        return try JSONSerialization.data(withJSONObject: ["locations": features], options: [.sortedKeys])
+        var body: [String: Any] = ["locations": features]
+        if !watchPrivacyGaps.isEmpty {
+            guard watchPrivacyGaps.count <= Contract.maxOverlandFeatures else {
+                throw OverlandCodecError.invalid("too many Watch privacy gaps")
+            }
+            body["watch_privacy_gaps"] = watchPrivacyGaps.map { gap in
+                ["device_id": gap.deviceID, "after_ms": gap.afterMilliseconds] as [String: Any]
+            }
+        }
+        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
     }
 
     public static func encode(_ points: [Point], deviceID: String) throws -> Data {

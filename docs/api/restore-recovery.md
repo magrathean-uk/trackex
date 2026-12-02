@@ -38,4 +38,6 @@ Managed requests currently get a fresh body after validator admission. The ordin
 
 Use `Trackex-Operation-Id` for history writes. A managed mutation acknowledges `receipt_id` and `applied_revision`. Ingest gives `received`, `added`, `dropped_deleted` and `breaks` with `result`. Day and area deletion report `deleted` and `suppressed`. Import undo reports `deleted`, `kept` and `suppressed`.
 
+`POST /v1/ingest/watch-gaps` uses the [Watch gap batch](schemas/watch-gap-batch.schema.json) when an earlier transfer omitted a covered fix. Each boundary carries only the original Watch install and the omitted fix's UTC millisecond. Its successor is the next eligible point on that same stream, including a nearer point arriving later. Preserve an independently stored explicit break. The normal Overland route refuses gap-bearing batches, and the phone holds these batches if the older hub lacks the gap route. The witness binds new boundaries and replays them as part of accepted input.
+
 See the [maintenance restore guidance](../hub/maintenance.md#restore) and the [existing v1 interfaces](hub-v1.md).

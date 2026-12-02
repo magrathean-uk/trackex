@@ -54,15 +54,17 @@ struct HubRequest: Sendable {
 
     var isHistoryMutation: Bool {
         if method == "DELETE" { return path.hasPrefix("/v1/days/") }
-        return method == "POST" && ["/v1/ingest/overland", "/v1/points/delete-area", "/v1/points/delete-keys"].contains(path)
+        let paths = ["/v1/ingest/overland", "/v1/ingest/watch-gaps", "/v1/points/delete-area", "/v1/points/delete-keys"]
+        return method == "POST" && paths.contains(path)
     }
 }
 
 extension OverlandCodec {
     /// The interface 2 body of an upload: each point under `identity.deviceID(for:)`, so imports go out as `import`
     /// (DEC-054) and watch points under their watch install (DEC-059).
-    static func encodeUpload(_ points: [Point], identity: UploadIdentity) throws -> Data {
-        try encode(points.map { OverlandRecord(deviceID: identity.deviceID(for: $0), point: $0) })
+    static func encodeUpload(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = []) throws -> Data {
+        let records = points.map { OverlandRecord(deviceID: identity.deviceID(for: $0), point: $0) }
+        return try encode(records, watchPrivacyGaps: watchPrivacyGaps)
     }
 
     /// `encodeUpload` from the phone install `install`, with no recorded watch installs.

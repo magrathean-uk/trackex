@@ -403,3 +403,88 @@ async fn managed_credentials_can_rotate_and_revoke_after_verified_admission() {
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
+
+#[tokio::test]
+async fn managed_watch_gap_marks_only_its_install_and_follows_the_nearest_late_successor() {
+    use hub::api::ingest::{WATCH_GAPS_PATH, parse_timestamp};
+
+    let fixture = fixture("watch-gap");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let marker_time = parse_timestamp("2026-06-14T11:00:20Z").unwrap().0;
+    let watch = |install: &str, second: u32| {
+        json!({
+            "type": "Feature", "geometry": {"type": "Point", "coordinates": [-0.1, 51.5]},
+            "properties": {"timestamp": format!("2026-06-14T11:00:{second:02}Z"), "device_id": install, "trackex_source": "watch"}
+        })
+    };
+    let mutation = |id: &'static str| {
+        let mut result = aware_headers(&bearer, &identity, &generation);
+        result.insert("Trackex-Operation-Id", HeaderValue::from_static(id));
+        result
+    };
+    let gap_payload = json!({
+        "locations": [watch("watch-a", 10), watch("watch-a", 40), watch("watch-b", 30)],
+        "watch_privacy_gaps": [{"device_id": "watch-a", "after_ms": marker_time}]
+    })
+    .to_string();
+    let (status, _, _) = send(
+        &app,
+        "POST",
+        "/v1/ingest/overland",
+        mutation("wrong-route"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _, first) = send(
+        &app,
+        "POST",
+        WATCH_GAPS_PATH,
+        mutation("first-gap"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (status, _, again) = send(
+        &app,
+        "POST",
+        WATCH_GAPS_PATH,
+        mutation("first-gap"),
+        &gap_payload,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again, first);
+    let conn = Connection::open(&fixture.database).unwrap();
+    let broken = || {
+        hub::store::geometry::day_points_page(&conn, "2026-06-14", 0, 50)
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.break_before)
+            .map(|p| (p.device_id, (p.ts_ms - marker_time) / 1_000))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(broken(), vec![("watch-a".to_owned(), 20)]);
+
+    let later = json!({"locations":[watch("watch-a",30)]}).to_string();
+    let (status, _, result) = send(
+        &app,
+        "POST",
+        "/v1/ingest/overland",
+        mutation("earlier-successor"),
+        &later,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(broken(), vec![("watch-a".to_owned(), 10)]);
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM watch_privacy_gap", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(conn);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
