@@ -154,6 +154,11 @@ final class ReceiverHarness {
         for batch in await watch.batchesToSend(outstanding: []) { try await transfer(batch) }
     }
 
+    func expected(_ points: [Point]) async -> [Point] {
+        let install = await watch.installID.uuidString
+        return points.map { var point = $0; point.uploadDeviceID = install; return point }
+    }
+
     func pending() async throws -> [Point] { try await phone.store.pendingPoints() }
 
     /// Every pending point goes into outbox batch operations; returns their points in order.
