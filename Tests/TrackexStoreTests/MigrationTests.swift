@@ -192,15 +192,27 @@ import TrackexCore
     }
 
     @Test func failedPointMigrationRollsBack() throws {
-        let queue = try DatabaseQueue()
+        let temporary = try TempDatabase()
+        let queue = try DatabaseQueue(path: temporary.path)
         try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")
         try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy, speed, course,
+                    source, synthetic, break_before, keep)
+                VALUES (1, 0, '2026-01-01', 10, -30, 5, 1, 0, 'phone', 0, 0, 0)
+                """)
             try db.execute(sql: "CREATE INDEX point_identity_watch ON zone(id)")
+        }
+        let schemaBefore = try queue.read { db in
+            try String.fetchAll(db, sql: "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
         }
         #expect(throws: (any Error).self) {
             try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
         }
         try queue.read { db in
+            let schemaAfter = try String.fetchAll(db, sql: "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
+            #expect(schemaAfter == schemaBefore)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM point WHERE t_ms = 1 AND lat = 10 AND lon = -30") == 1)
             let columns = try db.columns(in: "point")
             let completed = try Int.fetchOne(
                 db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = '0022-watch-point-identity'")
@@ -209,6 +221,37 @@ import TrackexCore
             #expect(completed == 0)
             #expect(violations == 0)
         }
+        try queue.write { try $0.execute(sql: "DROP INDEX point_identity_watch") }
+        let reopened = try temporary.open()
+        #expect(try reopened.appliedMigrations() == Schema.migrationIdentifiers)
+        #expect(try reopened.rowCount("point") == 1)
     }
 
+    /// Opt in with TRACKEX_MIGRATION_BENCH=1; all positions are generated synthetic values.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACKEX_MIGRATION_BENCH"] == "1"))
+    func largeStoreMigrationTiming() throws {
+        for count in [1_000_000, 5_000_000] {
+            let temporary = try TempDatabase()
+            do {
+                let queue = try DatabaseQueue(path: temporary.path)
+                try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")
+                try queue.write { db in
+                    try db.execute(sql: """
+                        WITH RECURSIVE numbers(n) AS (
+                            VALUES (1) UNION ALL SELECT n + 1 FROM numbers WHERE n < ?
+                        )
+                        INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy,
+                            speed, course, source, synthetic, break_before, keep)
+                        SELECT n, 0, '2026-01-01', 10.0, -30.0, 5.0, 1.0, 0.0, 'phone', 0, 0, 0
+                        FROM numbers
+                        """, arguments: [count])
+                }
+            }
+            let start = ContinuousClock.now
+            let store = try temporary.open()
+            let elapsed = start.duration(to: .now)
+            #expect(try store.rowCount("point") == count)
+            print("MIGRATION_BENCH points=\(count) elapsed=\(elapsed)")
+        }
+    }
 }

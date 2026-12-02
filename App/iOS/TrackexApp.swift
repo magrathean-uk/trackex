@@ -31,14 +31,21 @@ struct TrackexApp: App {
     }
 }
 
-/// The root once the shell is built. Before that (only if the window opens before the services could be
-/// built) a spinner, or a short explanation with a retry when building failed.
+/// The root once the shell is built. Before that a spinner, "Updating your history" while an upgrade migrates
+/// the store, or a short explanation with a retry when building failed.
 private struct LaunchGate: View {
     let launcher: ShellLauncher
 
     var body: some View {
         if let model = launcher.model {
             RootView(model: model)
+        } else if launcher.updatingHistory {
+            ContentUnavailableView {
+                ProgressView()
+                Text(LaunchGateText.updatingTitle)
+            } description: {
+                Text(LaunchGateText.updatingDetail)
+            }
         } else if launcher.buildFailed {
             ContentUnavailableView {
                 Label(LaunchGateText.title, systemImage: "exclamationmark.triangle")
@@ -59,6 +66,8 @@ enum LaunchGateText {
     static let title = "trackex could not open its data"
     static let detail = "Tap Try again. If it keeps failing, free some storage or restart your iPhone, then open trackex again."
     static let retry = "Try again"
+    static let updatingTitle = "Updating your history"
+    static let updatingDetail = "This happens once after an update and can take a little while. Recording carries on."
 }
 
 /// The concrete services built once per process: the `AppEnvironment` the feature entries receive plus
@@ -82,7 +91,7 @@ struct AppServices {
     /// Sample data (item 12G): "Try with sample data" calls `await demo.enter()`.
     let demo: DemoMode
 
-    static func supportDirectory() -> URL {
+    nonisolated static func supportDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("Trackex", isDirectory: true)
     }
@@ -153,12 +162,18 @@ struct AppServices {
         }
     }
 
-    /// Opens the store, then restores the zones at once (DEC-055): a reinstall gets them back before tracking,
-    /// imports or the watch context can use the empty list of a fresh store; a fresh install with no snapshot
-    /// holds them until one arrives or the owner chooses (DEC-062).
-    static func openStore(in root: URL, defaults: UserDefaults) throws -> (PhoneStore, ZoneBackup) {
-        let store = try PhoneStore(path: root.appendingPathComponent("trackex.sqlite").path)
-        return (store, ZoneRestore.start(store: store, defaults: defaults))
+    /// Opens the store, applying any pending migration; `ShellLauncher` calls it off the main actor, since a
+    /// large history can take many seconds to migrate after an update. `migrating` is called first when an
+    /// existing store has a migration pending. The first thing the build reads or writes: before the first
+    /// unlock after a restart it throws, and the attempt leaves nothing behind (the support folder already
+    /// exists then; it is created only on a fresh install).
+    nonisolated static func openStore(
+        in root: URL = supportDirectory(), migrating: () -> Void = {}
+    ) throws -> PhoneStore {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let path = root.appendingPathComponent("trackex.sqlite").path
+        if try PhoneStore.needsMigration(path: path) { migrating() }
+        return try PhoneStore(path: path)
     }
 
     /// Sample data's gate (item 12G): entered only on a fresh phone, never paired, not recording and with
@@ -210,19 +225,17 @@ struct AppServices {
         return SampleSwitchedHistory(real: history, sample: sample, sampleData: sampleData)
     }
 
-    /// Builds every service; `lastFix` receives each recorded phone position and `authorizationChanged`
-    /// each change of location access while the app runs. Opens the store first, before the settings, the
-    /// install id or any other folder is read or written: before the first unlock after a restart that open
-    /// throws, which is how `ShellLauncher` knows to wait, and the attempt leaves nothing behind (the support
-    /// folder already exists then; it is created only on a fresh install).
+    /// Builds every service over the opened `store` (`openStore`) and the launch's location source and early
+    /// capture (`LaunchLocation`); `lastFix` receives each recorded phone position. Restores the zones first
+    /// (DEC-055): a reinstall gets them back before tracking, imports or the watch context can use the empty
+    /// list of a fresh store; a fresh install with no snapshot holds them until one arrives or the owner
+    /// chooses (DEC-062).
     static func make(
-        defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void,
-        authorizationChanged: @escaping @Sendable (LocationAuthorization) -> Void = { _ in },
-        relaunchEvent: @escaping @Sendable (UnheardLocationEvent) -> Void = { _ in }
-    ) throws -> AppServices {
+        store: PhoneStore, location: CoreLocationSampleSource, capture: EarlyLocationCapture?,
+        defaults: UserDefaults = .standard, lastFix: @escaping @Sendable (Coordinate) async -> Void
+    ) -> AppServices {
         let root = supportDirectory()
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let (store, zoneBackup) = try openStore(in: root, defaults: defaults)
+        let zoneBackup = ZoneRestore.start(store: store, defaults: defaults)
         let identity = BuildInfo.identity()
         let installID = InstallIdentity.load(defaults: defaults)
         let log = JSONLinesDiagnosticsLog(
@@ -243,7 +256,6 @@ struct AppServices {
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
         let managedSink = store.pointSink(managedInputAcceptance: { await hub.inputAcceptance() })
         let sink = FlushingPointSink(base: managedSink, outbox: outbox), zones = store.zoneStore
-        let location = locationSource(authorizationChanged: authorizationChanged, relaunchEvent: relaunchEvent)
         let tracking = WatchdogTrackingState(defaults: defaults), regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = PhoneWatchdog(
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
@@ -254,7 +266,8 @@ struct AppServices {
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         let engine = PhoneTrackingEngine(
-            source: location, sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
+            source: EarlyCaptureLocationSource(base: location, capture: capture),
+            sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
             diagnostics: log, state: engineState(in: root, defaults: defaults), pauseRegion: regionMonitor,
             zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)

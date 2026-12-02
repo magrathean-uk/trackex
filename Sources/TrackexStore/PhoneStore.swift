@@ -62,11 +62,36 @@ public final class PhoneStore: Sendable {
     /// the phone is locked. Never `.complete`, which would make every locked-phone write fail.
     public static let fileProtection = FileProtectionType.completeUntilFirstUserAuthentication
 
-    /// Opens (creating when absent) the database file and applies pending migrations.
+    /// Opens (creating when absent) the database file and applies pending migrations. A large history can take
+    /// many seconds to migrate, so the app calls this off the main actor (`ShellLauncher`).
     public convenience init(path: String, clock: @escaping @Sendable () -> Date = { Date() }) throws {
+        try self.init(path: path, clock: clock, migrationCommit: nil)
+    }
+
+    /// As `init(path:clock:)`, with `migrationCommit` called inside each migration transaction that changes the
+    /// database, just before it commits, with the number of such commits before it. For tests only: a hook that
+    /// waits makes a slow migration, and one that throws rolls that migration back and fails the open.
+    public convenience init(
+        path: String, clock: @escaping @Sendable () -> Date = { Date() },
+        migrationCommit: (@Sendable (Int) throws -> Void)?
+    ) throws {
         Self.protect(directoryOf: path)
-        try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
+        try self.init(
+            writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil,
+            migrationCommit: migrationCommit)
         Self.protect(databaseAt: path)
+    }
+
+    /// True when a store exists at `path` and opening it will run a migration: the launch then says it is
+    /// updating the history. False for a missing file (a fresh install migrates an empty store at once).
+    /// Creates nothing; throws when the file cannot be read (before the first unlock). Opens an existing file
+    /// writable, never read-only: a launch killed inside a migration leaves a hot rollback journal, which only a
+    /// writable connection can roll back (a read-only one fails with `SQLITE_READONLY_ROLLBACK` on stock SQLite,
+    /// launch after launch), so the check recovers the file first and then reads the applied migrations.
+    public static func needsMigration(path: String) throws -> Bool {
+        guard FileManager.default.fileExists(atPath: path) else { return false }
+        let queue = try DatabaseQueue(path: path)
+        return try queue.read { db in try !Schema.migrator.hasCompletedMigrations(db) }
     }
 
     /// Sets `fileProtection` on the folder first, so the file and every journal SQLite creates later inherit it.
@@ -94,14 +119,21 @@ public final class PhoneStore: Sendable {
 
     init(
         writer: DatabaseQueue, clock: @escaping @Sendable () -> Date, zoneFilter: any ZoneFiltering,
-        fault: (@Sendable (StoreStep) throws -> Void)?
+        fault: (@Sendable (StoreStep) throws -> Void)?, migrationCommit: (@Sendable (Int) throws -> Void)? = nil
     ) throws {
         self.writer = writer
         self.clock = clock
         self.zoneFilter = zoneFilter
         self.fault = fault
         let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
-        try Schema.migrator.migrate(writer)
+        if let migrationCommit {
+            let observer = MigrationCommitObserver(hook: migrationCommit)
+            writer.add(transactionObserver: observer, extent: .observerLifetime)
+            defer { writer.remove(transactionObserver: observer) }
+            try Schema.migrator.migrate(writer)
+        } else {
+            try Schema.migrator.migrate(writer)
+        }
         if !before.isEmpty, !before.contains(Schema.zoneRecordsMigration) {
             // Upgraded now (DEC-062): an earlier build's store is never a fresh install, even an empty one.
             try writer.write { db in try db.execute(sql: "UPDATE zone_restore SET created_empty = 0") }
@@ -190,6 +222,29 @@ public final class PhoneStore: Sendable {
                 db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [GRDBPointSink.streamKey(origin)])
         }
     }
+}
+
+/// Calls a test hook just before each changing transaction commits; a throw rolls that transaction back.
+private final class MigrationCommitObserver: TransactionObserver, @unchecked Sendable {
+    let hook: @Sendable (Int) throws -> Void
+    private var changed = false
+    private var commits = 0
+
+    init(hook: @escaping @Sendable (Int) throws -> Void) { self.hook = hook }
+
+    func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool { true }
+    func databaseDidChange(with event: DatabaseEvent) { changed = true }
+
+    func databaseWillCommit() throws {
+        guard changed else { return }
+        changed = false
+        let index = commits
+        commits += 1
+        try hook(index)
+    }
+
+    func databaseDidCommit(_ db: Database) {}
+    func databaseDidRollback(_ db: Database) { changed = false }
 }
 
 extension Date {
