@@ -48,6 +48,7 @@ pub struct FlagChange {
 }
 #[derive(Clone, Debug)]
 pub enum Effects {
+    Activation,
     Deletion {
         removals: Vec<Removal>,
         suppress: Vec<Key>,
@@ -100,6 +101,7 @@ fn flags(tx: &Transaction<'_>, changes: &[FlagChange]) -> Result<()> {
 }
 fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
     match effects {
+        Effects::Activation => {}
         Effects::Deletion {
             removals,
             suppress,
@@ -208,6 +210,7 @@ pub fn stage_witnessed(
         })
         .ok_or("base missing")?;
     let mut revisions = Vec::new();
+    let mut generation = base.generation;
     for record in chain.records[index + 1..]
         .iter()
         .filter(|r| matches!(r.state, RecordState::Committed))
@@ -250,9 +253,13 @@ pub fn stage_witnessed(
                 points: delta.points,
                 flags: delta.flags.iter().map(receipt_flag).collect(),
             }
+        } else if record.generation != generation {
+            // Journal verification already requires a one-step generation bump with unchanged history.
+            Effects::Activation
         } else {
             return Err("missing replay evidence for committed revision".into());
         };
+        generation = record.generation;
         revisions.push(Revision {
             committed_hash: record_hash(record),
             effects,
@@ -297,11 +304,10 @@ pub fn stage(
         .filter(|r| matches!(r.state, RecordState::Committed))
         .collect();
     if records.len() != effects.len()
-        || records.iter().zip(effects).any(|(r, e)| {
-            record_hash(r) != e.committed_hash
-                || r.identity != base.identity
-                || r.generation != base.generation
-        })
+        || records
+            .iter()
+            .zip(effects)
+            .any(|(r, e)| record_hash(r) != e.committed_hash || r.identity != base.identity)
     {
         return Err("incomplete or mismatched replay range".into());
     }
@@ -323,15 +329,33 @@ pub fn stage(
         }
         db.pragma_update(None, "synchronous", "FULL").map_err(err)?;
         let tx = db.transaction().map_err(err)?;
+        let mut generation = base.generation;
         for (record, revision) in records.iter().zip(effects) {
+            if matches!(revision.effects, Effects::Activation) != (record.generation != generation)
+            {
+                return Err("replayed generation mismatch".into());
+            }
             apply(&tx, &revision.effects)?;
             if logical_digest(&tx).map_err(err)? != record.digest {
                 return Err("replayed digest mismatch".into());
             }
-            let n = tx.execute("UPDATE recovery_state SET revision=?1,digest=?2 WHERE singleton=1 AND identity=?3 AND generation=?4", params![i64::try_from(record.revision).map_err(err)?, record.digest, record.identity, i64::try_from(record.generation).map_err(err)?]).map_err(err)?;
+            let n = tx
+                .execute(
+                    "UPDATE recovery_state SET revision=?1,digest=?2,generation=?3 \
+                 WHERE singleton=1 AND identity=?4 AND generation=?5",
+                    params![
+                        i64::try_from(record.revision).map_err(err)?,
+                        record.digest,
+                        i64::try_from(record.generation).map_err(err)?,
+                        record.identity,
+                        i64::try_from(generation).map_err(err)?
+                    ],
+                )
+                .map_err(err)?;
             if n != 1 {
                 return Err("marker mismatch".into());
             }
+            generation = record.generation;
         }
         // Only the private copy is changed. Copied grants and caches are outside the
         // witnessed logical history and cannot be trusted after a restore.

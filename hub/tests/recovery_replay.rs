@@ -330,6 +330,33 @@ fn witnessed_replay_consumes_writer_receipts_and_private_deltas() {
         .unwrap()
     );
     assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), original);
+    drop(copy);
+
+    let ticket = witness
+        .prepare_activation(&mut db, &staged.join("staged.sqlite"))
+        .unwrap();
+    db = witness.publish_activation(db, ticket).unwrap();
+    let mut after_activation = point(172_800_001);
+    after_activation.device_id = "phone".into();
+    after_activation.source = Source::Phone;
+    after_activation.import_run = None;
+    witness
+        .accept_input(&mut db, &deltas, "input-3", &[after_activation])
+        .unwrap();
+    let (active_head, active_journal) = witness.proof(&mut db).unwrap();
+    assert_eq!(active_head.generation, head.generation + 1);
+    let restaged = replay::stage_witnessed(
+        &package,
+        &active_head,
+        &active_journal,
+        &deltas,
+        &out,
+        "after-activation",
+    )
+    .unwrap();
+    let mut restaged_db = Connection::open(restaged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut restaged_db, Some(&active_head), Some(&active_journal)).unwrap();
+    assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), original);
 
     witness.issue(&mut db, |_| Ok(())).unwrap();
     let (generic_head, generic_journal) = witness.proof(&mut db).unwrap();
