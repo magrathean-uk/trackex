@@ -99,9 +99,10 @@ actor ScriptedHub: HubAPI {
         var ifNoneMatch: String?
     }
 
-    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed }
+    enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed, recoveryHeld }
 
     var failure: Failure?
+    private var managedHistory = false
     private(set) var requests: [Request] = []
     private var days: [String?: (page: DaysPage, etag: String)] = [:]
     private var details: [LocalDay: [String?: (page: DayDetailPage, etag: String)]] = [:]
@@ -126,6 +127,8 @@ actor ScriptedHub: HubAPI {
     // MARK: Scripting
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
+    func markManagedHistoryKnown() { managedHistory = true }
+    func managedHistoryKnown() -> Bool { managedHistory }
 
     func setDays(_ pages: [Scripted<DaySummary>]) {
         days = Dictionary(uniqueKeysWithValues: pages.map { ($0.cursor, (DaysPage(days: $0.items, cursor: $0.next), $0.etag)) })
@@ -210,6 +213,7 @@ actor ScriptedHub: HubAPI {
         case .malformed: throw HubError.malformedReply
         case .unreachable: throw HubError.unreachable
         case .server: throw HubError.server(status: 503, code: "not_ready")
+        case .recoveryHeld: throw HubError.server(status: 503, code: "history_unavailable")
         case nil: break
         }
     }

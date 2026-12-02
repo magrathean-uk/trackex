@@ -19,7 +19,7 @@ import TrackexStore
 /// cached replies are scrubbed again on every read, so a deletion made offline hides its data from
 /// every cached view at once.
 public actor HistoryStore: HistoryReading {
-    private let hub: any HubAPI
+    let hub: any HubAPI
     let store: PhoneStore
     let cache: HistoryDiskCache
     private let clock: @Sendable () -> Date
@@ -77,7 +77,7 @@ public actor HistoryStore: HistoryReading {
         do {
             let (entry, hubServed) = try await read(.day(date), undoneOn: date, scrubAll: { $0.detail($1) }, fetch: fetch)
             (items, served, fetchedAt) = (entry.items, hubServed, entry.fetchedAt)
-        } catch let error as HubError where Self.isServedFromCache(error) {
+        } catch let error as HubError where error.holdsRecoveredHistory || Self.isServedFromCache(error) {
             // No cached reply and no hub: the phone's own points still show, marked partial.
             (items, served, fetchedAt, offline) = ([], Served(origin: .cache, cause: Self.cacheCause(error)), clock(), error)
             lastCacheCause = served.cause
@@ -196,7 +196,7 @@ public actor HistoryStore: HistoryReading {
     ) async throws -> (CacheEntry<Item>, Served) {
         let readSequence = readOrder.begin(key)
         defer { readOrder.finish(key) }
-        let cached: CacheEntry<Item>? = cache.load(key)
+        let cached: CacheEntry<Item>? = await hub.managedHistoryKnown() ? nil : cache.load(key)
         var entry: CacheEntry<Item>
         let origin: HistoryOrigin
         var cause: HistoryCacheCause?
@@ -226,6 +226,7 @@ public actor HistoryStore: HistoryReading {
                 incomplete = fetched.partial
             }
         } catch let error as HubError where Self.isServedFromCache(error) {
+            if await hub.managedHistoryKnown() { throw HubError.server(status: 503, code: "history_unavailable") }
             guard let cached else { throw error }
             entry = cached
             origin = .cache
@@ -234,6 +235,9 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
+        if origin == .cache, await hub.managedHistoryKnown() {
+            throw HubError.server(status: 503, code: "history_unavailable")
+        }
         // A partial reply is never saved: the saved complete reply stays the offline copy.
         entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: !incomplete) {
             scrubAll(TombstoneScrub(tombstones: tombstones), $0)
@@ -312,22 +316,27 @@ public actor HistoryStore: HistoryReading {
         return FetchedPages(pages: pages, partial: partial)
     }
 
+}
+
+extension HistoryStore {
     /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
     /// a revoked, expired or removed pairing and a changed certificate. Refusals (4xx) and replies that do
     /// not match their schema are real errors.
     static func isServedFromCache(_ error: HubError) -> Bool {
+        if error.holdsRecoveredHistory { return false }
         switch error {
-        case .unreachable, .server, .unauthorized, .pinMismatch, .notPaired: true
-        default: false
+        case .unreachable, .server, .unauthorized, .pinMismatch, .notPaired: return true
+        default: return false
         }
     }
 
     static func cacheCause(_ error: HubError) -> HistoryCacheCause {
+        if error.holdsRecoveredHistory { return .recoveryHeld }
         switch error {
-        case .unauthorized: .unauthorized
-        case .pinMismatch: .pinMismatch
-        case .notPaired: .notPaired
-        default: .unreachable
+        case .unauthorized: return .unauthorized
+        case .pinMismatch: return .pinMismatch
+        case .notPaired: return .notPaired
+        default: return .unreachable
         }
     }
 }

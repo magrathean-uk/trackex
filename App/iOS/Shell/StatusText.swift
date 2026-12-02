@@ -133,6 +133,7 @@ struct StatusHeadline: Equatable {
         case .slow: "Catching up"
         case .notPaired: "Not paired"
         case .unauthorized, .pinMismatch: "Pair again"
+        case .recoveryHeld: "History held"
         }
     }
 

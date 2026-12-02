@@ -31,12 +31,13 @@ extension HistoryStore {
     /// The cached reply of `days(from:to:)`, scrubbed and marked as a served one would be; never asks the hub
     /// and never writes the cache.
     public func savedDays(from start: LocalDay, to end: LocalDay) async -> HistoryValue<[DaySummary]>? {
-        guard var entry: CacheEntry<DaySummaryRecord> = cache.load(.days(from: start, to: end)),
+        guard !(await hub.managedHistoryKnown()),
+              var entry: CacheEntry<DaySummaryRecord> = cache.load(.days(from: start, to: end)),
               let tombstones = try? await store.historyTombstones()
         else { return nil }
         let scrub = TombstoneScrub(tombstones: tombstones)
         entry.pages = entry.pages.map { scrub.days($0) }
-        guard let summaries = try? await summariesMarkedForAreas(entry) else { return nil }
+        guard let summaries = try? await summariesMarkedForAreas(entry), !(await hub.managedHistoryKnown()) else { return nil }
         return HistoryValue(value: summaries, origin: .cache, fetchedAt: entry.fetchedAt)
     }
 }

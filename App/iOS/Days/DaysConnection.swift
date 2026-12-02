@@ -53,6 +53,7 @@ enum DaysStateText {
         switch cause {
         case .slow: "Hub catching up"
         case .unreachable: offline ? "Offline" : "Hub unreachable"
+        case .recoveryHeld: "History is held"
         case .notPaired, .unauthorized, .pinMismatch: "Pairing needed"
         }
     }
@@ -61,7 +62,7 @@ enum DaysStateText {
     static func needsPairing(_ cause: HistoryCacheCause) -> Bool {
         switch cause {
         case .notPaired, .unauthorized, .pinMismatch: true
-        case .slow, .unreachable: false
+        case .slow, .unreachable, .recoveryHeld: false
         }
     }
 
