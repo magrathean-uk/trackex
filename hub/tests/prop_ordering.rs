@@ -30,18 +30,19 @@ const SLOTS: i64 = 12;
 const BASE: &str = "2026-06-14T23:59:54Z";
 
 fn config() -> ProptestConfig {
-    let mut c = ProptestConfig::default();
-    c.cases = match std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-    {
-        Some(n) => (n / 10).max(DEFAULT_CASES),
-        None => DEFAULT_CASES,
-    };
-    c.failure_persistence = None;
-    // Each case builds two hubs: bound shrinking so a failure reports in minutes.
-    c.max_shrink_iters = 512;
-    c
+    ProptestConfig {
+        cases: match std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(n) => (n / 10).max(DEFAULT_CASES),
+            None => DEFAULT_CASES,
+        },
+        failure_persistence: None,
+        // Each case builds two hubs: bound shrinking so a failure reports in minutes.
+        max_shrink_iters: 512,
+        ..ProptestConfig::default()
+    }
 }
 
 /// (device_id, source) streams. Two Watch installs and a phone share the same slots, so equal
@@ -277,9 +278,11 @@ fn reads() -> Vec<String> {
     paths
 }
 
+type PointRow = (String, i64, String, String, String, bool, bool, String);
+
 #[derive(Debug, PartialEq)]
 struct Outcome {
-    rows: Vec<(String, i64, String, String, String, bool, bool, String)>,
+    rows: Vec<PointRow>,
     gaps: Vec<(String, i64)>,
     /// (device, ts, source, effective break) per day in reply order.
     effective: Vec<Vec<(String, i64, String, bool)>>,

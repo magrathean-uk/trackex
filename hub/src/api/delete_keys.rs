@@ -261,7 +261,7 @@ pub(crate) fn delete_keys_tx(
         }
     }
     if !removed.is_empty() {
-        let breaks = breaks_after(&tx, source, &wanted, &removed)?;
+        let breaks = breaks_after(tx, source, &wanted, &removed)?;
         let mut brk = tx.prepare(
             "UPDATE points SET break_before = 1 WHERE id = ?1 AND break_before = 0
              RETURNING device_id, ts_ms, source, keep",
@@ -288,15 +288,15 @@ pub(crate) fn delete_keys_tx(
         }
     }
     for day in &days {
-        geometry::clear_day(&tx, day)?;
-        tiles::retake_bounds(&tx, day)?;
+        geometry::clear_day(tx, day)?;
+        tiles::retake_bounds(tx, day)?;
     }
     // `wanted` is ascending, so `tombstoned` is too. Read after the removal: only the remaining
     // points of a day are drawn.
-    let touched = geometry::days_spanning(&tx, source, &tombstoned)?;
+    let touched = geometry::days_spanning(tx, source, &tombstoned)?;
     for day in touched.difference(&days) {
-        geometry::clear_day(&tx, day)?;
-        geometry::bump_generation(&tx, day)?;
+        geometry::clear_day(tx, day)?;
+        geometry::bump_generation(tx, day)?;
     }
     flags.sort_by(|a, b| {
         (&a.device_id, a.ts_ms, &a.source).cmp(&(&b.device_id, b.ts_ms, &b.source))

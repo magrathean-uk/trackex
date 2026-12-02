@@ -358,11 +358,13 @@ fn row_lanes(
     let second = expand.finalize();
     let mut lanes = [0u64; LANES];
     for (index, chunk) in first
-        .chunks_exact(8)
-        .chain(second.chunks_exact(8))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .chain(second.as_chunks::<8>().0.iter())
         .enumerate()
     {
-        lanes[index] = u64::from_be_bytes(chunk.try_into().expect("eight-byte chunk"));
+        lanes[index] = u64::from_be_bytes(*chunk);
     }
     Ok(lanes)
 }
@@ -631,8 +633,8 @@ impl ChainTip {
                     return Err(Held::InvalidChain);
                 }
             }
-            if let Some(receipt) = &prepare.receipt {
-                if !crate::store::points::is_run_token(&receipt.operation_id)
+            if let Some(receipt) = &prepare.receipt
+                && (!crate::store::points::is_run_token(&receipt.operation_id)
                     || !crate::store::points::is_run_token(&receipt.run)
                     || !matches!(receipt.source.as_str(), "health" | "gpx" | "timeline")
                     || receipt.cutoff != last.revision
@@ -645,24 +647,22 @@ impl ChainTip {
                         .copied()
                         .all(crate::api::delete_keys::valid_utc_key_millis)
                     || !receipt.requested.windows(2).all(|w| w[0] < w[1])
-                    || !self.operation_ids.insert(receipt.operation_id.clone())
-                {
-                    return Err(Held::InvalidChain);
-                }
+                    || !self.operation_ids.insert(receipt.operation_id.clone()))
+            {
+                return Err(Held::InvalidChain);
             }
-            if let Some(receipt) = &prepare.deletion_receipt {
-                if prepare.receipt.is_some()
+            if let Some(receipt) = &prepare.deletion_receipt
+                && (prepare.receipt.is_some()
                     || !crate::store::points::is_run_token(&receipt.operation_id)
                     || !valid_hash(&receipt.request_digest)
                     || receipt.cutoff != last.revision
                     || receipt.revision != prepare.revision
-                    || !self.operation_ids.insert(receipt.operation_id.clone())
-                {
-                    return Err(Held::InvalidChain);
-                }
+                    || !self.operation_ids.insert(receipt.operation_id.clone()))
+            {
+                return Err(Held::InvalidChain);
             }
-            if let Some(receipt) = &prepare.input_receipt {
-                if prepare.receipt.is_some()
+            if let Some(receipt) = &prepare.input_receipt
+                && (prepare.receipt.is_some()
                     || prepare.deletion_receipt.is_some()
                     || !crate::store::points::is_run_token(&receipt.operation_id)
                     || !valid_hash(&receipt.request_digest)
@@ -679,10 +679,9 @@ impl ChainTip {
                         .submitter
                         .as_deref()
                         .is_some_and(|device| !crate::store::points::is_run_token(device))
-                    || !self.operation_ids.insert(receipt.operation_id.clone())
-                {
-                    return Err(Held::InvalidChain);
-                }
+                    || !self.operation_ids.insert(receipt.operation_id.clone()))
+            {
+                return Err(Held::InvalidChain);
             }
             let Some(commit) = records.next() else {
                 return Err(Held::UnresolvedTail);

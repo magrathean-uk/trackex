@@ -509,10 +509,10 @@ fn response_metadata(response: &mut Response, head: &TrustedHead) {
         (RESTORE_GENERATION, generation.as_str()),
         (HISTORY_REVISION, revision.as_str()),
     ] {
-        if let Ok(value) = HeaderValue::from_str(value) {
-            if let Ok(name) = HeaderName::from_bytes(name.as_bytes()) {
-                response.headers_mut().insert(name, value);
-            }
+        if let Ok(value) = HeaderValue::from_str(value)
+            && let Ok(name) = HeaderName::from_bytes(name.as_bytes())
+        {
+            response.headers_mut().insert(name, value);
         }
     }
 }

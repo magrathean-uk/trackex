@@ -1655,17 +1655,17 @@ impl Witness {
                 {
                     return Err(err("operation ID reused"));
                 }
-                if let Some(receipt) = &record.receipt {
-                    if receipt.operation_id == operation_id {
-                        if !matches_request(receipt) {
-                            return Err(err("operation ID reused"));
-                        }
-                        // A previous publication can fail after rename but before directory sync.
-                        File::open(&self.authority)
-                            .and_then(|dir| dir.sync_all())
-                            .map_err(err)?;
-                        return Ok(receipt.clone());
+                if let Some(receipt) = &record.receipt
+                    && receipt.operation_id == operation_id
+                {
+                    if !matches_request(receipt) {
+                        return Err(err("operation ID reused"));
                     }
+                    // A previous publication can fail after rename but before directory sync.
+                    File::open(&self.authority)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(err)?;
+                    return Ok(receipt.clone());
                 }
             }
         }
@@ -1781,17 +1781,17 @@ impl Witness {
                 {
                     return Err(err("operation ID reused"));
                 }
-                if let Some(receipt) = &record.input_receipt {
-                    if receipt.operation_id == operation_id {
-                        if !matches(receipt) {
-                            return Err(err("operation ID reused"));
-                        }
-                        read_delta(&root, receipt)?;
-                        File::open(&self.authority)
-                            .and_then(|d| d.sync_all())
-                            .map_err(err)?;
-                        return Ok(receipt.clone());
+                if let Some(receipt) = &record.input_receipt
+                    && receipt.operation_id == operation_id
+                {
+                    if !matches(receipt) {
+                        return Err(err("operation ID reused"));
                     }
+                    read_delta(&root, receipt)?;
+                    File::open(&self.authority)
+                        .and_then(|d| d.sync_all())
+                        .map_err(err)?;
+                    return Ok(receipt.clone());
                 }
             }
         }
@@ -1939,16 +1939,16 @@ impl Witness {
                 {
                     return Err(err("operation ID reused"));
                 }
-                if let Some(receipt) = &record.deletion_receipt {
-                    if receipt.operation_id == operation_id {
-                        if !matches(receipt) {
-                            return Err(err("operation ID reused"));
-                        }
-                        File::open(&self.authority)
-                            .and_then(|dir| dir.sync_all())
-                            .map_err(err)?;
-                        return Ok(receipt.clone());
+                if let Some(receipt) = &record.deletion_receipt
+                    && receipt.operation_id == operation_id
+                {
+                    if !matches(receipt) {
+                        return Err(err("operation ID reused"));
                     }
+                    File::open(&self.authority)
+                        .and_then(|dir| dir.sync_all())
+                        .map_err(err)?;
+                    return Ok(receipt.clone());
                 }
             }
         }

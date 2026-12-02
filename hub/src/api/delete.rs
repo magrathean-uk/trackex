@@ -457,8 +457,8 @@ fn apply_tx(
         plan.days.insert(day);
     }
     for day in &plan.days {
-        rebuild_day(&tx, day)?;
-        tiles::retake_bounds(&tx, day)?;
+        rebuild_day(tx, day)?;
+        tiles::retake_bounds(tx, day)?;
     }
     // A day none of whose rows changed can still hold remaining points of a source on both sides
     // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
@@ -469,9 +469,9 @@ fn apply_tx(
     }
     for (source, mut ts) in keys {
         ts.sort_unstable();
-        for day in geometry::days_spanning(&tx, source, &ts)?.difference(&plan.days) {
-            rebuild_day(&tx, day)?;
-            geometry::bump_generation(&tx, day)?;
+        for day in geometry::days_spanning(tx, source, &ts)?.difference(&plan.days) {
+            rebuild_day(tx, day)?;
+            geometry::bump_generation(tx, day)?;
         }
     }
     effects.removed.sort();
