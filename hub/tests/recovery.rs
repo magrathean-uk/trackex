@@ -250,3 +250,21 @@ fn legacy_rows_survive_migration_without_enrolment() {
         0
     );
 }
+
+#[test]
+fn watch_privacy_gap_changes_the_digest_but_an_empty_migration_does_not() {
+    let mut fixture = Fixture::new();
+    let original = logical_digest(&fixture.db).unwrap();
+    fixture
+        .db
+        .execute("INSERT INTO watch_privacy_gap VALUES ('watch-a', 2)", [])
+        .unwrap();
+    assert_ne!(logical_digest(&fixture.db).unwrap(), original);
+    assert_eq!(fixture.check(), Err(Held::StateMismatch));
+
+    fixture
+        .db
+        .execute_batch("DROP VIEW watch_gap_successor; DROP TABLE watch_privacy_gap;")
+        .unwrap();
+    assert_eq!(logical_digest(&fixture.db).unwrap(), original);
+}

@@ -219,7 +219,36 @@ pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
             }
         }
     }
+    hash_watch_privacy_gaps(conn, &mut hash)?;
     Ok(hex(&hash.finalize()))
+}
+
+/// An empty table preserves the digest of an older, otherwise equivalent snapshot.
+fn hash_watch_privacy_gaps(conn: &Connection, hash: &mut Sha256) -> rusqlite::Result<()> {
+    let has_table = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='table' AND name='watch_privacy_gap')",
+        [], |row| row.get::<_, bool>(0),
+    )?;
+    if !has_table {
+        return Ok(());
+    }
+    let mut statement = conn.prepare(
+        "SELECT device_id, t_ms FROM watch_privacy_gap ORDER BY device_id COLLATE BINARY, t_ms",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut first = true;
+    while let Some(row) = rows.next()? {
+        if first {
+            hash.update(b"watch-privacy-gaps\0");
+            first = false;
+        }
+        let device: String = row.get(0)?;
+        let time: i64 = row.get(1)?;
+        hash.update((device.len() as u64).to_be_bytes());
+        hash.update(device.as_bytes());
+        hash.update(time.to_be_bytes());
+    }
+    Ok(())
 }
 
 /// Verify the entire journal against a separately retained current head.
