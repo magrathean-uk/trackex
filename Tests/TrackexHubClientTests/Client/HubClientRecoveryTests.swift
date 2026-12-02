@@ -77,7 +77,7 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
     @Test func relaunchedOfflineInputUploadsAfterGenerationIsReproved() async throws {
         let secure = InMemorySecureItemStore()
         let position = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
-        let (client, _) = try await paired(secure: secure) { _ in
+        let (client, stub) = try await paired(secure: secure) { _ in
             .json(200, "{}", headers: ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
                                        "Trackex-History-Revision": "13"])
         }
@@ -93,6 +93,7 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(1)])
         #expect(try await rig.store.pendingPoints().isEmpty)
+        #expect(stub.requests.count == 2)
     }
 
     @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {
