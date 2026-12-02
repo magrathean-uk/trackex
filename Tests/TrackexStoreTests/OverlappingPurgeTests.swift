@@ -85,6 +85,10 @@ import TrackexCore
         if refuseBeforePlanning { try await store.quarantine(a.id.rawValue, errorCode: "invalid_radius") }
         let b = try await store.deleteLocally(.area(bArea))
         #expect(b.localDeleted == 0)
+        let gapEvidence = try await store.writer.read { db in
+            try Int64.fetchAll(db, sql: "SELECT operation_id FROM area_delete_hold WHERE removed_gap = 1")
+        }
+        #expect(gapEvidence == [a.id.rawValue])
         if !refuseBeforePlanning { try await store.quarantine(a.id.rawValue, errorCode: "invalid_radius") }
         try await store.markInFlight(b.id.rawValue)
         try await store.acknowledgeDelete(b.id.rawValue, hubDeleted: 1)

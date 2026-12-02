@@ -103,7 +103,9 @@ struct AreaDeleteHolds {
                 let removedGap = acrossRemoved ? true : try overlapsEarlierRemovedGap(point.id, db)
                 guard removedGap || crosses(point.at, next.at) else { continue }
                 held.insert(point.id)
-                if removedGap { removedGapHolds.insert(point.id) }
+                // Only an observed removal supplies provenance for another purge. An inherited
+                // hold must not make the area of that evidence expand through a chain of overlaps.
+                if acrossRemoved { removedGapHolds.insert(point.id) }
                 changed = true
             }
         }
