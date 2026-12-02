@@ -6,6 +6,7 @@ Purpose: Personal location and speed history: iPhone app, Apple Watch app and a 
 ## Commands
 All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_DEV_BUILDS/trackex`.
 - Build: `scripts/build-apps.sh` (XcodeGen, then the iPhone app with its Watch app, unsigned, simulator destination); hub: `cargo build --manifest-path hub/Cargo.toml`.
+- Hub builds and suites run on the Hostman Linux box (G, 2 Dec 2026), from the repo root because hub tests read `../../../fixtures`: `~/dev/records/hostman/bin/hostman-run trackex -- bash -c 'cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo test --locked -j "$HOSTMAN_JOBS"'`. Synthetic data only, never real history; remove large outputs afterwards. Swift and Watch work stays on the Mac.
 - One test: `scripts/swift-test.sh <TestTarget> --filter <pattern>`; full suite: `scripts/swift-test.sh`; hub tests: `cargo test --manifest-path hub/Cargo.toml`.
 - Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, `cargo deny check licenses` with `hub/deny.toml`, exact Swift pins, OSV advisory scan of the pins; `TRACKEX_AUDIT_OFFLINE=1` skips the OSV lookup with a warning); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
 
