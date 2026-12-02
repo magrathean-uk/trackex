@@ -72,4 +72,17 @@ import TrackexCore
         #expect(read.value.map(\.date) == [day1, day2])
         #expect(await rig.hub.requests.map(\.cursor) == [nil, "next", nil, "next", nil, "next"])
     }
+
+    /// R2: another phone deletes history after the reply was served but before the closing status check. The revision
+    /// advance may be that deletion, so the stale reply is not published as fresh; the read goes again.
+    @Test func aDeletionLandingAfterTheReplyIsReadAgainNotPublishedStale() async throws {
+        let rig = try Rig()
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "a")])
+        await rig.hub.landADeletion(beforeStatusCheck: 1, leaving: [.init(nil, [summary(day2)], nil, "b")])
+        let read = try await rig.history.days(from: day1, to: day10)
+        #expect(read.value.map(\.date) == [day2])
+        #expect(read.origin == .hub)
+        #expect(await rig.hub.requests.count == 2)
+    }
 }
