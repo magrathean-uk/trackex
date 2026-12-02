@@ -90,7 +90,7 @@ extension PhoneStore {
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
     }
 
-    private static func saveRecoveryDelete(
+    static func saveRecoveryDelete(
         _ operation: Int64, recovery: HubRecoveryMutation?, hold: Bool, _ db: Database
     ) throws {
         if let recovery {

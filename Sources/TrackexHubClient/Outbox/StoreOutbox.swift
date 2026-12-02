@@ -236,23 +236,7 @@ public actor StoreOutbox: Outbox {
             case .delete(let target):
                 try await sendDelete(operation.id, target: target)
             case .undoImport:
-                switch await deletionAdmission() {
-                case .legacy: break
-                case .held, .provisional: throw HubError.server(status: 503, code: "history_unavailable")
-                case .managed:
-                    try await store.quarantine(operation.id, errorCode: "history_recovery_changed")
-                    signals.send()
-                    return
-                }
-                try await waitForLandings(operation.id)
-                // The keys stay in the store after the undo, so a resend after a relaunch names the same ones.
-                var reply = DeleteKeysReply(deleted: 0, kept: 0)
-                if let keys = try await store.undoKeys(operation: operation.id) {
-                    reply = try await hub.deleteKeys(source: keys.source, run: keys.run, timestamps: keys.timestamps)
-                    noteReach(nil)
-                }
-                try await step(.replied(operation.id))
-                try await settleDelete(operation.id, hubDeleted: reply.deleted, hubKept: reply.kept)
+                try await sendImportUndo(operation.id)
             }
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
             // A 4xx is a permanent refusal: the hub never retries a refused request unchanged (hub-v1.md).

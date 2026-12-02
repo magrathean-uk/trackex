@@ -2,6 +2,11 @@ import Foundation
 import GRDB
 import TrackexCore
 
+/// The independently verified position when the user requests an import undo.
+public enum ImportUndoRecovery {
+    @TaskLocal public static var position: HubRecoveryPosition?
+}
+
 /// One import as the Import screen lists it: a GPX file or a Health run that stored points (IMP-12).
 public struct ImportRun: Sendable, Hashable, Identifiable {
     /// Where the undo's hub delete stands.
@@ -99,10 +104,11 @@ extension PhoneStore {
     @discardableResult
     public func undoImport(_ id: Int64) async throws -> Int {
         let nowMs = clock().storeMilliseconds
-        return try await writer.write { db in try Self.undoImport(id, nowMs: nowMs, db) }
+        let recovery = ImportUndoRecovery.position
+        return try await writer.write { db in try Self.undoImport(id, nowMs: nowMs, recovery: recovery, db) }
     }
 
-    private static func undoImport(_ id: Int64, nowMs: Int64, _ db: Database) throws -> Int {
+    private static func undoImport(_ id: Int64, nowMs: Int64, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int {
         guard let run = try Row.fetchOne(db, sql: "SELECT source, undone_ms FROM import_run WHERE id = ?", arguments: [id])
         else { throw StoreError.operationNotAvailable(id) }
         let undoneMs: Int64? = run["undone_ms"]
@@ -120,6 +126,10 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id, chunk.count])
             let operation = db.lastInsertedRowID
+            if let recovery {
+                let binding = HubRecoveryMutation(position: recovery, operationID: UUID().uuidString)
+                try saveRecoveryDelete(operation, recovery: binding, hold: false, db)
+            }
             for t in chunk {
                 try db.execute(
                     sql: """
