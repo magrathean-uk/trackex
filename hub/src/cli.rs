@@ -1994,6 +1994,14 @@ fn serve(config: &Config) -> Result<(), CliError> {
         .recovery
         .clone()
         .map(|recovery| api::recovery_gate::RecoveryGate::new(config.database.clone(), recovery));
+    if let Some(gate) = &recovery {
+        // A revision interrupted before the last stop is settled with the offline proofs; a
+        // failed proof is logged and the history stays held (503) until an operator acts.
+        match gate.settle_interrupted() {
+            Ok(settlement) => api::recovery_gate::log_settlement(settlement.as_ref()),
+            Err(error) => eprintln!("trackex-hub: interrupted revision held: {error}"),
+        }
+    }
     let peers = if config.filters_peers() {
         server::Peers::Only(config::is_private_peer)
     } else {

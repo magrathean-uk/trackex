@@ -11,7 +11,7 @@ use super::{
     DeletionReceiptSummary, Journal, Record, RecordState, TrustedHead, admit, hex, logical_digest,
     record_hash, verify_journal,
 };
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -56,6 +56,67 @@ struct Activation {
     previous: TrustedHead,
     candidate_name: String,
     candidate_hash: String,
+}
+
+/// How an interrupted ordinary revision was settled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    /// SQLite held the prepare: the revision is committed and its receipt stands.
+    Committed(TrustedHead),
+    /// SQLite held the exact predecessor: the unacknowledged prepare is aborted.
+    Aborted(TrustedHead),
+}
+
+/// Synthetic interruption points inside one revision's publication window (tests only).
+pub(crate) mod fault {
+    use super::Error;
+    use std::path::Path;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Step {
+        BeforeJournalPrepare,
+        BeforeSqliteCommit,
+        SqliteCommit,
+        BeforeJournalCommit,
+        BeforeSettledAuthority,
+    }
+
+    #[cfg(test)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Mode {
+        /// The process dies here: nothing else runs, the open transaction is lost.
+        Crash,
+        /// The step fails with an error and the writer continues.
+        Fail,
+    }
+
+    #[cfg(test)]
+    static ARMED: std::sync::Mutex<Vec<(std::path::PathBuf, Step, Mode)>> =
+        std::sync::Mutex::new(Vec::new());
+
+    /// Arm one interruption for the database at `db` (canonical path); it fires once.
+    #[cfg(test)]
+    pub fn arm(db: &Path, step: Step, mode: Mode) {
+        let db = std::fs::canonicalize(db).expect("canonical database");
+        ARMED.lock().unwrap().push((db, step, mode));
+    }
+
+    #[cfg(test)]
+    pub(super) fn hit(db: &Path, step: Step) -> Option<(Error, bool)> {
+        let mut armed = ARMED.lock().unwrap();
+        let index = armed.iter().position(|(d, s, _)| d == db && *s == step)?;
+        let (_, _, mode) = armed.remove(index);
+        Some((
+            Error(format!("injected {mode:?} at {step:?}")),
+            mode == Mode::Fail,
+        ))
+    }
+
+    #[cfg(not(test))]
+    #[inline(always)]
+    pub(super) fn hit(_: &Path, _: Step) -> Option<(Error, bool)> {
+        None
+    }
 }
 
 /// Opaque in-process handle for a durably reserved activation. The reservation itself is kept
@@ -661,8 +722,47 @@ impl Witness {
             deletion_receipt,
             input_receipt,
         };
+        let (error, recover) = match self.publish_revision(tx, &mut journal, &prepare, &head) {
+            Ok(settled) => return Ok(settled),
+            Err(failure) => failure,
+        };
+        // The transaction has been dropped (rolled back unless SQLite committed it). Nothing was
+        // acknowledged, so settle the pending prepare now rather than holding the hub: commit it
+        // when SQLite holds it, or abort it when SQLite still holds the exact predecessor.
+        if recover {
+            let ours = self
+                .read_authority()
+                .ok()
+                .and_then(|authority| authority.pending)
+                .is_some_and(|pending| record_hash(&pending) == record_hash(&prepare));
+            if ours {
+                // This call published the input delta before the prepare existed.
+                match self.settle_pending(conn, true) {
+                    Ok(Settlement::Committed(settled)) => return Ok(settled),
+                    Ok(Settlement::Aborted(_)) => {}
+                    Err(settle) => {
+                        return Err(err(format!("{error}; revision held: {settle}")));
+                    }
+                }
+            }
+        }
+        Err(error)
+    }
+
+    /// The durable publication window of one revision. Any error leaves at most the pending
+    /// authority, the journal prepare and possibly the SQLite commit; the flag says whether the
+    /// caller may settle in-process (false only for an injected crash in tests).
+    fn publish_revision(
+        &self,
+        tx: Transaction<'_>,
+        journal: &mut Journal,
+        prepare: &Record,
+        head: &TrustedHead,
+    ) -> std::result::Result<TrustedHead, (Error, bool)> {
+        let step = |step: fault::Step| fault::hit(&self.db_path, step).map_or(Ok(()), Err);
+        let failed = |e: Error| (e, true);
         let mut held = head.clone();
-        held.journal_tip = record_hash(&prepare);
+        held.journal_tip = record_hash(prepare);
         let mut auth = Authority {
             version: 1,
             head: held,
@@ -670,18 +770,153 @@ impl Witness {
             enrolling: false,
             activation: None,
         };
-        self.write_authority(&auth)?;
+        self.write_authority(&auth).map_err(failed)?;
+        step(fault::Step::BeforeJournalPrepare)?;
         journal.records.push(prepare.clone());
-        self.write_journal(&journal)?;
-        tx.commit().map_err(err)?;
-        sync_database_parent(&self.db_path)?;
-        let commit = committed(&prepare);
+        self.write_journal(journal).map_err(failed)?;
+        step(fault::Step::BeforeSqliteCommit)?;
+        step(fault::Step::SqliteCommit)?;
+        tx.commit().map_err(|e| failed(err(e)))?;
+        sync_database_parent(&self.db_path).map_err(failed)?;
+        step(fault::Step::BeforeJournalCommit)?;
+        let commit = committed(prepare);
         journal.records.push(commit.clone());
-        self.write_journal(&journal)?;
+        self.write_journal(journal).map_err(failed)?;
+        step(fault::Step::BeforeSettledAuthority)?;
         auth.head = settled(&commit);
         auth.pending = None;
-        self.write_authority(&auth)?;
+        self.write_authority(&auth).map_err(failed)?;
         Ok(auth.head)
+    }
+
+    /// Settle an interrupted ordinary revision at service start or admission, with the proofs of
+    /// the offline commands: `settle` when SQLite holds the prepare's exact marker, `abort-prepare`
+    /// when it holds the exact predecessor. Returns `None` when nothing is pending. Interrupted
+    /// enrolment and restore activation are left held for their explicit offline commands.
+    pub fn settle_interrupted(
+        &mut self,
+        conn: &mut Connection,
+        deltas: &Path,
+    ) -> Result<Option<Settlement>> {
+        self.check_db(conn)?;
+        let authority = self.read_authority()?;
+        if authority.enrolling {
+            return Err(err("interrupted enrolment requires `recovery settle`"));
+        }
+        if authority.activation.is_some() {
+            return Err(err(
+                "restore activation requires `recovery resume-activation`",
+            ));
+        }
+        let Some(prepare) = authority.pending else {
+            return Ok(None);
+        };
+        if prepare.input_receipt.is_some() && marker_is(conn, &prepare)? {
+            // Committing input requires its separately stored replay evidence.
+            return self
+                .resume_pending(conn, deltas)
+                .map(|head| Some(Settlement::Committed(head)));
+        }
+        self.settle_pending(conn, false).map(Some)
+    }
+
+    fn settle_pending(&mut self, conn: &mut Connection, input_checked: bool) -> Result<Settlement> {
+        let prepare = self
+            .read_authority()?
+            .pending
+            .ok_or_else(|| err("no pending revision"))?;
+        if marker_is(conn, &prepare)? {
+            self.resume_inner(conn, input_checked)
+                .map(Settlement::Committed)
+        } else {
+            self.abort_prepare(conn).map(Settlement::Aborted)
+        }
+    }
+
+    /// Abort the exact independently published prepare of an ordinary revision whose SQLite
+    /// commit never happened. Proves the verified predecessor chain, then binds the predecessor's
+    /// marker and full logical digest in SQLite, appends an abort record restating that
+    /// predecessor and settles the authority on it. The operation was never acknowledged, so a
+    /// same-operation-ID retry runs as a fresh operation. Anything else stays held.
+    pub fn abort_prepare(&mut self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        let mut auth = self.read_authority()?;
+        if auth.enrolling || auth.activation.is_some() {
+            return Err(err("only an ordinary revision prepare can be aborted"));
+        }
+        let prepare = auth
+            .pending
+            .clone()
+            .ok_or_else(|| err("no pending revision"))?;
+        let prepare_hash = record_hash(&prepare);
+        if !matches!(prepare.state, RecordState::Prepared)
+            || prepare.identity != auth.head.identity
+            || prepare.generation != auth.head.generation
+            || auth.head.revision.checked_add(1) != Some(prepare.revision)
+            || prepare.predecessor.as_deref() != Some(auth.head.committed_hash.as_str())
+            || prepare_hash != auth.head.journal_tip
+        {
+            return Err(err("invalid independent prepare"));
+        }
+        let previous = TrustedHead {
+            journal_tip: auth.head.committed_hash.clone(),
+            ..auth.head.clone()
+        };
+        let mut journal = self.read_journal()?;
+        let position = journal
+            .records
+            .iter()
+            .rposition(|record| record_hash(record) == prepare_hash);
+        let prefix_len = position.unwrap_or(journal.records.len());
+        let tail = journal.records.split_off(prefix_len);
+        let prefix_bytes = serde_json::to_vec(&journal).map_err(err)?;
+        let prefix = verify_journal(Some(&previous), Some(&prefix_bytes))
+            .map_err(|held| err(format!("abort predecessor held: {held:?}")))?;
+        let base = prefix.records.last().ok_or_else(|| err("empty journal"))?;
+        let abort = Record {
+            identity: base.identity.clone(),
+            generation: base.generation,
+            revision: base.revision,
+            predecessor: Some(prepare_hash.clone()),
+            digest: base.digest.clone(),
+            state: RecordState::Aborted,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+        };
+        // Only the prepare, or the prepare and this exact abort, may follow the predecessor.
+        let abort_written = match tail.as_slice() {
+            [] => false,
+            [only] if record_hash(only) == prepare_hash => false,
+            [first, second]
+                if record_hash(first) == prepare_hash
+                    && record_hash(second) == record_hash(&abort) =>
+            {
+                true
+            }
+            _ => {
+                return Err(err(
+                    "prepare already settled or forked; use `recovery settle`",
+                ));
+            }
+        };
+        journal.records.push(prepare);
+        journal.records.push(abort.clone());
+        let aborted_head = settled(&abort);
+        let bytes = serde_json::to_vec(&journal).map_err(err)?;
+        // Validates the whole chain and binds SQLite's marker and logical state to the predecessor.
+        admit(conn, Some(&aborted_head), Some(&bytes))
+            .map_err(|held| err(format!("abort held: {held:?}")))?;
+        seal_interrupted_database(conn, &self.db_path)?;
+        if abort_written {
+            sync_journal(&self.journal)?;
+        } else {
+            self.write_journal(&journal)?;
+        }
+        auth.head = aborted_head.clone();
+        auth.pending = None;
+        self.write_authority(&auth)?;
+        Ok(aborted_head)
     }
 
     /// Issue a run-scoped undo, or return its previously settled exact outcome.
@@ -1362,6 +1597,26 @@ fn durable_db(conn: &Connection, root: &Path) -> Result<PathBuf> {
         return Err(err("database durability disabled"));
     }
     Ok(path)
+}
+
+/// Whether SQLite's recovery marker is exactly the one `record` binds.
+fn marker_is(conn: &Connection, record: &Record) -> Result<bool> {
+    let marker: Option<(String, i64, i64, String)> = conn
+        .query_row(
+            "SELECT identity, generation, revision, digest FROM recovery_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(err)?;
+    Ok(
+        marker.is_some_and(|(identity, generation, revision, digest)| {
+            identity == record.identity
+                && u64::try_from(generation).ok() == Some(record.generation)
+                && u64::try_from(revision).ok() == Some(record.revision)
+                && digest == record.digest
+        }),
+    )
 }
 
 // A visible commit after process interruption may still be in the OS cache. Let SQLite

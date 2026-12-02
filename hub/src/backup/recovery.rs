@@ -4,7 +4,7 @@
 //! checks package consistency; the anchored logical digest covers only journalled history.
 //! Derived data and authentication remain responsibilities of later staging.
 use super::{staging_name, sync_dir, write_partial};
-use crate::recovery::{self, RecordState, TrustedHead, witness::Witness};
+use crate::recovery::{self, TrustedHead, witness::Witness};
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -163,7 +163,7 @@ fn verify_inner(
         .records
         .iter()
         .find(|r| {
-            matches!(r.state, RecordState::Committed)
+            r.state.is_settled()
                 && recovery::record_hash(r) == manifest.committed_hash
                 && r.identity == manifest.identity
                 && r.generation == manifest.generation

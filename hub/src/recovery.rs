@@ -11,6 +11,9 @@ pub mod replay;
 #[cfg(unix)]
 pub mod witness;
 
+#[cfg(all(test, unix))]
+mod crash_tests;
+
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,7 +30,9 @@ pub struct TrustedHead {
 }
 
 /// Version 1 has a committed genesis at revision zero, then a prepare and matching commit
-/// for each consecutive revision. Each record links to its immediate predecessor.
+/// for each consecutive revision. Each record links to its immediate predecessor. A prepare
+/// whose SQLite commit never happened may instead be followed by an abort record, which restates
+/// the predecessor revision and digest; the next prepare then reuses the aborted revision number.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Journal {
@@ -143,6 +148,35 @@ pub struct UndoFlag {
 pub enum RecordState {
     Committed,
     Prepared,
+    /// Settles an unacknowledged prepare without effect. It restates the predecessor's
+    /// identity, generation, revision and digest, and carries no receipt.
+    Aborted,
+}
+
+impl RecordState {
+    /// A record that can be the settled head of a journal: a commit or an abort.
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Self::Committed | Self::Aborted)
+    }
+}
+
+fn operation_id(record: &Record) -> Option<&str> {
+    record
+        .receipt
+        .as_ref()
+        .map(|r| r.operation_id.as_str())
+        .or_else(|| {
+            record
+                .deletion_receipt
+                .as_ref()
+                .map(|r| r.operation_id.as_str())
+        })
+        .or_else(|| {
+            record
+                .input_receipt
+                .as_ref()
+                .map(|r| r.operation_id.as_str())
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -361,17 +395,41 @@ pub fn verify_journal(
         let Some(commit) = records.next() else {
             return Err(Held::UnresolvedTail);
         };
-        if !matches!(commit.state, RecordState::Committed)
-            || commit.identity != prepare.identity
-            || commit.generation != prepare.generation
-            || commit.revision != prepare.revision
-            || commit.receipt != prepare.receipt
-            || commit.deletion_receipt != prepare.deletion_receipt
-            || commit.input_receipt != prepare.input_receipt
-            || commit.digest != prepare.digest
-            || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
-        {
-            return Err(Held::InvalidChain);
+        let prepare_hash = record_hash(prepare);
+        match commit.state {
+            RecordState::Committed => {
+                if commit.identity != prepare.identity
+                    || commit.generation != prepare.generation
+                    || commit.revision != prepare.revision
+                    || commit.receipt != prepare.receipt
+                    || commit.deletion_receipt != prepare.deletion_receipt
+                    || commit.input_receipt != prepare.input_receipt
+                    || commit.digest != prepare.digest
+                    || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
+                {
+                    return Err(Held::InvalidChain);
+                }
+            }
+            RecordState::Aborted => {
+                // Only an ordinary revision can be aborted; the abort restates its predecessor.
+                if prepare.generation != last.generation
+                    || commit.identity != last.identity
+                    || commit.generation != last.generation
+                    || commit.revision != last.revision
+                    || commit.digest != last.digest
+                    || commit.receipt.is_some()
+                    || commit.deletion_receipt.is_some()
+                    || commit.input_receipt.is_some()
+                    || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
+                {
+                    return Err(Held::InvalidChain);
+                }
+                // The aborted operation never took effect, so its ID is free for the retry.
+                if let Some(id) = operation_id(prepare) {
+                    operation_ids.remove(id);
+                }
+            }
+            RecordState::Prepared => return Err(Held::InvalidChain),
         }
         last = commit;
         last_hash = record_hash(commit);

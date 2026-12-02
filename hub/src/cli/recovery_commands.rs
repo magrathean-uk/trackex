@@ -19,6 +19,8 @@ pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <com
   activate <staged.sqlite>         reserve a generation and publish the verified stage
   resume-activation                finish an interrupted verified database publication
   settle                           finish an independently proved interrupted revision
+  abort-prepare                    abort an interrupted revision whose database still holds
+                                   its exact predecessor
   status                           print only the settled generation and revision
 
 Stop the hub first. These commands refuse a running hub on the configured database.";
@@ -32,6 +34,7 @@ pub enum RecoveryCommand {
     Activate(PathBuf),
     ResumeActivation,
     Settle,
+    AbortPrepare,
     Status,
 }
 
@@ -59,6 +62,7 @@ impl RecoveryCommand {
             (Some("activate"), [database]) => Ok(Self::Activate(PathBuf::from(database))),
             (Some("resume-activation"), []) => Ok(Self::ResumeActivation),
             (Some("settle"), []) => Ok(Self::Settle),
+            (Some("abort-prepare"), []) => Ok(Self::AbortPrepare),
             (Some("status"), []) => Ok(Self::Status),
             _ => Err(USAGE.to_owned()),
         }
@@ -116,6 +120,9 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
                 .resume_pending(&mut conn, &recovery.deltas)
                 .map_err(recovery_error)?,
         ),
+        RecoveryCommand::AbortPrepare => {
+            report(witness.abort_prepare(&mut conn).map_err(recovery_error)?)
+        }
         RecoveryCommand::Status => report(witness.read(&mut conn).map_err(recovery_error)?),
     }
     Ok(())

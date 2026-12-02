@@ -14,7 +14,7 @@ use tokio::sync::Mutex;
 
 use crate::config::RecoveryConfig;
 use crate::recovery::TrustedHead;
-use crate::recovery::witness::{Error as WitnessError, Witness};
+use crate::recovery::witness::{Error as WitnessError, Settlement, Witness};
 
 const RECOVERY_OPT_IN: &str = "trackex-recovery";
 const RECOVERY_ID: &str = "trackex-recovery-id";
@@ -93,12 +93,34 @@ impl RecoveryGate {
         self.verify().await.is_ok()
     }
 
+    /// Settle an interrupted ordinary revision with the offline proofs before serving: commit it
+    /// when SQLite holds the prepare, abort it when SQLite holds the exact predecessor. Returns
+    /// `None` when nothing is pending; any failed proof leaves the history held.
+    pub fn settle_interrupted(&self) -> Result<Option<Settlement>, String> {
+        settle_blocking(
+            &self.inner.database,
+            &self.inner.authority,
+            &self.inner.journal,
+            &self.inner.deltas,
+        )
+    }
+
     async fn verify(&self) -> Result<(TrustedHead, Witness), String> {
         let database = self.inner.database.clone();
         let authority = self.inner.authority.clone();
         let journal = self.inner.journal.clone();
         let deltas = self.inner.deltas.clone();
         tokio::task::spawn_blocking(move || {
+            // A prepare left by an interrupted writer in this process is settled here, under the
+            // request serial, rather than holding every request until a restart.
+            if pending_revision(&authority) {
+                match settle_blocking(&database, &authority, &journal, &deltas) {
+                    Ok(settlement) => log_settlement(settlement.as_ref()),
+                    Err(error) => crate::api::log_stderr(&format!(
+                        "trackex-hub: interrupted revision held: {error}"
+                    )),
+                }
+            }
             let database = preflight(&database, &authority, &journal, &deltas)?;
             let mut conn = Connection::open_with_flags(
                 &database,
@@ -120,14 +142,66 @@ impl RecoveryGate {
     }
 }
 
-fn preflight(
+/// Report a settlement without operation IDs, keys or history content.
+pub fn log_settlement(settlement: Option<&Settlement>) {
+    match settlement {
+        Some(Settlement::Committed(head)) => crate::api::log_stderr(&format!(
+            "trackex-hub: settled interrupted revision {} (generation {})",
+            head.revision, head.generation
+        )),
+        Some(Settlement::Aborted(head)) => crate::api::log_stderr(&format!(
+            "trackex-hub: aborted unacknowledged prepare; history stays at revision {} (generation {})",
+            head.revision, head.generation
+        )),
+        None => {}
+    }
+}
+
+/// Cheap check for an ordinary pending prepare; anything unreadable is left to the preflight.
+fn pending_revision(authority: &Path) -> bool {
+    read_private(&authority.join("authority.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<PreflightAuthority>(&bytes).ok())
+        .is_some_and(|trusted| {
+            trusted.version == 1
+                && !trusted.enrolling
+                && trusted.activation.is_none()
+                && trusted.pending.is_some()
+        })
+}
+
+fn settle_blocking(
     database: &Path,
     authority: &Path,
     journal: &Path,
     deltas: &Path,
-) -> Result<PathBuf, String> {
-    use std::os::unix::fs::PermissionsExt;
+) -> Result<Option<Settlement>, String> {
+    let (authority, journal, deltas) = checked_roots(authority, journal, deltas)?;
+    let database = checked_database(database, &journal)?;
+    let mut conn = Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    conn.pragma_update(None, "synchronous", "FULL")
+        .map_err(|e| e.to_string())?;
+    let version: u32 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    if version != crate::store::migrations::LATEST {
+        return Err(format!("database schema version {version} is not current"));
+    }
+    let mut witness = Witness::lock(&authority, &journal, &conn).map_err(witness_message)?;
+    witness
+        .settle_interrupted(&mut conn, &deltas)
+        .map_err(witness_message)
+}
 
+fn checked_roots(
+    authority: &Path,
+    journal: &Path,
+    deltas: &Path,
+) -> Result<(PathBuf, PathBuf, PathBuf), String> {
     let authority = private_root(authority)?;
     let journal = private_root(journal)?;
     let deltas = private_root(deltas)?;
@@ -140,7 +214,30 @@ fn preflight(
     {
         return Err("recovery roots overlap".to_owned());
     }
+    Ok((authority, journal, deltas))
+}
 
+fn checked_database(database: &Path, journal: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let metadata = fs::symlink_metadata(database).map_err(|error| error.to_string())?;
+    if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err("database path is not a private regular file".to_owned());
+    }
+    let database = fs::canonicalize(database).map_err(|error| error.to_string())?;
+    if !database.starts_with(journal) {
+        return Err("database is outside the recovery journal root".to_owned());
+    }
+    Ok(database)
+}
+
+fn preflight(
+    database: &Path,
+    authority: &Path,
+    journal: &Path,
+    deltas: &Path,
+) -> Result<PathBuf, String> {
+    let (authority, journal, _) = checked_roots(authority, journal, deltas)?;
     let authority_bytes = read_private(&authority.join("authority.json"))?;
     let trusted: PreflightAuthority = serde_json::from_slice(&authority_bytes)
         .map_err(|error| format!("cannot read recovery authority: {error}"))?;
@@ -154,16 +251,7 @@ fn preflight(
     let journal_bytes = read_private(&journal.join("journal.json"))?;
     crate::recovery::verify_journal(Some(&trusted.head), Some(&journal_bytes))
         .map_err(|error| format!("recovery journal is held: {error:?}"))?;
-
-    let metadata = fs::symlink_metadata(database).map_err(|error| error.to_string())?;
-    if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("database path is not a private regular file".to_owned());
-    }
-    let database = fs::canonicalize(database).map_err(|error| error.to_string())?;
-    if !database.starts_with(&journal) {
-        return Err("database is outside the recovery journal root".to_owned());
-    }
-    Ok(database)
+    checked_database(database, &journal)
 }
 
 fn private_root(path: &Path) -> Result<PathBuf, String> {
