@@ -12,6 +12,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::with_db("db.sqlite")
+    }
+
+    fn with_db(relative_path: &str) -> Self {
         let root =
             std::env::temp_dir().join(format!("trackex-witness-{}", hub::auth::token::new_uuid()));
         fs::create_dir(&root).unwrap();
@@ -22,7 +26,9 @@ impl Fixture {
         fs::create_dir(&journal).unwrap();
         fs::set_permissions(&authority, fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(&journal, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut db = Connection::open(journal.join("db.sqlite")).unwrap();
+        let db_path = journal.join(relative_path);
+        fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let mut db = Connection::open(db_path).unwrap();
         migrations::migrate(&mut db).unwrap();
         Self {
             root,
@@ -95,7 +101,9 @@ fn unsafe_enrolment_and_missing_or_bad_proof_hold() {
 
 #[test]
 fn pending_requires_prepare_and_exact_committed_state() {
-    let mut f = Fixture::new();
+    let mut f = Fixture::with_db("nested/db.sqlite");
+    f.db.pragma_update(None, "journal_mode", "WAL").unwrap();
+    f.db.pragma_update(None, "synchronous", "FULL").unwrap();
     let mut w = f.lock();
     let old = w.enrol_fresh(&mut f.db, true).unwrap();
     let path = f.journal.join("journal.json");
@@ -128,6 +136,13 @@ fn pending_requires_prepare_and_exact_committed_state() {
     assert!(w.resume(&mut f.db).is_err()); // predecessor marker alone cannot prove success
     f.db.execute("UPDATE recovery_state SET revision=1,digest=?1", [&digest])
         .unwrap();
+    assert!(f.journal.join("nested/db.sqlite-wal").is_file());
+    let sidecar = f.journal.join("nested/db.sqlite-journal");
+    fs::create_dir(&sidecar).unwrap();
+    let error = w.resume(&mut f.db).unwrap_err();
+    assert!(error.to_string().contains("unsafe SQLite recovery file"));
+    assert!(w.read(&mut f.db).is_err());
+    fs::remove_dir(sidecar).unwrap();
     let head = w.resume(&mut f.db).unwrap();
     assert_eq!(head.revision, 1);
     assert_eq!(w.read(&mut f.db).unwrap(), head);
