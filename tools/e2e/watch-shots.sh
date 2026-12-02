@@ -5,6 +5,7 @@
 # $CLEAN_DEV_BUILDS/trackex, boots one watch simulator, installs and launches the app, and writes
 #   design-watch.png                    the watch status screen (`simctl io screenshot`), launched with the
 #                                       debug-only -trackex-skip-permission-prompts so no prompt covers it
+#   design-watch-location-off.png       a synthetic blocked-location status for the design review
 #   design-complication-<family>.png    the complication views (circular, corner, rectangular, inline), rendered
 #                                       by the app itself (-trackex-render-complications) and copied out
 # into the output directory (created if missing).
@@ -222,6 +223,13 @@ pause 10
 xcrun simctl io "$udid" screenshot "$OUT/design-watch.png" >/dev/null || fail "could not take the watch screen"
 [ -s "$OUT/design-watch.png" ] || fail "design-watch.png is empty"
 echo "watch-shots: wrote $OUT/design-watch.png"
+xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
+xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-design-watch-location-off >/dev/null \
+  || fail "could not launch $WATCH_ID to render location failure"
+pause 10
+xcrun simctl io "$udid" screenshot "$OUT/design-watch-location-off.png" >/dev/null \
+  || fail "could not take the Watch location failure screen"
+[ -s "$OUT/design-watch-location-off.png" ] || fail "design-watch-location-off.png is empty"
 xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-render-complications >/dev/null \
   || fail "could not launch $WATCH_ID to render the complications"
