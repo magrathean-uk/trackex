@@ -122,13 +122,14 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         }
         #expect(stub.requests.count == 2)
         let binding = HubRecoveryMutation(position: position, operationID: "delete-1")
-        try await HubRecoveryMutation.$current.withValue(binding) {
-            #expect(try await client.deleteDay(recoveryDay) == 3)
+        let removed = try await HubRecoveryMutation.$current.withValue(binding) {
+            try await client.deleteDay(recoveryDay)
         }
+        #expect(removed == 3)
         #expect(stub.requests.last?.header("Trackex-Operation-Id") == "delete-1")
         #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
         let wrong = HubRecoveryMutation(position: position, operationID: "delete-2")
-        try await HubRecoveryMutation.$current.withValue(wrong) {
+        await HubRecoveryMutation.$current.withValue(wrong) {
             await #expect(throws: HubError.malformedReply) { try await client.deleteDay(recoveryDay) }
         }
     }
