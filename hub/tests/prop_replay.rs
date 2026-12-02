@@ -519,9 +519,8 @@ proptest! {
 
     /// HUB-FUZZ-1 (high): any finite value the hub accepts must read back bit for bit from the
     /// private input delta that witnessed replay uses, or the replayed digest cannot match.
-    /// Ignored until the hub parses floats exactly (serde_json `float_roundtrip`).
+    /// Fixed by serde_json `float_roundtrip`.
     #[test]
-    #[ignore = "HUB-FUZZ-1: witnessed input delta does not round-trip every accepted float"]
     fn input_delta_round_trips_every_accepted_float(
         sent in any::<f64>().prop_filter("finite", |v| v.is_finite()),
     ) {
@@ -534,7 +533,6 @@ proptest! {
 /// revision ("replayed digest mismatch"). The speed is a valid Overland value; the hub stores
 /// 4.1990103566430582e-19, whose JSON text in the delta parses back to 4.1990103566430587e-19.
 #[test]
-#[ignore = "HUB-FUZZ-1: witnessed replay fails for an accepted speed value"]
 fn witnessed_replay_accepts_every_stored_speed() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
