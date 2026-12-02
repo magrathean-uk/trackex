@@ -119,6 +119,10 @@ actor ScriptedHub: HubAPI {
     private var silent = false
     private var parked: [CheckedContinuation<Void, Never>] = []
     private var parkWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    /// Moves the managed revision on before each first page is answered, as an upload landing during every read.
+    private var landsUploads = false
+    /// Continuation cursors answered with 409 `history_recovery_changed`, with how many times each.
+    private var refusedContinuations: [String: Int] = [:]
 
     private let onPairingRead: @Sendable () async -> Void
 
@@ -159,6 +163,10 @@ actor ScriptedHub: HubAPI {
     }
 
     func clearRequests() { requests = [] }
+
+    func landAnUploadOnEveryFirstPage() { landsUploads = true }
+
+    func refuseContinuation(_ cursor: String, times: Int) { refusedContinuations[cursor] = times }
 
     /// Answers 304 even without a matching `If-None-Match`, as a broken hub would.
     func answerNotModifiedAlways() { notModifiedAlways = true }
@@ -242,6 +250,13 @@ actor ScriptedHub: HubAPI {
         if stalling { try await Task.sleep(for: .seconds(60)) }
         if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
         try throwFailure()
+        if cursor == nil, landsUploads, let current = position {
+            position = HubRecoveryPosition(identity: current.identity, generation: current.generation, revision: current.revision + 1)
+        }
+        if let cursor, let left = refusedContinuations[cursor], left > 0 {
+            refusedContinuations[cursor] = left - 1
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        }
         if let cursor, rejectAlways.contains(cursor) || rejectOnce.remove(cursor) != nil {
             throw HubError.rejected(status: 400, code: "invalid_cursor", message: "cursor not issued for this query")
         }

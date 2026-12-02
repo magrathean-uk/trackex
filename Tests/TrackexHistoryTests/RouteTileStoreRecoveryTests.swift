@@ -84,4 +84,46 @@ import TrackexCore
         #expect(tiles.cachedTile(keyA) == nil)
         #expect(tiles.diskUsage == 0)
     }
+
+    /// H4: uploads move the managed revision on every few seconds while recording. That is new history, not a
+    /// recovery: tiles and the summary stay, and a tile in flight across it is kept. A new generation still
+    /// withdraws everything.
+    @Test func aNewRevisionOfTheSameRecoveryKeepsTilesButANewGenerationDropsThem() async throws {
+        let hub = TileHub()
+        await hub.set(keyA, segments: 2, etag: "\"a\"")
+        await hub.setSummary(revision: "r8")
+        let directory = TempDirectory()
+        let recovery = TileRecoveryFixture()
+        recovery.known.withLock { $0 = true }
+        recovery.status.withLock { $0 = .managed(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 8)) }
+        let tiles = makeStore(hub, directory, recovery: recovery)
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+        #expect(tiles.cachedTile(keyA) != nil)
+
+        recovery.status.withLock { $0 = .managed(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 9)) }
+        let advanced = await tiles.refresh()
+        #expect(advanced.recovery == .managed(identity: "fixture", generation: 2, revision: 9))
+        #expect(advanced.summary != nil)
+        #expect(tiles.cachedTile(keyA) != nil)
+
+        recovery.status.withLock { $0 = .managed(HubRecoveryPosition(identity: "fixture", generation: 3, revision: 10)) }
+        _ = await tiles.refresh()
+        #expect(tiles.cachedTile(keyA) == nil)
+    }
+
+    @Test func aTileInFlightAcrossARevisionAdvanceIsKept() async throws {
+        let hub = GatedTileHub()
+        let directory = TempDirectory()
+        let tiles = RouteTileStore(
+            hub: hub, directory: directory.url, limits: .forDevice(),
+            deletionState: { RouteTileDeletionState(fingerprint: "0", hasUnconfirmed: false) })
+        _ = tiles.installRecovery(.managed(identity: "fixture", generation: 2, revision: 4))
+        let load = Task { await tiles.load([keyA]) }
+        await hub.waitForRequest()
+        _ = tiles.installRecovery(.managed(identity: "fixture", generation: 2, revision: 5))
+        await hub.open()
+        #expect(await load.value == [keyA])
+        #expect(tiles.cachedTile(keyA)?.segmentCount == 2)
+    }
 }

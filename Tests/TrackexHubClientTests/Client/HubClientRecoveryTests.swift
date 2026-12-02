@@ -203,4 +203,35 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
             await #expect(throws: HubError.malformedReply) { try await client.deleteDay(recoveryDay) }
         }
     }
+
+    /// H4: the hub serves a fresh read at its current head, which an upload landing meanwhile moves on. Within
+    /// the same identity and generation that later revision is accepted; a cursor continuation or a validator
+    /// still needs the exact revision, and another generation is still a change.
+    @Test func aFreshReadAcceptsALaterRevisionOfTheSameRecoveryOnly() async throws {
+        let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
+        let generation = Mutex("2")
+        let (client, stub) = try await paired { _ in
+            .json(200, #"{"days":[],"cursor":null}"#, headers: [
+                "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": generation.withLock { $0 },
+                "Trackex-History-Revision": "14"
+            ])
+        }
+        let changed = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        let served = HubRecoveryServed()
+        try await HubRecoveryRead.$position.withValue(expected) {
+            _ = try await HubRecoveryRead.$served.withValue(served) {
+                try await client.days(from: recoveryDay, to: recoveryDay, cursor: nil, ifNoneMatch: nil)
+            }
+            #expect(served.position == HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 14))
+            await #expect(throws: changed) {
+                try await client.days(from: recoveryDay, to: recoveryDay, cursor: "page-2", ifNoneMatch: nil)
+            }
+            await #expect(throws: changed) { try await client.tileSummary(ifNoneMatch: "\"old-tag\"") }
+            generation.withLock { $0 = "3" }
+            await #expect(throws: changed) {
+                try await client.days(from: recoveryDay, to: recoveryDay, cursor: nil, ifNoneMatch: nil)
+            }
+        }
+        #expect(stub.requests.count == 5)
+    }
 }

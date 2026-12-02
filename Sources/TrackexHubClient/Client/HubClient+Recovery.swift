@@ -52,6 +52,7 @@ extension HubClient {
         let (_, response) = try await HubRecoveryRead.$position.withValue(expected) {
             try await authorised(request, accepting: [404])
         }
+        let head = try response.recoveryPosition() ?? expected
         if response.status == 404 {
             guard case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) else {
                 throw HubError.malformedReply
@@ -61,7 +62,7 @@ extension HubClient {
         guard response.status == 200, let receipt = try? JSONDecoder().decode(HubDeletionReceipt.self, from: response.body),
               receipt.recoveryID == expected.identity, receipt.operationID == operationID,
               receipt.generation <= expected.generation, receipt.generation <= receipt.revision,
-              receipt.revision <= expected.revision, min(receipt.removed, receipt.suppressed, receipt.kept) >= 0
+              receipt.revision <= head.revision, min(receipt.removed, receipt.suppressed, receipt.kept) >= 0
         else { throw HubError.malformedReply }
         return receipt
     }
@@ -72,6 +73,7 @@ extension HubClient {
         let (_, response) = try await HubRecoveryRead.$position.withValue(expected) {
             try await authorised(request, accepting: [404])
         }
+        let head = try response.recoveryPosition() ?? expected
         if response.status == 404 {
             guard case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) else {
                 throw HubError.malformedReply
@@ -81,7 +83,7 @@ extension HubClient {
         guard response.status == 200, let receipt = try? JSONDecoder().decode(HubInputReceipt.self, from: response.body),
               receipt.recoveryID == expected.identity, receipt.operationID == operationID,
               receipt.generation <= expected.generation, receipt.generation <= receipt.revision,
-              receipt.revision > 0, receipt.revision <= expected.revision,
+              receipt.revision > 0, receipt.revision <= head.revision,
               min(receipt.received, receipt.added, receipt.droppedDeleted, receipt.breaks) >= 0,
               receipt.added <= receipt.received, receipt.droppedDeleted <= receipt.received - receipt.added,
               receipt.breaks <= receipt.received
@@ -121,7 +123,9 @@ extension HubTransportResponse {
             guard let receipt = try? JSONDecoder().decode(ManagedMutationReply.self, from: body), receipt.receiptID == operationID,
                   receipt.appliedRevision > 0, receipt.appliedRevision <= served.revision else { throw HubError.malformedReply }
             return receipt
-        } else if served != expected {
+        } else if request.isContinuation ? served != expected : !expected.admitsFreshRead(servedAt: served) {
+            // A fresh read is served at the hub's current head, which an upload landing meanwhile moves on; a
+            // cursor or validator is valid only at the revision it was issued at.
             throw changed
         }
         return nil

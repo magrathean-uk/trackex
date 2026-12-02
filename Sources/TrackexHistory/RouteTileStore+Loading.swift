@@ -37,7 +37,7 @@ extension RouteTileStore {
 
     private func isCurrent(_ claim: Claim) -> Bool {
         state.withLock {
-            $0.epoch == claim.epoch && $0.recoveryVerified && $0.recovery == claim.recovery
+            $0.epoch == claim.epoch && $0.recoveryVerified && $0.recovery.boundary == claim.recovery.boundary
         }
     }
 

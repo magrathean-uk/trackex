@@ -33,6 +33,10 @@ public actor HistoryStore: HistoryReading {
     /// Upper bound on pages per query, so a hub that keeps returning cursors cannot loop forever.
     static let maxPages = 10_000
 
+    /// Restarts of a managed read's paging after the hub refused a cursor continuation because an upload moved
+    /// its revision on between two pages.
+    static let maxContinuationRestarts = 3
+
     public init(
         hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
         cacheDeadline: Duration = .seconds(8)
@@ -281,9 +285,11 @@ public actor HistoryStore: HistoryReading {
     }
 
     /// Requests every page in cursor order. A 400 `invalid_cursor` after the first page (the hub's
-    /// data changed between pages) restarts once from the first page without cached tags.
+    /// data changed between pages) restarts once from the first page without cached tags. A managed read also
+    /// restarts, up to `continuationRestarts` times, when the hub refuses a cursor because its revision moved on.
     private func fetchAll<Item>(
-        cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true, reply: FirstReply? = nil
+        cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true, reply: FirstReply? = nil,
+        continuationRestarts: Int = 0
     ) async throws -> FetchedPages<Item> {
         var pages: [PageRecord<Item>] = []
         var partial = false
@@ -297,7 +303,15 @@ public actor HistoryStore: HistoryReading {
             do {
                 result = try await fetch(cursor, prior?.etag)
             } catch HubError.rejected(status: 400, code: "invalid_cursor", message: _) where cursor != nil && mayRestart {
-                return try await fetchAll(cached: [], fetch: fetch, mayRestart: false, reply: reply)
+                return try await fetchAll(
+                    cached: [], fetch: fetch, mayRestart: false, reply: reply, continuationRestarts: continuationRestarts)
+            } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _)
+                where cursor != nil && continuationRestarts > 0 {
+                // The cursor was issued at a revision an upload has moved on since. The fresh first page checks the
+                // identity and generation again, so a real recovery still fails there.
+                return try await fetchAll(
+                    cached: [], fetch: fetch, mayRestart: mayRestart, reply: reply,
+                    continuationRestarts: continuationRestarts - 1)
             }
             switch result {
             case .notModified:
@@ -338,14 +352,25 @@ extension HistoryStore {
         fetch: @escaping PageFetch<Item>, mayRetry: Bool = true
     ) async throws -> (CacheEntry<Item>, Served) {
         let held = HubError.server(status: 503, code: "history_unavailable")
+        var started: HubRecoveryPosition?
         do {
             guard case let .managed(position) = try await hub.historyStatus() else { throw held }
-            let fetched = try await HubRecoveryRead.$position.withValue(position) {
-                try await fetchAll(cached: [], fetch: fetch)
+            started = position
+            let head = HubRecoveryServed()
+            // A fresh first page is served at the hub's head, at or after `position`; each cursor is bound to the
+            // revision the page that issued it was served at.
+            let bound: PageFetch<Item> = { cursor, tag in
+                let page = cursor == nil ? position : head.position ?? position
+                return try await HubRecoveryRead.$served.withValue(head) {
+                    try await HubRecoveryRead.$position.withValue(page) { try await fetch(cursor, tag) }
+                }
             }
+            let fetched = try await fetchAll(cached: [], fetch: bound, continuationRestarts: Self.maxContinuationRestarts)
             let tombstones = try await store.historyTombstones()
             let undone = if let day { try await store.historyUndoneKeys(on: day) } else { [HistoryUndoneKey]() }
-            guard try await hub.historyStatus() == .managed(position) else {
+            // Uploads landing meanwhile move the revision on; only another identity or generation is a recovery.
+            guard case let .managed(after) = try await hub.historyStatus(),
+                  (head.position ?? position).admitsFreshRead(servedAt: after) else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
             let pages = scrubAll(TombstoneScrub(tombstones: tombstones, undone: undone), fetched.pages)
@@ -355,31 +380,16 @@ extension HistoryStore {
             return (CacheEntry(key: key, fetchedAt: clock(), pages: pages), served)
         } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _) where mayRetry {
             return try await readManaged(key, undoneOn: day, scrubAll: scrubAll, fetch: fetch, mayRetry: false)
+        } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _) {
+            // Still the same recovery: uploads kept moving the revision on between pages. Busy, not held.
+            if let started, case let .managed(now)? = try? await hub.historyStatus(), now.isSameRecovery(as: started) {
+                throw HubError.server(status: 503, code: "history_busy")
+            }
+            throw held
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             throw held
-        }
-    }
-
-    /// Errors after which the cached reply is still the best answer: no connection, a failing hub,
-    /// a revoked, expired or removed pairing and a changed certificate. Refusals (4xx) and replies that do
-    /// not match their schema are real errors.
-    static func isServedFromCache(_ error: HubError) -> Bool {
-        if error.holdsRecoveredHistory { return false }
-        switch error {
-        case .unreachable, .server, .unauthorized, .pinMismatch, .notPaired: return true
-        default: return false
-        }
-    }
-
-    static func cacheCause(_ error: HubError) -> HistoryCacheCause {
-        if error.holdsRecoveredHistory { return .recoveryHeld }
-        switch error {
-        case .unauthorized: return .unauthorized
-        case .pinMismatch: return .pinMismatch
-        case .notPaired: return .notPaired
-        default: return .unreachable
         }
     }
 }
