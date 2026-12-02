@@ -7,6 +7,9 @@
 //! `trackex-*.sqlite` never sees a half-written file, no other user can read the snapshot while
 //! it is being written, and a power cut after the snapshot is reported cannot lose its name.
 
+#[cfg(unix)]
+pub mod recovery;
+
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

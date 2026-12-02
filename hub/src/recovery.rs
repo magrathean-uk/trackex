@@ -128,13 +128,11 @@ pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
     Ok(hex(&hash.finalize()))
 }
 
-/// Checks supplied journal bytes against a separately trusted head, then binds the marker and
-/// logical state in one SQLite read transaction. No proof means held, including a missing table.
-pub fn admit(
-    conn: &mut Connection,
+/// Verify the entire journal against a separately retained current head.
+pub fn verify_journal(
     trusted: Option<&TrustedHead>,
     journal: Option<&[u8]>,
-) -> Result<TrustedHead, Held> {
+) -> Result<Journal, Held> {
     let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
     let bytes = journal.ok_or(Held::MissingJournal)?;
     let journal: Journal = serde_json::from_slice(bytes).map_err(|_| Held::MalformedJournal)?;
@@ -192,6 +190,25 @@ pub fn admit(
     {
         return Err(Held::HeadMismatch);
     }
+    Ok(journal)
+}
+
+/// Checks supplied journal bytes against a separately trusted head, then binds the marker and
+/// logical state in one SQLite read transaction. No proof means held, including a missing table.
+pub fn admit(
+    conn: &mut Connection,
+    trusted: Option<&TrustedHead>,
+    journal: Option<&[u8]>,
+) -> Result<TrustedHead, Held> {
+    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
+    let journal = verify_journal(Some(trusted), journal)?;
+    let last = journal.records.last().ok_or(Held::InvalidChain)?;
+    verify_binding(conn, last)?;
+    Ok(trusted.clone())
+}
+
+/// Bind a database to a committed record already verified on an anchored journal.
+pub(crate) fn verify_binding(conn: &mut Connection, record: &Record) -> Result<(), Held> {
     let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
     let marker: Option<(String, i64, i64, String)> = tx
         .query_row(
@@ -202,10 +219,10 @@ pub fn admit(
         .optional()
         .map_err(|_| Held::DatabaseError)?;
     let (identity, generation, revision, digest) = marker.ok_or(Held::MissingMarker)?;
-    if identity != trusted.identity
-        || u64::try_from(generation).ok() != Some(trusted.generation)
-        || u64::try_from(revision).ok() != Some(trusted.revision)
-        || digest != last.digest
+    if identity != record.identity
+        || u64::try_from(generation).ok() != Some(record.generation)
+        || u64::try_from(revision).ok() != Some(record.revision)
+        || digest != record.digest
     {
         return Err(Held::MarkerMismatch);
     }
@@ -213,5 +230,5 @@ pub fn admit(
         return Err(Held::StateMismatch);
     }
     tx.commit().map_err(|_| Held::DatabaseError)?;
-    Ok(trusted.clone())
+    Ok(())
 }

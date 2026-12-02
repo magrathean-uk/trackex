@@ -171,14 +171,20 @@ impl Witness {
 
     /// Read and admit under the lock. A held or malformed authority is never treated as new.
     pub fn read(&self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.proof(conn).map(|(head, _)| head)
+    }
+
+    /// Return the same journal bytes admitted against the current independent authority.
+    pub fn proof(&self, conn: &mut Connection) -> Result<(TrustedHead, Vec<u8>)> {
         self.check_db(conn)?;
         let auth = self.read_authority()?;
         if auth.enrolling || auth.pending.is_some() {
             return Err(err("witness held"));
         }
         let bytes = read_private(&self.journal.join("journal.json"))?;
-        admit(conn, Some(&auth.head), Some(&bytes))
-            .map_err(|e| err(format!("admission held: {e:?}")))
+        let head = admit(conn, Some(&auth.head), Some(&bytes))
+            .map_err(|e| err(format!("admission held: {e:?}")))?;
+        Ok((head, bytes))
     }
 
     /// Apply caller-authorised changes in one SQLite transaction. The caller must not perform
