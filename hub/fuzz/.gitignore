@@ -1,0 +1,8 @@
+target
+corpus
+artifacts
+coverage
+logs
+fuzz-*.out
+fuzz-*.log
+fuzz-summary.txt
