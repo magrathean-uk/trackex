@@ -784,6 +784,17 @@ impl Witness {
         operation_id: &str,
         batch: &[crate::store::points::NewPoint],
     ) -> Result<super::InputReceipt> {
+        self.accept_input_with_gaps(conn, backup_root, operation_id, batch, &[])
+    }
+
+    pub(crate) fn accept_input_with_gaps(
+        &mut self,
+        conn: &mut Connection,
+        backup_root: &Path,
+        operation_id: &str,
+        batch: &[crate::store::points::NewPoint],
+        gaps: &[crate::api::ingest::WatchPrivacyGap],
+    ) -> Result<super::InputReceipt> {
         if !crate::store::points::is_run_token(operation_id)
             || batch.is_empty()
             || batch.len() > crate::api::ingest::MAX_FEATURES
@@ -806,8 +817,14 @@ impl Witness {
         {
             return Err(err("backup root overlaps witness"));
         }
-        let request = serde_json::to_vec(batch).map_err(err)?;
-        let digest = request_digest(b"input", &request);
+        let digest = if gaps.is_empty() {
+            request_digest(b"input", &serde_json::to_vec(batch).map_err(err)?)
+        } else {
+            request_digest(
+                b"input-with-watch-gaps-v1",
+                &serde_json::to_vec(&(batch, gaps)).map_err(err)?,
+            )
+        };
         let matches =
             |r: &super::InputReceipt| r.operation_id == operation_id && r.request_digest == digest;
         self.check_db(conn)?;
@@ -851,7 +868,8 @@ impl Witness {
         }
         let mut outcome = None;
         self.issue_with_receipt(conn, |tx, cutoff, revision| {
-            let (counts, delta) = crate::api::ingest::store_batch_tx(tx, batch).map_err(err)?;
+            let (counts, delta) =
+                crate::api::ingest::store_batch_tx(tx, batch, gaps).map_err(err)?;
             let payload = serde_json::to_vec(&delta).map_err(err)?;
             let delta_digest = delta_hash(&payload);
             // A content-addressed copy is durable before independent prepare publication.

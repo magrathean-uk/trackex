@@ -213,8 +213,16 @@ pub fn store_batch_counts(
     conn: &mut Connection,
     batch: &[NewPoint],
 ) -> Result<BatchCounts, StoreError> {
+    store_batch_with_gaps(conn, batch, &[])
+}
+
+fn store_batch_with_gaps(
+    conn: &mut Connection,
+    batch: &[NewPoint],
+    gaps: &[WatchPrivacyGap],
+) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
-    let (counts, _) = store_batch_tx(&tx, batch)?;
+    let (counts, _) = store_batch_tx(&tx, batch, gaps)?;
     tx.commit()?;
     Ok(counts)
 }
@@ -223,6 +231,7 @@ pub fn store_batch_counts(
 pub(crate) fn store_batch_tx(
     conn: &Connection,
     batch: &[NewPoint],
+    gaps: &[WatchPrivacyGap],
 ) -> Result<(BatchCounts, InputDelta), StoreError> {
     let mut delta = InputDelta {
         points: Vec::new(),
@@ -230,6 +239,7 @@ pub(crate) fn store_batch_tx(
         watch_privacy_gaps: Vec::new(),
     };
     let mut days = BTreeSet::new();
+    let mut changed_gap_days = BTreeSet::new();
     let mut added = 0;
     let mut dropped_deleted = 0;
     for p in batch {
@@ -241,6 +251,9 @@ pub(crate) fn store_batch_tx(
             added += 1;
             delta.points.push(p.clone());
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+            if p.source == Source::Watch {
+                watch_gap_successor_changed(conn, &p.device_id, p.ts_ms, &mut changed_gap_days)?;
+            }
         } else if p.break_before
             && let Some(day) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
@@ -261,6 +274,21 @@ pub(crate) fn store_batch_tx(
             days.insert(day);
         }
     }
+    for gap in gaps {
+        if conn.execute(
+            "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            params![gap.device_id, gap.after_ms],
+        )? != 0 {
+            delta.watch_privacy_gaps.push(gap.clone());
+            if let Some(day) = watch_successor_day(conn, &gap.device_id, gap.after_ms)? {
+                changed_gap_days.insert(day);
+            }
+        }
+    }
+    for day in changed_gap_days {
+        geometry::bump_generation(conn, &day)?;
+        days.insert(day);
+    }
     for day in &days {
         geometry::clear_day(conn, day)?;
     }
@@ -271,6 +299,34 @@ pub(crate) fn store_batch_tx(
         },
         delta,
     ))
+}
+
+/// Earlier Watch input can move the derived break away from the next existing point's day.
+pub(crate) fn watch_gap_successor_changed(
+    conn: &Connection,
+    device: &str,
+    at: i64,
+    days: &mut BTreeSet<String>,
+) -> Result<(), StoreError> {
+    let has_gap: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM watch_privacy_gap WHERE device_id=?1 AND t_ms<?2)",
+        )?
+        .query_row(params![device, at], |row| row.get(0))?;
+    if has_gap && let Some(day) = watch_successor_day(conn, device, at)? {
+        days.insert(day);
+    }
+    Ok(())
+}
+
+fn watch_successor_day(
+    conn: &Connection,
+    device: &str,
+    after: i64,
+) -> Result<Option<String>, StoreError> {
+    Ok(conn.prepare_cached(
+        "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1",
+    )?.query_row(params![device, after], |row| row.get(0)).optional()?)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
