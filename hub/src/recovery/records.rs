@@ -9,8 +9,10 @@
 //! [`chain_to_head`] rebuilds the chain for a trusted head by walking back from the head through
 //! each record's predecessor until it meets a record of the local (possibly rolled back) journal or
 //! genesis, then verifies the whole result against the head. A missing, unreadable or mismatched
-//! record holds. [`check_store`] holds when the store has a record of the head's identity that the
-//! verified chain does not contain, which means the authority itself is behind published history.
+//! record holds, and so does a local journal that extends beyond or beside the head: its extra
+//! records are never dropped. [`check_store`] verifies every replica against its name and the
+//! verified chain, and holds when the store has a record of the head's identity that the chain
+//! does not contain, which means the authority itself is behind published history.
 
 use super::{Journal, Record, TrustedHead, record_hash, valid_hash, verify_journal};
 use std::{
@@ -177,12 +179,16 @@ pub(crate) fn chain_to_head(
     };
     let dir = records_dir(deltas, false)?
         .ok_or_else(|| format!("replay record {} is missing", head.committed_hash))?;
-    // A local journal that does not parse contributes nothing; the store must then reach genesis.
-    let prefix: Vec<Record> = local
-        .and_then(|bytes| serde_json::from_slice::<Journal>(bytes).ok())
-        .filter(|journal| journal.version == 1)
-        .map(|journal| journal.records)
-        .unwrap_or_default();
+    // Without a local journal the store must reach genesis. One that does not parse holds: it
+    // may record history the authority lacks, and discarding it would be a silent truncation.
+    let prefix: Vec<Record> = match local {
+        None => Vec::new(),
+        Some(bytes) => serde_json::from_slice::<Journal>(bytes)
+            .ok()
+            .filter(|journal| journal.version == 1)
+            .map(|journal| journal.records)
+            .ok_or("the local replay journal is malformed; recovery is held")?,
+    };
     let index: HashMap<String, usize> = prefix
         .iter()
         .enumerate()
@@ -206,8 +212,20 @@ pub(crate) fn chain_to_head(
         tail.push(record);
     };
     tail.reverse();
+    // The local journal records history beyond (or beside) the authority head. Every caller passes
+    // a settled head with no outstanding prepare, so no extra record is one the abort path covers:
+    // dropping them could bring settled deletions back. Hold instead.
+    if keep < prefix.len() {
+        let last = &prefix[prefix.len() - 1];
+        return Err(format!(
+            "the local replay journal records history beyond the authority head: it reaches \
+             revision {} (generation {}) but the authority head is revision {} (generation {}); \
+             the authority or replay record store is older than the journal; restore both to at \
+             least the journal's revision before recovery",
+            last.revision, last.generation, head.revision, head.generation
+        ));
+    }
     let mut records = prefix;
-    records.truncate(keep);
     records.extend(tail);
     let bytes = serde_json::to_vec(&Journal {
         version: 1,
@@ -219,22 +237,36 @@ pub(crate) fn chain_to_head(
     Ok((journal, bytes))
 }
 
-/// Hold when the store holds a malformed record, or a record of the head's identity that the
-/// verified `chain` does not contain: published history the trusted head does not cover.
+/// Hold when the store holds a malformed or tampered record (every replica is read and must hash
+/// to its name and equal the chain's record of that name), or a record of the head's identity
+/// that the verified `chain` does not contain: published history the trusted head does not cover.
 pub(crate) fn check_store(deltas: &Path, head: &TrustedHead, chain: &Journal) -> Result<()> {
     let Some(dir) = records_dir(deltas, false)? else {
         return Ok(());
     };
-    let chained: HashSet<String> = chain.records.iter().map(record_hash).collect();
+    let chained: HashMap<String, &Record> = chain
+        .records
+        .iter()
+        .map(|record| (record_hash(record), record))
+        .collect();
     for entry in fs::read_dir(&dir).map_err(err)? {
         let name = entry.map_err(err)?.file_name();
         let Some(name) = name.to_str() else {
             return Err("unexpected file in the replay record store".into());
         };
-        if name.starts_with('.') || chained.contains(name) {
+        if name.starts_with('.') {
             continue;
         }
+        // Every replica must hash to its name, including those the local journal already covers.
         let record = read_record(&dir, name)?;
+        if let Some(chained) = chained.get(name) {
+            if record_bytes(&record)? != record_bytes(chained)? {
+                return Err(format!(
+                    "replay record {name} does not match its name in the verified chain"
+                ));
+            }
+            continue;
+        }
         if record.identity == head.identity {
             return Err(format!(
                 "replay record at revision {} is beyond or beside the authority head at revision {}",

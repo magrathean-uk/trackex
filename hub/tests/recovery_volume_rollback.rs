@@ -98,9 +98,8 @@ fn copy_private(from: &Path, to: &Path) {
     fs::set_permissions(to, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// Enrol, take a witnessed package, snapshot the database volume (database and journal), run
-/// later ingest, day delete and import undo, then restore the old volume.
-fn rolled_back() -> Fixture {
+/// Enrol, write an import run and take the witnessed package.
+fn base() -> (Fixture, PathBuf) {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "trackex-volume-rollback-{}",
         hub::auth::token::new_uuid()
@@ -128,7 +127,7 @@ fn rolled_back() -> Fixture {
         "bind = '127.0.0.1:8443'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
     )).unwrap();
     recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
-    let mut f = Fixture {
+    let f = Fixture {
         _scratch: scratch,
         config,
         database,
@@ -165,7 +164,13 @@ fn rolled_back() -> Fixture {
         &[Path::new("snapshot"), &output, Path::new("base")],
     )
     .unwrap();
+    (f, volume)
+}
 
+/// Enrol, take a witnessed package, snapshot the database volume (database and journal), run
+/// later ingest, day delete and import undo, then restore the old volume.
+fn rolled_back() -> Fixture {
+    let (mut f, volume) = base();
     // One revision after the package and before the volume snapshot.
     let (mut conn, mut witness) = open(&f);
     witness
@@ -327,4 +332,70 @@ fn a_replay_record_beyond_the_head_holds_staging() {
     let error = stage(&f, "beyond").unwrap_err();
     assert!(error.to_string().contains("beyond"), "{error}");
     assert!(!f.stages.join("beyond").exists());
+}
+
+#[test]
+fn a_tampered_replica_already_in_the_rolled_back_journal_holds_staging() {
+    let f = rolled_back();
+    // The genesis record is in the rolled-back journal's verified prefix, so the chain never
+    // needs the replica; it must still match its name.
+    let journal: recovery::Journal =
+        serde_json::from_slice(&fs::read(f.journal.join("journal.json")).unwrap()).unwrap();
+    let genesis = recovery::record_hash(&journal.records[0]);
+    let path = record_path(&f, &genesis);
+    let mut record: Record = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    record.digest = "0".repeat(64);
+    fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    let error = stage(&f, "tampered-prefix").unwrap_err();
+    assert!(error.to_string().contains("does not match"), "{error}");
+    assert!(!f.stages.join("tampered-prefix").exists());
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::DirBuilder::new().mode(0o700).create(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            copy_private(&entry.path(), &target);
+        }
+    }
+}
+
+#[test]
+fn an_authority_and_store_older_than_the_journal_hold_staging() {
+    let (f, volume) = base();
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)])
+        .unwrap();
+    drop(witness);
+    drop(conn);
+    // Back up the authority and the deltas root (with its records) before the deletion.
+    let saved_authority = volume.join("authority.json");
+    let saved_deltas = volume.join("deltas");
+    copy_private(&f.authority.join("authority.json"), &saved_authority);
+    copy_tree(&f.deltas, &saved_deltas);
+
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .delete_day(&mut conn, "delete-day-1", "1970-01-02")
+        .unwrap();
+    assert!(!points(&conn).contains(&("phone-fixture".to_owned(), DAY + 1)));
+    drop(witness);
+    drop(conn);
+
+    // The authority and deltas come back from before the settled deletion; the journal and
+    // database keep it.
+    copy_private(&saved_authority, &f.authority.join("authority.json"));
+    fs::remove_dir_all(&f.deltas).unwrap();
+    copy_tree(&saved_deltas, &f.deltas);
+    let error = stage(&f, "older-authority").unwrap_err();
+    assert!(
+        error.to_string().contains("beyond the authority head"),
+        "{error}"
+    );
+    assert!(!f.stages.join("older-authority").exists());
 }
