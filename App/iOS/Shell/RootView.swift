@@ -70,6 +70,7 @@ private struct MainTabs: View {
                     FeatureHost.entry(MapFeature.self, model.environment)
                         .environment(\.mapShellStatus, MapShellStatus(
                             outbox: model.outboxStatus, pairingLoss: model.router.pairingLoss,
+                            isPaired: model.router.isPaired,
                             notificationsAllowed: model.notificationAnswer != .refused))
                         .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
                         .overlay(alignment: .bottom) { MapPairCard(model: model) }

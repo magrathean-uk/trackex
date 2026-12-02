@@ -35,6 +35,7 @@ enum DayOrigin: Sendable, Equatable {
 struct MapShellStatus: Equatable, Sendable {
     var outbox: OutboxStatus?
     var pairingLoss: PairingLoss?
+    var isPaired = false
     var notificationsAllowed = true
 }
 

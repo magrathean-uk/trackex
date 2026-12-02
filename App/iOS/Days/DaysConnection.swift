@@ -74,9 +74,13 @@ enum DaysStateText {
 enum DaysUITest {
     static let argument = "-trackexUITestDays"
 
+    static var mode: DaysUITestHistory.Mode? {
+        UITestArguments.value(of: argument).flatMap(DaysUITestHistory.Mode.init(rawValue:))
+    }
+
     /// The history Days reads: `base`, or the override's stand-in.
     static func history(_ base: any HistoryReading) -> any HistoryReading {
-        guard let raw = UITestArguments.value(of: argument), let mode = DaysUITestHistory.Mode(rawValue: raw) else { return base }
+        guard let mode else { return base }
         return DaysUITestHistory(base: base, mode: mode)
     }
 }
