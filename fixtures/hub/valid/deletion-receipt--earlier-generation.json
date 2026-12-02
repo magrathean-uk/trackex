@@ -1,0 +1,9 @@
+{
+  "recovery_id": "00000000-0000-4000-8000-000000000001",
+  "operation_id": "delete-1",
+  "generation": 1,
+  "revision": 10,
+  "removed": 3,
+  "suppressed": 4,
+  "kept": 2
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GET /v1/history/deletions/{operation_id} aggregate receipt",
+  "type": "object",
+  "properties": {
+    "recovery_id": { "$ref": "defs.schema.json#/$defs/uuid" },
+    "operation_id": { "type": "string", "pattern": "^[A-Za-z0-9-]{1,64}$" },
+    "generation": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9223372036854775807 },
+    "removed": { "$ref": "defs.schema.json#/$defs/count" },
+    "suppressed": { "$ref": "defs.schema.json#/$defs/count" },
+    "kept": { "$ref": "defs.schema.json#/$defs/count" }
+  },
+  "required": ["recovery_id", "operation_id", "generation", "revision", "removed", "suppressed", "kept"],
+  "additionalProperties": false
+}

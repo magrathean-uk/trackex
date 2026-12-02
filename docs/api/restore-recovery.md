@@ -1,6 +1,6 @@
 # Hub restore recovery contract
 
-W08 design and acceptance contract for W09 (hub) and W10 (phone). The current v1 implementation and backups do not provide this protocol.
+Recovery-aware v1 serving uses the managed `[recovery]` configuration. The legacy v1 service and flat backups have no independent recovery authority. This contract covers the Hub and phone acceptance for W09 and W10.
 
 ## Identity and durable state
 
@@ -29,5 +29,13 @@ For the W09/W10 wire contract, a recovery-aware client opts in with `Trackex-Rec
 - On successful deletion include the stable receipt ID and applied revision alongside the new metadata and existing result counts. Authenticated `GET /v1/history/deletions/{operation_id}` in the current verified generation returns the journal-backed applied generation, revision and result for a settled operation under that recovery identity. It exposes no keys or deletion geometry. An unknown operation returns 404 `not_found`, which leaves its outcome unproven. Receipt queries stay held with other history operations during quarantine.
 - A supported phone persists the highest validated generation per recovery identity independently of cached pages. Hold hub-derived Days, detail, candidate matches, tiled and untiled maps, including offline fallback, until their recovery metadata is verified in the current session. When offline or if continuity is unknown, show a held-history reason and allow only independently safe local or pending history with current deletion rules applied. On a generation change invalidate hub caches, reject in-flight stale replies, revalidate receipt status against journal-backed results and then fetch unsuppressed history afresh. Older clients can retain bytes already delivered while disconnected. They cannot resume against the recovered generation until upgraded.
 - Keep queued operations and their original keys and cutoffs across re-pairing. Reconcile a previously attempted mutation by its stable ID with the original receipt, or replay its exact authorised effects using that boundary when proven safe. If neither is possible, keep it queued or quarantined for bounded reconciliation. For example, a new visit recorded after validating the recovered generation can be submitted under that generation after local deletion checks. A creation timestamp alone cannot admit an older pending upload. A legacy count or phone acknowledgement time cannot confirm a deletion across a generation change. No automatic resubmission of a broad historical delete or blind re-keying of queued points.
+
+### Managed response shapes
+
+The [status body](schemas/history-status.schema.json) copies the identity, generation and revision from the three response headers. The [aggregate deletion receipt](schemas/deletion-receipt.schema.json) gives the operation's original generation and revision. Its response headers continue to describe the current boundary and can be newer than the receipt.
+
+Managed requests currently get a fresh body after validator admission. The ordinary geometry ETag does not bind the recovery generation.
+
+Use `Trackex-Operation-Id` for history writes. A managed mutation acknowledges `receipt_id` and `applied_revision`. Ingest gives `received`, `added`, `dropped_deleted` and `breaks` with `result`. Day and area deletion report `deleted` and `suppressed`. Import undo reports `deleted`, `kept` and `suppressed`.
 
 See the [maintenance restore guidance](../hub/maintenance.md#restore) and the [existing v1 interfaces](hub-v1.md).
