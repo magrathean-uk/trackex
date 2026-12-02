@@ -12,7 +12,7 @@ enum Schema {
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
         "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
-        "0024-recovery-deletes"
+        "0024-recovery-deletes", "0025-watch-privacy-gaps"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -290,6 +290,7 @@ enum Schema {
         registerOutboxMigrations(&m)
         registerIdentityAndPurgeMigrations(&m)
         registerRecoveryDeleteMigration(&m)
+        registerWatchPrivacyGapMigration(&m)
         return m
     }
 }

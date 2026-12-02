@@ -201,9 +201,7 @@ public struct GRDBPointSink: PointSink {
         try store.step(.pendingRowsWritten)
         try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
 
-        for gap in areaGaps {
-            try Self.breakAfter(gap, state: &state, db)
-        }
+        try Self.applyAreaGaps(areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
         try FilterStateRows.save(state, stream: stream, db)
         try store.step(.filterStateWritten)
     }

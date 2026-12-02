@@ -25,6 +25,20 @@ extension GRDBPointSink {
         return (kept, gaps + open.values)
     }
 
+    static func applyAreaGaps(
+        _ gaps: [Point], watchInstall: String?, state: inout ZoneFilterState, receipt: inout PointSinkReceipt, _ db: Database
+    ) throws {
+        for gap in gaps {
+            if gap.source == .watch, let watchInstall {
+                if try WatchPrivacyGapRows.record(install: watchInstall, after: gap.timestamp.storeMilliseconds, db) {
+                    receipt.queuedGapCarrier = true
+                }
+            } else {
+                try breakAfter(gap, state: &state, db)
+            }
+        }
+    }
+
     /// A point an area tombstone dropped lay between its neighbours, and the hub never saw it, so the next point
     /// of its source must start a new segment or the hub joins the two across the deleted area (#19): the
     /// stream's held point when that comes first (it is stored by a later commit), otherwise the next stored

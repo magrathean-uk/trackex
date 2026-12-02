@@ -38,10 +38,11 @@ extension PhoneStore {
     /// Every point with a pending-upload row, in commit order.
     public func pendingPoints() async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id
                 """).map(PointRows.point)
+            return try WatchPrivacyGapRows.apply(to: points, db)
         }
     }
 
@@ -49,20 +50,22 @@ extension PhoneStore {
     /// bounded so an offline import of millions of points is never read for a draw.
     public func recentPendingPoints(limit: Int) async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id DESC LIMIT ?
                 """, arguments: [max(0, limit)]).map(PointRows.point).reversed()
+            return try WatchPrivacyGapRows.apply(to: Array(points), db)
         }
     }
 
     /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
     public func pendingPoints(on day: LocalDay) async throws -> [Point] {
         try await writer.read { db in
-            try Row.fetchAll(db, sql: """
+            let points = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 WHERE point.day = ? ORDER BY point.id
                 """, arguments: [day.description]).map(PointRows.point)
+            return try WatchPrivacyGapRows.apply(to: points, db)
         }
     }
 
@@ -82,15 +85,30 @@ extension PhoneStore {
     public func withCurrentBatch<T>(
         _ id: Int64, _ body: ([Point]) throws -> T
     ) throws -> T {
+        try withCurrentBatchAndWatchGaps(id) { points, _ in try body(points) }
+    }
+
+    /// Reads the gap markers and their matching safe carrier points under the handoff write lock.
+    public func withCurrentBatchAndWatchGaps<T>(
+        _ id: Int64, _ body: ([Point], [WatchPrivacyGap]) throws -> T
+    ) throws -> T {
         let nowMs = clock().storeMilliseconds
         return try writer.write { db in
             try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
-            let result = try body(Self.batchUpload(id, db))
+            let points = try Self.batchUpload(id, db)
+            let gaps = try WatchPrivacyGapRows.pending(for: points, db)
+            let submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
+            let result = try body(points, submitted)
             try Self.markHandedOff(id, db)
             return result
         }
+    }
+
+    /// A preliminary handoff decision; the transport reads again inside the handoff transaction.
+    public func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
+        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db) }
     }
 
     /// A transport that finished without the hub confirming the batch (a failed in-process send, a background task that
@@ -270,7 +288,7 @@ extension PhoneStore {
     }
 
     /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state.
-    public func acknowledgeBatch(_ id: Int64) async throws {
+    public func acknowledgeBatch(_ id: Int64, watchPrivacyGaps: [WatchPrivacyGap] = []) async throws {
         let nowMs = clock().storeMilliseconds
         try await writer.write { db in
             try db.execute(
@@ -280,7 +298,15 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            let unsent = try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db)
+            for gap in watchPrivacyGaps {
+                try db.execute(sql: "UPDATE watch_privacy_gap SET pending = 0 WHERE watch_install = ? AND after_ms = ?",
+                               arguments: [gap.deviceID, gap.afterMilliseconds])
+            }
             try db.execute(sql: "DELETE FROM pending_upload WHERE batch_id = ?", arguments: [id])
+            for gap in unsent where !watchPrivacyGaps.contains(gap) {
+                _ = try WatchPrivacyGapRows.queueCarrier(install: gap.deviceID, after: gap.afterMilliseconds, db)
+            }
         }
     }
 
