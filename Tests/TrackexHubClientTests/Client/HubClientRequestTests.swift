@@ -111,7 +111,7 @@ struct HubClientRequestTests {
         let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
         await outbox.flush()
 
-        #expect(stub.requests.map(\.path) == ["/v1/pair", "/v1/history/status"])
+        #expect(stub.requests.map(\.path) == ["/v1/pair", "/v1/history/status", "/v1/history/status"])
         #expect(try await store.operations().first?.errorCode == "input_recovery_unproved")
         #expect(try await store.pendingPoints().count == 1)
     }

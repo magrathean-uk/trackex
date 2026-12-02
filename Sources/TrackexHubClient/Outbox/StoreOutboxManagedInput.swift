@@ -35,11 +35,11 @@ extension StoreOutbox {
 
     private func reconcileManagedInput(_ operation: Int64) async throws {
         let previous = try await store.managedInputAttempt(for: operation)
-        if previous == nil, try await store.managedInputPosition(for: operation) == nil {
-            return try await quarantineUnprovedInput(operation)
-        }
         guard case .managed(let current) = try await hub.historyStatus() else {
             return try await quarantineUnprovedInput(operation)
+        }
+        if previous == nil, let acceptance = await hub.inputAcceptance(), acceptance.position == current {
+            try await store.bindUnpositionedInput(operation, acceptance: acceptance)
         }
         if let previous {
             guard previous.position.identity == current.identity else {
