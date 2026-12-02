@@ -50,6 +50,9 @@ pub struct FlagChange {
 #[derive(Clone, Debug)]
 pub enum Effects {
     Activation,
+    /// An in-place schema upgrade that kept the logical history. The staged copy is already at
+    /// this build's schema, so it changes no row; its digest is still checked.
+    Migration,
     Deletion {
         removals: Vec<Removal>,
         suppress: Vec<Key>,
@@ -103,7 +106,7 @@ fn flags(tx: &Transaction<'_>, changes: &[FlagChange]) -> Result<()> {
 }
 fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
     match effects {
-        Effects::Activation => {}
+        Effects::Activation | Effects::Migration => {}
         Effects::Deletion {
             removals,
             suppress,
@@ -265,6 +268,17 @@ pub fn stage_witnessed(
                 flags: delta.flags.iter().map(receipt_flag).collect(),
                 watch_privacy_gaps: delta.watch_privacy_gaps,
             }
+        } else if let Some(receipt) = &record.migration_receipt {
+            // Staging migrates the copied image before replay and requires the base digest to
+            // survive that, so a digest-transforming upgrade cannot be replayed in the chain.
+            if !receipt.transforms.is_empty() {
+                return Err(
+                    "a schema upgrade that transformed the witnessed history cannot be \
+                            replayed; stage from a package taken after it"
+                        .into(),
+                );
+            }
+            Effects::Migration
         } else if record.generation != generation {
             // Journal verification already requires a one-step generation bump with unchanged history.
             Effects::Activation

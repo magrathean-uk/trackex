@@ -24,6 +24,44 @@ pub const MIGRATIONS: &[&str] = &[
 /// The schema version this build writes and reads.
 pub const LATEST: u32 = MIGRATIONS.len() as u32;
 
+/// How a migration may change the witnessed logical digest of a managed history.
+#[derive(Clone, Copy, Debug)]
+pub enum DigestRule {
+    /// The logical history (points, deletion keys and Watch gap markers) digests exactly as
+    /// before the migration.
+    Unchanged,
+    /// The migration rewrites digested rows. The function computes, from the state before the
+    /// migration and inside the same transaction, the exact logical digest expected after it.
+    Transform(fn(&Connection) -> rusqlite::Result<String>),
+}
+
+/// One migration as a managed hub applies it: its SQL and its declared digest rule.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub sql: &'static str,
+    pub digest: DigestRule,
+}
+
+/// The declared digest rule of migration `version` (1-based). Every released migration keeps the
+/// logical history unchanged; a migration that rewrites digested rows must declare its
+/// [`DigestRule::Transform`] here, or a managed `migrate` refuses it and rolls back.
+pub fn digest_rule(version: u32) -> DigestRule {
+    debug_assert!(version >= 1 && version <= LATEST);
+    DigestRule::Unchanged
+}
+
+/// Every migration with its digest rule, in order: step `n` (0-based) moves `user_version` from
+/// `n` to `n + 1`.
+pub fn steps() -> Vec<Step> {
+    (1..=LATEST)
+        .zip(MIGRATIONS)
+        .map(|(version, sql)| Step {
+            sql,
+            digest: digest_rule(version),
+        })
+        .collect()
+}
+
 /// Reads `PRAGMA user_version`.
 pub fn version(conn: &Connection) -> Result<u32, StoreError> {
     Ok(conn.pragma_query_value(None, "user_version", |row| row.get(0))?)

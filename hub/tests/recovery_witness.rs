@@ -221,6 +221,7 @@ fn pending_requires_prepare_and_exact_committed_state() {
         receipt: None,
         deletion_receipt: None,
         input_receipt: None,
+        migration_receipt: None,
     };
     let mut held = old.clone();
     held.journal_tip = record_hash(&p);
@@ -292,6 +293,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         receipt: None,
         deletion_receipt: None,
         input_receipt: None,
+        migration_receipt: None,
     };
     let c = Record {
         identity: p.identity.clone(),
@@ -303,6 +305,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         receipt: None,
         deletion_receipt: None,
         input_receipt: None,
+        migration_receipt: None,
     };
     let mut held = old;
     held.journal_tip = record_hash(&p);

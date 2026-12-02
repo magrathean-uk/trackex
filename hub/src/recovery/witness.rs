@@ -8,9 +8,11 @@
 //! exact independently reserved candidate is published and its journal commit is durable.
 
 use super::{
-    ChainTip, ChangeCapture, DeletionReceiptSummary, Held, Journal, Record, RecordState,
-    StateAccumulator, TrustedHead, admit, hex, logical_digest, record_hash, verify_journal,
+    ChainTip, ChangeCapture, DeletionReceiptSummary, Held, Journal, MigrationReceipt, Record,
+    RecordState, StateAccumulator, TrustedHead, admit, hex, logical_digest, record_hash,
+    state_accumulator, verify_journal,
 };
+use crate::store::migrations::{self, DigestRule};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -522,6 +524,7 @@ impl Witness {
             receipt: None,
             deletion_receipt: None,
             input_receipt: None,
+            migration_receipt: None,
         };
         let hash = record_hash(&genesis);
         let head = TrustedHead {
@@ -663,6 +666,7 @@ impl Witness {
             receipt: None,
             deletion_receipt: None,
             input_receipt: None,
+            migration_receipt: None,
         };
         let hash = record_hash(&genesis);
         let head = TrustedHead {
@@ -749,6 +753,116 @@ impl Witness {
             self.resume_inner(conn, true)
         } else {
             self.resume_inner(conn, false)
+        }
+    }
+
+    /// Offline in-place schema upgrade of a managed database (`trackex-hub migrate`), with the
+    /// service stopped and this witness lock held. See [`Witness::migrate_with`].
+    pub fn migrate_schema(&mut self, conn: &mut Connection) -> Result<Option<TrustedHead>> {
+        self.migrate_with(conn, &migrations::steps())
+    }
+
+    /// Prove the journal against the independent authority and SQLite's marker and full logical
+    /// digest, then apply every pending step in one SQLite transaction and publish it as one
+    /// ordinary witnessed revision with a [`MigrationReceipt`], through the same prepare, commit
+    /// and settle window as any other revision. Identity, generation, paired devices, invitations
+    /// and the hub secret are kept. After each step the logical digest is rescanned in full and
+    /// must equal the digest before it, or the digest the step's declared transform predicts;
+    /// anything else returns an error before anything is published, and the rollback leaves the
+    /// database at its old schema and witnessed revision. `None` when the schema is current.
+    pub(crate) fn migrate_with(
+        &mut self,
+        conn: &mut Connection,
+        steps: &[migrations::Step],
+    ) -> Result<Option<TrustedHead>> {
+        self.check_db(conn)?;
+        self.forget();
+        let target = u32::try_from(steps.len()).map_err(err)?;
+        if self.read_authority()?.activation.is_some() {
+            return Err(err(
+                "restore activation requires `recovery resume-activation`",
+            ));
+        }
+        let Proved {
+            head,
+            journal: verified,
+            state,
+        } = self.prove(conn)?;
+        let file = file_id(&self.db_path)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let from: u32 = tx
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(err)?;
+        if from > target {
+            return Err(err(format!(
+                "database schema version {from} is newer than this build ({target})"
+            )));
+        }
+        if from == target {
+            return Ok(None);
+        }
+        let revision = head
+            .revision
+            .checked_add(1)
+            .filter(|v| *v <= i64::MAX as u64)
+            .ok_or_else(|| err("revision exhausted"))?;
+        let predecessor_digest = verified.tip.last().digest.clone();
+        let mut digest = state.digest();
+        let mut transforms = Vec::new();
+        for (to, step) in (1..=target).zip(steps).skip(from as usize) {
+            let expected = match step.digest {
+                DigestRule::Unchanged => digest.clone(),
+                DigestRule::Transform(expect) => expect(&tx).map_err(err)?,
+            };
+            tx.execute_batch(step.sql).map_err(err)?;
+            tx.pragma_update(None, "user_version", to).map_err(err)?;
+            let after = logical_digest(&tx).map_err(err)?;
+            if after != expected {
+                return Err(err(format!(
+                    "migration {to} changed the witnessed history beyond its declared digest \
+                     rule; nothing was changed and the schema stays at version {from}"
+                )));
+            }
+            if after != digest {
+                transforms.push(to);
+            }
+            digest = after;
+        }
+        let next_state = state_accumulator(&tx).map_err(err)?;
+        if next_state.digest() != digest {
+            return Err(err("migrated digest unstable"));
+        }
+        let changed = tx.execute(
+            "UPDATE recovery_state SET revision=?1,digest=?2 WHERE singleton=1 AND identity=?3 AND generation=?4 AND revision=?5 AND digest=?6",
+            rusqlite::params![revision as i64, &digest, &head.identity, head.generation as i64, head.revision as i64, &predecessor_digest],
+        ).map_err(err)?;
+        if changed != 1 {
+            return Err(err("predecessor marker changed"));
+        }
+        let mark = super::history_mark(&tx);
+        let prepare = Record {
+            identity: head.identity.clone(),
+            generation: head.generation,
+            revision,
+            predecessor: Some(head.committed_hash.clone()),
+            digest,
+            state: RecordState::Prepared,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+            migration_receipt: Some(MigrationReceipt {
+                from,
+                to: target,
+                transforms,
+            }),
+        };
+        match self.publish_issued(tx, file, mark, verified, &prepare, &head, next_state) {
+            Ok(settled) => Ok(Some(settled)),
+            Err((error, recover)) => self
+                .settle_unpublished(conn, &prepare, error, recover)
+                .map(Some),
         }
     }
 
@@ -928,6 +1042,7 @@ impl Witness {
                 receipt: None,
                 deletion_receipt: None,
                 input_receipt: None,
+                migration_receipt: None,
             };
             let mut held = previous.clone();
             held.journal_tip = record_hash(&prepare);
@@ -1197,7 +1312,26 @@ impl Witness {
             receipt,
             deletion_receipt,
             input_receipt,
+            migration_receipt: None,
         };
+        match self.publish_issued(tx, file, mark, verified, &prepare, &head, next_state) {
+            Ok(settled) => Ok(settled),
+            Err((error, recover)) => self.settle_unpublished(conn, &prepare, error, recover),
+        }
+    }
+
+    /// Publish a revision prepared in `tx` and refill the cache after its durable commit.
+    #[allow(clippy::too_many_arguments)]
+    fn publish_issued(
+        &mut self,
+        tx: Transaction<'_>,
+        file: (u64, u64),
+        mark: Option<(i64, i64)>,
+        verified: Arc<VerifiedJournal>,
+        prepare: &Record,
+        head: &TrustedHead,
+        next_state: StateAccumulator,
+    ) -> std::result::Result<TrustedHead, (Error, bool)> {
         // Nothing cached may outlive a publication that does not finish.
         self.forget();
         let mut journal = Journal {
@@ -1207,26 +1341,32 @@ impl Witness {
         journal.records.extend_from_slice(&verified.journal.records);
         let tip = verified.tip.clone();
         drop(verified);
-        let (error, recover) = match self.publish_revision(tx, &mut journal, &prepare, &head) {
-            Ok((settled, bytes)) => {
-                self.remember_published(
-                    file, mark, journal, bytes, tip, &prepare, &settled, next_state,
-                );
-                return Ok(settled);
-            }
-            Err(failure) => failure,
-        };
-        // The transaction has been dropped (rolled back unless SQLite committed it). Nothing was
-        // acknowledged, so settle the pending prepare now rather than holding the hub: commit it
-        // when SQLite holds it, or abort it when SQLite still holds the exact predecessor.
+        let (settled, bytes) = self.publish_revision(tx, &mut journal, prepare, head)?;
+        self.remember_published(
+            file, mark, journal, bytes, tip, prepare, &settled, next_state,
+        );
+        Ok(settled)
+    }
+
+    /// After a failed publication the transaction has been dropped (rolled back unless SQLite
+    /// committed it). Nothing was acknowledged, so settle the pending prepare now rather than
+    /// holding the hub: commit it when SQLite holds it, or abort it when SQLite still holds the
+    /// exact predecessor. An aborted revision returns the original error.
+    fn settle_unpublished(
+        &mut self,
+        conn: &mut Connection,
+        prepare: &Record,
+        error: Error,
+        recover: bool,
+    ) -> Result<TrustedHead> {
         if recover {
             let ours = self
                 .read_authority()
                 .ok()
                 .and_then(|authority| authority.pending)
-                .is_some_and(|pending| record_hash(&pending) == record_hash(&prepare));
+                .is_some_and(|pending| record_hash(&pending) == record_hash(prepare));
             if ours {
-                // This call published the input delta before the prepare existed.
+                // The writer published any input delta before the prepare existed.
                 match self.settle_pending(conn, true) {
                     Ok(Settlement::Committed(settled)) => return Ok(settled),
                     Ok(Settlement::Aborted(_)) => {}
@@ -1422,6 +1562,7 @@ impl Witness {
             receipt: None,
             deletion_receipt: None,
             input_receipt: None,
+            migration_receipt: None,
         };
         // Only the prepare, or the prepare and this exact abort, may follow the predecessor.
         let abort_written = match tail.as_slice() {
@@ -2095,6 +2236,7 @@ fn committed(p: &Record) -> Record {
         receipt: p.receipt.clone(),
         deletion_receipt: p.deletion_receipt.clone(),
         input_receipt: p.input_receipt.clone(),
+        migration_receipt: p.migration_receipt.clone(),
     }
 }
 fn settled(c: &Record) -> TrustedHead {

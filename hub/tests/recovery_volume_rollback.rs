@@ -319,6 +319,7 @@ fn a_replay_record_beyond_the_head_holds_staging() {
         receipt: None,
         deletion_receipt: None,
         input_receipt: None,
+        migration_receipt: None,
     };
     let path = record_path(&f, &recovery::record_hash(&beyond));
     fs::write(&path, serde_json::to_vec(&beyond).unwrap()).unwrap();

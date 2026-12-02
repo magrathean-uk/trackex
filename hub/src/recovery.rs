@@ -17,6 +17,8 @@ pub mod witness;
 mod crash_tests;
 #[cfg(all(test, unix))]
 mod digest_tests;
+#[cfg(all(test, unix))]
+mod migrate_tests;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
@@ -59,6 +61,8 @@ pub struct Record {
     pub deletion_receipt: Option<DeletionReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_receipt: Option<InputReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_receipt: Option<MigrationReceipt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -93,6 +97,20 @@ pub struct DeletionReceipt {
     pub removed: Vec<PointKey>,
     pub suppressed: Vec<PointKey>,
     pub flags: Vec<UndoFlag>,
+}
+
+/// An in-place schema upgrade of a managed database (`trackex-hub migrate`), witnessed as one
+/// revision under the same identity and generation. It carries no operation ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MigrationReceipt {
+    /// `PRAGMA user_version` before the revision.
+    pub from: u32,
+    /// `PRAGMA user_version` after the revision.
+    pub to: u32,
+    /// The migrations whose declared digest transform changed the logical digest, ascending.
+    /// Empty when the logical history is unchanged, which the chain then enforces.
+    pub transforms: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,6 +516,8 @@ pub(crate) struct ChainTip {
     last: Record,
     last_hash: String,
     operation_ids: std::collections::HashSet<String>,
+    /// The schema version the last witnessed migration left, when one is in the chain.
+    schema: Option<u32>,
 }
 
 fn check_trusted(trusted: &TrustedHead) -> Result<(), Held> {
@@ -544,6 +564,7 @@ impl ChainTip {
         if genesis.receipt.is_some()
             || genesis.deletion_receipt.is_some()
             || genesis.input_receipt.is_some()
+            || genesis.migration_receipt.is_some()
         {
             return Err(Held::InvalidChain);
         }
@@ -551,6 +572,7 @@ impl ChainTip {
             last: genesis.clone(),
             last_hash: record_hash(genesis),
             operation_ids: std::collections::HashSet::new(),
+            schema: None,
         })
     }
 
@@ -580,9 +602,29 @@ impl ChainTip {
                 && (prepare.digest != last.digest
                     || prepare.receipt.is_some()
                     || prepare.deletion_receipt.is_some()
-                    || prepare.input_receipt.is_some())
+                    || prepare.input_receipt.is_some()
+                    || prepare.migration_receipt.is_some())
             {
                 return Err(Held::InvalidChain);
+            }
+            if let Some(receipt) = &prepare.migration_receipt {
+                // A schema upgrade keeps the logical history unless it declares the migrations
+                // whose transform changed it, and it follows the previous witnessed upgrade.
+                let declared_valid = receipt
+                    .transforms
+                    .iter()
+                    .all(|v| receipt.from < *v && *v <= receipt.to)
+                    && receipt.transforms.windows(2).all(|w| w[0] < w[1]);
+                if prepare.receipt.is_some()
+                    || prepare.deletion_receipt.is_some()
+                    || prepare.input_receipt.is_some()
+                    || receipt.from >= receipt.to
+                    || !declared_valid
+                    || (receipt.transforms.is_empty() && prepare.digest != last.digest)
+                    || self.schema.is_some_and(|schema| schema != receipt.from)
+                {
+                    return Err(Held::InvalidChain);
+                }
             }
             if let Some(receipt) = &prepare.receipt {
                 if !crate::store::points::is_run_token(&receipt.operation_id)
@@ -645,6 +687,7 @@ impl ChainTip {
                         || commit.receipt != prepare.receipt
                         || commit.deletion_receipt != prepare.deletion_receipt
                         || commit.input_receipt != prepare.input_receipt
+                        || commit.migration_receipt != prepare.migration_receipt
                         || commit.digest != prepare.digest
                         || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
                     {
@@ -661,6 +704,7 @@ impl ChainTip {
                         || commit.receipt.is_some()
                         || commit.deletion_receipt.is_some()
                         || commit.input_receipt.is_some()
+                        || commit.migration_receipt.is_some()
                         || commit.predecessor.as_deref() != Some(prepare_hash.as_str())
                     {
                         return Err(Held::InvalidChain);
@@ -671,6 +715,11 @@ impl ChainTip {
                     }
                 }
                 RecordState::Prepared => return Err(Held::InvalidChain),
+            }
+            if let (RecordState::Committed, Some(receipt)) =
+                (&commit.state, &commit.migration_receipt)
+            {
+                self.schema = Some(receipt.to);
             }
             self.last = commit.clone();
             self.last_hash = record_hash(commit);
