@@ -18,7 +18,7 @@ extension RouteTileStore {
         } catch let error as HubError where error.holdsRecoveredHistory {
             return .held(RouteTileRecoveryHold(error))
         } catch let error as HubError {
-            let stillManaged = previouslyManaged || (await managedHistoryKnown())
+            let stillManaged = previouslyManaged ? true : await managedHistoryKnown()
             guard !stillManaged else { return .held(.cannotVerify) }
             switch error {
             case .unreachable, .notPaired, .unauthorized, .pinMismatch, .server:
