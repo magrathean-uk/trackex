@@ -492,6 +492,11 @@ fn value<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 
+/// The canonical authorised revision of a managed day or area deletion.
+pub(crate) fn authorised_revision(headers: &HeaderMap) -> Option<u64> {
+    value(headers, HISTORY_REVISION).and_then(canonical_revision)
+}
+
 pub(crate) fn operation_id(headers: &HeaderMap) -> Option<String> {
     value(headers, OPERATION_ID).map(str::to_owned)
 }
@@ -635,13 +640,15 @@ pub(crate) async fn admit_request(
         }
 
         if is_history_mutation(&method, &path) {
-            // Day and area predicates have no measurement-time cutoff. The admitted revision is the
-            // cutoff, so another writer cannot add a later visit between authorisation and application.
+            // Day and area predicates have no measurement-time cutoff. They name the revision the
+            // owner authorised; the witness keeps every point input revisions after it inserted
+            // (except the caller's listed own batches), and refuses a revision ahead of the head
+            // only after a same-ID retry has had its stored receipt.
             if method == Method::DELETE || path == "/v1/points/delete-area" {
                 let Some(revision) = value(request.headers(), HISTORY_REVISION) else {
                     return held("an authorised history revision is required for this deletion");
                 };
-                if canonical_revision(revision) != Some(head.revision) {
+                if canonical_revision(revision).is_none() {
                     return changed();
                 }
             }

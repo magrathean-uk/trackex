@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "POST /v1/points/delete-area managed request",
+  "type": "object",
+  "properties": {
+    "lat": { "$ref": "defs.schema.json#/$defs/latitude" },
+    "lon": { "$ref": "defs.schema.json#/$defs/longitude" },
+    "radius_m": { "$ref": "defs.schema.json#/$defs/radius_m" },
+    "own_operations": { "$ref": "defs.schema.json#/$defs/own_operations" }
+  },
+  "required": ["lat", "lon", "radius_m"],
+  "additionalProperties": false
+}

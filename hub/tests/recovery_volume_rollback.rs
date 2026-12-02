@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use hub::api::delete_keys::KeySet;
 use hub::cli;
-use hub::recovery::{self, Record, RecordState, TrustedHead, witness::Witness};
+use hub::recovery::witness::{DeletionAuthorisation, Witness};
+use hub::recovery::{self, Record, RecordState, TrustedHead};
 use hub::store::points::{NewPoint, Source, insert_point};
 use rusqlite::Connection;
 
@@ -398,4 +399,76 @@ fn an_authority_and_store_older_than_the_journal_hold_staging() {
         "{error}"
     );
     assert!(!f.stages.join("older-authority").exists());
+}
+
+/// H3: a day delete authorised at an older revision keeps another writer's later fix and removes
+/// the listed own batch. After a volume rollback the staged history reproduces that exact result
+/// from the recorded removals, not by rerunning the predicate.
+#[test]
+fn an_authorised_delete_restages_exactly_after_a_volume_rollback() {
+    let (mut f, volume) = base();
+    let (mut conn, mut witness) = open(&f);
+    let authorised = witness
+        .accept_input(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)])
+        .unwrap()
+        .revision;
+    drop(witness);
+    drop(conn);
+    let saved_db = volume.join("db.sqlite");
+    let saved_journal = volume.join("journal.json");
+    copy_private(&f.database, &saved_db);
+    copy_private(&f.journal.join("journal.json"), &saved_journal);
+
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .accept_input(
+            &mut conn,
+            &f.deltas,
+            "input-other",
+            &[point("watch-fixture", Source::Watch, DAY + 5_000, None)],
+        )
+        .unwrap();
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-own", &[phone(DAY + 9_000)])
+        .unwrap();
+    let authorisation =
+        DeletionAuthorisation::new(authorised, vec!["input-own".to_owned()]).unwrap();
+    let receipt = witness
+        .delete_day_authorised(&mut conn, "delete-day-1", "1970-01-02", &authorisation)
+        .unwrap();
+    assert_eq!(receipt.cutoff, authorised + 2);
+    assert_eq!(receipt.removed.len(), 2);
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-3", &[phone(4 * DAY + 1)])
+        .unwrap();
+    f.head = witness.read(&mut conn).unwrap();
+    f.digest = recovery::logical_digest(&conn).unwrap();
+    f.points = points(&conn);
+    assert_eq!(
+        f.points,
+        [
+            ("import".to_owned(), 1_000),
+            ("import".to_owned(), 2_000),
+            ("import".to_owned(), 3 * DAY + 1_000),
+            ("phone-fixture".to_owned(), 4 * DAY + 1),
+            ("watch-fixture".to_owned(), DAY + 5_000),
+        ]
+    );
+    // Same ID and authorisation: the original receipt, not a second application.
+    assert_eq!(
+        witness
+            .delete_day_authorised(&mut conn, "delete-day-1", "1970-01-02", &authorisation)
+            .unwrap(),
+        receipt
+    );
+    drop(witness);
+    drop(conn);
+
+    copy_private(&saved_db, &f.database);
+    copy_private(&saved_journal, &f.journal.join("journal.json"));
+    assert!(recovery(&f.config, &[Path::new("status")]).is_err());
+    stage(&f, "restored").unwrap();
+    let staged = Connection::open(f.stages.join("restored/staged.sqlite")).unwrap();
+    assert_eq!(recovery::logical_digest(&staged).unwrap(), f.digest);
+    assert_eq!(points(&staged), f.points, "exact authorised result");
 }

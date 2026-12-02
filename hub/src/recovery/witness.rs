@@ -1805,7 +1805,8 @@ impl Witness {
         outcome.ok_or_else(|| err("missing input receipt"))
     }
 
-    /// Capture a day deletion against the witnessed state using a stable caller operation ID.
+    /// Capture a day deletion at the current witnessed head using a stable caller operation ID.
+    /// Offline and test callers only; the managed route uses [`Witness::delete_day_authorised`].
     pub fn delete_day(
         &mut self,
         conn: &mut Connection,
@@ -1815,37 +1816,66 @@ impl Witness {
         if crate::geo::parse_date(day).is_none() {
             return Err(err("invalid day"));
         }
-        let digest = request_digest(b"day", day.as_bytes());
-        self.delete_with_proof(conn, operation_id, &digest, |tx| {
-            crate::api::delete::delete_day_tx(tx, day)
+        let request = DeletionRequest {
+            digest: request_digest(b"day", day.as_bytes()),
+            legacy: None,
+            authorisation: None,
+        };
+        self.delete_with_proof(conn, operation_id, &request, |tx, protected| {
+            crate::api::delete::delete_day_tx(tx, day, protected)
         })
     }
 
-    /// Capture an area deletion without retaining its circle in the independent journal.
+    /// Capture a day deletion the owner authorised at `authorisation.revision`: points inserted by
+    /// input revisions after it survive, except those of the listed own operations.
+    pub fn delete_day_authorised(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        day: &str,
+        authorisation: &DeletionAuthorisation,
+    ) -> Result<super::DeletionReceipt> {
+        if crate::geo::parse_date(day).is_none() {
+            return Err(err("invalid day"));
+        }
+        let request = DeletionRequest::authorised(b"day", day.as_bytes(), authorisation);
+        self.delete_with_proof(conn, operation_id, &request, |tx, protected| {
+            crate::api::delete::delete_day_tx(tx, day, protected)
+        })
+    }
+
+    /// Capture an area deletion at the current witnessed head without retaining its circle in the
+    /// independent journal. Offline and test callers only; the managed route uses
+    /// [`Witness::delete_area_authorised`].
     pub fn delete_area(
         &mut self,
         conn: &mut Connection,
         operation_id: &str,
         circle: &crate::api::delete::Circle,
     ) -> Result<super::DeletionReceipt> {
-        if !(-90.0..=90.0).contains(&circle.lat)
-            || !(-180.0..=180.0).contains(&circle.lon)
-            || !(crate::api::delete::MIN_RADIUS_M..=crate::api::delete::MAX_RADIUS_M)
-                .contains(&circle.radius_m)
-        {
-            return Err(err("invalid circle"));
-        }
-        let mut canonical = Vec::new();
-        for value in [circle.lat, circle.lon, circle.radius_m] {
-            canonical.extend_from_slice(
-                &(if value == 0.0 { 0.0f64 } else { value })
-                    .to_bits()
-                    .to_be_bytes(),
-            );
-        }
-        let digest = request_digest(b"area", &canonical);
-        self.delete_with_proof(conn, operation_id, &digest, |tx| {
-            crate::api::delete::delete_area_tx(tx, circle)
+        let request = DeletionRequest {
+            digest: request_digest(b"area", &canonical_circle(circle)?),
+            legacy: None,
+            authorisation: None,
+        };
+        self.delete_with_proof(conn, operation_id, &request, |tx, protected| {
+            crate::api::delete::delete_area_tx(tx, circle, protected)
+        })
+    }
+
+    /// Capture an area deletion the owner authorised at `authorisation.revision`, with the same
+    /// protection of later input as [`Witness::delete_day_authorised`].
+    pub fn delete_area_authorised(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        circle: &crate::api::delete::Circle,
+        authorisation: &DeletionAuthorisation,
+    ) -> Result<super::DeletionReceipt> {
+        let canonical = canonical_circle(circle)?;
+        let request = DeletionRequest::authorised(b"area", &canonical, authorisation);
+        self.delete_with_proof(conn, operation_id, &request, |tx, protected| {
+            crate::api::delete::delete_area_tx(tx, circle, protected)
         })
     }
 
@@ -1853,12 +1883,13 @@ impl Witness {
         &mut self,
         conn: &mut Connection,
         operation_id: &str,
-        digest: &str,
+        request: &DeletionRequest<'_>,
         change: F,
     ) -> Result<super::DeletionReceipt>
     where
         F: FnOnce(
             &Transaction<'_>,
+            &std::collections::BTreeSet<super::PointKey>,
         ) -> std::result::Result<
             crate::api::delete::DeleteEffects,
             crate::store::StoreError,
@@ -1867,9 +1898,7 @@ impl Witness {
         if !crate::store::points::is_run_token(operation_id) {
             return Err(err("invalid operation ID"));
         }
-        let matches = |r: &super::DeletionReceipt| {
-            r.operation_id == operation_id && r.request_digest == digest
-        };
+        let matches = |r: &super::DeletionReceipt| request.matches(operation_id, r);
         self.check_db(conn)?;
         if let Some(pending) = self.read_authority()?.pending {
             if !pending.deletion_receipt.as_ref().is_some_and(&matches) {
@@ -1907,15 +1936,21 @@ impl Witness {
                 }
             }
         }
+        // Only after a same-ID retry has had its stored receipt: the authorised revision must not
+        // be ahead of the head, and later input is protected from the predicate.
+        let protected = match request.authorisation {
+            Some(authorisation) => self.protected_since(&proved, authorisation)?,
+            None => std::collections::BTreeSet::new(),
+        };
         let mut outcome = None;
         self.issue_proved(conn, proved, |tx, cutoff, revision| {
-            let effects = change(tx).map_err(err)?;
+            let effects = change(tx, &protected).map_err(err)?;
             let removed = effects.removed.clone();
             let suppressed = effects.suppressed.clone();
             let flags = effects.flags();
             let receipt = super::DeletionReceipt {
                 operation_id: operation_id.to_owned(),
-                request_digest: digest.to_owned(),
+                request_digest: request.digest.clone(),
                 cutoff,
                 revision,
                 removed,
@@ -1926,6 +1961,57 @@ impl Witness {
             Ok((None, Some(receipt), None))
         })?;
         outcome.ok_or_else(|| err("missing deletion receipt"))
+    }
+
+    /// The keys inserted by committed input revisions after the authorised revision up to the
+    /// proved head, read from their private input deltas, less those of the listed own operations.
+    /// Any committed revision in that range with another generation or no replay evidence, an
+    /// authorised revision ahead of the head or too far behind it is refused as a changed history.
+    fn protected_since(
+        &self,
+        proved: &Proved,
+        authorisation: &DeletionAuthorisation,
+    ) -> Result<std::collections::BTreeSet<super::PointKey>> {
+        let head = &proved.head;
+        let mut protected = std::collections::BTreeSet::new();
+        if authorisation.revision > head.revision
+            || head.revision - authorisation.revision > MAX_AUTHORISED_LAG
+        {
+            return Err(err(HISTORY_CHANGED));
+        }
+        if authorisation.revision == head.revision {
+            return Ok(protected);
+        }
+        let root = self
+            .records
+            .as_ref()
+            .ok_or_else(|| err("input deltas unavailable"))?;
+        for record in proved.journal.journal.records.iter().filter(|record| {
+            matches!(record.state, RecordState::Committed)
+                && record.revision > authorisation.revision
+        }) {
+            if record.identity != head.identity || record.generation != head.generation {
+                return Err(err(HISTORY_CHANGED));
+            }
+            if let Some(receipt) = &record.input_receipt {
+                if authorisation.own_operations.contains(&receipt.operation_id) {
+                    continue;
+                }
+                let delta = read_delta(root, receipt)?;
+                protected.extend(delta.points.iter().map(|point| super::PointKey {
+                    device_id: point.device_id.clone(),
+                    ts_ms: point.ts_ms,
+                    source: point.source.as_str().to_owned(),
+                }));
+            } else if record.deletion_receipt.is_none()
+                && record.receipt.is_none()
+                && record.migration_receipt.is_none()
+            {
+                // An activation or a generic revision carries no evidence of what it inserted.
+                return Err(err(HISTORY_CHANGED));
+            }
+        }
+        Ok(protected)
     }
 
     /// Finish only the exact independently published prepare with matching committed SQLite state.
@@ -2223,6 +2309,111 @@ fn request_digest(kind: &[u8], request: &[u8]) -> String {
     hash.update(b"\0");
     hash.update(request);
     super::hex(&hash.finalize())
+}
+
+/// The error a managed deletion maps to 409 `history_recovery_changed`.
+pub const HISTORY_CHANGED: &str = "history recovery changed";
+/// The most own input operations one authorised deletion may list.
+pub const MAX_OWN_OPERATIONS: usize = 64;
+/// How far the head may have moved past an authorised revision; beyond it the owner authorises
+/// again, so one request cannot make the hub read an unbounded run of input deltas.
+pub const MAX_AUTHORISED_LAG: u64 = 16_384;
+
+/// What a managed day or area deletion was authorised against: the history revision the owner
+/// saw, and the caller's own input operations, accepted after it, whose points the predicate may
+/// still remove (the phone's batches queued ahead of the delete).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionAuthorisation {
+    revision: u64,
+    own_operations: std::collections::BTreeSet<String>,
+}
+
+impl DeletionAuthorisation {
+    /// Valid when the revision fits SQLite's integer range and the list has at most
+    /// [`MAX_OWN_OPERATIONS`] distinct operation IDs.
+    pub fn new(revision: u64, own_operations: Vec<String>) -> Result<Self> {
+        let count = own_operations.len();
+        let own: std::collections::BTreeSet<String> = own_operations.into_iter().collect();
+        if revision > i64::MAX as u64
+            || count > MAX_OWN_OPERATIONS
+            || own.len() != count
+            || !own.iter().all(|id| crate::store::points::is_run_token(id))
+        {
+            return Err(err("invalid deletion authorisation"));
+        }
+        Ok(Self {
+            revision,
+            own_operations: own,
+        })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The revision, then each listed operation ID in order with a length prefix.
+    fn canonical(&self) -> Vec<u8> {
+        let mut bytes = self.revision.to_be_bytes().to_vec();
+        for id in &self.own_operations {
+            bytes.push(u8::try_from(id.len()).unwrap_or(u8::MAX));
+            bytes.extend_from_slice(id.as_bytes());
+        }
+        bytes
+    }
+}
+
+/// The request a deletion receipt is matched against.
+struct DeletionRequest<'a> {
+    digest: String,
+    /// A receipt written before the authorisation was bound into the digest: the bare predicate
+    /// digest at exactly the authorised revision, with no own operations listed.
+    legacy: Option<(String, u64)>,
+    authorisation: Option<&'a DeletionAuthorisation>,
+}
+
+impl<'a> DeletionRequest<'a> {
+    fn authorised(kind: &[u8], predicate: &[u8], authorisation: &'a DeletionAuthorisation) -> Self {
+        let mut request = predicate.to_vec();
+        request.push(0);
+        request.extend_from_slice(&authorisation.canonical());
+        let mut authorised_kind = kind.to_vec();
+        authorised_kind.extend_from_slice(b"-authorised-v1");
+        Self {
+            digest: request_digest(&authorised_kind, &request),
+            legacy: authorisation
+                .own_operations
+                .is_empty()
+                .then(|| (request_digest(kind, predicate), authorisation.revision)),
+            authorisation: Some(authorisation),
+        }
+    }
+
+    fn matches(&self, operation_id: &str, receipt: &super::DeletionReceipt) -> bool {
+        receipt.operation_id == operation_id
+            && (receipt.request_digest == self.digest
+                || self.legacy.as_ref().is_some_and(|(digest, cutoff)| {
+                    receipt.request_digest == *digest && receipt.cutoff == *cutoff
+                }))
+    }
+}
+
+fn canonical_circle(circle: &crate::api::delete::Circle) -> Result<Vec<u8>> {
+    if !(-90.0..=90.0).contains(&circle.lat)
+        || !(-180.0..=180.0).contains(&circle.lon)
+        || !(crate::api::delete::MIN_RADIUS_M..=crate::api::delete::MAX_RADIUS_M)
+            .contains(&circle.radius_m)
+    {
+        return Err(err("invalid circle"));
+    }
+    let mut canonical = Vec::new();
+    for value in [circle.lat, circle.lon, circle.radius_m] {
+        canonical.extend_from_slice(
+            &(if value == 0.0 { 0.0f64 } else { value })
+                .to_bits()
+                .to_be_bytes(),
+        );
+    }
+    Ok(canonical)
 }
 
 fn committed(p: &Record) -> Record {

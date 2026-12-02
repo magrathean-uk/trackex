@@ -307,6 +307,12 @@ impl ApiError {
                 "operation_id_reused",
                 "the operation ID was already used",
             )
+        } else if e.0 == crate::recovery::witness::HISTORY_CHANGED {
+            Self::new(
+                StatusCode::CONFLICT,
+                "history_recovery_changed",
+                "history recovery changed",
+            )
         } else {
             Self::new(
                 StatusCode::SERVICE_UNAVAILABLE,
