@@ -76,15 +76,31 @@ public struct LocationSubscription: Sendable {
     /// The source's subscription count when this subscription was made: an unheard event observed at a
     /// lower epoch arrived before it and says nothing about it (`UnheardLocationEvent`).
     public let epoch: Int
+    /// Events Core Location delivered before the consumer existed (the app's launch held them while its store
+    /// opened), oldest first, each with the time it arrived. The consumer handles them before `stream`, at
+    /// those times, so it sees the sequence it would have seen live.
+    public let replay: [HeldLocationEvent]
 
     public init(
         stream: AsyncStream<LocationEvent>, finishProducing: @escaping @Sendable () -> Void,
-        overflow: @escaping @Sendable () -> Int = { 0 }, epoch: Int = 0
+        overflow: @escaping @Sendable () -> Int = { 0 }, epoch: Int = 0, replay: [HeldLocationEvent] = []
     ) {
         self.stream = stream
         self.finishProducing = finishProducing
         self.overflow = overflow
         self.epoch = epoch
+        self.replay = replay
+    }
+}
+
+/// An event held before its consumer existed, with the time it arrived.
+public struct HeldLocationEvent: Sendable, Hashable {
+    public var event: LocationEvent
+    public var receivedAt: Date
+
+    public init(_ event: LocationEvent, receivedAt: Date) {
+        self.event = event
+        self.receivedAt = receivedAt
     }
 }
 

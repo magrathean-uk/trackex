@@ -89,37 +89,45 @@ extension PhoneTrackingEngine {
     }
 
     /// Consumes one stream to its end, in order, then applies what follows. Waits for the recording's
-    /// first zone snapshot before the first event. Stops at once when a stop revokes the stream.
+    /// first zone snapshot before the first event. Stops at once when a stop revokes the stream. Events the
+    /// subscription held from before it was opened come first, each at the time it arrived.
     func consume(_ run: StreamRun) async {
         await awaitSnapshot()
         guard owns(run) else { return }
+        for held in run.subscription.replay {
+            guard owns(run) else { return }
+            guard await handleOwned(held.event, in: run, at: held.receivedAt) else { return }
+        }
         if let event = run.recoveryEvent {
             run.recoveryEvent = nil
-            if let commit = handle(event, in: run) {
-                await commit.value
-                guard owns(run) else { return }
-            }
+            guard await handleOwned(event, in: run) else { return }
         }
         for await event in run.subscription.stream {
             guard owns(run) else { return }
-            if let commit = handle(event, in: run) {
-                await commit.value
-                guard owns(run) else { return }
-            }
+            guard await handleOwned(event, in: run) else { return }
         }
         guard owns(run) else { return }
         completed(run)
     }
 
-    /// Runs one event through the pipeline; returns the commit it enqueued, if any.
-    func handle(_ event: LocationEvent, in run: StreamRun) -> Task<Void, Never>? {
+    /// Handles one event and waits for the commit it enqueued; false once the run is no longer current.
+    private func handleOwned(_ event: LocationEvent, in run: StreamRun, at time: Date? = nil) async -> Bool {
+        guard let commit = handle(event, in: run, at: time) else { return true }
+        await commit.value
+        return owns(run)
+    }
+
+    /// Runs one event through the pipeline, as arriving at `time` (now when nil); returns the commit it
+    /// enqueued, if any.
+    func handle(_ event: LocationEvent, in run: StreamRun, at time: Date? = nil) -> Task<Void, Never>? {
+        let time = time ?? now()
         pause.note(event)
         pipelineUntouched = false
         let stayBefore = pipeline.stay
         let wasStationary = pipeline.isStationary
-        let step = pipeline.handle(event, now: now(), zones: zones)
+        let step = pipeline.handle(event, now: time, zones: zones)
         for line in step.diagnostics { diagnostics.record(line) }
-        if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: now()) {
+        if let line = pause.update(event, stationary: pipeline.isStationary, paused: !wasStationary, at: time) {
             diagnostics.record(line)
         }
         let commits = !step.points.isEmpty || step.endsStream
