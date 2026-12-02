@@ -115,11 +115,19 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
         let identifier = response.notification.request.identifier
+        let isReArm = identifier == Self.reArmIdentifier || identifier == Self.deadManIdentifier
         let opened = response.actionIdentifier == UNNotificationDefaultActionIdentifier
-        guard identifier == Self.reArmIdentifier || identifier == Self.deadManIdentifier, opened else { return }
-        await MainActor.run { self.onReArmTapped?() }
+        // Keep the system's notification-response completion on the UI actor too.
+        nonisolated(unsafe) let completeOnMain = completionHandler
+        Task { @MainActor in
+            defer { completeOnMain() }
+            if isReArm && opened { onReArmTapped?() }
+        }
     }
 
     nonisolated func userNotificationCenter(
