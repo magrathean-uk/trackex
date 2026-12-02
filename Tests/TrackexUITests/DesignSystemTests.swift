@@ -128,30 +128,34 @@ import Testing
         let set: String
         let hex: UInt32
         let alpha: Double
+        let lightHex: UInt32?
 
-        init(_ token: Color, _ set: String, _ hex: UInt32, _ alpha: Double) {
+        init(_ token: Color, _ set: String, _ hex: UInt32, _ alpha: Double, light: UInt32? = nil) {
             self.token = token
             self.set = set
             self.hex = hex
             self.alpha = alpha
+            self.lightHex = light
         }
     }
 
     static let palette: [Swatch] = [
-        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1),
-        Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1),
-        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1),
+        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1, light: 0xF2F2F7),
+        Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1, light: 0xFFFFFF),
+        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1, light: 0xE8E9ED),
         Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),
-        Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1),
-        Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1),
-        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1),
-        Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08),
+        Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1, light: 0x16181C),
+        Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1, light: 0x3F4650),
+        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1, light: 0x505A65),
+        Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08, light: 0x000000),
         Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),
         Swatch(.onFill, "OnFill", 0x17100A, 1),
+        Swatch(.trackexActionInk, "TrackexActionInk", 0xFFC681, 1, light: 0x804400),
+        Swatch(.onErrorFill, "OnErrorFill", 0x17100A, 1, light: 0xFFFFFF),
         Swatch(.routeGlow, "RouteGlow", 0xFF9E33, 1),
-        Swatch(.statusPending, "StatusPending", 0xF4C452, 1),
-        Swatch(.statusError, "StatusError", 0xFF6159, 1),
-        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1),
+        Swatch(.statusPending, "StatusPending", 0xF4C452, 1, light: 0x755000),
+        Swatch(.statusError, "StatusError", 0xFF6159, 1, light: 0xB2222A),
+        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1, light: 0x16623A),
         Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),
         Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),
         Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),
@@ -173,13 +177,15 @@ import Testing
     }
 
     /// WCAG relative luminance of an opaque colour as the catalogue resolves it.
-    static func luminance(_ color: Color) -> Double {
-        let r = color.resolve(in: EnvironmentValues())
+    static func luminance(_ color: Color, scheme: ColorScheme = .dark) -> Double {
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
+        let r = color.resolve(in: environment)
         return 0.2126 * Double(r.linearRed) + 0.7152 * Double(r.linearGreen) + 0.0722 * Double(r.linearBlue)
     }
 
-    static func contrast(_ a: Color, _ b: Color) -> Double {
-        let la = luminance(a), lb = luminance(b)
+    static func contrast(_ a: Color, _ b: Color, scheme: ColorScheme = .dark) -> Double {
+        let la = luminance(a, scheme: scheme), lb = luminance(b, scheme: scheme)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
@@ -190,34 +196,32 @@ import Testing
     }
 
     @Test(arguments: palette.map(\.set))
-    func colourSetHoldsOneValueForEveryAppearance(set: String) throws {
+    func colourSetsDescribeTheirSupportedAppearances(set: String) throws {
+        let swatch = try #require(Self.palette.first { $0.set == set })
         let url = Self.catalogue.appending(path: "\(set).colorset/Contents.json")
         let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let colours = try #require(json["colors"] as? [[String: Any]])
-        #expect(colours.count == 1)
+        #expect(colours.count == (swatch.lightHex == nil ? 1 : 2))
         #expect(colours.first?["appearances"] == nil)
-        #expect(colours.first?["idiom"] as? String == "universal")
+        #expect(colours.allSatisfy { $0["idiom"] as? String == "universal" })
+        if swatch.lightHex != nil {
+            #expect(colours.last?["appearances"] as? [[String: String]] == [["appearance": "luminosity", "value": "dark"]])
+        }
     }
 
-    @Test func tokensResolveToTheDesignValues() {
+    @Test(arguments: [ColorScheme.light, .dark])
+    func tokensResolveToTheDesignValues(scheme: ColorScheme) {
+        var environment = EnvironmentValues()
+        environment.colorScheme = scheme
         for entry in Self.palette {
-            let resolved = entry.token.resolve(in: EnvironmentValues())
-            let rgb = Self.linear(entry.hex)
+            let resolved = entry.token.resolve(in: environment)
+            let hex = scheme == .dark ? entry.hex : (entry.lightHex ?? entry.hex)
+            let rgb = Self.linear(hex)
             let close = abs(Double(resolved.linearRed) - rgb[0]) < 0.002
                 && abs(Double(resolved.linearGreen) - rgb[1]) < 0.002
                 && abs(Double(resolved.linearBlue) - rgb[2]) < 0.002
                 && abs(Double(resolved.opacity) - entry.alpha) < 0.002
-            #expect(close, "\(entry.set) resolves to \(resolved), not #\(String(entry.hex, radix: 16))")
-        }
-    }
-
-    @Test func tokensIgnoreTheColourScheme() {
-        var light = EnvironmentValues()
-        light.colorScheme = .light
-        var dark = EnvironmentValues()
-        dark.colorScheme = .dark
-        for entry in Self.palette {
-            #expect(entry.token.resolve(in: light) == entry.token.resolve(in: dark), "\(entry.set)")
+            #expect(close, "\(entry.set) resolves to \(resolved), expected #\(String(hex, radix: 16))")
         }
     }
 
@@ -232,7 +236,7 @@ import Testing
     @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
     func speedBandColoursStayVisible(surface: Color) {
         for band in Color.speedBandColours { #expect(Self.contrast(band, surface) >= 3) }
-        let luminances = Color.speedBandColours.map(Self.luminance)
+        let luminances = Color.speedBandColours.map { Self.luminance($0) }
         #expect(luminances == luminances.sorted() && Set(luminances).count == luminances.count)
     }
 
@@ -331,11 +335,14 @@ import Testing
         #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 3) == 1)
     }
 
-    @Test(arguments: [Color.surfaceBase, Color.surfaceRaised])
-    func textAndAccentKeepTheirContrast(surface: Color) {
-        #expect(Self.contrast(.textPrimary, surface) >= 4.5)
-        #expect(Self.contrast(.textSecondary, surface) >= 4.5)
-        #expect(Self.contrast(.trackexAccent, surface) >= 3)
+    @Test(arguments: [ColorScheme.light, .dark])
+    func nativeTextAndActionRolesKeepTheirContrast(scheme: ColorScheme) {
+        let text: [Color] = [.textPrimary, .textSecondary, .textTertiary, .trackexActionInk, .statusPending, .statusError, .statusOK]
+        for surface in [Color.surfaceBase, .surfaceRaised, .surfaceControl] {
+            for role in text { #expect(Self.contrast(role, surface, scheme: scheme) >= 4.5) }
+        }
+        #expect(Self.contrast(.onFill, .trackexAccent, scheme: scheme) >= 4.5)
+        #expect(Self.contrast(.onErrorFill, .statusError, scheme: scheme) >= 4.5)
     }
 
     @Test func contrastMeasureMatchesWCAG() {
