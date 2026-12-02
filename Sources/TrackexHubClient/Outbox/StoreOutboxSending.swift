@@ -26,7 +26,11 @@ extension StoreOutbox {
                 sentGaps = try await withTaskCancellationHandler { try await upload.value } onCancel: { upload.cancel() }
             } catch is CancellationError where expiry?.hasExpired == true {
                 guard let uploader else { throw CancellationError() }
-                return try await handOver(operation, to: uploader, reason: "suspension")
+                do {
+                    return try await handOver(operation, to: uploader, reason: "suspension")
+                } catch HubError.server(status: 503, code: "watch_privacy_gap_foreground_required") {
+                    throw CancellationError()
+                }
             }
             try await acknowledgeLegacyInput(operation, watchPrivacyGaps: sentGaps)
         }

@@ -12,7 +12,7 @@ public actor HubClient: HubAPI {
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
-    /// Proof obtained by this process for the active pairing. Retained high-water state alone does not admit new input.
+    /// Proof obtained by this process for the active pairing. Sending requires this proof.
     private var inputAdmission: (credential: HubDeviceCredential, acceptance: HubInputAcceptance?)?
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
@@ -68,10 +68,10 @@ public actor HubClient: HubAPI {
         inputAdmission = (credential, acceptance)
     }
 
-    /// The managed boundary this process has authenticated for the current pairing.
+    /// A provisional persisted boundary for live input; sending still requires proof in this process.
     public func inputAcceptance() -> HubInputAcceptance? {
-        guard let current = try? credential(), !current.rePairRequired else { return nil }
-        return verifiedInputAcceptance(for: current)
+        guard let current = try? credential() else { return nil }
+        return verifiedInputAcceptance(for: current) ?? store.provisionalInputAcceptance(for: current)
     }
 
     private func verifiedInputAcceptance(for current: HubDeviceCredential) -> HubInputAcceptance? {

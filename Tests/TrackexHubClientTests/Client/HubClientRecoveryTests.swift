@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 import TrackexCore
+import TrackexStore
 @testable import TrackexHubClient
 
 private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
@@ -56,7 +57,7 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         let cutoff = try #require(await client.inputAcceptance()?.recordedAtOrAfter)
 
         let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
-        #expect(await relaunched.inputAcceptance() == nil)
+        #expect(await relaunched.inputAcceptance()?.position == expected)
         let binding = HubRecoveryMutation(position: expected, operationID: "input-1")
         try await HubRecoveryMutation.$current.withValue(binding) {
             let points = [samplePoint()]
@@ -71,6 +72,27 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(await relaunched.inputAcceptance()?.recordedAtOrAfter == cutoff)
         try await client.forgetPairing()
         #expect(await client.inputAcceptance() == nil)
+    }
+
+    @Test func relaunchedOfflineInputUploadsAfterGenerationIsReproved() async throws {
+        let secure = InMemorySecureItemStore()
+        let position = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
+        let (client, _) = try await paired(secure: secure) { _ in
+            .json(200, "{}", headers: ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
+                                       "Trackex-History-Revision": "13"])
+        }
+        _ = try await client.historyStatus()
+        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
+        let rig = try OutboxRig()
+        await rig.hub.setRecoveryError(.unreachable)
+        let sink = rig.store.pointSink(managedInputAcceptance: { await relaunched.inputAcceptance() })
+        var point = samplePoint()
+        point.timestamp = Date().addingTimeInterval(1)
+        _ = try await sink.commit([point], origin: .phone, endOfStream: true)
+        await rig.hub.setRecovery(.managed(position))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls == [.ingest(1)])
+        #expect(try await rig.store.pendingPoints().isEmpty)
     }
 
     @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {

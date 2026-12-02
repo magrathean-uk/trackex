@@ -142,9 +142,14 @@ struct HubCredentialStore: Sendable {
             } else {
                 InputBoundary(generation: position.generation, firstObservedAt: observedAt)
             }
-            let changed = record.managedPins.insert(current.tlsPin).inserted
+            let pinChanged = record.pinIdentities?[current.tlsPin] != position.identity
+            let changed = pinChanged || record.managedPins.insert(current.tlsPin).inserted
                 || record.positions[position.identity] != position || previous != inputBoundary
             if changed {
+                record.managedPins.insert(current.tlsPin)
+                var pinIdentities = record.pinIdentities ?? [:]
+                pinIdentities[current.tlsPin] = position.identity
+                record.pinIdentities = pinIdentities
                 record.positions[position.identity] = position
                 inputBoundaries[position.identity] = inputBoundary
                 record.inputBoundaries = inputBoundaries
@@ -176,6 +181,19 @@ struct HubCredentialStore: Sendable {
         }
     }
 
+    func provisionalInputAcceptance(for expected: HubDeviceCredential) -> HubInputAcceptance? {
+        try? Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected) else { return nil }
+            let record = try recoveryRecord()
+            let legacyIdentity = record.managedPins == [current.tlsPin] && record.positions.count == 1
+                ? record.positions.keys.first : nil
+            guard let identity = record.pinIdentities?[current.tlsPin] ?? legacyIdentity,
+                  let position = record.positions[identity], let boundary = record.inputBoundaries?[identity],
+                  boundary.generation == position.generation else { return nil }
+            return HubInputAcceptance(position: position, recordedAtOrAfter: boundary.firstObservedAt)
+        }
+    }
+
     private func recoveryRecord() throws -> RecoveryRecord {
         try secureStore.load(account: Self.recoveryAccount)
             .map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) } ?? RecoveryRecord()
@@ -185,6 +203,7 @@ struct HubCredentialStore: Sendable {
         var positions: [String: HubRecoveryPosition] = [:]
         var managedPins: Set<String> = []
         var inputBoundaries: [String: InputBoundary]?
+        var pinIdentities: [String: String]?
     }
 
     private struct InputBoundary: Codable, Equatable {

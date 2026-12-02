@@ -242,6 +242,18 @@ import TrackexStore
         #expect(try await rig.store.tombstones().count == 1)
     }
 
+    @Test(arguments: [HubError.unauthorized, HubError.server(status: 502, code: nil)])
+    func legacyDeletionStaysPendingOnStatusError(error: HubError) async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecoveryError(error)
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        #expect(try await coordinator.state(of: ticket.id) == .pending(localDeleted: 0))
+        await rig.hub.setRecovery(.legacy, known: false)
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+    }
+
     @Test func offlineLegacyDeletionWaitsForAConfirmedLegacyStatus() async throws {
         let rig = try OutboxRig()
         await rig.hub.setRecoveryError(.unreachable)
