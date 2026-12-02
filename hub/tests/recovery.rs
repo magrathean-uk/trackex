@@ -39,7 +39,8 @@ impl Fixture {
             identity: "history".into(),
             generation: 1,
             revision: 0,
-            hash: record_hash(&record),
+            committed_hash: record_hash(&record),
+            journal_tip: record_hash(&record),
         };
         Self {
             dir,
@@ -60,10 +61,11 @@ impl Fixture {
             identity: "history".into(),
             generation: 1,
             revision: self.head.revision + 1,
-            predecessor: Some(self.head.hash.clone()),
+            predecessor: Some(self.head.committed_hash.clone()),
             digest: logical_digest(&self.db).unwrap(),
             state: RecordState::Prepared,
         };
+        self.head.journal_tip = record_hash(&record);
         self.journal.records.push(record);
     }
     fn settle(&mut self) {
@@ -77,7 +79,8 @@ impl Fixture {
             state: RecordState::Committed,
         };
         self.head.revision = record.revision;
-        self.head.hash = record_hash(&record);
+        self.head.committed_hash = record_hash(&record);
+        self.head.journal_tip.clone_from(&self.head.committed_hash);
         self.journal.records.push(record);
     }
     fn append(&mut self) {
@@ -138,8 +141,24 @@ fn missing_middle_fork_and_prepared_tail_are_held() {
     f.journal.records[1].predecessor = Some("0".repeat(64));
     assert_eq!(f.check(), Err(Held::InvalidChain));
     let mut f = Fixture::new();
+    let committed_head = f.head.clone();
     f.prepare();
-    assert_eq!(f.check(), Err(Held::UnresolvedTail));
+    let full_journal = serde_json::to_vec(&f.journal).unwrap();
+    assert_eq!(
+        admit(&mut f.db, Some(&committed_head), Some(&full_journal)),
+        Err(Held::UnresolvedTail)
+    );
+}
+
+#[test]
+fn independently_attested_prepare_holds_even_if_the_journal_copy_omits_it() {
+    let mut f = Fixture::new();
+    let old_journal = serde_json::to_vec(&f.journal).unwrap();
+    f.prepare();
+    assert_eq!(
+        admit(&mut f.db, Some(&f.head), Some(&old_journal)),
+        Err(Held::UnresolvedTail)
+    );
 }
 
 #[test]

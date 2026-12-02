@@ -3,7 +3,8 @@
 //! The caller must obtain `TrustedHead` from a current independent authority that survives
 //! replacement of the database and journal. This type cannot prove its own freshness. The caller
 //! must serialize admission with writers and journal publication, and keep that exclusion until
-//! the admitted operation completes. A TLS certificate is not a recovery authority.
+//! the admitted operation completes. The writer must publish a held tip to that authority before
+//! making the prepare durable and keep it held until the SQLite and journal commits are durable.
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,9 @@ pub struct TrustedHead {
     pub identity: String,
     pub generation: u64,
     pub revision: u64,
-    pub hash: String,
+    pub committed_hash: String,
+    /// The independently attested tip, including an outstanding prepare.
+    pub journal_tip: String,
 }
 
 /// Version 1 has a committed genesis at revision zero, then a prepare and matching commit
@@ -135,9 +138,13 @@ pub fn admit(
     if journal.version != 1
         || journal.records.is_empty()
         || trusted.identity.is_empty()
-        || !valid_hash(&trusted.hash)
+        || !valid_hash(&trusted.committed_hash)
+        || !valid_hash(&trusted.journal_tip)
     {
         return Err(Held::MalformedJournal);
+    }
+    if trusted.journal_tip != trusted.committed_hash {
+        return Err(Held::UnresolvedTail);
     }
     let genesis = &journal.records[0];
     if genesis.identity != trusted.identity
@@ -178,7 +185,7 @@ pub fn admit(
     }
     if trusted.revision != last.revision
         || trusted.generation != last.generation
-        || last_hash != trusted.hash
+        || last_hash != trusted.committed_hash
     {
         return Err(Held::HeadMismatch);
     }
