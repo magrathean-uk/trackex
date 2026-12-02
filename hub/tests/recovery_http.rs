@@ -244,6 +244,15 @@ async fn stale_copy_holds_existing_history_and_fresh_pairing_before_auth_or_stor
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"]["code"], "history_unavailable");
     assert!(body.get("token").is_none());
+    let (status, _, body) = send(
+        &stale_app,
+        "POST",
+        "/v1/device/rotate",
+        aware_headers(&bearer, &identity, &generation),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     drop(stale_app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
@@ -342,6 +351,33 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
     assert_eq!(receipt["suppressed"], 1);
     assert_eq!(receipt["kept"], 0);
 
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn managed_credentials_can_rotate_and_revoke_after_verified_admission() {
+    let fixture = fixture("rotate-revoke");
+    let app = app(&fixture);
+    let (bearer, identity, _) = pair(&app, &fixture.old_invitation).await;
+    let auth = |bearer: &str| {
+        headers(&[
+            ("Authorization", &format!("Bearer {bearer}")),
+            ("Trackex-Recovery", "1"),
+        ])
+    };
+    let (status, _, receipt) = send(&app, "POST", "/v1/device/rotate", auth(&bearer), "").await;
+    assert_eq!(status, StatusCode::OK);
+    let successor = receipt["token"].as_str().unwrap();
+    assert!(successor != bearer);
+    let (status, _, receipt) = send(&app, "GET", "/v1/history/status", auth(successor), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(receipt["identity"], identity);
+    assert_eq!(receipt["revision"], 0);
+    let (status, _, _) = send(&app, "POST", "/v1/device/revoke", auth(successor), "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = send(&app, "GET", "/v1/history/status", auth(successor), "").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }

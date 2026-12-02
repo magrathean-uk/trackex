@@ -166,7 +166,7 @@ public actor HubClient: HubAPI {
     /// was removed or replaced while the request ran, the reply is dropped and this throws
     /// `HubError.notPaired`, so an old rotation never brings back an old pairing.
     public func rotate() async throws -> HubCredential {
-        let (stored, response) = try await authorised(HubRequest(method: "POST", path: "/v1/device/rotate"))
+        let (stored, response) = try await authorised(HubRequest(method: "POST", path: "/v1/device/rotate", recoveryAware: true))
         let reply = try decode { try HubWire.pairReply(response.body) }
         let rotated = HubDeviceCredential(
             hubURL: stored.hubURL, tlsPin: stored.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
@@ -178,7 +178,7 @@ public actor HubClient: HubAPI {
     public func revoke() async throws {
         guard let stored = try credential() else { return }
         if !stored.rePairRequired {
-            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke"),
+            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke", recoveryAware: true),
                                           to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
             // 401 means the hub already treats this bearer as revoked.
             guard (200..<300).contains(response.status) || response.status == 401 else {

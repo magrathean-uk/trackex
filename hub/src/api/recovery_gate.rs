@@ -357,7 +357,11 @@ pub async fn admit_request(
     }
     let is_status = path == "/v1/history/status";
     let is_pair = method == Method::POST && path == "/v1/pair";
-    if !is_status && !is_pair {
+    // Credential changes remain protected by the pinned bearer and the same admission check.
+    // They disclose no history and never advance the independently witnessed history revision.
+    let changes_credentials = method == Method::POST
+        && matches!(path.as_str(), "/v1/device/rotate" | "/v1/device/revoke");
+    if !is_status && !is_pair && !changes_credentials {
         let supplied_id = value(request.headers(), RECOVERY_ID);
         let supplied_generation = value(request.headers(), RESTORE_GENERATION);
         let expected_generation = head.generation.to_string();
