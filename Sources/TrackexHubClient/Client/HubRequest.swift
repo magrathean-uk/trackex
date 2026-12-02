@@ -9,6 +9,7 @@ struct HubRequest: Sendable {
     var body: Data?
     var ifNoneMatch: String?
     var recoveryAware = false
+    var historyPosition: HubRecoveryPosition?
     /// The longest body accepted, or nil for any (`HubTransport.send`).
     var maxBodyBytes: Int?
 
@@ -33,8 +34,19 @@ struct HubRequest: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
-        if recoveryAware { request.setValue("1", forHTTPHeaderField: "Trackex-Recovery") }
+        if recoveryAware || historyPosition != nil { request.setValue("1", forHTTPHeaderField: "Trackex-Recovery") }
+        if let historyPosition {
+            request.setValue(historyPosition.identity, forHTTPHeaderField: "Trackex-Recovery-Id")
+            request.setValue(String(historyPosition.generation), forHTTPHeaderField: "Trackex-Restore-Generation")
+            request.setValue(String(historyPosition.revision), forHTTPHeaderField: "Trackex-History-Revision")
+        }
         return request
+    }
+
+    /// Includes Days pages, day detail, both map reads and the proved deletion receipt route.
+    var isHistoryRead: Bool {
+        method == "GET" && (path == "/v1/days" || path == "/v1/tracks" || path.hasPrefix("/v1/days/")
+            || path.hasPrefix("/v1/tiles/") || path.hasPrefix("/v1/history/deletions/"))
     }
 }
 

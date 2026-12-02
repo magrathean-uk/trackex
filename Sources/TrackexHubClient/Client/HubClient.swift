@@ -282,6 +282,8 @@ public actor HubClient: HubAPI {
     /// Internal, not private: the route tile endpoints (`HubClient+Tiles.swift`) send through it too.
     func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
         -> (HubDeviceCredential, HubTransportResponse) {
+        var request = request
+        if request.isHistoryRead { request.historyPosition = HubRecoveryRead.position }
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
         let response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
@@ -290,6 +292,9 @@ public actor HubClient: HubAPI {
         }
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
+        }
+        if let expected = request.historyPosition, try response.recoveryPosition() != expected {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
         }
         return (stored, response)
     }

@@ -190,6 +190,11 @@ public enum HubHistoryStatus: Sendable, Equatable {
     case managed(HubRecoveryPosition)
 }
 
+/// Binds every request in one managed history read to the validated revision.
+public enum HubRecoveryRead {
+    @TaskLocal public static var position: HubRecoveryPosition?
+}
+
 /// The hub over the pinned HTTPS session (interfaces 2, 4, 5 and 6).
 public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState

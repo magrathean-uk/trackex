@@ -310,6 +310,29 @@ extension HubClientRequestTests {
         #expect(heldStub.requests.count == 2)
     }
 
+    @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {
+        let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired { request in
+            let revision = request.path == "/v1/days" ? "13" : "14"
+            return .json(200, #"{"days":[]}"#, headers: [
+                "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": revision
+            ])
+        }
+        try await HubRecoveryRead.$position.withValue(expected) {
+            _ = try await client.days(from: june14, to: june14, cursor: nil, ifNoneMatch: nil)
+            let error = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            await #expect(throws: error) { try await client.tileSummary(ifNoneMatch: "\"old-tag\"") }
+        }
+        let requests = Array(stub.requests.dropFirst())
+        #expect(requests.count == 2)
+        for request in requests {
+            #expect(request.header("Trackex-Recovery") == "1")
+            #expect(request.header("Trackex-Recovery-Id") == "current-hub")
+            #expect(request.header("Trackex-Restore-Generation") == "2")
+            #expect(request.header("Trackex-History-Revision") == "13")
+        }
+    }
+
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {
