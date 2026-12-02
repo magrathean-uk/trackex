@@ -69,6 +69,10 @@ public actor HubClient: HubAPI {
         lastKnown = .some(credential)
     }
 
+    func recordHistoryStatus(_ status: HubHistoryStatus, ifStill credential: HubDeviceCredential) throws {
+        try store.recordHistoryStatus(status, ifStill: credential)
+    }
+
     /// Writes `change(current)` only while the store still holds the pairing a request started with
     /// (see `HubCredentialStore.update(ifStill:_:)`); false when it was removed or replaced meanwhile.
     private func persist(ifStill expected: HubDeviceCredential,
@@ -258,6 +262,9 @@ public actor HubClient: HubAPI {
         return try decode { try HubWire.deleteKeysReply(response.body) }
     }
 
+}
+
+extension HubClient {
     // MARK: Plumbing
 
     private static func cursorItem(_ cursor: String?) -> [(String, String)] {

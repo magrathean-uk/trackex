@@ -173,7 +173,7 @@ public enum HubError: Error, Sendable, Hashable {
 }
 
 /// The exact verified boundary reported by a recovery-aware hub.
-public struct HubRecoveryPosition: Sendable, Equatable {
+public struct HubRecoveryPosition: Sendable, Equatable, Codable {
     public let identity: String
     public let generation: UInt64
     public let revision: UInt64

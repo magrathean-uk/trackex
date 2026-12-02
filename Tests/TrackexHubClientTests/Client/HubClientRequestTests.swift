@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 import TrackexStore
@@ -10,12 +11,13 @@ private let pairReply = """
 """
 
 /// A paired client in front of a stub that answers every non-pairing request with `responder`.
-private func paired(_ responder: @escaping TLSStub.Responder) async throws -> (HubClient, TLSStub) {
+private func paired(secure: InMemorySecureItemStore = InMemorySecureItemStore(),
+                    _ responder: @escaping TLSStub.Responder) async throws -> (HubClient, TLSStub) {
     let certificate = try StubCertificate.hub.get()
     let stub = try await TLSStub(certificate: certificate) { request in
         request.path == "/v1/pair" ? .json(200, pairReply) : responder(request)
     }
-    let client = HubClient(secureStore: InMemorySecureItemStore(), requestTimeout: 5)
+    let client = HubClient(secureStore: secure, requestTimeout: 5)
     let invitation = HubInvitation(hubURL: stub.url, tlsPin: certificate.pin, code: "Q2hhbmdlTWVJbkFUZXN0MDE",
                                    expiresAt: Date(timeIntervalSinceNow: 600))
     _ = try await client.pair(invitation, deviceName: "G iPhone")
@@ -331,6 +333,28 @@ extension HubClientRequestTests {
             #expect(request.header("Trackex-Restore-Generation") == "2")
             #expect(request.header("Trackex-History-Revision") == "13")
         }
+    }
+
+    @Test func recoveryStatusCannotGoBackwardsOrBecomeLegacyAfterRelaunch() async throws {
+        let secure = InMemorySecureItemStore()
+        let replies = Mutex(0)
+        let (client, stub) = try await paired(secure: secure) { _ in
+            let reply = replies.withLock { seen in seen += 1; return seen }
+            if reply == 3 {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+            }
+            return .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": reply == 1 ? "2" : "1",
+                "Trackex-History-Revision": reply == 1 ? "13" : "12"
+            ])
+        }
+        let expected: HubHistoryStatus = .managed(.init(identity: "current-hub", generation: 2, revision: 13))
+        #expect(try await client.historyStatus() == expected)
+        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
+        let error = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        await #expect(throws: error) { try await relaunched.historyStatus() }
+        await #expect(throws: error) { try await relaunched.historyStatus() }
+        #expect(stub.requests.count == 4)
     }
 
     @Test func errorRepliesMapToHubErrors() async throws {

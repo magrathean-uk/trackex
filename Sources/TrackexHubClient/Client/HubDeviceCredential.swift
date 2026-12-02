@@ -79,6 +79,7 @@ enum HubCredentialStoreError: Error, Equatable, Sendable {
 /// without another write (a new pairing, "Pair again", a rotation, a 401) landing in between.
 struct HubCredentialStore: Sendable {
     static let account = "device.v1"
+    private static let recoveryAccount = "history.recovery.v1"
     let secureStore: any SecureItemStore
     private static let writes = NSLock()
 
@@ -106,6 +107,36 @@ struct HubCredentialStore: Sendable {
             try write(change(current))
             return true
         }
+    }
+
+    /// Keep verified boundaries independent of disk caches and of rotating or clearing the bearer.
+    func recordHistoryStatus(_ status: HubHistoryStatus, ifStill expected: HubDeviceCredential) throws {
+        try Self.writes.withLock {
+            guard let current = try load(), current.isSamePairing(as: expected), !current.rePairRequired else {
+                throw HubError.unauthorized
+            }
+            var record = try secureStore.load(account: Self.recoveryAccount)
+                .map { try JSONDecoder().decode(RecoveryRecord.self, from: $0) } ?? RecoveryRecord()
+            let held = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            guard case let .managed(position) = status else {
+                if record.managedPins.contains(current.tlsPin) { throw held }
+                return
+            }
+            if let saved = record.positions[position.identity] {
+                guard position.generation >= saved.generation, position.revision >= saved.revision,
+                      position.generation == saved.generation || position.revision > saved.revision else { throw held }
+            }
+            let changed = record.managedPins.insert(current.tlsPin).inserted || record.positions[position.identity] != position
+            if changed {
+                record.positions[position.identity] = position
+                try secureStore.save(JSONEncoder().encode(record), account: Self.recoveryAccount)
+            }
+        }
+    }
+
+    private struct RecoveryRecord: Codable {
+        var positions: [String: HubRecoveryPosition] = [:]
+        var managedPins: Set<String> = []
     }
 
     private func write(_ credential: HubDeviceCredential?) throws {
