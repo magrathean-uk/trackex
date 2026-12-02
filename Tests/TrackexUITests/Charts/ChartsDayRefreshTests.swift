@@ -40,6 +40,17 @@ struct ChartsDayRefreshTests {
         #expect(model.phase == .ready)
     }
 
+    @Test func recoveryHoldWithdrawsThePreviouslyDisplayedRoute() async {
+        let rig = make()
+        await rig.model.load()
+        #expect(!rig.model.points.isEmpty)
+        await rig.history.setRecoveryHeld()
+        await rig.model.refresh()
+        #expect(rig.model.cacheCause == .recoveryHeld)
+        #expect(rig.model.points.isEmpty && rig.model.lines.isEmpty)
+        #expect(!rig.model.canExport)
+    }
+
     /// #181: a purge reported while the detail is read applies to the points returned: the scrub runs on them,
     /// with the deleted areas read after the detail.
     @Test("A purge that lands while the detail is read is applied before the day shows")

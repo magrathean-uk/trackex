@@ -176,6 +176,7 @@ public final class DayModel {
     }
 
     private func setNeighbours(_ index: [DaySummary]) {
+        guard cacheCause != .recoveryHeld else { return }
         let withHistory = index.filter { $0.pointCount > 0 }.map(\.date)
         let neighbours = DayNeighbours.around(day, in: withHistory)
         previousDay = neighbours.previous
@@ -356,17 +357,27 @@ extension DayModel {
             note(rules.revision)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
+            if cacheCause == .recoveryHeld { (previousDay, nextDay) = (nil, nil) }
             partial = value.partial
             show(value.value.points, under: rules)
             phase = .ready
         } catch {
             guard current() else { return }
-            if let pendingTicket {
-                showPending(pendingTicket)
-                return
-            }
-            // A refresh that fails keeps the figures already shown.
-            if refreshing, phase == .ready { return }
+            readFailed(error, refreshing: refreshing, pendingTicket: pendingTicket)
+        }
+    }
+
+    private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?) {
+        if let failure = error as? HubError, failure.holdsRecoveredHistory {
+            show([], under: ClipRules(circles: clipCircles, purgedAreas: purgedAreas, revision: rulesRevision))
+            cacheCause = .recoveryHeld
+            fromCache = false
+            partial = false
+            (previousDay, nextDay) = (nil, nil)
+            phase = .failed("Trackex could not verify the hub’s recovery.")
+        } else if let pendingTicket {
+            showPending(pendingTicket)
+        } else if !refreshing || phase != .ready {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         }
     }
