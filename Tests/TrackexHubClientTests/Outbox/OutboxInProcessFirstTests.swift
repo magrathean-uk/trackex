@@ -56,6 +56,25 @@ struct OutboxInProcessFirstTests {
         #expect(rig.log.names.count { $0 == "acknowledged" } == 1)
     }
 
+    @Test func cancelledSendWithFailedPreparationKeepsLandingWindow() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let expiry = BackgroundTimeExpiry()
+        let rig = try UploadRig(stub, pin: certificate.pin, sendsInProcess: { true }, runWithBackgroundTime: { body in
+            try await BackgroundTimeExpiry.$current.withValue(expiry) { try await body() }
+        })
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        await rig.hub.script(.waitForCancellation)
+        let outbox = rig.outbox
+        let flush = Task { await outbox.flush() }
+        try await eventually("the in-process send started") { await rig.hub.ingestCalls == 1 }
+        try HubCredentialStore(secureStore: rig.secureStore).delete()
+        expiry.expire()
+        await flush.value
+        let nextDelete = try await rig.store.deleteLocally(.day(outboxDay1))
+        #expect(try await rig.store.landingDeadline(beforeDelete: nextDelete.id.rawValue) != nil)
+    }
+
     @Test func cancelledSendWithWatchGapKeepsLandingWindow() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }

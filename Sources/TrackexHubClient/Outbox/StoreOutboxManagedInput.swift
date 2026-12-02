@@ -38,8 +38,10 @@ extension StoreOutbox {
         guard case .managed(let current) = try await hub.historyStatus() else {
             return try await quarantineUnprovedInput(operation)
         }
-        if previous == nil, let acceptance = await hub.inputAcceptance(), acceptance.position == current {
-            try await store.bindUnpositionedInput(operation, acceptance: acceptance)
+        if previous == nil, let acceptance = await hub.inputAcceptance(),
+           acceptance.position.identity == current.identity, acceptance.position.generation == current.generation {
+            let verified = HubInputAcceptance(position: current, recordedAtOrAfter: acceptance.recordedAtOrAfter)
+            try await store.bindUnpositionedInput(operation, acceptance: verified)
         }
         if let previous {
             guard previous.position.identity == current.identity else {
@@ -55,15 +57,17 @@ extension StoreOutbox {
             }
         }
         try await runWithBackgroundTime { [self] in
-            try await sendPreparedManagedInput(operation, verifiedAt: current)
+            try await sendPreparedManagedInput(operation, verifiedAt: current, checkedAttempt: previous)
         }
     }
 
-    private func sendPreparedManagedInput(_ operation: Int64, verifiedAt current: HubRecoveryPosition) async throws {
+    private func sendPreparedManagedInput(
+        _ operation: Int64, verifiedAt current: HubRecoveryPosition, checkedAttempt: ManagedInputAttempt?
+    ) async throws {
         let expiry = BackgroundTimeExpiry.current
         if expiry?.hasExpired == true { throw CancellationError() }
         let identity = UploadIdentity(install: deviceID)
-        switch try prepareManagedInput(operation, verifiedAt: current, identity: identity) {
+        switch try prepareManagedInput(operation, verifiedAt: current, identity: identity, checkedAttempt: checkedAttempt) {
         case .empty:
             try await store.acknowledgeEmptyBatch(operation)
             diagnostics.record("acknowledged", operation: operation)
@@ -89,22 +93,28 @@ extension StoreOutbox {
     }
 
     private func prepareManagedInput(
-        _ operation: Int64, verifiedAt current: HubRecoveryPosition, identity: UploadIdentity
+        _ operation: Int64, verifiedAt current: HubRecoveryPosition, identity: UploadIdentity,
+        checkedAttempt: ManagedInputAttempt?
     ) throws -> ManagedInputPreparation {
         try store.withCurrentBatchAndInput(operation) { points, pendingGaps, accepted, previous, reserve in
+            guard previous == checkedAttempt else { throw StoreError.inputAttemptChanged(operation) }
             guard !points.isEmpty else { return .empty }
             guard let accepted, Self.admits(accepted, at: current) else { return .unproved }
-            let gaps = previous?.watchPrivacyGaps ?? pendingGaps
-            guard let body = try? OverlandCodec.encodeUpload(points, identity: identity, watchPrivacyGaps: gaps) else {
+            if let previous {
+                guard Self.admits(previous.position, at: current), previous.position == accepted else { return .unproved }
+                if previous.received == points.count,
+                   let body = try? OverlandCodec.encodeUpload(points, identity: identity,
+                                                              watchPrivacyGaps: previous.watchPrivacyGaps),
+                   Data(SHA256.hash(data: body)) == previous.bodyDigest {
+                    return .ready(points, previous)
+                }
+            }
+            guard let body = try? OverlandCodec.encodeUpload(points, identity: identity, watchPrivacyGaps: pendingGaps) else {
                 return .unproved
             }
             let digest = Data(SHA256.hash(data: body))
-            if let previous {
-                guard Self.admits(previous.position, at: current), previous.bodyDigest == digest else { return .unproved }
-                return .ready(points, previous)
-            }
             let attempt = ManagedInputAttempt(operationID: UUID().uuidString, position: accepted, bodyDigest: digest,
-                                              watchPrivacyGaps: gaps, received: points.count)
+                                              watchPrivacyGaps: pendingGaps, received: points.count)
             try reserve(attempt)
             return .ready(points, attempt)
         }

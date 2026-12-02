@@ -28,7 +28,9 @@ extension StoreOutbox {
                 guard let uploader else { throw CancellationError() }
                 do {
                     return try await handOver(operation, to: uploader, reason: "suspension")
-                } catch HubError.server(status: 503, code: "watch_privacy_gap_foreground_required") {
+                } catch is OutboxWaiting {
+                    throw OutboxWaiting()
+                } catch {
                     throw CancellationError()
                 }
             }

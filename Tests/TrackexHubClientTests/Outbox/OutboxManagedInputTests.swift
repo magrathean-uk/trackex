@@ -19,6 +19,49 @@ func syntheticInputReceipt(_ binding: HubRecoveryMutation, count: Int) throws ->
     private let old = HubRecoveryPosition(identity: "synthetic-hub", generation: 1, revision: 4)
     private let restored = HubRecoveryPosition(identity: "synthetic-hub", generation: 2, revision: 9)
 
+    @Test func changedBatchAfterMissingReceiptGetsNewOperation() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        let points = outboxTrack(from: 20, count: 3)
+        let accepted = old
+        _ = try await rig.store.pointSink(managedInputPosition: { accepted }).commit(points, origin: .phone, endOfStream: true)
+        await rig.hub.script(.fail(.unreachable))
+        await rig.outbox.flush()
+        let first = try #require(await rig.hub.inputBindings.first)
+        try await rig.store.zoneStore.save(Zone(id: UUID(), name: "Synthetic", circle: ZoneCircle(
+            centre: points[2].coordinate, radiusMetres: 20)))
+        rig.clock.advance(5)
+        await rig.outbox.flush()
+        let attempts = await rig.hub.inputBindings
+        #expect(attempts.count == 2)
+        #expect(attempts.last?.operationID != first.operationID)
+        #expect(try await rig.store.pendingPoints().isEmpty)
+        let binding = HubRecoveryMutation(position: old, operationID: UUID().uuidString)
+        let deletion = try await rig.store.deleteLocally(.day(outboxDay1), recovery: binding)
+        #expect(try await rig.store.recoveryDeleteOwnOperations(deletion.id.rawValue).contains(first.operationID))
+    }
+
+    @Test func advancedAcceptanceRevisionBindsAtVerifiedRevision() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        let advanced = HubRecoveryPosition(identity: old.identity, generation: old.generation, revision: old.revision + 1)
+        await rig.hub.setAcceptance(HubInputAcceptance(position: advanced, recordedAtOrAfter: Date(timeIntervalSince1970: outboxNoon)))
+        try await rig.commit(outboxTrack(from: 20, count: 1))
+        await rig.outbox.flush()
+        #expect(await rig.hub.inputBindings.first?.position == old)
+        #expect(try await rig.store.pendingPoints().isEmpty)
+    }
+
+    @Test func receiptSettlesDeleteWhenClientReportsPairingRace() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        await rig.hub.setCachedAcceptance(old)
+        let ticket = try await rig.coordinator().delete(.day(outboxDay1))
+        await rig.hub.script(.applyThenReject)
+        await rig.outbox.flush()
+        #expect(try await rig.store.operation(ticket.id.rawValue)?.state == .acknowledged)
+    }
+
     @Test func deletionPersistsAnAttemptedInputAcrossReopen() async throws {
         let database = try OutboxDatabase()
         let rig = try OutboxRig(store: database.open())
