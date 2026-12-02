@@ -106,6 +106,40 @@ class LogDirTest(unittest.TestCase):
         return run([command, "--logs", self.dir, *extra])
 
 
+class CandidateTests(LogDirTest):
+    def test_coordinate_free_candidate_receipt(self):
+        log = Log()
+        log.fix(1, (44.123456, -71.654321))
+        log.deliver(2, [1])
+        log.add(3, "phone", "alert", watchdog="notification_presented", reason="private detail")
+        log.add(4, "phone", "import", feature="health-import", workouts=3, stored=48, seconds=2.5)
+        log.add(5, "phone", "wake", feature="health-import", reason="protected-data-available")
+        code, output = self.check(log, "candidate", [
+            "--mode", "synthetic", "--outstanding-batches", "1", "--alert", "shown", "--map", "updated",
+            "--health-progress", "counted", "--foreground-response", "responsive",
+        ])
+        self.assertEqual(code, 0, output)
+        receipt = json.loads(output)
+        self.assertEqual((receipt["build"], receipt["commit"], receipt["receipt"]), ("7", "abc1234", "recorded"))
+        self.assertEqual(receipt["event_order"], ["Watch batch committed", "Foreground alert presented",
+                         "Health routes imported", "Health retried after protected data became available"])
+        self.assertEqual(receipt["health_runs"], [{"routes": 3, "stored": 48, "seconds": 2.5}])
+        self.assertEqual(receipt["observed"]["outstanding_batches"], 1)
+        self.assertNotIn("44.123456", output)
+        self.assertNotIn("private detail", output)
+        self.assertNotIn("0f6c2b1e", output)
+
+    def test_missing_observation_is_explicit(self):
+        log = Log()
+        log.add(1, "phone", "launch")
+        code, output = self.check(log, "candidate", ["--mode", "field"])
+        self.assertEqual(code, 1, output)
+        receipt = json.loads(output)
+        self.assertEqual(receipt["receipt"], "incomplete")
+        self.assertIn("watch", receipt["missing"])
+        self.assertIsNone(receipt["observed"]["alert"])
+
+
 class OutingTests(LogDirTest):
     def walk(self, count=6, step=20):
         return [T0 + 10 + i * step for i in range(count)]
