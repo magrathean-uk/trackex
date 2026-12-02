@@ -114,6 +114,24 @@ extension PhoneStore {
         return (ids.count, plan.held)
     }
 
+    /// Finds safe carriers for a withdrawn fix on either side of an ambiguous time tie.
+    private static func breakCarriers(source: String, time: Int64, excluding id: Int64, zones: ZoneSet, _ db: Database) throws -> [Int64] {
+        let later = try Row.fetchCursor(db, sql: """
+            SELECT id, t_ms, lat, lon FROM point WHERE source = ? AND t_ms >= ? AND id != ?
+              AND upload_withdrawn = 0 ORDER BY t_ms
+            """, arguments: [source, time, id])
+        var ids: [Int64] = []
+        var carrierTime: Int64?
+        while let next = try later.next() {
+            let nextTime: Int64 = next["t_ms"]
+            if let carrierTime, nextTime > carrierTime, carrierTime > time { break }
+            guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
+            ids.append(next["id"])
+            carrierTime = nextTime
+        }
+        return ids
+    }
+
     /// Sets `break_before` on stored point `id` so that the hub gets it too (its ingest sets the flag on a key it
     /// already holds, hub-v1 interface 2). A point not yet sent (no batch, or a queued or quarantined one) carries
     /// it in its upload. A point in flight may have gone out without it (once handed off) and one already acknowledged is on the
@@ -134,14 +152,10 @@ extension PhoneStore {
             // The next fix that can carry it: not withdrawn and outside every zone, since a covered fix already sent is
             // never queued again either. With none stored yet, the live stream owes the break.
             let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-            let later = try Row.fetchCursor(
-                db, sql: "SELECT id, lat, lon FROM point WHERE source = ? AND t_ms > ? AND upload_withdrawn = 0 ORDER BY t_ms",
-                arguments: [withdrawn["source"] as String, withdrawn["t_ms"] as Int64])
-            while let next = try later.next() {
-                guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
-                try markBreak(next["id"], db)
-                return
-            }
+            let time: Int64 = withdrawn["t_ms"]
+            let carriers = try breakCarriers(source: withdrawn["source"], time: time, excluding: id, zones: zones, db)
+            for carrier in carriers { try markBreak(carrier, db) }
+            if !carriers.isEmpty { return }
             if let stream = ZoneCoverage.stream(source: withdrawn["source"], watchInstall: withdrawn["watch_install"]) {
                 try FilterStateRows.oweBreak(stream, db)
             }

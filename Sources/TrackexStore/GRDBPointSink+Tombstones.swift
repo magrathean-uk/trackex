@@ -33,20 +33,29 @@ extension GRDBPointSink {
         let after = gap.timestamp.storeMilliseconds
         // With nothing of the source before it, there is no line to break.
         guard try Bool.fetchOne(
-            db, sql: "SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND t_ms < ?)",
-            arguments: [gap.source.rawValue, after]) ?? false
+            db, sql: "SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND (t_ms < ? OR (source = 'watch' AND t_ms = ?)))",
+            arguments: [gap.source.rawValue, after, after]) ?? false
         else { return }
-        let next = try Row.fetchOne(
-            db, sql: "SELECT id, t_ms FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 1",
-            arguments: [gap.source.rawValue, after])
+        let next = try Row.fetchAll(db, sql: """
+            SELECT id, t_ms FROM point WHERE source = ? AND t_ms IN (
+                SELECT MIN(t_ms) FROM point WHERE source = ? AND (t_ms > ? OR (source = 'watch' AND t_ms = ?))
+                UNION SELECT MIN(t_ms) FROM point WHERE source = ? AND t_ms > ?)
+            ORDER BY t_ms
+            """, arguments: [gap.source.rawValue, gap.source.rawValue, after, after, gap.source.rawValue, after])
         if var held = state.held, held.source == gap.source {
             let heldMs = held.timestamp.storeMilliseconds
-            if heldMs > after, next.map({ heldMs < ($0["t_ms"] as Int64) }) ?? true {
+            let watch = gap.source == .watch
+            let later = next.first { ($0["t_ms"] as Int64) > after }
+            let precedesLater = later.map {
+                let nextMs: Int64 = $0["t_ms"]
+                return heldMs < nextMs || (watch && heldMs == nextMs)
+            } ?? true
+            if heldMs > after || (watch && heldMs == after), precedesLater {
                 held.breakBefore = true
                 state.held = held
-                return
+                if heldMs > after && next.allSatisfy({ ($0["t_ms"] as Int64) > heldMs }) { return }
             }
         }
-        if let id: Int64 = next?["id"] { try PhoneStore.markBreak(id, db) }
+        for row in next { try PhoneStore.markBreak(row["id"], db) }
     }
 }
