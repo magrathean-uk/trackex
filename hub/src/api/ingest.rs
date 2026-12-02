@@ -6,13 +6,13 @@ use std::fmt;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
-use crate::api::{ApiError, ApiState, device_prefix, log_stderr};
+use crate::api::{ApiError, ApiState, device_prefix, log_stderr, recovery_gate};
 use crate::auth::Device;
 use crate::store::points::{self, Event, NewPoint, Source};
 use crate::store::{StoreError, geometry};
@@ -30,12 +30,26 @@ pub const MAX_DEVICE_ID_LEN: usize = 128;
 #[derive(Serialize)]
 pub struct IngestOk {
     result: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    received: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_deleted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    breaks: Option<usize>,
 }
 
 /// The handler: all or nothing, then `{"result":"ok"}`.
 pub async fn overland(
     State(state): State<ApiState>,
     axum::Extension(device): axum::Extension<Device>,
+    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    headers: HeaderMap,
     body: Body,
 ) -> Result<Json<IngestOk>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
@@ -47,15 +61,72 @@ pub async fn overland(
     })?;
     let batch = parse_batch(&bytes)?;
     let received = batch.len();
-    let counts = state
-        .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
-        .await?;
+    let (counts, receipt_fields) = if let Some(Extension(admission)) = admission {
+        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "a stable operation ID is required for this mutation",
+            )
+        })?;
+        let deltas = admission.deltas().to_path_buf();
+        let receipt = state
+            .with_recovery_store(admission, move |store, witness, head| {
+                let receipt = witness
+                    .accept_input(store.conn_mut(), &deltas, &operation_id, &batch)
+                    .map_err(ApiError::recovery)?;
+                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                Ok(receipt)
+            })
+            .await?;
+        (
+            BatchCounts {
+                added: receipt.added,
+                dropped_deleted: receipt.dropped_deleted,
+            },
+            Some((
+                receipt.operation_id,
+                receipt.revision,
+                receipt.received,
+                receipt.added,
+                receipt.dropped_deleted,
+                receipt.breaks,
+            )),
+        )
+    } else {
+        let counts = state
+            .with_store(move |store| store_batch_counts(store.conn_mut(), &batch))
+            .await?;
+        (counts, None)
+    };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: {}",
         ingest_line(&device_prefix(&device.device_id), received, counts)
     ));
-    Ok(Json(IngestOk { result: "ok" }))
+    let receipt_fields = receipt_fields.map(
+        |(receipt_id, revision, received, added, dropped_deleted, breaks)| {
+            (
+                Some(receipt_id),
+                Some(revision),
+                Some(received),
+                Some(added),
+                Some(dropped_deleted),
+                Some(breaks),
+            )
+        },
+    );
+    let (receipt_id, applied_revision, received, added, dropped_deleted, breaks) =
+        receipt_fields.unwrap_or((None, None, None, None, None, None));
+    Ok(Json(IngestOk {
+        result: "ok",
+        receipt_id,
+        applied_revision,
+        received,
+        added,
+        dropped_deleted,
+        breaks,
+    }))
 }
 
 /// Parses and validates a request body into points in batch order. Any failure rejects the

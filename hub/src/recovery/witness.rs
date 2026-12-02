@@ -214,6 +214,97 @@ impl Witness {
         Ok((head, bytes))
     }
 
+    /// Read the current independently trusted proof without binding it to the active SQLite
+    /// file. This is for offline staging when that file may be the stale copy being replaced.
+    pub fn independent_proof(&self) -> Result<(TrustedHead, Vec<u8>)> {
+        let authority = self.read_authority()?;
+        if authority.enrolling
+            || authority.pending.is_some()
+            || authority.activation.is_some()
+            || authority.head.journal_tip != authority.head.committed_hash
+        {
+            return Err(err("independent recovery proof is held"));
+        }
+        let bytes = read_private(&self.journal.join("journal.json"))?;
+        verify_journal(Some(&authority.head), Some(&bytes))
+            .map_err(|held| err(format!("independent journal held: {held:?}")))?;
+        Ok((authority.head, bytes))
+    }
+
+    /// Settle only the exact pending operation, checking its separately stored input delta first
+    /// when the prepare represents accepted input.
+    pub fn resume_pending(&mut self, conn: &mut Connection, deltas: &Path) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        let authority = self.read_authority()?;
+        if let Some(receipt) = authority
+            .pending
+            .as_ref()
+            .and_then(|prepare| prepare.input_receipt.as_ref())
+        {
+            let root = private_root(deltas)?;
+            if root.starts_with(&self.authority)
+                || self.authority.starts_with(&root)
+                || root.starts_with(&self.journal)
+                || self.journal.starts_with(&root)
+            {
+                return Err(err("delta root overlaps witness"));
+            }
+            read_delta(&root, receipt)?;
+            self.resume_inner(conn, true)
+        } else {
+            self.resume_inner(conn, false)
+        }
+    }
+
+    /// Find an operation's settled delete or import-undo result in the currently verified journal.
+    /// The returned value contains counts only; point keys and geometry remain private.
+    pub fn deletion_receipt(
+        &self,
+        conn: &mut Connection,
+        operation_id: &str,
+    ) -> Result<Option<DeletionReceiptSummary>> {
+        if !crate::store::points::is_run_token(operation_id) {
+            return Err(err("invalid operation ID"));
+        }
+        let (head, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in journal.records.iter().filter(|record| {
+            matches!(record.state, RecordState::Committed) && record.identity == head.identity
+        }) {
+            if let Some(receipt) = record
+                .deletion_receipt
+                .as_ref()
+                .filter(|receipt| receipt.operation_id == operation_id)
+            {
+                return Ok(Some(DeletionReceiptSummary {
+                    identity: record.identity.clone(),
+                    operation_id: receipt.operation_id.clone(),
+                    generation: record.generation,
+                    revision: receipt.revision,
+                    removed: receipt.removed.len(),
+                    suppressed: receipt.suppressed.len(),
+                    kept: 0,
+                }));
+            }
+            if let Some(receipt) = record
+                .receipt
+                .as_ref()
+                .filter(|receipt| receipt.operation_id == operation_id)
+            {
+                return Ok(Some(DeletionReceiptSummary {
+                    identity: record.identity.clone(),
+                    operation_id: receipt.operation_id.clone(),
+                    generation: record.generation,
+                    revision: receipt.revision,
+                    removed: receipt.removed.len(),
+                    suppressed: receipt.suppressed.len(),
+                    kept: receipt.kept.len(),
+                }));
+            }
+        }
+        Ok(None)
+    }
+
     /// Verify a sanitised staged image, reserve its next history generation independently, and
     /// write the matching prepare before the caller publishes the candidate. Keep service
     /// admission held from this call until `publish_activation` or `resume_activation` succeeds.

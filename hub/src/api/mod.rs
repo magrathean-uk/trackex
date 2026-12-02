@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Extension, Request};
-use axum::http::{Method, StatusCode};
+use axum::extract::{Extension, Path, Request};
+use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -296,6 +296,25 @@ impl ApiError {
             "database unavailable; retry later",
         )
     }
+
+    /// A recovery operation failed closed. Operation-ID reuse is a client conflict; all other
+    /// witness failures mean the managed history cannot safely acknowledge this request.
+    pub(crate) fn recovery(e: crate::recovery::witness::Error) -> Self {
+        log_stderr(&format!("trackex-hub: recovery operation: {e}"));
+        if e.0 == "operation ID reused" {
+            Self::new(
+                StatusCode::CONFLICT,
+                "operation_id_reused",
+                "the operation ID was already used",
+            )
+        } else {
+            Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "history recovery proof is unavailable",
+            )
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -319,6 +338,15 @@ impl IntoResponse for ApiError {
         };
         let mut response = (self.status, Json(body)).into_response();
         response.extensions_mut().insert(ErrorCode(self.code));
+        if matches!(
+            self.code,
+            "history_unavailable" | "history_recovery_changed" | "operation_id_reused"
+        ) {
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+        }
         response
     }
 }
@@ -347,14 +375,21 @@ fn route_template(path: &str) -> &'static str {
         "/v1/days" => "/v1/days",
         "/v1/points/delete-area" => "/v1/points/delete-area",
         "/v1/points/delete-keys" => "/v1/points/delete-keys",
+        "/v1/history/status" => "/v1/history/status",
         "/v1/tracks" => "/v1/tracks",
         "/v1/tiles/summary" => "/v1/tiles/summary",
         _ => match (
+            path.strip_prefix("/v1/history/deletions/"),
             path.strip_prefix("/v1/days/"),
             path.strip_prefix("/v1/tiles/"),
         ) {
-            (Some(date), _) if !date.is_empty() && !date.contains('/') => "/v1/days/{date}",
-            (_, Some(key))
+            (Some(operation_id), _, _)
+                if !operation_id.is_empty() && !operation_id.contains('/') =>
+            {
+                "/v1/history/deletions/{operation_id}"
+            }
+            (_, Some(date), _) if !date.is_empty() && !date.contains('/') => "/v1/days/{date}",
+            (_, _, Some(key))
                 if key.split('/').count() == 3 && key.split('/').all(|p| !p.is_empty()) =>
             {
                 "/v1/tiles/{z}/{x}/{y}"
@@ -434,7 +469,12 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
         .route("/v1/tiles/summary", get(tiles::summary))
         .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));
     let routes = if include_recovery_status {
-        routes.route("/v1/history/status", get(recovery_status))
+        routes
+            .route("/v1/history/status", get(recovery_status))
+            .route(
+                "/v1/history/deletions/{operation_id}",
+                get(deletion_receipt),
+            )
     } else {
         routes
     };
@@ -465,6 +505,54 @@ async fn recovery_status(
     })
 }
 
+#[derive(Serialize)]
+struct DeletionReceiptResponse {
+    recovery_id: String,
+    operation_id: String,
+    generation: u64,
+    revision: u64,
+    removed: usize,
+    suppressed: usize,
+    kept: usize,
+}
+
+async fn deletion_receipt(
+    State(state): State<ApiState>,
+    Extension(admission): Extension<Arc<recovery_gate::ManagedAdmission>>,
+    Path(operation_id): Path<String>,
+) -> Result<Json<DeletionReceiptResponse>, ApiError> {
+    if !crate::store::points::is_run_token(&operation_id) {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "unknown deletion receipt",
+        ));
+    }
+    let receipt = state
+        .with_recovery_store(admission, move |store, witness, _| {
+            witness
+                .deletion_receipt(store.conn_mut(), &operation_id)
+                .map_err(ApiError::recovery)
+        })
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "unknown deletion receipt",
+            )
+        })?;
+    Ok(Json(DeletionReceiptResponse {
+        recovery_id: receipt.identity,
+        operation_id: receipt.operation_id,
+        generation: receipt.generation,
+        revision: receipt.revision,
+        removed: receipt.removed,
+        suppressed: receipt.suppressed,
+        kept: receipt.kept,
+    }))
+}
+
 /// Routes for a configured recovery history. Admission is outermost, so an absent proof blocks
 /// pairing and bearer checks before either can open the SQLite database.
 pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
@@ -484,6 +572,10 @@ mod tests {
     fn route_templates_hide_path_values() {
         assert_eq!(route_template("/v1/days"), "/v1/days");
         assert_eq!(route_template("/v1/days/2026-06-14"), "/v1/days/{date}");
+        assert_eq!(
+            route_template("/v1/history/deletions/private-operation-id"),
+            "/v1/history/deletions/{operation_id}"
+        );
         assert_eq!(route_template("/v1/days/"), "unmatched");
         assert_eq!(route_template("/v1/days/a/b"), "unmatched");
         assert_eq!(route_template("/v1/ingest/overland"), "/v1/ingest/overland");

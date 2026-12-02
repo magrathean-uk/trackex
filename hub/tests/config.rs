@@ -88,17 +88,32 @@ fn the_private_network_shape_parses_unchanged() {
 #[test]
 fn recovery_roots_are_explicit_and_absolute() {
     let config = Config::from_toml(
-        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"/srv/recovery/authority\"\njournal = \"/srv/recovery/journal\"\n",
+        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"/srv/recovery/authority\"\njournal = \"/srv/recovery/journal\"\ndeltas = \"/srv/backup/deltas\"\n",
     )
     .unwrap();
     let recovery = config.recovery.unwrap();
-    assert_eq!(recovery.authority, "/srv/recovery/authority");
-    assert_eq!(recovery.journal, "/srv/recovery/journal");
+    assert_eq!(
+        recovery.authority,
+        std::path::PathBuf::from("/srv/recovery/authority")
+    );
+    assert_eq!(
+        recovery.journal,
+        std::path::PathBuf::from("/srv/recovery/journal")
+    );
+    assert_eq!(
+        recovery.deltas,
+        std::path::PathBuf::from("/srv/backup/deltas")
+    );
     let relative = Config::from_toml(
-        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"authority\"\njournal = \"/srv/recovery/journal\"\n",
+        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"authority\"\njournal = \"/srv/recovery/journal\"\ndeltas = \"/srv/backup/deltas\"\n",
     )
     .unwrap_err();
     assert!(matches!(relative, ConfigError::InvalidRecoveryRoots));
+    let nested = Config::from_toml(
+        "bind = \"127.0.0.1:8443\"\n[recovery]\nauthority = \"/srv/recovery/authority\"\njournal = \"/srv/recovery/journal\"\ndeltas = \"/srv/recovery/journal/deltas\"\n",
+    )
+    .unwrap_err();
+    assert!(matches!(nested, ConfigError::InvalidRecoveryRoots));
 }
 
 #[test]

@@ -101,6 +101,18 @@ pub struct ImportUndoReceipt {
     pub flags: Vec<UndoFlag>,
 }
 
+/// A proved delete outcome with no point keys, coordinates or geometry in its public shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletionReceiptSummary {
+    pub identity: String,
+    pub operation_id: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub removed: usize,
+    pub suppressed: usize,
+    pub kept: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UndoFlag {

@@ -22,13 +22,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use axum::Json;
 use axum::body::Body;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::extract::{Extension, Path, State};
+use axum::http::{HeaderMap, StatusCode};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::ingest::BODY_LIMIT;
-use super::{ApiError, ApiState, log_stderr};
+use super::{ApiError, ApiState, log_stderr, recovery_gate};
 use crate::geo::day::rebuild_day;
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::{
@@ -46,6 +46,12 @@ pub const MAX_RADIUS_M: f64 = MAX_CIRCLE_RADIUS_M;
 #[derive(Debug, Serialize)]
 pub struct Deleted {
     pub deleted: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suppressed: Option<usize>,
 }
 
 /// A delete-area circle (`delete-area.schema.json`).
@@ -81,6 +87,8 @@ impl Circle {
 pub async fn day(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
+    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    headers: HeaderMap,
 ) -> Result<Json<Deleted>, ApiError> {
     let Ok(Path(date)) = path else {
         return Err(invalid_date());
@@ -88,16 +96,57 @@ pub async fn day(
     if parse_date(&date).is_none() {
         return Err(invalid_date());
     }
-    let deleted = state
-        .with_store(move |store| delete_day(store.conn_mut(), &date))
-        .await?;
+    let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
+        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "a stable operation ID is required for this mutation",
+            )
+        })?;
+        let receipt = state
+            .with_recovery_store(admission, move |store, witness, head| {
+                let receipt = witness
+                    .delete_day(store.conn_mut(), &operation_id, &date)
+                    .map_err(ApiError::recovery)?;
+                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                Ok(receipt)
+            })
+            .await?;
+        (
+            receipt.removed.len(),
+            Some((
+                receipt.operation_id,
+                receipt.revision,
+                receipt.suppressed.len(),
+            )),
+        )
+    } else {
+        let deleted = state
+            .with_store(move |store| delete_day(store.conn_mut(), &date))
+            .await?;
+        (deleted, None)
+    };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!("trackex-hub: delete day deleted={deleted}"));
-    Ok(Json(Deleted { deleted }))
+    let (receipt_id, applied_revision, suppressed) = receipt_fields
+        .map(|(id, revision, count)| (Some(id), Some(revision), Some(count)))
+        .unwrap_or((None, None, None));
+    Ok(Json(Deleted {
+        deleted,
+        receipt_id,
+        applied_revision,
+        suppressed,
+    }))
 }
 
 /// `POST /v1/points/delete-area` with `{"lat","lon","radius_m"}`.
-pub async fn area(State(state): State<ApiState>, body: Body) -> Result<Json<Deleted>, ApiError> {
+pub async fn area(
+    State(state): State<ApiState>,
+    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Deleted>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -106,12 +155,48 @@ pub async fn area(State(state): State<ApiState>, body: Body) -> Result<Json<Dele
         )
     })?;
     let circle = parse_circle(&bytes)?;
-    let deleted = state
-        .with_store(move |store| delete_area(store.conn_mut(), &circle))
-        .await?;
+    let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
+        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "a stable operation ID is required for this mutation",
+            )
+        })?;
+        let receipt = state
+            .with_recovery_store(admission, move |store, witness, head| {
+                let receipt = witness
+                    .delete_area(store.conn_mut(), &operation_id, &circle)
+                    .map_err(ApiError::recovery)?;
+                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                Ok(receipt)
+            })
+            .await?;
+        (
+            receipt.removed.len(),
+            Some((
+                receipt.operation_id,
+                receipt.revision,
+                receipt.suppressed.len(),
+            )),
+        )
+    } else {
+        let deleted = state
+            .with_store(move |store| delete_area(store.conn_mut(), &circle))
+            .await?;
+        (deleted, None)
+    };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!("trackex-hub: delete area deleted={deleted}"));
-    Ok(Json(Deleted { deleted }))
+    let (receipt_id, applied_revision, suppressed) = receipt_fields
+        .map(|(id, revision, count)| (Some(id), Some(revision), Some(count)))
+        .unwrap_or((None, None, None));
+    Ok(Json(Deleted {
+        deleted,
+        receipt_id,
+        applied_revision,
+        suppressed,
+    }))
 }
 
 fn invalid_date() -> ApiError {

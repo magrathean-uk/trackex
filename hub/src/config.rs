@@ -65,6 +65,8 @@ pub struct RecoveryConfig {
     pub authority: PathBuf,
     /// Private directory holding the current journal and active database.
     pub journal: PathBuf,
+    /// Private ordinary-backup directory holding content-addressed accepted input deltas.
+    pub deltas: PathBuf,
 }
 
 /// The database path used when the configuration names none.
@@ -127,12 +129,10 @@ impl fmt::Display for ConfigError {
                 "advertise_host {host} is not reachable on the listener {bind}: bind {host} itself, \
                  or all interfaces with `lan = true`"
             ),
-            Self::InvalidRecoveryRoots => {
-                write!(
-                    f,
-                    "recovery authority and journal must be distinct absolute paths"
-                )
-            }
+            Self::InvalidRecoveryRoots => write!(
+                f,
+                "recovery authority, journal and deltas must be distinct, non-nested absolute paths"
+            ),
         }
     }
 }
@@ -156,9 +156,13 @@ impl Config {
 
     fn validate(&self) -> Result<(), ConfigError> {
         if self.recovery.as_ref().is_some_and(|recovery| {
-            !recovery.authority.is_absolute()
-                || !recovery.journal.is_absolute()
-                || recovery.authority == recovery.journal
+            let roots = [&recovery.authority, &recovery.journal, &recovery.deltas];
+            roots.iter().any(|root| !root.is_absolute())
+                || roots.iter().enumerate().any(|(index, root)| {
+                    roots.iter().skip(index + 1).any(|other| {
+                        root == other || root.starts_with(other) || other.starts_with(root)
+                    })
+                })
         }) {
             return Err(ConfigError::InvalidRecoveryRoots);
         }

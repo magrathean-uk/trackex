@@ -31,6 +31,7 @@ struct Inner {
     database: PathBuf,
     authority: PathBuf,
     journal: PathBuf,
+    deltas: PathBuf,
     serial: Mutex<()>,
 }
 
@@ -51,6 +52,7 @@ struct PreflightAuthority {
 pub struct ManagedAdmission {
     head: BlockingMutex<TrustedHead>,
     witness: BlockingMutex<Witness>,
+    deltas: PathBuf,
 }
 
 impl ManagedAdmission {
@@ -59,6 +61,10 @@ impl ManagedAdmission {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    pub(crate) fn deltas(&self) -> &Path {
+        &self.deltas
     }
 
     pub(crate) fn with_witness<T>(&self, f: impl FnOnce(&mut Witness, &mut TrustedHead) -> T) -> T {
@@ -75,6 +81,7 @@ impl RecoveryGate {
                 database,
                 authority: config.authority,
                 journal: config.journal,
+                deltas: config.deltas,
                 serial: Mutex::new(()),
             }),
         }
@@ -90,8 +97,9 @@ impl RecoveryGate {
         let database = self.inner.database.clone();
         let authority = self.inner.authority.clone();
         let journal = self.inner.journal.clone();
+        let deltas = self.inner.deltas.clone();
         tokio::task::spawn_blocking(move || {
-            let database = preflight(&database, &authority, &journal)?;
+            let database = preflight(&database, &authority, &journal, &deltas)?;
             let mut conn = Connection::open_with_flags(
                 &database,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -113,12 +121,24 @@ impl RecoveryGate {
     }
 }
 
-fn preflight(database: &Path, authority: &Path, journal: &Path) -> Result<PathBuf, String> {
+fn preflight(
+    database: &Path,
+    authority: &Path,
+    journal: &Path,
+    deltas: &Path,
+) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
 
     let authority = private_root(authority)?;
     let journal = private_root(journal)?;
-    if authority.starts_with(&journal) || journal.starts_with(&authority) {
+    let deltas = private_root(deltas)?;
+    if authority.starts_with(&journal)
+        || journal.starts_with(&authority)
+        || authority.starts_with(&deltas)
+        || deltas.starts_with(&authority)
+        || journal.starts_with(&deltas)
+        || deltas.starts_with(&journal)
+    {
         return Err("recovery roots overlap".to_owned());
     }
 
@@ -196,6 +216,9 @@ fn is_v1(path: &str) -> bool {
 fn is_history_read(method: &Method, path: &str) -> bool {
     matches!(*method, Method::GET | Method::HEAD)
         && (path == "/v1/history/status"
+            || path
+                .strip_prefix("/v1/history/deletions/")
+                .is_some_and(|tail| !tail.is_empty() && !tail.contains('/'))
             || path == "/v1/days"
             || path
                 .strip_prefix("/v1/days/")
@@ -249,6 +272,10 @@ fn value<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
     let mut values = all.iter();
     let value = values.next()?.to_str().ok()?;
     values.next().is_none().then_some(value)
+}
+
+pub(crate) fn operation_id(headers: &HeaderMap) -> Option<String> {
+    value(headers, OPERATION_ID).map(str::to_owned)
 }
 
 fn response_metadata(response: &mut Response, head: &TrustedHead) {
@@ -330,7 +357,8 @@ pub async fn admit_request(
         return held("client has not opted in to recovery-aware history");
     }
     let is_status = path == "/v1/history/status";
-    if !is_status {
+    let is_pair = method == Method::POST && path == "/v1/pair";
+    if !is_status && !is_pair {
         let supplied_id = value(request.headers(), RECOVERY_ID);
         let supplied_generation = value(request.headers(), RESTORE_GENERATION);
         let expected_generation = head.generation.to_string();
@@ -350,42 +378,49 @@ pub async fn admit_request(
             if !crate::store::points::is_run_token(operation_id) {
                 return held("the stable operation ID is invalid");
             }
-            return held("history mutations are held pending witnessed writer support");
-        }
-
-        if !is_history_read(&method, &path) {
+        } else if !is_history_read(&method, &path) {
             return held("history operations are held pending recovery-aware support");
         }
 
-        let has_cursor = query_has_cursor(request.uri());
-        let has_cache_validator = request.headers().contains_key(header::IF_NONE_MATCH)
-            || request.headers().contains_key(header::IF_MODIFIED_SINCE);
-        let supplied_revision = value(request.headers(), HISTORY_REVISION);
-        let expected_revision = head.revision.to_string();
-        if has_cursor || has_cache_validator {
-            if supplied_revision.is_none() {
-                return held("history revision is required to reuse a cursor or cache validator");
-            }
-            if supplied_revision != Some(expected_revision.as_str()) {
+        if !is_history_mutation(&method, &path) {
+            let has_cursor = query_has_cursor(request.uri());
+            let has_cache_validator = request.headers().contains_key(header::IF_NONE_MATCH)
+                || request.headers().contains_key(header::IF_MODIFIED_SINCE);
+            let supplied_revision = value(request.headers(), HISTORY_REVISION);
+            let expected_revision = head.revision.to_string();
+            if has_cursor || has_cache_validator {
+                if supplied_revision.is_none() {
+                    return held(
+                        "history revision is required to reuse a cursor or cache validator",
+                    );
+                }
+                if supplied_revision != Some(expected_revision.as_str()) {
+                    return changed();
+                }
+            } else if supplied_revision.is_some_and(|value| canonical_revision(value).is_none()) {
                 return changed();
             }
-        } else if supplied_revision.is_some_and(|value| canonical_revision(value).is_none()) {
-            return changed();
-        }
 
-        // Existing ETags cover response bytes but not the recovery generation. Until the wire
-        // validator binds that generation, return a fresh page instead of reusing a stale 304.
-        request.headers_mut().remove(header::IF_NONE_MATCH);
-        request.headers_mut().remove(header::IF_MODIFIED_SINCE);
+            // Existing ETags cover response bytes but not the recovery generation. Until the wire
+            // validator binds that generation, return a fresh page instead of reusing a stale 304.
+            request.headers_mut().remove(header::IF_NONE_MATCH);
+            request.headers_mut().remove(header::IF_MODIFIED_SINCE);
+        }
     }
 
     request.extensions_mut().insert(head.clone());
     let admission = Arc::new(ManagedAdmission {
         head: BlockingMutex::new(head.clone()),
         witness: BlockingMutex::new(witness),
+        deltas: gate.inner.deltas.clone(),
     });
     request.extensions_mut().insert(Arc::clone(&admission));
     let mut response = next.run(request).await;
+    if path.starts_with("/v1/history/deletions/") {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
         response_metadata(&mut response, &admission.head());
     }
@@ -400,6 +435,14 @@ mod tests {
     #[test]
     fn only_history_reads_are_admitted() {
         assert!(is_history_read(&Method::GET, "/v1/history/status"));
+        assert!(is_history_read(
+            &Method::GET,
+            "/v1/history/deletions/delete-operation-1"
+        ));
+        assert!(!is_history_read(
+            &Method::GET,
+            "/v1/history/deletions/delete-operation-1/extra"
+        ));
         assert!(is_history_read(&Method::GET, "/v1/days/2026-12-02"));
         assert!(is_history_read(&Method::GET, "/v1/tiles/4/3/2"));
         assert!(!is_history_read(&Method::POST, "/v1/pair"));

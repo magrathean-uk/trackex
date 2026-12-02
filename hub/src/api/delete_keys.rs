@@ -18,13 +18,13 @@ use std::collections::{BTreeSet, HashSet};
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Extension, State};
+use axum::http::{HeaderMap, StatusCode};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 use super::ingest::{BODY_LIMIT, parse_timestamp};
-use super::{ApiError, ApiState, log_stderr};
+use super::{ApiError, ApiState, log_stderr, recovery_gate};
 use crate::store::StoreError;
 use crate::store::geometry;
 use crate::store::points::{IMPORT_DEVICE_ID, Source, is_run_token};
@@ -60,10 +60,21 @@ struct KeysBody {
 pub struct KeysReply {
     pub deleted: usize,
     pub kept: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    receipt_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    suppressed: Option<usize>,
 }
 
 /// `POST /v1/points/delete-keys` with `{"source","run","timestamps"}`.
-pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<KeysReply>, ApiError> {
+pub async fn keys(
+    State(state): State<ApiState>,
+    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<KeysReply>, ApiError> {
     let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -72,14 +83,52 @@ pub async fn keys(State(state): State<ApiState>, body: Body) -> Result<Json<Keys
         )
     })?;
     let set = parse_keys(&bytes)?;
-    let (deleted, kept) = state
-        .with_store(move |store| delete_keys(store.conn_mut(), &set))
-        .await?;
+    let (deleted, kept, receipt_fields) = if let Some(Extension(admission)) = admission {
+        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "a stable operation ID is required for this mutation",
+            )
+        })?;
+        let receipt = state
+            .with_recovery_store(admission, move |store, witness, head| {
+                let receipt = witness
+                    .import_undo(store.conn_mut(), &operation_id, &set)
+                    .map_err(ApiError::recovery)?;
+                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                Ok(receipt)
+            })
+            .await?;
+        (
+            receipt.removed.len(),
+            receipt.kept.len(),
+            Some((
+                receipt.operation_id,
+                receipt.revision,
+                receipt.suppressed.len(),
+            )),
+        )
+    } else {
+        let (deleted, kept) = state
+            .with_store(move |store| delete_keys(store.conn_mut(), &set))
+            .await?;
+        (deleted, kept, None)
+    };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: delete keys deleted={deleted} kept={kept}"
     ));
-    Ok(Json(KeysReply { deleted, kept }))
+    let (receipt_id, applied_revision, suppressed) = receipt_fields
+        .map(|(id, revision, count)| (Some(id), Some(revision), Some(count)))
+        .unwrap_or((None, None, None));
+    Ok(Json(KeysReply {
+        deleted,
+        kept,
+        receipt_id,
+        applied_revision,
+        suppressed,
+    }))
 }
 
 /// Parses and validates a delete-keys body; anything that fails the schema is 400 `invalid_body`.
