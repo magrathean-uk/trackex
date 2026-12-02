@@ -172,7 +172,10 @@ const POINT_ORDER: &str = "ts_ms, CASE source WHEN 'phone' THEN 0 WHEN 'watch' T
     WHEN 'health' THEN 2 WHEN 'gpx' THEN 3 WHEN 'timeline' THEN 3 ELSE 4 END, device_id, source";
 
 const POINT_COLUMNS: &str = "device_id, ts_ms, utc_offset_min, lat, lon, altitude,
-    horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep";
+    horizontal_accuracy, speed, course, source, event, synthetic,
+    (break_before OR (source = 'watch' AND id IN (
+        SELECT point_id FROM watch_gap_successor WHERE point_id IS NOT NULL
+    ))), keep";
 
 fn source_of(s: &str) -> Source {
     match s {
