@@ -8,6 +8,7 @@ struct HubRequest: Sendable {
     var query: [(String, String)] = []
     var body: Data?
     var ifNoneMatch: String?
+    var recoveryAware = false
     /// The longest body accepted, or nil for any (`HubTransport.send`).
     var maxBodyBytes: Int?
 
@@ -32,6 +33,7 @@ struct HubRequest: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         if let ifNoneMatch { request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
+        if recoveryAware { request.setValue("1", forHTTPHeaderField: "Trackex-Recovery") }
         return request
     }
 }

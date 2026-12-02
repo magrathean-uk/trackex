@@ -114,7 +114,7 @@ public actor HubClient: HubAPI {
             } else {
                 let body = try JSONSerialization.data(withJSONObject: ["code": invitation.code, "device_name": deviceName],
                                                       options: [.sortedKeys])
-                let request = HubRequest(method: "POST", path: "/v1/pair", body: body)
+                let request = HubRequest(method: "POST", path: "/v1/pair", body: body, recoveryAware: true)
                 let response = try await send(request, to: invitation.hubURL, pin: invitation.tlsPin, bearer: nil)
                 guard (200..<300).contains(response.status) else { throw failure(response, bearerRoute: false) }
                 let reply = try decode { try HubWire.pairReply(response.body) }
@@ -299,6 +299,7 @@ public actor HubClient: HubAPI {
         switch request.path {
         case "/v1/days": "days"
         case "/v1/tracks": "tracks"
+        case "/v1/history/status": "history_status"
         case "/v1/device/rotate": "rotate"
         case "/v1/ingest/overland": "ingest"
         case "/v1/points/delete-area": "delete_area"

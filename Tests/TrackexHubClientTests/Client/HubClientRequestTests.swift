@@ -277,6 +277,39 @@ struct HubClientRequestTests {
 }
 
 extension HubClientRequestTests {
+    @Test func recoveryStatusUsesThePinnedBearerAndAllThreeHeaders() async throws {
+        let (client, stub) = try await paired { _ in
+            .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "fixture-recovery-id", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+            ])
+        }
+        #expect(try await client.historyStatus() == .managed(.init(identity: "fixture-recovery-id", generation: 2, revision: 13)))
+        let pairing = try #require(stub.requests.first)
+        #expect(pairing.header("Trackex-Recovery") == "1")
+        let status = try #require(stub.requests.last)
+        #expect(status.target == "/v1/history/status")
+        #expect(status.header("Trackex-Recovery") == "1")
+        #expect(status.header("Authorization")?.hasPrefix("Bearer ") == true)
+    }
+
+    @Test func aMissingLegacyEndpointIsDifferentFromAHeldOrIncompleteRecoveryReply() async throws {
+        let (legacy, legacyStub) = try await paired { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+        }
+        #expect(try await legacy.historyStatus() == .legacy)
+        #expect(legacyStub.requests.last?.target == "/v1/history/status")
+        let (partial, partialStub) = try await paired { _ in
+            .json(200, "{}", headers: ["Trackex-Recovery-Id": "fixture-recovery-id"])
+        }
+        await #expect(throws: HubError.malformedReply) { try await partial.historyStatus() }
+        #expect(partialStub.requests.count == 2)
+        let (held, heldStub) = try await paired { _ in
+            .json(503, #"{"error":{"code":"history_unavailable","message":"held"}}"#)
+        }
+        await #expect(throws: HubError.server(status: 503, code: "history_unavailable")) { try await held.historyStatus() }
+        #expect(heldStub.requests.count == 2)
+    }
+
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

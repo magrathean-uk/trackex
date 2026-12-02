@@ -172,9 +172,28 @@ public enum HubError: Error, Sendable, Hashable {
     case malformedReply
 }
 
+/// The exact verified boundary reported by a recovery-aware hub.
+public struct HubRecoveryPosition: Sendable, Equatable {
+    public let identity: String
+    public let generation: UInt64
+    public let revision: UInt64
+
+    public init(identity: String, generation: UInt64, revision: UInt64) {
+        self.identity = identity
+        self.generation = generation
+        self.revision = revision
+    }
+}
+
+public enum HubHistoryStatus: Sendable, Equatable {
+    case legacy
+    case managed(HubRecoveryPosition)
+}
+
 /// The hub over the pinned HTTPS session (interfaces 2, 4, 5 and 6).
 public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
+    func historyStatus() async throws -> HubHistoryStatus
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
     /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
@@ -196,6 +215,10 @@ public protocol HubAPI: Sendable {
     /// `source`) of an undone import that its own run (`run`, the `trackex_import_run` token) wrote or that the
     /// hub does not hold yet; 1 to 1000 timestamps of one import source, no coordinates.
     func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
+}
+
+public extension HubAPI {
+    func historyStatus() async throws -> HubHistoryStatus { .legacy }
 }
 
 /// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because
