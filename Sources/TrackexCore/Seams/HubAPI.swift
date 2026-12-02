@@ -298,6 +298,7 @@ public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
     func historyStatus() async throws -> HubHistoryStatus
     func managedHistoryKnown() async -> Bool
+    func inputAcceptance() async -> HubInputAcceptance?
     /// The pinned protocol to use before submitting an otherwise unbound input batch.
     func inputUploadsUseManagedRecovery() async throws -> Bool
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt?
@@ -335,6 +336,7 @@ public extension HubAPI {
 
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
     func managedHistoryKnown() async -> Bool { false }
+    func inputAcceptance() async -> HubInputAcceptance? { nil }
     func inputUploadsUseManagedRecovery() async throws -> Bool { await managedHistoryKnown() }
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }
     func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? { nil }

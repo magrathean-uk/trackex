@@ -69,7 +69,7 @@ public actor HubClient: HubAPI {
     }
 
     /// A provisional persisted boundary for live input; sending still requires proof in this process.
-    public func inputAcceptance() -> HubInputAcceptance? {
+    public func inputAcceptance() async -> HubInputAcceptance? {
         guard let current = try? credential() else { return nil }
         return verifiedInputAcceptance(for: current) ?? store.provisionalInputAcceptance(for: current)
     }
