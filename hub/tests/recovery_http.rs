@@ -614,3 +614,80 @@ async fn an_out_of_band_revision_or_replaced_file_is_proved_again_and_a_fork_sta
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
+
+/// M1 (R2): a pairing request with an unknown, malformed or used code is refused by a read-only
+/// invitation check before any proof work, so a cold gate cannot be driven into a full scan.
+#[tokio::test]
+async fn pairing_checks_the_invitation_before_any_proof_work() {
+    let fixture = fixture("pair-before-proof");
+    let (app, gate) = app_with_gate(&fixture);
+    let opted_in = || headers(&[("Trackex-Recovery", "1")]);
+    let unknown = json!({ "code": token::new_secret(), "device_name": "probe" }).to_string();
+    let (status, _, body) = send(&app, "POST", "/v1/pair", opted_in(), &unknown).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"]["code"], "invitation_invalid");
+    let (status, _, _) = send(&app, "POST", "/v1/pair", opted_in(), "{\"code\":1}").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(gate.proof_counts(), (0, 0), "no proof before an invitation");
+
+    let _ = pair(&app, &fixture.old_invitation).await;
+    assert_eq!(gate.proof_counts(), (1, 1));
+    let used = json!({ "code": fixture.old_invitation, "device_name": "again" }).to_string();
+    let (status, _, _) = send(&app, "POST", "/v1/pair", opted_in(), &used).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(gate.proof_counts(), (1, 1));
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+/// R2: a cached proof is never reused after history rows change in place on the same file with
+/// the same marker; the trigger-kept change counter forces a full proof, which holds. Dropping
+/// a counter trigger first does not help: the cache is then never used.
+#[tokio::test]
+async fn an_in_place_history_edit_forces_a_full_proof_and_holds() {
+    for drop_trigger in [false, true] {
+        let fixture = fixture(if drop_trigger {
+            "in-place-trigger"
+        } else {
+            "in-place"
+        });
+        let (app, gate) = app_with_gate(&fixture);
+        let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+        let auth = aware_headers(&bearer, &identity, &generation);
+        let mut ingest_headers = auth.clone();
+        ingest_headers.insert(
+            "Trackex-Operation-Id",
+            HeaderValue::from_static("in-place-input-1"),
+        );
+        let payload = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[-0.1276,51.5072]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"phone-old"}}]}"#;
+        let (status, _, body) =
+            send(&app, "POST", "/v1/ingest/overland", ingest_headers, payload).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _, _) = send(&app, "GET", "/v1/history/status", auth.clone(), "").await;
+        assert_eq!(status, StatusCode::OK);
+        let scans = gate.proof_counts().1;
+
+        {
+            let conn = Connection::open(&fixture.database).unwrap();
+            if drop_trigger {
+                conn.execute_batch("DROP TRIGGER history_changes_points_update")
+                    .unwrap();
+            }
+            let changed = conn
+                .execute("UPDATE points SET lat = lat + 0.001", [])
+                .unwrap();
+            assert_eq!(changed, 1);
+        }
+        for _ in 0..2 {
+            let (status, _, body) = send(&app, "GET", "/v1/history/status", auth.clone(), "").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(body["error"]["code"], "history_unavailable");
+        }
+        assert!(
+            gate.proof_counts().1 > scans,
+            "the edit forced a full proof"
+        );
+        drop(app);
+        std::fs::remove_dir_all(&fixture.dir).unwrap();
+    }
+}

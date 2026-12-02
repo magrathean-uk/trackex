@@ -81,6 +81,19 @@ trackex-hub recovery status
 
 Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
 
+A managed hub does not change its schema when it starts. After upgrading one, stop it and run `trackex-hub migrate` before starting it again; until then its history stays held with a schema message. The migration leaves the witnessed history and its proof unchanged.
+
+#### Version 1 managed histories
+
+Pre-release builds of the managed recovery hub bound the history with a version 1 logical digest. This release proves only version 2. A managed hub that finds a version 1 history refuses to start and names `trackex-hub recovery reenrol-v1`, including when it would otherwise settle an interrupted revision. Re-enrol it offline:
+
+1. Stop the hub as above. Keep a private copy of the database with its sidecars and of the `authority`, `journal` and `deltas` directories.
+2. Run `trackex-hub migrate`.
+3. Run `trackex-hub recovery reenrol-v1`. It proves the version 1 journal against the authority and that the database is exactly its witnessed state. For an interrupted revision, that state is the revision or its predecessor, whichever the database holds. It then keeps the old files beside the new ones as `authority.v1.json` and `journal.v1.json`, and enrols the same history under a new recovery identity at generation 0, revision 0. If the database differs in any way, it refuses and changes nothing; keep the service's data paths closed and preserve the evidence.
+4. If the command is interrupted, run `trackex-hub recovery settle`. If that reports a hold, restore the copies from step 1 and repeat from step 2.
+5. Take a new witnessed snapshot with `trackex-hub recovery snapshot`. Earlier backup packages belong to the archived chain and cannot be staged against the new identity.
+6. Start the hub. Paired phones stay paired and treat the new identity like a restore.
+
 ## Uninstall
 
 | Hub | Keep the data | Delete everything |

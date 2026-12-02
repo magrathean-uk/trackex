@@ -21,6 +21,8 @@ pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <com
   settle                           finish an independently proved interrupted revision
   abort-prepare                    abort an interrupted revision whose database still holds
                                    its exact predecessor
+  reenrol-v1                       re-enrol a history proved under the retired version 1
+                                   digest under a new recovery identity
   status                           print only the settled generation and revision
 
 Stop the hub first. These commands refuse a running hub on the configured database.";
@@ -35,6 +37,7 @@ pub enum RecoveryCommand {
     ResumeActivation,
     Settle,
     AbortPrepare,
+    ReenrolV1,
     Status,
 }
 
@@ -63,6 +66,7 @@ impl RecoveryCommand {
             (Some("resume-activation"), []) => Ok(Self::ResumeActivation),
             (Some("settle"), []) => Ok(Self::Settle),
             (Some("abort-prepare"), []) => Ok(Self::AbortPrepare),
+            (Some("reenrol-v1"), []) => Ok(Self::ReenrolV1),
             (Some("status"), []) => Ok(Self::Status),
             _ => Err(USAGE.to_owned()),
         }
@@ -122,6 +126,9 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
         ),
         RecoveryCommand::AbortPrepare => {
             report(witness.abort_prepare(&mut conn).map_err(recovery_error)?)
+        }
+        RecoveryCommand::ReenrolV1 => {
+            report(witness.reenrol_v1(&mut conn).map_err(recovery_error)?)
         }
         RecoveryCommand::Status => report(witness.read(&mut conn).map_err(recovery_error)?),
     }

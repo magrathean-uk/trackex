@@ -27,6 +27,10 @@ use std::{
     },
 };
 
+/// Archived version 1 authority and journal names written by [`Witness::reenrol_v1`].
+pub const LEGACY_AUTHORITY: &str = "authority.v1.json";
+pub const LEGACY_JOURNAL: &str = "journal.v1.json";
+
 #[derive(Debug)]
 pub struct Error(pub String);
 impl std::fmt::Display for Error {
@@ -142,10 +146,15 @@ pub struct Witness {
 ///
 /// The journal entry keeps the exact verified bytes, so an unchanged journal is accepted after a
 /// byte comparison and an appended one after verifying only its new records. The state entry
-/// keeps the multiset hash proved for one SQLite file (device and inode) and one marker; a full
-/// scan runs again whenever the file, the marker or the trusted record changes. A failed scan is
-/// remembered for the same inputs, so repeated requests against a held database cannot force
-/// repeated scans. Writers in the same process update both entries after a durable commit and
+/// keeps the multiset hash proved for one SQLite file (device and inode), one marker and one
+/// history change mark (the trigger-kept `history_changes` counter plus SQLite's schema cookie,
+/// read in the same read transaction); a full scan runs again whenever the file, the marker, the
+/// trusted record or the mark changes, so a history row changed in place by any connection forces
+/// a full proof. Without a mark (counter missing or triggers not exactly the released ones) the
+/// state is never reused. A failed scan is remembered for the same inputs, so repeated requests
+/// against a held database cannot force repeated scans. Not covered: a deliberate edit on a
+/// connection with triggers switched off (`SQLITE_DBCONFIG_ENABLE_TRIGGER`) by someone with write
+/// access to the private database; the next full proof (start, settle, activation) sees it. Writers in the same process update both entries after a durable commit and
 /// clear them before any external publication, so an interrupted write never leaves a stale entry.
 /// Offline commands use an uncached witness and always verify in full.
 #[derive(Default)]
@@ -174,8 +183,10 @@ struct StateMemo {
     /// Hash of the exact trusted record, so a settle or abort always forces a fresh scan even when
     /// an abort restates its predecessor's revision and digest.
     record: String,
-    /// `None` records a full scan that disagreed with the record.
-    state: Option<StateAccumulator>,
+    /// The history change mark the state was proved at ([`super::history_mark`]).
+    mark: (i64, i64),
+    /// An error records a full scan that disagreed with the record.
+    state: std::result::Result<StateAccumulator, Held>,
 }
 
 impl ProofCache {
@@ -347,25 +358,31 @@ impl Witness {
         let before = file_id(&self.db_path).map_err(|_| Held::DatabaseError)?;
         let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
         super::check_marker(&tx, record)?;
+        let mark = super::history_mark(&tx);
         let memo = cache.memo().state.clone();
-        let outcome = match memo.filter(|m| m.file == before && m.record == key) {
+        let hit = mark.and_then(|mark| {
+            memo.filter(|m| m.file == before && m.record == key && m.mark == mark)
+        });
+        let outcome = match hit {
             Some(memo) => memo.state,
             None => {
                 cache.full_scans.fetch_add(1, Ordering::Relaxed);
-                let state = super::state_accumulator(&tx).map_err(|_| Held::DatabaseError)?;
-                let state = (state.digest() == record.digest).then_some(state);
-                if file_id(&self.db_path).ok() == Some(before) {
+                let outcome = super::scan_state(&tx, record);
+                let remember = !matches!(outcome, Err(Held::DatabaseError))
+                    && file_id(&self.db_path).ok() == Some(before);
+                if let (Some(mark), true) = (mark, remember) {
                     cache.memo().state = Some(StateMemo {
                         file: before,
                         record: key,
-                        state,
+                        mark,
+                        state: outcome.clone(),
                     });
                 }
-                state
+                outcome
             }
         };
         tx.commit().map_err(|_| Held::DatabaseError)?;
-        outcome.ok_or(Held::StateMismatch)
+        outcome
     }
 
     /// Admit under the lock against the current independent authority.
@@ -482,6 +499,149 @@ impl Witness {
         sync_database_parent(&self.db_path)?;
         auth.enrolling = false;
         self.write_authority(&auth)?;
+        Ok(head)
+    }
+
+    /// Offline re-enrolment of a history enrolled under the retired version 1 logical digest.
+    ///
+    /// Proves the version 1 chain against the independent authority and that SQLite holds exactly
+    /// its witnessed state (marker plus full version 1 digest): the settled head, or for an
+    /// interrupted ordinary revision whichever of the prepare or its exact predecessor SQLite
+    /// holds. Then archives the old authority and journal beside them (`authority.v1.json`,
+    /// `journal.v1.json`) and enrols the same history under a new recovery identity at
+    /// generation 0 and revision 0 with the version 2 digest, in the order of a fresh enrolment
+    /// (an interruption is finished by `recovery settle`). Paired phones stay paired and see the
+    /// new identity as a restore. Anything else is refused and changes nothing.
+    pub fn reenrol_v1(&mut self, conn: &mut Connection) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        self.forget();
+        let authority_bytes = read_private(&self.authority.join("authority.json"))?;
+        let auth = self.read_authority()?;
+        if auth.enrolling || auth.activation.is_some() {
+            return Err(err(
+                "an interrupted enrolment or activation cannot be re-enrolled",
+            ));
+        }
+        let journal_bytes = read_private(&self.journal.join("journal.json"))?;
+        // A rerun after an interruption before the new authority may find its own archives.
+        for (archive, bytes) in [
+            (self.authority.join(LEGACY_AUTHORITY), &authority_bytes),
+            (self.journal.join(LEGACY_JOURNAL), &journal_bytes),
+        ] {
+            if fs::symlink_metadata(&archive).is_ok() && read_private(&archive)? != *bytes {
+                return Err(err(format!(
+                    "a different re-enrolment archive already exists: {}",
+                    archive.display()
+                )));
+            }
+        }
+        let target = match &auth.pending {
+            None => {
+                let journal = verify_journal(Some(&auth.head), Some(&journal_bytes))
+                    .map_err(|held| err(format!("version 1 journal held: {held:?}")))?;
+                journal
+                    .records
+                    .last()
+                    .cloned()
+                    .ok_or_else(|| err("empty journal"))?
+            }
+            Some(prepare) => {
+                let prepare_hash = record_hash(prepare);
+                if !matches!(prepare.state, RecordState::Prepared)
+                    || prepare.identity != auth.head.identity
+                    || prepare.generation != auth.head.generation
+                    || auth.head.revision.checked_add(1) != Some(prepare.revision)
+                    || prepare.predecessor.as_deref() != Some(auth.head.committed_hash.as_str())
+                    || prepare_hash != auth.head.journal_tip
+                {
+                    return Err(err("invalid independent prepare"));
+                }
+                let previous = TrustedHead {
+                    journal_tip: auth.head.committed_hash.clone(),
+                    ..auth.head.clone()
+                };
+                let mut journal: Journal = serde_json::from_slice(&journal_bytes).map_err(err)?;
+                if let Some(position) = journal
+                    .records
+                    .iter()
+                    .rposition(|record| record_hash(record) == prepare_hash)
+                {
+                    journal.records.truncate(position);
+                }
+                let prefix_bytes = serde_json::to_vec(&journal).map_err(err)?;
+                let prefix = verify_journal(Some(&previous), Some(&prefix_bytes))
+                    .map_err(|held| err(format!("version 1 journal held: {held:?}")))?;
+                // The state SQLite holds decides, as settlement would: the prepare when its marker
+                // is present, otherwise the exact predecessor.
+                if marker_is(conn, prepare)? {
+                    prepare.clone()
+                } else {
+                    prefix
+                        .records
+                        .last()
+                        .cloned()
+                        .ok_or_else(|| err("empty journal"))?
+                }
+            }
+        };
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        super::check_marker(&tx, &target)
+            .map_err(|held| err(format!("re-enrolment held: {held:?}")))?;
+        if super::legacy_v1_digest(&tx).map_err(err)? != target.digest {
+            return Err(err(
+                "the database is not exactly the witnessed version 1 history; nothing was changed",
+            ));
+        }
+        let digest = logical_digest(&tx).map_err(err)?;
+        publish(&self.authority, LEGACY_AUTHORITY, &authority_bytes)?;
+        publish(&self.journal, LEGACY_JOURNAL, &journal_bytes)?;
+        let identity = crate::auth::token::new_uuid();
+        let genesis = Record {
+            identity: identity.clone(),
+            generation: 0,
+            revision: 0,
+            predecessor: None,
+            digest: digest.clone(),
+            state: RecordState::Committed,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+        };
+        let hash = record_hash(&genesis);
+        let head = TrustedHead {
+            identity,
+            generation: 0,
+            revision: 0,
+            committed_hash: hash.clone(),
+            journal_tip: hash,
+        };
+        let mut next = Authority {
+            version: 1,
+            head: head.clone(),
+            pending: None,
+            enrolling: true,
+            activation: None,
+        };
+        self.write_authority(&next)?;
+        self.write_journal(&Journal {
+            version: 1,
+            records: vec![genesis],
+        })?;
+        let changed = tx
+            .execute(
+                "UPDATE recovery_state SET identity=?1, generation=0, revision=0, digest=?2 WHERE singleton=1",
+                (&head.identity, &digest),
+            )
+            .map_err(err)?;
+        if changed != 1 {
+            return Err(err("recovery marker changed"));
+        }
+        tx.commit().map_err(err)?;
+        sync_database_parent(&self.db_path)?;
+        next.enrolling = false;
+        self.write_authority(&next)?;
         Ok(head)
     }
 
@@ -953,7 +1113,9 @@ impl Witness {
         let mut next_state = state;
         capture.finish(&tx, &mut next_state).map_err(err)?;
         let digest = next_state.digest();
-        #[cfg(debug_assertions)]
+        // Unit tests cross-check every incremental digest against a full scan; no serving build,
+        // debug or release, rescans history on a write.
+        #[cfg(test)]
         {
             let full = logical_digest(&tx).map_err(err)?;
             assert_eq!(digest, full, "incremental logical digest diverged");
@@ -966,6 +1128,8 @@ impl Witness {
         if changed != 1 {
             return Err(err("predecessor marker changed"));
         }
+        // Read in the writing transaction, so it is exactly the mark this commit leaves.
+        let mark = super::history_mark(&tx);
         let prepare = Record {
             identity: head.identity.clone(),
             generation: head.generation,
@@ -988,7 +1152,9 @@ impl Witness {
         drop(verified);
         let (error, recover) = match self.publish_revision(tx, &mut journal, &prepare, &head) {
             Ok((settled, bytes)) => {
-                self.remember_published(file, journal, bytes, tip, &prepare, &settled, next_state);
+                self.remember_published(
+                    file, mark, journal, bytes, tip, &prepare, &settled, next_state,
+                );
                 return Ok(settled);
             }
             Err(failure) => failure,
@@ -1064,6 +1230,7 @@ impl Witness {
     fn remember_published(
         &self,
         file: (u64, u64),
+        mark: Option<(i64, i64)>,
         journal: Journal,
         bytes: Vec<u8>,
         mut tip: ChainTip,
@@ -1091,10 +1258,12 @@ impl Witness {
             journal,
             tip,
         }));
-        memo.state = Some(StateMemo {
+        // Without a mark the next proof scans in full.
+        memo.state = mark.map(|mark| StateMemo {
             file,
             record: record_key(&commit),
-            state: Some(state),
+            mark,
+            state: Ok(state),
         });
     }
 

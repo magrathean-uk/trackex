@@ -13,6 +13,8 @@ pub mod witness;
 
 #[cfg(all(test, unix))]
 mod crash_tests;
+#[cfg(all(test, unix))]
+mod digest_tests;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};
@@ -190,8 +192,22 @@ pub enum Held {
     MissingMarker,
     MarkerMismatch,
     StateMismatch,
+    /// The database is exactly the committed state under the retired version 1 digest. This
+    /// release does not prove version 1 histories; they need the offline re-enrolment
+    /// ([`LEGACY_DIGEST_HELP`]).
+    LegacyDigest,
     DatabaseError,
 }
+
+/// Whether a recovery error message reports [`Held::LegacyDigest`].
+pub fn is_legacy_digest(message: &str) -> bool {
+    message.contains("LegacyDigest")
+}
+
+/// The operator message for a history enrolled under the version 1 logical digest.
+pub const LEGACY_DIGEST_HELP: &str = "the managed history was enrolled with the version 1 logical \
+digest, which this release no longer proves, so the hub will not serve it. Stop the hub and run \
+`trackex-hub recovery reenrol-v1` (see Managed recovery in docs/hub/maintenance.md)";
 
 fn valid_hash(s: &str) -> bool {
     s.len() == 64
@@ -334,9 +350,19 @@ fn table_exists(conn: &Connection, table: &str) -> rusqlite::Result<bool> {
     )
 }
 
+static FULL_SCANS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Full logical-history scans this process has run through [`state_accumulator`], for scale and
+/// regression checks.
+#[doc(hidden)]
+pub fn full_scan_count() -> u64 {
+    FULL_SCANS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Full scan of the logical history. Callers that bind this to other database state must use the
 /// same read transaction and serialize writers.
 pub fn state_accumulator(conn: &Connection) -> rusqlite::Result<StateAccumulator> {
+    FULL_SCANS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut state = StateAccumulator::default();
     for (tag, table, columns, required) in DIGEST_TABLES {
         if !required && !table_exists(conn, table)? {
@@ -689,12 +715,122 @@ pub(crate) fn verify_binding_state(
 ) -> Result<StateAccumulator, Held> {
     let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
     check_marker(&tx, record)?;
-    let state = state_accumulator(&tx).map_err(|_| Held::DatabaseError)?;
-    if state.digest() != record.digest {
-        return Err(Held::StateMismatch);
-    }
+    let state = scan_state(&tx, record)?;
     tx.commit().map_err(|_| Held::DatabaseError)?;
     Ok(state)
+}
+
+/// Full scan of the logical state, which must digest to `record`. A mismatch that is exactly the
+/// record under the retired version 1 digest is reported as [`Held::LegacyDigest`] so the
+/// operator gets the re-enrolment path instead of an unexplained hold; the extra scan runs only
+/// on a mismatch.
+pub(crate) fn scan_state(conn: &Connection, record: &Record) -> Result<StateAccumulator, Held> {
+    let state = state_accumulator(conn).map_err(|_| Held::DatabaseError)?;
+    if state.digest() == record.digest {
+        return Ok(state);
+    }
+    if legacy_v1_digest(conn).map_err(|_| Held::DatabaseError)? == record.digest {
+        return Err(Held::LegacyDigest);
+    }
+    Err(Held::StateMismatch)
+}
+
+/// The retired version 1 logical digest (ordered streaming SHA-256), kept only to recognise and
+/// re-enrol a history enrolled before the version 2 multiset digest.
+pub(crate) fn legacy_v1_digest(conn: &Connection) -> rusqlite::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-recovery-state-v1\0");
+    for sql in [
+        "SELECT device_id, ts_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep, import_run FROM main.points ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+        "SELECT device_id, ts_ms, source FROM main.deleted_keys ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+    ] {
+        hash.update(b"table\0");
+        let mut stmt = conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            hash.update(b"row\0");
+            for i in 0..columns {
+                match row.get_ref(i)? {
+                    ValueRef::Null => hash.update([0]),
+                    ValueRef::Integer(n) => {
+                        hash.update([1]);
+                        hash.update(n.to_be_bytes());
+                    }
+                    ValueRef::Real(n) => {
+                        hash.update([2]);
+                        hash.update(n.to_bits().to_be_bytes());
+                    }
+                    ValueRef::Text(s) => {
+                        hash.update([3]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                    ValueRef::Blob(s) => {
+                        hash.update([4]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                }
+            }
+        }
+    }
+    if table_exists(conn, "watch_privacy_gap")? {
+        let mut statement = conn.prepare(
+            "SELECT device_id, t_ms FROM main.watch_privacy_gap ORDER BY device_id COLLATE BINARY, t_ms",
+        )?;
+        let mut rows = statement.query([])?;
+        let mut first = true;
+        while let Some(row) = rows.next()? {
+            if first {
+                hash.update(b"watch-privacy-gaps\0");
+                first = false;
+            }
+            let device: String = row.get(0)?;
+            let time: i64 = row.get(1)?;
+            hash.update((device.len() as u64).to_be_bytes());
+            hash.update(device.as_bytes());
+            hash.update(time.to_be_bytes());
+        }
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+/// The persistent history change mark, read in the caller's transaction: the trigger-kept
+/// `history_changes` counter (migration 13), which every insert, update or delete of a digested
+/// row advances on any connection, and SQLite's schema cookie. `None` when the counter is missing
+/// or the database's triggers differ in any way from the released schema (a dropped, added or
+/// rewritten trigger); a cached proof is then never reused.
+pub(crate) fn history_mark(conn: &Connection) -> Option<(i64, i64)> {
+    static RELEASED: std::sync::OnceLock<Option<Vec<(String, String, String)>>> =
+        std::sync::OnceLock::new();
+    let released = RELEASED.get_or_init(|| {
+        let mut reference = Connection::open_in_memory().ok()?;
+        crate::store::migrations::migrate(&mut reference).ok()?;
+        triggers(&reference).ok()
+    });
+    if released.as_ref()? != &triggers(conn).ok()? {
+        return None;
+    }
+    let changes = conn
+        .query_row(
+            "SELECT changes FROM main.history_changes WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let schema = conn
+        .pragma_query_value(Some("main"), "schema_version", |row| row.get(0))
+        .ok()?;
+    Some((changes, schema))
+}
+
+fn triggers(conn: &Connection) -> rusqlite::Result<Vec<(String, String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, tbl_name, sql FROM main.sqlite_schema WHERE type = 'trigger' ORDER BY name",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    rows.collect()
 }
 
 /// The SQLite marker must name exactly the verified committed record.

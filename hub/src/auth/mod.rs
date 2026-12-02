@@ -250,12 +250,49 @@ fn valid_device_name(name: &str) -> bool {
 /// `POST /v1/pair`: redeems a single-use invitation for a device bearer; failures count against
 /// the caller's source address in [`PairThrottle`].
 pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Response, ApiError> {
-    let peer = request
+    let peer = pair_peer(&request);
+    let bytes = pair_body(request.into_body()).await?;
+    let request = parse_pair(&bytes)?;
+    let clock = state.clock();
+    let code_hash = token::sha256(request.code.as_bytes());
+    let device_id = token::new_uuid();
+    let bearer = token::new_secret();
+    let bearer_hash = token::sha256(bearer.as_bytes());
+    let id = device_id.clone();
+    let paired = state
+        .with_store(move |store| {
+            let device = NewDevice {
+                device_id: &id,
+                name: &request.device_name,
+                bearer_hash: &bearer_hash,
+            };
+            store_auth::pair_device(store.conn_mut(), &code_hash, &device, &*clock)
+        })
+        .await?;
+    let Some(expires_ms) = paired else {
+        return pair_refused(&state, peer);
+    };
+    state.pair_throttle(|throttle| throttle.succeeded(peer));
+    Ok(Json(Credential {
+        device_id,
+        token: bearer,
+        expires_at: iso_utc_ms(expires_ms),
+        reason: None,
+    })
+    .into_response())
+}
+
+/// The pairing caller's source for the back-off.
+pub(crate) fn pair_peer(request: &Request) -> Option<IpAddr> {
+    request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .map(|info| info.0.ip());
-    let body = request.into_body();
-    let bytes = axum::body::to_bytes(body, PAIR_BODY_LIMIT)
+        .map(|info| info.0.ip())
+}
+
+/// The pairing body, at most [`PAIR_BODY_LIMIT`] bytes.
+pub(crate) async fn pair_body(body: axum::body::Body) -> Result<axum::body::Bytes, ApiError> {
+    axum::body::to_bytes(body, PAIR_BODY_LIMIT)
         .await
         .map_err(|_| {
             ApiError::new(
@@ -263,7 +300,30 @@ pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Res
                 "payload_too_large",
                 format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
             )
-        })?;
+        })
+}
+
+/// The hash of a well-formed pairing request's code, for a read-only invitation check that
+/// opens nothing for writing (managed recovery admission runs it before any proof work).
+pub(crate) fn pair_code_hash(bytes: &[u8]) -> Result<[u8; 32], ApiError> {
+    parse_pair(bytes).map(|request| token::sha256(request.code.as_bytes()))
+}
+
+/// A failed pairing: counted against its source only once the code has been checked, so a valid
+/// invitation is never refused.
+pub(crate) fn pair_refused(state: &ApiState, peer: Option<IpAddr>) -> Result<Response, ApiError> {
+    let held = state.pair_throttle(|throttle| throttle.failed(peer, Instant::now()));
+    if let Some(wait) = held {
+        return Ok(too_many_attempts(wait));
+    }
+    Err(ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "invitation_invalid",
+        "pairing code used, expired or unknown",
+    ))
+}
+
+fn parse_pair(bytes: &[u8]) -> Result<PairRequest, ApiError> {
     if bytes
         .iter()
         .copied()
@@ -284,42 +344,7 @@ pub async fn pair(State(state): State<ApiState>, request: Request) -> Result<Res
             "device_name must be 1 to 128 characters without control characters",
         ));
     }
-    let clock = state.clock();
-    let code_hash = token::sha256(request.code.as_bytes());
-    let device_id = token::new_uuid();
-    let bearer = token::new_secret();
-    let bearer_hash = token::sha256(bearer.as_bytes());
-    let id = device_id.clone();
-    let paired = state
-        .with_store(move |store| {
-            let device = NewDevice {
-                device_id: &id,
-                name: &request.device_name,
-                bearer_hash: &bearer_hash,
-            };
-            store_auth::pair_device(store.conn_mut(), &code_hash, &device, &*clock)
-        })
-        .await?;
-    let Some(expires_ms) = paired else {
-        // Counted only once the code has been checked, so a valid invitation is never refused.
-        let held = state.pair_throttle(|throttle| throttle.failed(peer, Instant::now()));
-        if let Some(wait) = held {
-            return Ok(too_many_attempts(wait));
-        }
-        return Err(ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "invitation_invalid",
-            "pairing code used, expired or unknown",
-        ));
-    };
-    state.pair_throttle(|throttle| throttle.succeeded(peer));
-    Ok(Json(Credential {
-        device_id,
-        token: bearer,
-        expires_at: iso_utc_ms(expires_ms),
-        reason: None,
-    })
-    .into_response())
+    Ok(request)
 }
 
 fn derive_successor(secret: &[u8], device_id: &str, replaced_hash: &[u8]) -> (String, [u8; 32]) {

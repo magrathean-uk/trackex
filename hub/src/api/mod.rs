@@ -588,7 +588,7 @@ async fn input_receipt(
 pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
     let gate = recovery_gate::GateState {
         gate,
-        clock: state.clock(),
+        api: state.clone(),
     };
     Router::new()
         .merge(router_with_recovery_status(state, true))
