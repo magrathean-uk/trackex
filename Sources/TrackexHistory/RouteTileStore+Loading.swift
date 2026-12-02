@@ -20,7 +20,8 @@ extension RouteTileStore {
             return changed
         }
         do {
-            let reply = try await requestTile(claim)
+            let etag = state.withLock { $0.memory[claim.key]?.etag }
+            let reply = try await requestTile(claim.key, ifNoneMatch: etag, recovery: claim.recovery)
             guard isCurrent(claim) else { return false }
             markServed(epoch: claim.epoch)
             changed = try keep(reply, for: claim) || changed
@@ -48,13 +49,12 @@ extension RouteTileStore {
         return insert(tile, etag: tag, checked: -1, epoch: claim.epoch)
     }
 
-    func requestTile(_ claim: Claim) async throws -> HubResult<Data> {
-        guard let position = claim.recovery.position else {
-            let etag = state.withLock { $0.memory[claim.key]?.etag }
-            return try await hub.tile(claim.key, ifNoneMatch: etag)
+    func requestTile(_ key: RouteTileKey, ifNoneMatch: String?, recovery: RouteTileRecovery) async throws -> HubResult<Data> {
+        guard let position = recovery.position else {
+            return try await hub.tile(key, ifNoneMatch: ifNoneMatch)
         }
         return try await HubRecoveryRead.$position.withValue(position) {
-            try await hub.tile(claim.key, ifNoneMatch: nil)
+            try await hub.tile(key, ifNoneMatch: nil)
         }
     }
 
