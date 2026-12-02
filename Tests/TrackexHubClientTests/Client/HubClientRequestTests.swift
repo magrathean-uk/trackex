@@ -317,7 +317,7 @@ extension HubClientRequestTests {
         let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in
             let revision = request.path == "/v1/days" ? "13" : "14"
-            return .json(200, #"{"days":[]}"#, headers: [
+            return .json(200, #"{"days":[],"cursor":null}"#, headers: [
                 "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": revision
             ])
         }

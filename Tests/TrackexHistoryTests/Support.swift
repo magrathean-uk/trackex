@@ -130,12 +130,12 @@ actor ScriptedHub: HubAPI {
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
     func markManagedHistoryKnown() { managedHistory = true }
-    func managedHistoryKnown() -> Bool { managedHistory }
+    func managedHistoryKnown() async -> Bool { managedHistory }
     func setRecoveryPosition(_ position: HubRecoveryPosition) {
         managedHistory = true
         self.position = position
     }
-    func historyStatus() -> HubHistoryStatus { position.map(HubHistoryStatus.managed) ?? .legacy }
+    func historyStatus() async throws -> HubHistoryStatus { position.map(HubHistoryStatus.managed) ?? .legacy }
 
     func setDays(_ pages: [Scripted<DaySummary>]) {
         days = Dictionary(uniqueKeysWithValues: pages.map { ($0.cursor, (DaysPage(days: $0.items, cursor: $0.next), $0.etag)) })

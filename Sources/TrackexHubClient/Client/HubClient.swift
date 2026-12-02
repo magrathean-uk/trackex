@@ -262,7 +262,7 @@ extension HubClient {
         try store.markHistoryHeld(ifStill: credential)
     }
 
-    public func managedHistoryKnown() -> Bool { store.managedHistoryKnown() }
+    public func managedHistoryKnown() async -> Bool { store.managedHistoryKnown() }
 
     private static func cursorItem(_ cursor: String?) -> [(String, String)] {
         cursor.map { [("cursor", $0)] } ?? []
