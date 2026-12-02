@@ -143,31 +143,69 @@ pub fn store_batch_counts(
     batch: &[NewPoint],
 ) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
+    let (counts, _) = store_batch_tx(&tx, batch)?;
+    tx.commit()?;
+    Ok(counts)
+}
+
+/// Apply a batch inside the caller's transaction and capture its exact durable effects.
+pub(crate) fn store_batch_tx(
+    conn: &Connection,
+    batch: &[NewPoint],
+) -> Result<(BatchCounts, InputDelta), StoreError> {
+    let mut delta = InputDelta {
+        points: Vec::new(),
+        flags: Vec::new(),
+    };
     let mut days = BTreeSet::new();
     let mut added = 0;
     let mut dropped_deleted = 0;
     for p in batch {
-        if is_deleted(&tx, &p.device_id, p.ts_ms, p.source)? {
+        if is_deleted(conn, &p.device_id, p.ts_ms, p.source)? {
             dropped_deleted += 1;
             continue;
         }
-        if points::insert_point(&tx, p)? {
+        if points::insert_point(conn, p)? {
             added += 1;
+            delta.points.push(p.clone());
             days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
         } else if p.break_before
-            && let Some(day) = points::set_break(&tx, &p.device_id, p.ts_ms, p.source)?
+            && let Some(day) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
+            let keep: bool = conn.query_row(
+                "SELECT keep FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
+                params![p.device_id, p.ts_ms, p.source.as_str()],
+                |r| r.get(0),
+            )?;
+            delta.flags.push(crate::recovery::UndoFlag {
+                device_id: p.device_id.clone(),
+                ts_ms: p.ts_ms,
+                source: p.source.as_str().into(),
+                old_break: false,
+                old_keep: keep,
+                new_break: true,
+                new_keep: keep,
+            });
             days.insert(day);
         }
     }
     for day in &days {
-        geometry::clear_day(&tx, day)?;
+        geometry::clear_day(conn, day)?;
     }
-    tx.commit()?;
-    Ok(BatchCounts {
-        added,
-        dropped_deleted,
-    })
+    Ok((
+        BatchCounts {
+            added,
+            dropped_deleted,
+        },
+        delta,
+    ))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputDelta {
+    pub points: Vec<NewPoint>,
+    pub flags: Vec<crate::recovery::UndoFlag>,
 }
 
 #[derive(Deserialize)]

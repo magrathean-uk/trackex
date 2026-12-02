@@ -51,6 +51,13 @@ fn write(path: PathBuf, value: &impl serde::Serialize) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
+fn staged_copy(f: &Fixture) -> PathBuf {
+    let staged = f.root.join("staged.sqlite");
+    fs::copy(f.journal.join("db.sqlite"), &staged).unwrap();
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o600)).unwrap();
+    staged
+}
+
 #[test]
 fn fresh_enrol_advance_reopen_and_lock() {
     let mut f = Fixture::new();
@@ -72,6 +79,96 @@ fn fresh_enrol_advance_reopen_and_lock() {
     assert!(w.enrol_fresh(&mut f.db, true).is_err());
     drop(w);
     assert_eq!(f.lock().read(&mut f.db).unwrap(), h2);
+}
+
+#[test]
+fn restore_activation_reserves_a_new_generation_and_rebuilds_authority() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    let original = witness.enrol_fresh(&mut f.db, true).unwrap();
+    let stale = f.root.join("stale.sqlite");
+    fs::copy(f.journal.join("db.sqlite"), &stale).unwrap();
+    fs::set_permissions(&stale, fs::Permissions::from_mode(0o600)).unwrap();
+    let prior = witness
+        .issue(&mut f.db, |tx| {
+            tx.execute(
+                "INSERT INTO deleted_keys VALUES ('synthetic',7,'phone')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let staged = staged_copy(&f);
+
+    // Model an old live database with a current independently retained witness.
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    drop(old_db);
+    fs::copy(&stale, f.journal.join("db.sqlite")).unwrap();
+    f.db = Connection::open(f.journal.join("db.sqlite")).unwrap();
+    let ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    f.db = witness.publish_activation(old_db, ticket).unwrap();
+
+    let recovered = witness.read(&mut f.db).unwrap();
+    assert_eq!(recovered.identity, original.identity);
+    assert_eq!(recovered.generation, prior.generation + 1);
+    assert_eq!(recovered.revision, prior.revision + 1);
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM deleted_keys", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM devices", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn interrupted_restore_finishes_only_the_reserved_published_image() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    witness
+        .issue(&mut f.db, |tx| {
+            tx.execute(
+                "INSERT INTO deleted_keys VALUES ('synthetic',9,'watch')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let staged = staged_copy(&f);
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    let authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.authority.join("authority.json")).unwrap()).unwrap();
+    let candidate_name = authority["activation"]["candidate_name"].as_str().unwrap();
+    let candidate = f.journal.join(candidate_name);
+    let live = f.journal.join("db.sqlite");
+
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    drop(old_db);
+    drop(witness);
+    fs::rename(candidate, &live).unwrap();
+
+    let mut reopened = Connection::open(&live).unwrap();
+    let mut resumed = Witness::lock(&f.authority, &f.journal, &reopened).unwrap();
+    assert!(resumed.read(&mut reopened).is_err());
+    let recovered_db = resumed.resume_activation(reopened).unwrap();
+    f.db = recovered_db;
+    let head = resumed.read(&mut f.db).unwrap();
+    assert_eq!(head.generation, 1);
+    assert_eq!(head.revision, 2);
+    assert_eq!(
+        f.db.query_row("SELECT count(*) FROM deleted_keys", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -123,6 +220,7 @@ fn pending_requires_prepare_and_exact_committed_state() {
         state: RecordState::Prepared,
         receipt: None,
         deletion_receipt: None,
+        input_receipt: None,
     };
     let mut held = old.clone();
     held.journal_tip = record_hash(&p);
@@ -193,6 +291,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         state: RecordState::Prepared,
         receipt: None,
         deletion_receipt: None,
+        input_receipt: None,
     };
     let c = Record {
         identity: p.identity.clone(),
@@ -203,6 +302,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         state: RecordState::Committed,
         receipt: None,
         deletion_receipt: None,
+        input_receipt: None,
     };
     let mut held = old;
     held.journal_tip = record_hash(&p);
@@ -495,4 +595,111 @@ fn area_receipt_includes_drawn_edge_flags_across_local_days() {
             .iter()
             .any(|flag| flag.ts_ms == t0 + 20_000 && !flag.old_break && flag.new_break)
     );
+}
+
+#[test]
+fn accepted_input_delta_is_linked_private_and_retried() {
+    use hub::recovery::witness::load_input_delta;
+    use hub::store::points::{NewPoint, Source};
+    let mut f = Fixture::new();
+    let root = f.root.join("backup");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut w = f.lock();
+    w.enrol_fresh(&mut f.db, true).unwrap();
+    w.issue(&mut f.db, |tx| {
+        tx.execute(
+            "INSERT INTO deleted_keys VALUES ('synthetic',2,'phone')",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let p = NewPoint {
+        device_id: "synthetic".into(),
+        ts_ms: 1,
+        utc_offset_min: 0,
+        lat: 1.0,
+        lon: 2.0,
+        altitude: None,
+        horizontal_accuracy: 5.0,
+        speed: 0.0,
+        course: -1.0,
+        source: Source::Phone,
+        event: None,
+        synthetic: false,
+        break_before: false,
+        keep: false,
+        import_run: None,
+    };
+    let mut broken = p.clone();
+    broken.break_before = true;
+    let mut deleted = p.clone();
+    deleted.ts_ms = 2;
+    let batch = vec![p.clone(), broken, p.clone(), deleted];
+    let receipt = w.accept_input(&mut f.db, &root, "input-1", &batch).unwrap();
+    assert_eq!(
+        (
+            receipt.cutoff,
+            receipt.revision,
+            receipt.received,
+            receipt.added,
+            receipt.dropped_deleted,
+            receipt.breaks
+        ),
+        (1, 2, 4, 1, 1, 1)
+    );
+    assert_eq!(
+        w.accept_input(&mut f.db, &root, "input-1", &batch).unwrap(),
+        receipt
+    );
+    assert!(
+        w.accept_input(&mut f.db, &root, "input-1", &[p.clone()])
+            .is_err()
+    );
+    let (head, journal) = w.proof(&mut f.db).unwrap();
+    let delta = load_input_delta(&root, &head, &journal, "input-1").unwrap();
+    assert_eq!(delta.points, vec![p]);
+    assert_eq!(delta.flags.len(), 1);
+    assert!(!delta.flags[0].old_break && delta.flags[0].new_break);
+    assert!(
+        !String::from_utf8(journal.clone())
+            .unwrap()
+            .contains("\"lat\"")
+    );
+    let artifact = root.join(&receipt.delta_digest);
+    assert_eq!(
+        fs::metadata(&artifact).unwrap().permissions().mode() & 0o077,
+        0
+    );
+    // Recreate a held prepare after the SQL commit, then require the exact delta to settle it.
+    let journal_path = f.journal.join("journal.json");
+    let original_journal = fs::read(&journal_path).unwrap();
+    let mut chain: Journal = serde_json::from_slice(&original_journal).unwrap();
+    chain.records.pop().unwrap();
+    let prepare = chain.records.last().unwrap().clone();
+    let predecessor = &chain.records[chain.records.len() - 2];
+    let authority_path = f.authority.join("authority.json");
+    let mut authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
+    authority["head"]["revision"] = predecessor.revision.into();
+    authority["head"]["committed_hash"] = record_hash(predecessor).into();
+    authority["head"]["journal_tip"] = record_hash(&prepare).into();
+    authority["pending"] = serde_json::to_value(&prepare).unwrap();
+    write(journal_path.clone(), &chain);
+    write(authority_path, &authority);
+    let artifact_bytes = fs::read(&artifact).unwrap();
+    fs::remove_file(&artifact).unwrap();
+    assert!(w.resume(&mut f.db).is_err());
+    assert!(w.accept_input(&mut f.db, &root, "input-1", &batch).is_err());
+    fs::write(&artifact, artifact_bytes).unwrap();
+    fs::set_permissions(&artifact, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        w.accept_input(&mut f.db, &root, "input-1", &batch).unwrap(),
+        receipt
+    );
+    assert_eq!(fs::read(journal_path).unwrap(), original_journal);
+    fs::remove_file(artifact).unwrap();
+    assert!(load_input_delta(&root, &head, &journal, "input-1").is_err());
+    assert!(w.accept_input(&mut f.db, &root, "input-1", &batch).is_err());
 }

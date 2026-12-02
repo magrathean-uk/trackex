@@ -33,6 +33,10 @@ pub enum Removal {
         key: Key,
         run: String,
     },
+    /// A day/area receipt records the canonical key, bound to the preceding digest.
+    Canonical {
+        key: Key,
+    },
 }
 #[derive(Clone, Debug)]
 pub struct FlagChange {
@@ -112,6 +116,10 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
                         }
                         tx.execute("DELETE FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3 AND import_run=?4", params![k.device_id, k.ts_ms, k.source, run]).map_err(err)?
                     }
+                    Removal::Canonical { key: k } => tx.execute(
+                        "DELETE FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
+                        params![k.device_id,k.ts_ms,k.source],
+                    ).map_err(err)?,
                     Removal::Exact { key: k, expected_import_run } => tx.execute(
                         "DELETE FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3 AND import_run IS ?4",
                         params![k.device_id,k.ts_ms,k.source,expected_import_run],
@@ -159,8 +167,102 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
     Ok(())
 }
 
+fn receipt_key(key: &super::PointKey) -> Key {
+    Key {
+        device_id: key.device_id.clone(),
+        ts_ms: key.ts_ms,
+        source: key.source.clone(),
+    }
+}
+fn receipt_flag(flag: &super::UndoFlag) -> FlagChange {
+    FlagChange {
+        key: Key {
+            device_id: flag.device_id.clone(),
+            ts_ms: flag.ts_ms,
+            source: flag.source.clone(),
+        },
+        old_break: flag.old_break,
+        old_keep: flag.old_keep,
+        new_break: flag.new_break,
+        new_keep: flag.new_keep,
+    }
+}
+
+/// Derive every post-snapshot effect from the independently anchored journal and private deltas.
+/// A generic journal frame has no replay evidence and therefore holds the entire stage.
+pub fn stage_witnessed(
+    package: &Path,
+    head: &TrustedHead,
+    journal: &[u8],
+    delta_root: &Path,
+    root: &Path,
+    name: &str,
+) -> Result<PathBuf> {
+    let chain = verify_journal(Some(head), Some(journal)).map_err(|e| format!("held: {e:?}"))?;
+    let base = crate::backup::recovery::verify(package, Some(head), Some(journal))?;
+    let index = chain
+        .records
+        .iter()
+        .position(|r| {
+            matches!(r.state, RecordState::Committed) && record_hash(r) == base.committed_hash
+        })
+        .ok_or("base missing")?;
+    let mut revisions = Vec::new();
+    for record in chain.records[index + 1..]
+        .iter()
+        .filter(|r| matches!(r.state, RecordState::Committed))
+    {
+        let effects = if let Some(receipt) = &record.receipt {
+            let key = |ts_ms| Key {
+                device_id: "import".into(),
+                ts_ms,
+                source: receipt.source.clone(),
+            };
+            Effects::Deletion {
+                removals: receipt
+                    .removed
+                    .iter()
+                    .map(|&ts| Removal::ImportRun {
+                        key: key(ts),
+                        run: receipt.run.clone(),
+                    })
+                    .collect(),
+                suppress: receipt.suppressed.iter().map(|&ts| key(ts)).collect(),
+                flags: receipt.flags.iter().map(receipt_flag).collect(),
+            }
+        } else if let Some(receipt) = &record.deletion_receipt {
+            Effects::Deletion {
+                removals: receipt
+                    .removed
+                    .iter()
+                    .map(|k| Removal::Canonical {
+                        key: receipt_key(k),
+                    })
+                    .collect(),
+                suppress: receipt.suppressed.iter().map(receipt_key).collect(),
+                flags: receipt.flags.iter().map(receipt_flag).collect(),
+            }
+        } else if let Some(receipt) = &record.input_receipt {
+            let delta =
+                super::witness::load_input_delta(delta_root, head, journal, &receipt.operation_id)
+                    .map_err(err)?;
+            Effects::Input {
+                points: delta.points,
+                flags: delta.flags.iter().map(receipt_flag).collect(),
+            }
+        } else {
+            return Err("missing replay evidence for committed revision".into());
+        };
+        revisions.push(Revision {
+            committed_hash: record_hash(record),
+            effects,
+        });
+    }
+    stage(package, head, journal, &revisions, root, name)
+}
+
 /// Stage a complete replay under `root/name`, with no replacement of an existing entry.
-/// This image still contains copied derived data and grants and must not be served.
+/// The sanitised image is not activated and must not be served.
 pub fn stage(
     package: &Path,
     head: &TrustedHead,
@@ -230,6 +332,29 @@ pub fn stage(
             if n != 1 {
                 return Err("marker mismatch".into());
             }
+        }
+        // Only the private copy is changed. Copied grants and caches are outside the
+        // witnessed logical history and cannot be trusted after a restore.
+        tx.execute_batch(
+            "DELETE FROM invitations; DELETE FROM devices; DELETE FROM hub_secret;
+             DELETE FROM tiles; DELETE FROM day_line_boxes; DELETE FROM day_geometry;
+             DELETE FROM day_summary; DELETE FROM day_bounds; DELETE FROM day_index;
+             UPDATE tile_cache_state SET tile_rows=0, tile_bytes=0, last_stored=0;
+             INSERT INTO day_index (day, point_count, generation)
+             SELECT day, count(*), 1 FROM points GROUP BY day;",
+        )
+        .map_err(err)?;
+        let days: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT day FROM day_index").map_err(err)?;
+            let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(err)?
+        };
+        for day in days {
+            crate::store::tiles::retake_bounds(&tx, &day).map_err(err)?;
+        }
+        let final_record = records.last().copied().unwrap_or(base_record);
+        if logical_digest(&tx).map_err(err)? != final_record.digest {
+            return Err("sanitised digest mismatch".into());
         }
         tx.commit().map_err(err)?;
         db.close().map_err(|(_, e)| err(e))?;

@@ -72,6 +72,18 @@ fn replay_is_atomic_and_preserves_later_input() {
             Ok(())
         })
         .unwrap();
+    db.execute_batch(
+        "INSERT INTO devices VALUES ('old', 'old', X'01', 1, 2, 3, NULL, NULL, NULL);
+         INSERT INTO invitations VALUES (X'02', 1, 2, 1, 'old');
+         INSERT INTO hub_secret VALUES (1, zeroblob(32));
+         INSERT INTO day_geometry VALUES ('1970-01-01', 0, 'stale', 1);
+         INSERT INTO day_line_boxes VALUES ('1970-01-01', 0, X'01');
+         INSERT INTO day_summary VALUES ('1970-01-01', 1, 10, 1, 1, 99);
+         INSERT INTO tiles (z, x, y, etag, payload) VALUES (2, 0, 0, 'stale', X'01');
+         UPDATE day_index SET point_count=99;
+         INSERT INTO day_bounds VALUES (123, 100, 101, 50, 51, '1970-01-01');",
+    )
+    .unwrap();
     let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
     let before = fs::read(package.join("snapshot.sqlite")).unwrap();
     witness
@@ -162,6 +174,38 @@ fn replay_is_atomic_and_preserves_later_input() {
     assert!(replay::stage(&package, &head, &journal, &changes, &out, "retry").is_err());
     let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
     recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    for table in [
+        "invitations",
+        "devices",
+        "hub_secret",
+        "day_geometry",
+        "day_line_boxes",
+        "day_summary",
+        "tiles",
+    ] {
+        let count: i64 = copy
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    assert_eq!(
+        copy.query_row("SELECT sum(point_count) FROM day_index", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        copy.query_row("SELECT count(*) FROM day_bounds WHERE id=123", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(hub::store::tiles::cache_size(&copy).unwrap(), (0, 0));
+    assert!(
+        !hub::store::tiles::day_boxes(&copy, "1970-01-01")
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         copy.query_row(
             "SELECT day FROM points WHERE ts_ms=?1",
@@ -190,5 +234,126 @@ fn replay_is_atomic_and_preserves_later_input() {
     assert_eq!(
         fs::read(journal_dir.join("journal.json")).unwrap(),
         journal_before
+    );
+}
+
+#[test]
+fn witnessed_replay_consumes_writer_receipts_and_private_deltas() {
+    use hub::api::{delete::Circle, delete_keys::KeySet};
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-witness-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    fs::create_dir(&root.0).unwrap();
+    let root_path = fs::canonicalize(&root.0).unwrap();
+    let (authority, journal_dir, out, deltas) = (
+        root_path.join("authority"),
+        root_path.join("journal"),
+        root_path.join("out"),
+        root_path.join("deltas"),
+    );
+    for dir in [&authority, &journal_dir, &out, &deltas] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate(&mut db).unwrap();
+    let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
+    witness.enrol_fresh(&mut db, true).unwrap();
+    witness
+        .issue(&mut db, |tx| {
+            insert_point(tx, &point(1)).unwrap();
+            insert_point(tx, &point(2)).unwrap();
+            Ok(())
+        })
+        .unwrap();
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
+    let original = fs::read(package.join("snapshot.sqlite")).unwrap();
+    witness
+        .import_undo(
+            &mut db,
+            "undo-1",
+            &KeySet {
+                source: Source::Gpx,
+                run: "run-1".into(),
+                ts_ms: vec![1, 5],
+            },
+        )
+        .unwrap();
+    let mut later = point(86_400_001);
+    later.device_id = "phone".into();
+    later.source = Source::Phone;
+    later.import_run = None;
+    let receipt = witness
+        .accept_input(&mut db, &deltas, "input-1", &[later])
+        .unwrap();
+    witness.delete_day(&mut db, "day-1", "1970-01-01").unwrap();
+    witness
+        .delete_area(
+            &mut db,
+            "area-1",
+            &Circle {
+                lat: 1.,
+                lon: 2.,
+                radius_m: 100.,
+            },
+        )
+        .unwrap();
+    let mut survived = point(3);
+    survived.device_id = "watch".into();
+    survived.source = Source::Watch;
+    survived.import_run = None;
+    let mut duplicate = survived.clone();
+    duplicate.break_before = true;
+    witness
+        .accept_input(&mut db, &deltas, "input-2", &[survived, duplicate])
+        .unwrap();
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let delta_path = deltas.join(&receipt.delta_digest);
+    let delta = fs::read(&delta_path).unwrap();
+    fs::remove_file(&delta_path).unwrap();
+    assert!(replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "missing").is_err());
+    fs::write(&delta_path, b"incorrect proof").unwrap();
+    fs::set_permissions(&delta_path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "bad").is_err());
+    assert!(!out.join("bad").exists());
+    fs::write(&delta_path, delta).unwrap();
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good").unwrap();
+    let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    assert!(
+        copy.query_row(
+            "SELECT break_before FROM points WHERE device_id='watch' AND ts_ms=3",
+            [],
+            |r| r.get::<_, bool>(0)
+        )
+        .unwrap()
+    );
+    assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), original);
+
+    witness.issue(&mut db, |_| Ok(())).unwrap();
+    let (generic_head, generic_journal) = witness.proof(&mut db).unwrap();
+    assert!(
+        replay::stage_witnessed(
+            &package,
+            &generic_head,
+            &generic_journal,
+            &deltas,
+            &out,
+            "generic"
+        )
+        .is_err()
+    );
+    assert!(!out.join("generic").exists());
+    assert!(
+        replay::stage_witnessed(
+            &package,
+            &head,
+            &generic_journal,
+            &deltas,
+            &out,
+            "wrong-head"
+        )
+        .is_err()
     );
 }

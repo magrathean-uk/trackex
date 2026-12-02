@@ -48,6 +48,8 @@ pub struct Record {
     pub receipt: Option<ImportUndoReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_receipt: Option<DeletionReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_receipt: Option<InputReceipt>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -56,6 +58,20 @@ pub struct PointKey {
     pub device_id: String,
     pub ts_ms: i64,
     pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputReceipt {
+    pub operation_id: String,
+    pub request_digest: String,
+    pub delta_digest: String,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub received: usize,
+    pub added: usize,
+    pub dropped_deleted: usize,
+    pub breaks: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +225,10 @@ pub fn verify_journal(
     {
         return Err(Held::InvalidChain);
     }
-    if genesis.receipt.is_some() || genesis.deletion_receipt.is_some() {
+    if genesis.receipt.is_some()
+        || genesis.deletion_receipt.is_some()
+        || genesis.input_receipt.is_some()
+    {
         return Err(Held::InvalidChain);
     }
     let mut operation_ids = std::collections::HashSet::new();
@@ -217,12 +236,22 @@ pub fn verify_journal(
     let mut last_hash = record_hash(genesis);
     let mut records = journal.records[1..].iter();
     while let Some(prepare) = records.next() {
+        let generation_valid = prepare.generation == last.generation
+            || last.generation.checked_add(1) == Some(prepare.generation);
         if !matches!(prepare.state, RecordState::Prepared)
             || prepare.identity != last.identity
             || !valid_hash(&prepare.digest)
             || last.revision.checked_add(1) != Some(prepare.revision)
-            || prepare.generation < last.generation
+            || !generation_valid
             || prepare.predecessor.as_deref() != Some(last_hash.as_str())
+        {
+            return Err(Held::InvalidChain);
+        }
+        if prepare.generation != last.generation
+            && (prepare.digest != last.digest
+                || prepare.receipt.is_some()
+                || prepare.deletion_receipt.is_some()
+                || prepare.input_receipt.is_some())
         {
             return Err(Held::InvalidChain);
         }
@@ -256,6 +285,25 @@ pub fn verify_journal(
                 return Err(Held::InvalidChain);
             }
         }
+        if let Some(receipt) = &prepare.input_receipt {
+            if prepare.receipt.is_some()
+                || prepare.deletion_receipt.is_some()
+                || !crate::store::points::is_run_token(&receipt.operation_id)
+                || !valid_hash(&receipt.request_digest)
+                || !valid_hash(&receipt.delta_digest)
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || receipt.received > crate::api::ingest::MAX_FEATURES
+                || receipt
+                    .added
+                    .checked_add(receipt.dropped_deleted)
+                    .is_none_or(|n| n > receipt.received)
+                || receipt.breaks > receipt.received
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
         let Some(commit) = records.next() else {
             return Err(Held::UnresolvedTail);
         };
@@ -265,6 +313,7 @@ pub fn verify_journal(
             || commit.revision != prepare.revision
             || commit.receipt != prepare.receipt
             || commit.deletion_receipt != prepare.deletion_receipt
+            || commit.input_receipt != prepare.input_receipt
             || commit.digest != prepare.digest
             || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
         {
