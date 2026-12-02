@@ -6,6 +6,7 @@ pub mod backup;
 pub mod cli;
 pub mod config;
 pub mod geo;
+pub mod recovery;
 pub mod server;
 pub mod setup;
 pub mod store;

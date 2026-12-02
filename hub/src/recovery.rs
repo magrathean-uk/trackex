@@ -1,0 +1,207 @@
+//! Offline admission foundation. This module does not enrol, write journals, or open routes.
+//!
+//! The caller must obtain `TrustedHead` from a current independent authority that survives
+//! replacement of the database and journal. This type cannot prove its own freshness. The caller
+//! must serialize admission with writers and journal publication, and keep that exclusion until
+//! the admitted operation completes. A TLS certificate is not a recovery authority.
+
+use rusqlite::{Connection, OptionalExtension, types::ValueRef};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrustedHead {
+    pub identity: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub hash: String,
+}
+
+/// Version 1 has a committed genesis at revision zero, then a prepare and matching commit
+/// for each consecutive revision. Each record links to its immediate predecessor.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Journal {
+    pub version: u32,
+    pub records: Vec<Record>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    pub identity: String,
+    pub generation: u64,
+    pub revision: u64,
+    pub predecessor: Option<String>,
+    pub digest: String,
+    pub state: RecordState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordState {
+    Committed,
+    Prepared,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    MissingTrustedHead,
+    MissingJournal,
+    MalformedJournal,
+    InvalidChain,
+    UnresolvedTail,
+    HeadMismatch,
+    MissingMarker,
+    MarkerMismatch,
+    StateMismatch,
+    DatabaseError,
+}
+
+fn valid_hash(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Hashes a record's fixed-field JSON encoding, with a domain separator.
+pub fn record_hash(record: &Record) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-recovery-record-v1\0");
+    hash.update(serde_json::to_vec(record).expect("record serialization is infallible"));
+    hex(&hash.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Digest a stable logical snapshot, including canonical keys, every point field and tombstones.
+/// SQLite row IDs, caches and authentication are deliberately excluded. Value types and lengths
+/// are framed; binary ordering avoids locale or query-planner-dependent ordering. Callers that
+/// bind this to other database state must use the same read transaction and serialize writers.
+pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-recovery-state-v1\0");
+    for sql in [
+        "SELECT device_id, ts_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep, import_run FROM points ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+        "SELECT device_id, ts_ms, source FROM deleted_keys ORDER BY device_id COLLATE BINARY, ts_ms, source COLLATE BINARY",
+    ] {
+        hash.update(b"table\0");
+        let mut stmt = conn.prepare(sql)?;
+        let columns = stmt.column_count();
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            hash.update(b"row\0");
+            for i in 0..columns {
+                match row.get_ref(i)? {
+                    ValueRef::Null => hash.update([0]),
+                    ValueRef::Integer(n) => {
+                        hash.update([1]);
+                        hash.update(n.to_be_bytes());
+                    }
+                    ValueRef::Real(n) => {
+                        hash.update([2]);
+                        hash.update(n.to_bits().to_be_bytes());
+                    }
+                    ValueRef::Text(s) => {
+                        hash.update([3]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                    ValueRef::Blob(s) => {
+                        hash.update([4]);
+                        hash.update((s.len() as u64).to_be_bytes());
+                        hash.update(s);
+                    }
+                }
+            }
+        }
+    }
+    Ok(hex(&hash.finalize()))
+}
+
+/// Checks supplied journal bytes against a separately trusted head, then binds the marker and
+/// logical state in one SQLite read transaction. No proof means held, including a missing table.
+pub fn admit(
+    conn: &mut Connection,
+    trusted: Option<&TrustedHead>,
+    journal: Option<&[u8]>,
+) -> Result<TrustedHead, Held> {
+    let trusted = trusted.ok_or(Held::MissingTrustedHead)?;
+    let bytes = journal.ok_or(Held::MissingJournal)?;
+    let journal: Journal = serde_json::from_slice(bytes).map_err(|_| Held::MalformedJournal)?;
+    if journal.version != 1
+        || journal.records.is_empty()
+        || trusted.identity.is_empty()
+        || !valid_hash(&trusted.hash)
+    {
+        return Err(Held::MalformedJournal);
+    }
+    let genesis = &journal.records[0];
+    if genesis.identity != trusted.identity
+        || !valid_hash(&genesis.digest)
+        || genesis.revision != 0
+        || genesis.predecessor.is_some()
+        || !matches!(genesis.state, RecordState::Committed)
+    {
+        return Err(Held::InvalidChain);
+    }
+    let mut last = genesis;
+    let mut last_hash = record_hash(genesis);
+    let mut records = journal.records[1..].iter();
+    while let Some(prepare) = records.next() {
+        if !matches!(prepare.state, RecordState::Prepared)
+            || prepare.identity != last.identity
+            || !valid_hash(&prepare.digest)
+            || last.revision.checked_add(1) != Some(prepare.revision)
+            || prepare.generation < last.generation
+            || prepare.predecessor.as_deref() != Some(last_hash.as_str())
+        {
+            return Err(Held::InvalidChain);
+        }
+        let Some(commit) = records.next() else {
+            return Err(Held::UnresolvedTail);
+        };
+        if !matches!(commit.state, RecordState::Committed)
+            || commit.identity != prepare.identity
+            || commit.generation != prepare.generation
+            || commit.revision != prepare.revision
+            || commit.digest != prepare.digest
+            || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
+        {
+            return Err(Held::InvalidChain);
+        }
+        last = commit;
+        last_hash = record_hash(commit);
+    }
+    if trusted.revision != last.revision
+        || trusted.generation != last.generation
+        || last_hash != trusted.hash
+    {
+        return Err(Held::HeadMismatch);
+    }
+    let tx = conn.transaction().map_err(|_| Held::DatabaseError)?;
+    let marker: Option<(String, i64, i64, String)> = tx
+        .query_row(
+            "SELECT identity, generation, revision, digest FROM recovery_state WHERE singleton = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(|_| Held::DatabaseError)?;
+    let (identity, generation, revision, digest) = marker.ok_or(Held::MissingMarker)?;
+    if identity != trusted.identity
+        || u64::try_from(generation).ok() != Some(trusted.generation)
+        || u64::try_from(revision).ok() != Some(trusted.revision)
+        || digest != last.digest
+    {
+        return Err(Held::MarkerMismatch);
+    }
+    if logical_digest(&tx).map_err(|_| Held::DatabaseError)? != digest {
+        return Err(Held::StateMismatch);
+    }
+    tx.commit().map_err(|_| Held::DatabaseError)?;
+    Ok(trusted.clone())
+}
