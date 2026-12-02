@@ -48,7 +48,7 @@ extension RouteTileStore {
         return insert(tile, etag: tag, checked: -1, epoch: claim.epoch)
     }
 
-    private func requestTile(_ claim: Claim) async throws -> HubResult<Data> {
+    func requestTile(_ claim: Claim) async throws -> HubResult<Data> {
         guard let position = claim.recovery.position else {
             let etag = state.withLock { $0.memory[claim.key]?.etag }
             return try await hub.tile(claim.key, ifNoneMatch: etag)
