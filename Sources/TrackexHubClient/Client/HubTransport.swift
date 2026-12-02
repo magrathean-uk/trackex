@@ -16,6 +16,7 @@ struct HubTransportResponse: Sendable {
     var recoveryIdentity: String?
     var recoveryGeneration: String?
     var historyRevision: String?
+    var managedMutation: ManagedMutationReply?
 }
 
 /// HTTPS to one hub, pinned to the SHA-256 of the leaf certificate DER (interface 6).

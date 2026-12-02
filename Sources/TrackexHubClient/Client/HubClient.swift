@@ -202,6 +202,10 @@ public actor HubClient: HubAPI {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "\(error)")
         }
         let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/ingest/overland", body: body))
+        if let managed = response.managedMutation {
+            guard managed.result == "ok" else { throw HubError.malformedReply }
+            return
+        }
         try decode { try HubWire.ingestOK(response.body) }
     }
 
@@ -225,33 +229,6 @@ public actor HubClient: HubAPI {
             + Self.cursorItem(cursor)
         let request = HubRequest(method: "GET", path: "/v1/tracks", query: query)
         return try await history(request, ifNoneMatch, HubWire.tracksPage) { page, response in page.partial = response.noStore }
-    }
-
-    // MARK: Interface 5
-
-    public func deleteDay(_ date: LocalDay) async throws -> Int {
-        let (_, response) = try await authorised(HubRequest(method: "DELETE", path: "/v1/days/\(date)"))
-        return try decode { try HubWire.deleted(response.body) }
-    }
-
-    public func deleteArea(_ circle: ZoneCircle) async throws -> Int {
-        let body = try JSONSerialization.data(
-            withJSONObject: ["lat": circle.centre.latitude, "lon": circle.centre.longitude, "radius_m": circle.radiusMetres],
-            options: [.sortedKeys])
-        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-area", body: body))
-        return try decode { try HubWire.deleted(response.body) }
-    }
-
-    public func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
-        guard source.isImport, OverlandCodec.isImportRunToken(run),
-              (1...Contract.maxOverlandFeatures).contains(timestamps.count) else {
-            throw HubError.rejected(status: 400, code: "invalid_body", message: "not an import undo")
-        }
-        let body = try JSONSerialization.data(
-            withJSONObject: ["source": source.rawValue, "run": run, "timestamps": timestamps.map(\.utcTimestampText)],
-            options: [.sortedKeys])
-        let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-keys", body: body))
-        return try decode { try HubWire.deleteKeysReply(response.body) }
     }
 
 }
@@ -286,22 +263,21 @@ extension HubClient {
     /// Internal, not private: the route tile endpoints (`HubClient+Tiles.swift`) send through it too.
     func authorised(_ request: HubRequest, accepting: Set<Int> = []) async throws
         -> (HubDeviceCredential, HubTransportResponse) {
-        var request = request
-        if request.isHistoryRead { request.historyPosition = HubRecoveryRead.position }
+        let request = try await recoveryRequest(request)
         guard let stored = try credential() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
-        let response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
+        var response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
         if response.status == 401, try markRePairRequired(bearerOf: stored) {
             record("re_pair_required", ["endpoint": .string(Self.endpointName(request)), "status": .int(401)])
         }
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
         }
-        if let expected = request.historyPosition, (200..<300).contains(response.status) || response.status == 304 {
-            guard let current = try credential(), !current.rePairRequired, current.isSamePairing(as: stored),
-                  try response.recoveryPosition() == expected else {
+        if request.historyPosition != nil, (200..<300).contains(response.status) || response.status == 304 {
+            guard let current = try credential(), !current.rePairRequired, current.isSamePairing(as: stored) else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
+            response.managedMutation = try response.verifyRecovery(of: request)
         }
         return (stored, response)
     }
@@ -340,7 +316,7 @@ extension HubClient {
             .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
     }
 
-    private func decode<Value>(_ body: () throws -> Value) throws -> Value {
+    func decode<Value>(_ body: () throws -> Value) throws -> Value {
         do { return try body() } catch { throw HubError.malformedReply }
     }
 

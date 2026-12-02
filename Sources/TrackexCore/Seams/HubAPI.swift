@@ -220,6 +220,19 @@ public enum HubRecoveryRead {
     @TaskLocal public static var position: HubRecoveryPosition?
 }
 
+/// A durable outbox operation supplies its own identity and original admitted generation.
+public struct HubRecoveryMutation: Sendable {
+    public let position: HubRecoveryPosition
+    public let operationID: String
+
+    public init(position: HubRecoveryPosition, operationID: String) {
+        self.position = position
+        self.operationID = operationID
+    }
+
+    @TaskLocal public static var current: HubRecoveryMutation?
+}
+
 /// The hub over the pinned HTTPS session (interfaces 2, 4, 5 and 6).
 public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState

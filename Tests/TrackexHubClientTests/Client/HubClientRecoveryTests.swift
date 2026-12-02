@@ -105,4 +105,31 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(try await client.deletionReceipt("other", at: expected) == nil)
         #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
     }
+
+    @Test func managedMutationRequiresAndVerifiesItsStableOperationID() async throws {
+        let position = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired { request in
+            let isStatus = request.path == "/v1/history/status"
+            let body = isStatus ? "{}" : #"{"deleted":3,"suppressed":4,"receipt_id":"delete-1","applied_revision":14}"#
+            return .json(200, body, headers: [
+                "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2",
+                "Trackex-History-Revision": isStatus ? "13" : "14"
+            ])
+        }
+        #expect(try await client.historyStatus() == .managed(position))
+        await #expect(throws: HubError.server(status: 503, code: "history_unavailable")) {
+            try await client.deleteDay(recoveryDay)
+        }
+        #expect(stub.requests.count == 2)
+        let binding = HubRecoveryMutation(position: position, operationID: "delete-1")
+        try await HubRecoveryMutation.$current.withValue(binding) {
+            #expect(try await client.deleteDay(recoveryDay) == 3)
+        }
+        #expect(stub.requests.last?.header("Trackex-Operation-Id") == "delete-1")
+        #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
+        let wrong = HubRecoveryMutation(position: position, operationID: "delete-2")
+        try await HubRecoveryMutation.$current.withValue(wrong) {
+            await #expect(throws: HubError.malformedReply) { try await client.deleteDay(recoveryDay) }
+        }
+    }
 }

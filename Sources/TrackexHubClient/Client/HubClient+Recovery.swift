@@ -42,9 +42,45 @@ extension HubClient {
         else { throw HubError.malformedReply }
         return receipt
     }
+
+    func recoveryRequest(_ request: HubRequest) async throws -> HubRequest {
+        var request = request
+        if request.isHistoryRead { request.historyPosition = HubRecoveryRead.position }
+        if request.isHistoryMutation {
+            if let binding = HubRecoveryMutation.current {
+                guard OverlandCodec.isImportRunToken(binding.operationID) else { throw HubError.malformedReply }
+                request.historyPosition = binding.position
+                request.operationID = binding.operationID
+            } else if await managedHistoryKnown() {
+                throw HubError.server(status: 503, code: "history_unavailable")
+            }
+        }
+        return request
+    }
 }
 
 extension HubTransportResponse {
+    func managedDeletedCount() throws -> Int? {
+        guard let managedMutation else { return nil }
+        guard let deleted = managedMutation.deleted, deleted >= 0 else { throw HubError.malformedReply }
+        return deleted
+    }
+
+    func verifyRecovery(of request: HubRequest) throws -> ManagedMutationReply? {
+        let changed = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        guard let expected = request.historyPosition, let served = try recoveryPosition() else { throw changed }
+        if let operationID = request.operationID {
+            guard served.identity == expected.identity, served.generation == expected.generation,
+                  served.revision >= expected.revision else { throw changed }
+            guard let receipt = try? JSONDecoder().decode(ManagedMutationReply.self, from: body), receipt.receiptID == operationID,
+                  receipt.appliedRevision > 0, receipt.appliedRevision <= served.revision else { throw HubError.malformedReply }
+            return receipt
+        } else if served != expected {
+            throw changed
+        }
+        return nil
+    }
+
     func recoveryPosition() throws -> HubRecoveryPosition? {
         if recoveryIdentity == nil, recoveryGeneration == nil, historyRevision == nil { return nil }
         guard let identity = recoveryIdentity, OverlandCodec.isImportRunToken(identity),
@@ -54,5 +90,19 @@ extension HubTransportResponse {
               generation <= revision, revision <= UInt64(Int64.max)
         else { throw HubError.malformedReply }
         return HubRecoveryPosition(identity: identity, generation: generation, revision: revision)
+    }
+}
+
+struct ManagedMutationReply: Decodable, Sendable {
+    let receiptID: String
+    let appliedRevision: UInt64
+    let result: String?
+    let deleted: Int?
+    let kept: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case receiptID = "receipt_id"
+        case appliedRevision = "applied_revision"
+        case result, deleted, kept
     }
 }

@@ -10,6 +10,7 @@ struct HubRequest: Sendable {
     var ifNoneMatch: String?
     var recoveryAware = false
     var historyPosition: HubRecoveryPosition?
+    var operationID: String?
     /// The longest body accepted, or nil for any (`HubTransport.send`).
     var maxBodyBytes: Int?
 
@@ -40,6 +41,7 @@ struct HubRequest: Sendable {
             request.setValue(String(historyPosition.generation), forHTTPHeaderField: "Trackex-Restore-Generation")
             request.setValue(String(historyPosition.revision), forHTTPHeaderField: "Trackex-History-Revision")
         }
+        if let operationID { request.setValue(operationID, forHTTPHeaderField: "Trackex-Operation-Id") }
         return request
     }
 
@@ -47,6 +49,11 @@ struct HubRequest: Sendable {
     var isHistoryRead: Bool {
         method == "GET" && (path == "/v1/days" || path == "/v1/tracks" || path.hasPrefix("/v1/days/")
             || path.hasPrefix("/v1/tiles/") || path.hasPrefix("/v1/history/deletions/"))
+    }
+
+    var isHistoryMutation: Bool {
+        if method == "DELETE" { return path.hasPrefix("/v1/days/") }
+        return method == "POST" && ["/v1/ingest/overland", "/v1/points/delete-area", "/v1/points/delete-keys"].contains(path)
     }
 }
 
