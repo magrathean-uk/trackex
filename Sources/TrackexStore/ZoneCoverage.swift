@@ -54,7 +54,7 @@ enum ZoneCoverage {
         try db.execute(sql: """
             DELETE FROM outbox_operation WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
               AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE batch_id = outbox_operation.id)
-              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE held_by = outbox_operation.id)
+              AND NOT EXISTS (SELECT 1 FROM area_delete_hold WHERE operation_id = outbox_operation.id)
               AND NOT EXISTS (SELECT 1 FROM outbox_operation r WHERE r.root_id = outbox_operation.id)
             """)
     }

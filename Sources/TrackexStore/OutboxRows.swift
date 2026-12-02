@@ -208,10 +208,16 @@ extension PhoneStore {
     /// A pending-upload row no area delete holds back: a held point is never batched while held, since it would go
     /// after the delete that judged it as already on the hub (`AreaDeleteHolds`, `markBreak`). A refused delete holds
     /// nothing.
-    static let notHeld = """
-        (pending_upload.held_by IS NULL OR EXISTS (SELECT 1 FROM outbox_operation d
-            WHERE d.id = pending_upload.held_by AND d.state = 'quarantined'))
+    /// The same hold lookup is used when forming batches, retrying and marking in-flight points.
+    /// A missing operation fails closed, including for a migrated legacy hold.
+    static func heldByDelete(point: String, excludingStates: String) -> String {
         """
+        EXISTS (SELECT 1 FROM area_delete_hold h LEFT JOIN outbox_operation d ON d.id = h.operation_id
+            WHERE h.point_id = \(point) AND COALESCE(d.state, '') NOT IN (\(excludingStates)))
+        """
+    }
+
+    static let notHeld = "NOT (\(heldByDelete(point: "pending_upload.point_id", excludingStates: "'quarantined'")))"
 
     func formBatch(limit: Int, liveScanWindow: Int) async throws -> OutboxOperation? {
         guard (1...Contract.maxOverlandFeatures).contains(limit) else { throw StoreError.invalidBatchLimit(limit) }

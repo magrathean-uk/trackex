@@ -11,7 +11,7 @@ enum Schema {
         "0010-watch-held", "0011-outbox-split", "0012-outbox-order", "0013-outbox-unverified",
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
-        "0021-outbox-landing-window", "0022-watch-point-identity"
+        "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -287,6 +287,13 @@ enum Schema {
             try db.execute(sql: "ALTER TABLE point ADD COLUMN upload_withdrawn INTEGER NOT NULL DEFAULT 0")
         }
         registerOutboxMigrations(&m)
+        registerIdentityAndPurgeMigrations(&m)
+        return m
+    }
+}
+
+extension Schema {
+    private static func registerIdentityAndPurgeMigrations(_ m: inout DatabaseMigrator) {
         m.registerMigration("0022-watch-point-identity") { db in
             // GRDB defers foreign-key checks while rebuilding, then validates before committing.
             let sequence = try Int64.fetchOne(db, sql: "SELECT seq FROM sqlite_sequence WHERE name = 'point'")
@@ -320,10 +327,24 @@ enum Schema {
                 """)
             if let sequence {
                 try db.execute(sql: "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = 'point'", arguments: [sequence])
-                try db.execute(sql: "INSERT INTO sqlite_sequence (name, seq) SELECT 'point', ? WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'point')", arguments: [sequence])
+                try db.execute(sql: """
+                    INSERT INTO sqlite_sequence (name, seq) SELECT 'point', ?
+                    WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'point')
+                    """, arguments: [sequence])
             }
         }
-        return m
+        m.registerMigration("0023-area-delete-holds") { db in
+            try db.execute(sql: """
+                CREATE TABLE area_delete_hold (
+                    point_id INTEGER NOT NULL REFERENCES pending_upload(point_id) ON DELETE CASCADE,
+                    operation_id INTEGER NOT NULL, removed_gap INTEGER NOT NULL CHECK (removed_gap IN (0, 1)),
+                    PRIMARY KEY (point_id, operation_id)
+                ) WITHOUT ROWID;
+                CREATE INDEX area_delete_hold_operation ON area_delete_hold(operation_id);
+                INSERT INTO area_delete_hold (point_id, operation_id, removed_gap)
+                SELECT point_id, held_by, 1 FROM pending_upload WHERE held_by IS NOT NULL;
+                """)
+        }
     }
 }
 

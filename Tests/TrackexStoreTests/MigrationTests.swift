@@ -44,10 +44,10 @@ import TrackexCore
 
     /// The full order: import undo, zone records, then the watch floor migrations.
     @Test func phoneMigrationsRunInTheirNumberedOrder() {
-        #expect(Array(Schema.migrationIdentifiers.suffix(8)) == [
+        #expect(Array(Schema.migrationIdentifiers.suffix(9)) == [
             "0015-import-undo", "0016-zone-records", "0017-watch-committed", "0018-point-watch-install",
             "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window",
-            "0022-watch-point-identity"
+            "0022-watch-point-identity", "0023-area-delete-holds"
         ])
         #expect(Schema.zoneRecordsMigration == "0016-zone-records")
     }
@@ -172,7 +172,9 @@ import TrackexCore
             #expect(try Int.fetchOne(
                 db, sql: "SELECT count(*) FROM point WHERE id = 8 AND import_id = 12 AND upload_withdrawn = 1"
             ) == 1)
-            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM marker JOIN pending_upload USING (point_id) WHERE point_id = 7 AND batch_id = 3") == 1)
+            #expect(try Int.fetchOne(db, sql: """
+                SELECT count(*) FROM marker JOIN pending_upload USING (point_id) WHERE point_id = 7 AND batch_id = 3
+                """) == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'a'") == 6)
             let a = try PointRows.insert(watch, watchInstall: "a", db)
             let b = try PointRows.insert(watch, watchInstall: "b", db)

@@ -20,8 +20,8 @@ import TrackexCore
 ///   one) leaves a gap the hub's delete-area cannot see, so the next point of its source that stays and is not
 ///   in a batch gets `break_before` here (#26); one already on the hub is sent again with it (`markBreak`).
 ///
-/// A point held back by an earlier delete stays held back, unless the hub refused that delete: a quarantined
-/// delete is never sent, so its hold no longer applies and this delete judges the point again (#27).
+/// Each delete judges the route independently, including points held by another delete. Its
+/// holds are stored separately, so a refusal cannot release a different effective delete's hold.
 struct AreaDeleteHolds {
     private struct Candidate {
         let id: Int64
@@ -41,11 +41,10 @@ struct AreaDeleteHolds {
     let circle: ZoneCircle
     let removed: Set<Int64>
     private(set) var held: Set<Int64> = []
+    private(set) var removedGapHolds: Set<Int64> = []
     private(set) var breaks: [Int64] = []
     private(set) var gapBreaks: [Int64] = []
     private var candidates: [Int64: Candidate] = [:]
-    /// Held back by an earlier delete: never sent while that holds, so never a neighbour.
-    private var heldEarlier: Set<Int64> = []
 
     init(circle: ZoneCircle, removed: Set<Int64>) {
         self.circle = circle
@@ -55,11 +54,9 @@ struct AreaDeleteHolds {
     mutating func run(_ db: Database) throws {
         // Without the index hint SQLite can scan every pending row to find the batched rows.
         let rows = try Row.fetchCursor(db, sql: """
-            SELECT p.id, p.source, p.t_ms, p.lat, p.lon, p.break_before, u.held_by,
-                   b.state AS batch_state, d.state AS hold_state
+            SELECT p.id, p.source, p.t_ms, p.lat, p.lon, p.break_before, b.state AS batch_state
             FROM pending_upload u INDEXED BY pending_upload_batch JOIN point p ON p.id = u.point_id
             LEFT JOIN outbox_operation b ON b.id = u.batch_id
-            LEFT JOIN outbox_operation d ON d.id = u.held_by
             WHERE u.batch_id IS NOT NULL
             """)
         var unsentRemoved = try removedUnbatched(db)
@@ -70,8 +67,6 @@ struct AreaDeleteHolds {
                 if batchState == nil || batchState == "queued" || batchState == "quarantined" {
                     unsentRemoved.append((row["source"], row["t_ms"]))
                 }
-            } else if (row["held_by"] as Int64?) != nil, (row["hold_state"] as String?) != "quarantined" {
-                heldEarlier.insert(id)
             } else {
                 candidates[id] = Candidate(
                     id: id, source: row["source"], tMs: row["t_ms"],
@@ -104,11 +99,30 @@ struct AreaDeleteHolds {
             changed = false
             for point in candidates.values where !held.contains(point.id) {
                 let (next, acrossRemoved) = try neighbour(of: point, after: true, db)
-                guard let next, !next.inBatch, !next.brokenOnHub, acrossRemoved || crosses(point.at, next.at)
-                else { continue }
+                guard let next, !next.inBatch, !next.brokenOnHub else { continue }
+                let removedGap = acrossRemoved ? true : try overlapsEarlierRemovedGap(point.id, db)
+                guard removedGap || crosses(point.at, next.at) else { continue }
                 held.insert(point.id)
+                if removedGap { removedGapHolds.insert(point.id) }
                 changed = true
             }
+        }
+    }
+
+    /// An earlier local purge may have removed the only evidence of the detour even if the hub refused it.
+    /// Keep its already-held historical point covered when the two areas overlap. The removed fix stays erased.
+    private func overlapsEarlierRemovedGap(_ id: Int64, _ db: Database) throws -> Bool {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT d.delete_lat, d.delete_lon, d.delete_radius_m FROM area_delete_hold h
+            JOIN outbox_operation d ON d.id = h.operation_id
+            WHERE h.point_id = ? AND h.removed_gap = 1 AND d.delete_radius_m IS NOT NULL
+            """, arguments: [id])
+        return rows.contains { row in
+            let earlier = Coordinate(latitude: row["delete_lat"], longitude: row["delete_lon"])
+            let radius: Double = row["delete_radius_m"]
+            let separation = min(ZoneGeometry.distance(from: circle.centre, to: earlier),
+                                 ZoneGeometry.distance(from: earlier, to: circle.centre))
+            return separation <= radius + circle.radiusMetres
         }
     }
 
@@ -129,7 +143,7 @@ struct AreaDeleteHolds {
                 continue
             }
             last = (gap.source, next.tMs)
-            if candidates[next.id] == nil && !heldEarlier.contains(next.id) { gapBreaks.append(next.id) }
+            if candidates[next.id] == nil { gapBreaks.append(next.id) }
         }
     }
 
@@ -168,7 +182,7 @@ struct AreaDeleteHolds {
                 from = row["t_ms"]
                 if removed.contains(id) {
                     acrossRemoved = true
-                } else if !held.contains(id) && !heldEarlier.contains(id) {
+                } else if !held.contains(id) {
                     let at = Coordinate(latitude: row["lat"], longitude: row["lon"])
                     let pending = try Bool.fetchOne(
                         db, sql: "SELECT EXISTS (SELECT 1 FROM pending_upload WHERE point_id = ?)", arguments: [id]) ?? false
