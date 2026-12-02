@@ -274,6 +274,9 @@ struct HubClientRequestTests {
         }
     }
 
+}
+
+extension HubClientRequestTests {
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

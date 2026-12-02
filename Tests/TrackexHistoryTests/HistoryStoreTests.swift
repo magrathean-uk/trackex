@@ -265,6 +265,9 @@ import TrackexStore
         #expect(offline.value.points == uploaded + later)
     }
 
+}
+
+extension HistoryStoreTests {
     @Test func aDayReadsOnlyItsOwnPendingPoints() async throws {
         let rig = try Rig(clock: TestClock(noon(day2) + 3600))
         await rig.hub.setDay(day2, [.init(nil, [], nil, "p-1")])

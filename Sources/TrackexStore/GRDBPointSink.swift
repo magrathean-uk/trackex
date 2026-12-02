@@ -228,6 +228,9 @@ public struct GRDBPointSink: PointSink {
             arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
 
+}
+
+extension GRDBPointSink {
     // MARK: Import preview
 
     /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
@@ -242,13 +245,17 @@ public struct GRDBPointSink: PointSink {
         let watchInstall: String?
         if case .watch(let batch) = origin { watchInstall = batch.installID.uuidString } else { watchInstall = nil }
         return try await store.writer.read { db in
-            let (filtered, _) = try self.zoneFiltered(points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
+            let (filtered, _) = try self.zoneFiltered(
+                points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
             let kept = try Self.tombstoneFiltered(filtered.points, db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone
             result.receipt.droppedByTombstone = filtered.points.count - kept.count
             var added: Set<StoredPointKey> = []
-            let statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?))")
+            let statement = try db.cachedStatement(sql: """
+                SELECT EXISTS (
+                    SELECT 1 FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?))
+                """)
             for p in kept {
                 let key = StoredPointKey(p, watchInstall: watchInstall)
                 let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) ?? false
