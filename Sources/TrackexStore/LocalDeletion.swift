@@ -45,7 +45,8 @@ extension PhoneStore {
             // A day already deleted here, waiting for the hub or acknowledged by it, gets no second hub
             // delete and tombstone: nothing new was removed, so the earlier ticket stands and reports the
             // day as deleted (R1-ALERTS rounds 3 and 4). A quarantined one may be deleted again.
-            if removed == 0, admission.0 == nil, !admission.1, let earlier = try earlierDayDelete(localDay, db) {
+            if removed == 0, !admission.1,
+               let earlier = try earlierDayDelete(localDay, recovery: admission.0?.position, db) {
                 return DeletionTicket(id: DeletionID(rawValue: earlier), target: target, localDeleted: 0)
             }
         case .area(let area):
@@ -110,8 +111,18 @@ extension PhoneStore {
     }
 
     /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.
-    private static func earlierDayDelete(_ day: LocalDay, _ db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: """
+    private static func earlierDayDelete(_ day: LocalDay, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int64? {
+        if let recovery {
+            // Repeated taps while this exact operation is pending reuse it. Once acknowledged, fresh
+            // authorisation can cover records that were accepted after the original operation.
+            return try Int64.fetchOne(db, sql: """
+                SELECT o.id FROM outbox_operation o JOIN recovery_delete r ON r.operation_id = o.id
+                WHERE o.kind = 'delete' AND o.delete_day = ? AND o.state IN ('queued', 'in_flight')
+                  AND r.recovery_id = ? AND r.generation = ? AND r.revision = ?
+                ORDER BY o.id DESC LIMIT 1
+                """, arguments: [day.description, recovery.identity, Int64(recovery.generation), Int64(recovery.revision)])
+        }
+        return try Int64.fetchOne(db, sql: """
             SELECT id FROM outbox_operation
             WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight', 'acknowledged')
             ORDER BY id DESC LIMIT 1

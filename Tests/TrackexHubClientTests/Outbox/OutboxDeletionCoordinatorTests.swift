@@ -214,6 +214,20 @@ import TrackexStore
         #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
     }
 
+    @Test func aManagedDayDeleteReusesThePendingCutoffAndAllowsAFreshRequest() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 1, revision: 5)))
+        let coordinator = rig.coordinator()
+        let first = try await coordinator.delete(.day(outboxDay1))
+        let repeated = try await coordinator.delete(.day(outboxDay1))
+        #expect(repeated.id == first.id)
+        await rig.outbox.flush()
+        #expect(try await coordinator.state(of: first.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+        let next = try await coordinator.delete(.day(outboxDay1))
+        #expect(next.id != first.id)
+        #expect(try await rig.store.recoveryDelete(next.id.rawValue)?.position.revision == 6)
+    }
+
     @Test func managedDeleteWithoutReceiptAtANewerFrontierIsQuarantined() async throws {
         let rig = try OutboxRig()
         let first = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
