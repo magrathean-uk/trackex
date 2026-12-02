@@ -65,7 +65,21 @@ For an independently verified recovery copy, stop all hub processes before repla
 
 Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
 
-The [planned restore contract](../api/restore-recovery.md) adds an independent recovery journal and a held-history state. Older hubs lack that check. Keep an unverified copy out of their database path.
+#### Managed recovery
+
+The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories. `journal` contains the active database and journal. `authority` holds the current independent checkpoint. `deltas` holds protected input needed for replay. Use distinct directories and keep the authority outside the rollback set for both the database and its backup. Keep an independently retained current copy of it for host loss.
+
+On a new empty managed hub, stop the service and run `trackex-hub recovery enrol --fresh`. To take a witnessed backup while the service is stopped, run `trackex-hub recovery snapshot <backup-directory> <name>`. Keep the manifest and SQLite image together. Preserve the journal, authority and the required protected input independently.
+
+For a restore, stop the service and keep an unmodified copy of the old database and any sidecars. If the active file is missing, place a private working copy at its configured path while the service is stopped. Stage from the original witnessed backup package under a separate private directory outside the journal. Use the matching certificate and key for same-trust recovery.
+
+```sh
+trackex-hub recovery stage <backup-directory>/<name> <stage-directory> <new-name>
+trackex-hub recovery activate <stage-directory>/<new-name>/staged.sqlite
+trackex-hub recovery status
+```
+
+Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. `trackex-hub recovery settle` can finish an interrupted history revision when its exact durable outcome and replay evidence survive. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
 
 ## Uninstall
 

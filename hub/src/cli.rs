@@ -32,6 +32,9 @@ use crate::config::{self, Config};
 use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
+mod recovery_commands;
+pub use recovery_commands::RecoveryCommand;
+
 /// The configuration file read on Linux when `--config` is not given.
 pub const DEFAULT_CONFIG: &str = "/etc/trackex-hub/config.toml";
 
@@ -121,6 +124,7 @@ commands:
   migrate               apply pending schema migrations (needs the configured
                         address free, so never under a running hub)
   backup --out <dir>    write a consistent snapshot of the database into <dir>
+  recovery <command>   offline witnessed recovery. See `recovery help` for commands.
   remove-data --yes     delete the directory holding the config and the database
                         (the Mac app's layout), holding the hub's lock: refused
                         while a hub uses the database
@@ -157,6 +161,7 @@ pub enum Command {
     Backup {
         out: PathBuf,
     },
+    Recovery(RecoveryCommand),
     RemoveData,
 }
 
@@ -221,6 +226,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             out: PathBuf::from(dir),
         },
         ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("recovery", rest) => Command::Recovery(RecoveryCommand::parse(rest)?),
         ("remove-data", [flag]) if flag == "--yes" => Command::RemoveData,
         ("remove-data", _) => return Err("remove-data needs --yes".to_owned()),
         ("help" | "version" | "serve" | "status" | "devices" | "migrate", _) => {
@@ -398,11 +404,20 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
             return crate::setup::run_uninstall(*delete_data, &mut crate::setup::RealSystem);
         }
         Command::RemoveData => return remove_data(&invocation.config),
+        Command::Recovery(RecoveryCommand::Help) => {
+            println!("{}", recovery_commands::USAGE);
+            return Ok(());
+        }
         _ => {}
     }
     let config = Config::load(&invocation.config)
         .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
-    if config.recovery.is_some() && !matches!(&invocation.command, Command::Serve) {
+    if config.recovery.is_some()
+        && !matches!(
+            &invocation.command,
+            Command::Serve | Command::Invite { .. } | Command::Recovery(_)
+        )
+    {
         return Err(CliError(
             "recovery-managed history is available only through verified serving operations"
                 .to_owned(),
@@ -416,6 +431,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         | Command::Uninstall { .. }
         | Command::RemoveData => Ok(()),
         Command::Serve => serve(&config),
+        Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
         Command::Devices => devices(&config),
@@ -1532,7 +1548,22 @@ pub fn invitation_lifetime_ms(qr: bool, minutes: Option<u32>) -> i64 {
 pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
-    let conn = open_existing(&config.database)?;
+    let mut conn = open_existing(&config.database)?;
+    let _witness = match &config.recovery {
+        Some(recovery) => {
+            let witness = crate::recovery::witness::Witness::lock(
+                &recovery.authority,
+                &recovery.journal,
+                &conn,
+            )
+            .map_err(recovery_commands::recovery_error)?;
+            witness
+                .read(&mut conn)
+                .map_err(recovery_commands::recovery_error)?;
+            Some(witness)
+        }
+        None => None,
+    };
     let code = token::new_secret();
     let now = now_ms();
     let expires = now.saturating_add(invitation_lifetime_ms(qr, minutes));

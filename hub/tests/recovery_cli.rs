@@ -1,0 +1,116 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use hub::cli;
+use hub::recovery::witness::Witness;
+use hub::store::points::{NewPoint, Source};
+use rusqlite::Connection;
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn recovery(config: &Path, command: &[&Path]) -> Result<(), cli::CliError> {
+    let mut args = vec![
+        OsString::from("--config"),
+        config.as_os_str().to_owned(),
+        OsString::from("recovery"),
+    ];
+    args.extend(command.iter().map(|value| value.as_os_str().to_owned()));
+    cli::run(&cli::parse(args).unwrap())
+}
+
+#[test]
+fn offline_commands_recover_a_stale_working_copy_without_changing_the_backup() {
+    let temp = Scratch(std::env::temp_dir().join(format!(
+        "trackex-restore-cli-{}",
+        hub::auth::token::new_uuid()
+    )));
+    let root = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(temp.0.file_name().unwrap());
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let authority = root.join("authority");
+    let journal = root.join("journal");
+    let deltas = root.join("deltas");
+    let output = root.join("output");
+    for path in [&authority, &journal, &deltas, &output] {
+        fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    let config = root.join("config.toml");
+    let database = journal.join("db.sqlite");
+    fs::write(&config, format!(
+        "bind = '127.0.0.1:8443'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
+    )).unwrap();
+    recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
+    assert!(recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).is_err());
+    recovery(
+        &config,
+        &[Path::new("snapshot"), &output, Path::new("base")],
+    )
+    .unwrap();
+    let package = output.join("base");
+    let snapshot = package.join("snapshot.sqlite");
+    let original = fs::read(&snapshot).unwrap();
+    let mut active = Connection::open(&database).unwrap();
+    let mut witness = Witness::lock(&authority, &journal, &active).unwrap();
+    let later = NewPoint {
+        device_id: "phone-fixture".into(),
+        ts_ms: 42,
+        utc_offset_min: 0,
+        lat: 1.,
+        lon: 2.,
+        altitude: None,
+        horizontal_accuracy: 1.,
+        speed: 0.,
+        course: 0.,
+        source: Source::Phone,
+        event: None,
+        synthetic: false,
+        break_before: false,
+        keep: false,
+        import_run: None,
+    };
+    witness
+        .accept_input(&mut active, &deltas, "later-input", &[later])
+        .unwrap();
+    drop(witness);
+    drop(active);
+    fs::copy(&snapshot, &database).unwrap();
+    assert!(recovery(&config, &[Path::new("status")]).is_err());
+
+    let lock = cli::lock_database(&database).unwrap();
+    assert!(
+        recovery(
+            &config,
+            &[Path::new("stage"), &package, &output, Path::new("held")]
+        )
+        .is_err()
+    );
+    drop(lock);
+    recovery(
+        &config,
+        &[Path::new("stage"), &package, &output, Path::new("stage")],
+    )
+    .unwrap();
+    assert!(recovery(&config, &[Path::new("status")]).is_err());
+    recovery(
+        &config,
+        &[Path::new("activate"), &output.join("stage/staged.sqlite")],
+    )
+    .unwrap();
+    recovery(&config, &[Path::new("status")]).unwrap();
+    assert_eq!(fs::read(snapshot).unwrap(), original);
+    let restored = Connection::open(database).unwrap();
+    let restored_state: (i64, i64, i64) = restored.query_row(
+        "SELECT generation, revision, (SELECT count(*) FROM points WHERE ts_ms=42) FROM recovery_state",
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!(restored_state, (1, 2, 1));
+}
