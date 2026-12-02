@@ -34,6 +34,7 @@ use crate::geo::gaps::DeletedGaps;
 use crate::geo::{
     KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, SEGMENT_GAP_MS, edge_circle_gap, parse_date, project,
 };
+use crate::recovery::PointKey;
 use crate::store::points::Source;
 use crate::store::{StoreError, geometry, tiles};
 
@@ -87,8 +88,10 @@ impl Circle {
 pub async fn day(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
+    Extension(device): Extension<crate::auth::Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
+    body: Body,
 ) -> Result<Json<Deleted>, ApiError> {
     let Ok(Path(date)) = path else {
         return Err(invalid_date());
@@ -97,17 +100,20 @@ pub async fn day(
         return Err(invalid_date());
     }
     let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
-        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "history_unavailable",
-                "a stable operation ID is required for this mutation",
-            )
-        })?;
+        let operation_id = managed_operation_id(&headers)?;
+        let bytes = body_bytes(body).await?;
+        let own = if bytes.is_empty() {
+            Vec::new()
+        } else {
+            let Json(body) = Json::<ManagedDay>::from_bytes(&bytes)
+                .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+            body.own_operations
+        };
+        let authorisation = authorisation(&headers, own, &device.device_id)?;
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
-                    .delete_day(store.conn_mut(), &operation_id, &date)
+                    .delete_day_authorised(store.conn_mut(), &operation_id, &date, &authorisation)
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
                 Ok(receipt)
@@ -143,30 +149,31 @@ pub async fn day(
 /// `POST /v1/points/delete-area` with `{"lat","lon","radius_m"}`.
 pub async fn area(
     State(state): State<ApiState>,
+    Extension(device): Extension<crate::auth::Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Deleted>, ApiError> {
-    let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            format!("body above {BODY_LIMIT} bytes"),
-        )
-    })?;
-    let circle = parse_circle(&bytes)?;
+    let bytes = body_bytes(body).await?;
     let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
-        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "history_unavailable",
-                "a stable operation ID is required for this mutation",
-            )
+        let operation_id = managed_operation_id(&headers)?;
+        let Json(body) = Json::<ManagedArea>::from_bytes(&bytes)
+            .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+        let circle = check_circle(Circle {
+            lat: body.lat,
+            lon: body.lon,
+            radius_m: body.radius_m,
         })?;
+        let authorisation = authorisation(&headers, body.own_operations, &device.device_id)?;
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
-                    .delete_area(store.conn_mut(), &operation_id, &circle)
+                    .delete_area_authorised(
+                        store.conn_mut(),
+                        &operation_id,
+                        &circle,
+                        &authorisation,
+                    )
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
                 Ok(receipt)
@@ -181,6 +188,7 @@ pub async fn area(
             )),
         )
     } else {
+        let circle = parse_circle(&bytes)?;
         let deleted = state
             .with_store(move |store| delete_area(store.conn_mut(), &circle))
             .await?;
@@ -199,6 +207,70 @@ pub async fn area(
     }))
 }
 
+/// A managed day deletion's optional body (`managed-delete-day.schema.json`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedDay {
+    #[serde(default)]
+    own_operations: Vec<String>,
+}
+
+/// A managed area deletion's body (`managed-delete-area.schema.json`): the circle plus the
+/// caller's own input operations accepted after the authorised revision.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedArea {
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    #[serde(default)]
+    own_operations: Vec<String>,
+}
+
+async fn body_bytes(body: Body) -> Result<axum::body::Bytes, ApiError> {
+    axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("body above {BODY_LIMIT} bytes"),
+        )
+    })
+}
+
+fn managed_operation_id(headers: &HeaderMap) -> Result<String, ApiError> {
+    recovery_gate::operation_id(headers).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "history_unavailable",
+            "a stable operation ID is required for this mutation",
+        )
+    })
+}
+
+/// The authorised revision the gate admitted, the listed own operations and the authenticated
+/// device, which must have submitted every listed operation; an invalid list is 400
+/// `invalid_body`.
+fn authorisation(
+    headers: &HeaderMap,
+    own_operations: Vec<String>,
+    device_id: &str,
+) -> Result<crate::recovery::witness::DeletionAuthorisation, ApiError> {
+    let revision = recovery_gate::authorised_revision(headers).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "history_unavailable",
+            "an authorised history revision is required for this deletion",
+        )
+    })?;
+    crate::recovery::witness::DeletionAuthorisation::new(revision, own_operations, device_id)
+        .map_err(|_| {
+            ApiError::invalid_body(format!(
+                "own_operations must list at most {} distinct operation IDs",
+                crate::recovery::witness::MAX_OWN_OPERATIONS
+            ))
+        })
+}
+
 fn invalid_date() -> ApiError {
     ApiError::new(
         StatusCode::BAD_REQUEST,
@@ -212,6 +284,11 @@ fn invalid_date() -> ApiError {
 pub fn parse_circle(bytes: &[u8]) -> Result<Circle, ApiError> {
     let Json(c) =
         Json::<Circle>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    check_circle(c)
+}
+
+/// The range rules of [`parse_circle`] on an already decoded circle.
+fn check_circle(c: Circle) -> Result<Circle, ApiError> {
     if !(-90.0..=90.0).contains(&c.lat) {
         return Err(ApiError::invalid_body("lat out of range"));
     }
@@ -305,7 +382,7 @@ impl Plan {
 
 fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError> {
     let tx = conn.transaction()?;
-    let effects = apply_tx(&tx, target)?;
+    let effects = apply_tx(&tx, target, &BTreeSet::new())?;
     tx.commit()?;
     Ok(effects.removed.len())
 }
@@ -323,11 +400,15 @@ impl DeleteEffects {
     }
 }
 
+/// `protected` holds keys a managed deletion must keep although they match (input accepted after
+/// the authorised revision); they stay in the scan, so breaks and area flags still treat them as
+/// remaining points.
 fn apply_tx(
     tx: &rusqlite::Transaction<'_>,
     target: Target<'_>,
+    protected: &BTreeSet<PointKey>,
 ) -> Result<DeleteEffects, StoreError> {
-    let mut plan = scan(tx, target)?;
+    let mut plan = scan(tx, target, protected)?;
     let mut effects = DeleteEffects::default();
     {
         let mut key = tx.prepare(
@@ -401,22 +482,28 @@ fn apply_tx(
 pub(crate) fn delete_day_tx(
     tx: &rusqlite::Transaction<'_>,
     day: &str,
+    protected: &BTreeSet<PointKey>,
 ) -> Result<DeleteEffects, StoreError> {
-    apply_tx(tx, Target::Day(day))
+    apply_tx(tx, Target::Day(day), protected)
 }
 pub(crate) fn delete_area_tx(
     tx: &rusqlite::Transaction<'_>,
     circle: &Circle,
+    protected: &BTreeSet<PointKey>,
 ) -> Result<DeleteEffects, StoreError> {
-    apply_tx(tx, Target::Area(*circle))
+    apply_tx(tx, Target::Area(*circle), protected)
 }
 
 /// The points [`apply`] decides from, in source-sequence order, mirroring
 /// `reference.delete_area`: every point for an area; for a day only each source's points from its
 /// first to its last point on that day, and the one after, which is all a day deletion can change
 /// (the point after a removed run gets a break), so distant history is never read.
-fn scan(conn: &Connection, target: Target<'_>) -> Result<Plan, StoreError> {
-    let mut scan = Scan::new(target);
+fn scan(
+    conn: &Connection,
+    target: Target<'_>,
+    protected: &BTreeSet<PointKey>,
+) -> Result<Plan, StoreError> {
+    let mut scan = Scan::new(target, protected);
     match target {
         Target::Area(_) => scan.feed_all(conn)?,
         Target::Day(day) => {
@@ -472,6 +559,8 @@ impl Row {
 /// order.
 struct Scan<'a> {
     target: Target<'a>,
+    /// Matching keys that are kept (managed deletion: input accepted after the authorisation).
+    protected: &'a BTreeSet<PointKey>,
     plan: Plan,
     source: Option<String>,
     pending: Option<Pending>,
@@ -479,9 +568,10 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    fn new(target: Target<'a>) -> Self {
+    fn new(target: Target<'a>, protected: &'a BTreeSet<PointKey>) -> Self {
         Self {
             target,
+            protected,
             plan: Plan::default(),
             source: None,
             pending: None,
@@ -499,6 +589,15 @@ impl<'a> Scan<'a> {
             self.feed(Row::from_sql(r)?);
         }
         Ok(())
+    }
+
+    fn is_protected(protected: &BTreeSet<PointKey>, row: &Row) -> bool {
+        !protected.is_empty()
+            && protected.contains(&PointKey {
+                device_id: row.device_id.clone(),
+                ts_ms: row.ts_ms,
+                source: row.source.clone(),
+            })
     }
 
     fn into_plan(self) -> Plan {
@@ -519,7 +618,7 @@ impl<'a> Scan<'a> {
         let removed = match self.target {
             Target::Day(day) => row.day == day,
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
-        };
+        } && !Self::is_protected(self.protected, &row);
         if removed {
             plan.days.insert(row.day);
             plan.deleted
@@ -853,8 +952,9 @@ mod tests {
             .unwrap();
         let total = usize::try_from(total).unwrap();
 
-        let bounded = scan(conn, Target::Day(&day)).unwrap();
-        let mut full = Scan::new(Target::Day(&day));
+        let none = BTreeSet::new();
+        let bounded = scan(conn, Target::Day(&day), &none).unwrap();
+        let mut full = Scan::new(Target::Day(&day), &none);
         full.feed_all(conn).unwrap();
         let full = full.into_plan();
         assert_eq!(full.scanned, total);

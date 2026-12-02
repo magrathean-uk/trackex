@@ -337,7 +337,8 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
         );
         async move { send(&app, "DELETE", "/v1/days/2026-06-14", delete_headers, "").await }
     };
-    let (status, _, held) = run("0").await;
+    // A revision ahead of the head was never authorised.
+    let (status, _, held) = run("2").await;
     assert_eq!(status, StatusCode::CONFLICT, "{held}");
     assert_eq!(held["error"]["code"], "history_recovery_changed");
     let (status, response_headers, first) = run("1").await;
@@ -350,9 +351,14 @@ async fn verified_generation_mutation_returns_and_replays_its_stable_receipt() {
         "2"
     );
 
-    let (status, _, held) = run("1").await;
-    assert_eq!(status, StatusCode::CONFLICT, "{held}");
-    let (status, response_headers, retry) = run("2").await;
+    // The authorised revision is part of the request: another one under the same ID is a reuse.
+    let (status, _, reused) = run("0").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reused}");
+    assert_eq!(reused["error"]["code"], "operation_id_reused");
+    let (status, _, reused) = run("2").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reused}");
+    assert_eq!(reused["error"]["code"], "operation_id_reused");
+    let (status, response_headers, retry) = run("1").await;
     assert_eq!(status, StatusCode::OK, "{retry}");
     assert_eq!(retry["receipt_id"], operation_id);
     assert_eq!(retry["applied_revision"], 2);
@@ -690,4 +696,347 @@ async fn an_in_place_history_edit_forces_a_full_proof_and_holds() {
         drop(app);
         std::fs::remove_dir_all(&fixture.dir).unwrap();
     }
+}
+
+/// One synthetic Overland fix as an ingest body.
+fn overland(device: &str, time: &str, lon: f64) -> String {
+    json!({"locations": [{
+        "type": "Feature",
+        "geometry": {"type": "Point", "coordinates": [lon, 51.5]},
+        "properties": {"timestamp": time, "device_id": device}
+    }]})
+    .to_string()
+}
+
+async fn ingest(app: &axum::Router, auth: &HeaderMap, operation_id: &str, body: &str) -> u64 {
+    let mut request_headers = auth.clone();
+    request_headers.insert(
+        "Trackex-Operation-Id",
+        HeaderValue::from_str(operation_id).unwrap(),
+    );
+    let (status, _, reply) = send(app, "POST", "/v1/ingest/overland", request_headers, body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    reply["applied_revision"].as_u64().unwrap()
+}
+
+fn stored(database: &Path) -> Vec<String> {
+    let conn = Connection::open(database).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT device_id FROM points ORDER BY ts_ms, device_id")
+        .unwrap();
+    stmt.query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// H3: the owner deletes a day at revision R while another device's fix and the phone's own
+/// queued batch land before the delete. The hub applies the day predicate at its head but keeps
+/// the other device's later fix, removes the fixes accepted by R and the listed own batch, binds
+/// R and the listed IDs into the request, and refuses a revision ahead of its head or another
+/// generation.
+#[tokio::test]
+async fn an_authorised_day_delete_keeps_later_input_of_other_writers() {
+    let fixture = fixture("authorised-day");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    let r = ingest(
+        &app,
+        &auth,
+        "phone-batch-1",
+        &overland("phone-a", "2026-06-14T09:00:00Z", -0.10),
+    )
+    .await;
+    assert_eq!(r, 1, "the owner sees revision 1 when deleting the day");
+    // After the tap: another device's fix, then the phone's own batch queued ahead of the delete.
+    assert_eq!(
+        ingest(
+            &app,
+            &auth,
+            "other-batch-1",
+            &overland("phone-b", "2026-06-14T10:00:00Z", -0.11),
+        )
+        .await,
+        2
+    );
+    assert_eq!(
+        ingest(
+            &app,
+            &auth,
+            "phone-batch-2",
+            &overland("phone-a", "2026-06-14T11:00:00Z", -0.12),
+        )
+        .await,
+        3
+    );
+    // Another device's fix on another day is outside the predicate whatever its revision.
+    assert_eq!(
+        ingest(
+            &app,
+            &auth,
+            "other-batch-2",
+            &overland("phone-b", "2026-06-15T10:00:00Z", -0.13),
+        )
+        .await,
+        4
+    );
+
+    let delete = |operation_id: &'static str, revision: &'static str, generation: &str| {
+        let mut request_headers = aware_headers(&bearer, &identity, generation);
+        request_headers.insert(
+            "Trackex-Operation-Id",
+            HeaderValue::from_static(operation_id),
+        );
+        request_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_static(revision),
+        );
+        request_headers
+    };
+    let own = json!({"own_operations": ["phone-batch-2"]}).to_string();
+
+    // Ahead of the head, or in another generation: refused, nothing removed.
+    let (status, _, held) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete("day-delete-1", "5", &generation),
+        &own,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    let (status, _, held) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete("day-delete-1", "1", "1"),
+        &own,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    assert_eq!(stored(&fixture.database).len(), 4);
+
+    let (status, response_headers, first) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete("day-delete-1", "1", &generation),
+        &own,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["receipt_id"], "day-delete-1");
+    assert_eq!(first["applied_revision"], 5);
+    assert_eq!(first["deleted"], 2);
+    assert_eq!(first["suppressed"], 2);
+    assert_eq!(response_headers["Trackex-History-Revision"], "5");
+    assert_eq!(stored(&fixture.database), ["phone-b", "phone-b"]);
+
+    // The same ID, revision and list return the original receipt, after more input too.
+    ingest(
+        &app,
+        &auth,
+        "other-batch-3",
+        &overland("phone-b", "2026-06-14T12:00:00Z", -0.14),
+    )
+    .await;
+    let (status, response_headers, retry) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete("day-delete-1", "1", &generation),
+        &json!({"own_operations": ["phone-batch-2"]}).to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retry}");
+    assert_eq!(retry, first);
+    assert_eq!(response_headers["Trackex-History-Revision"], "6");
+    assert_eq!(stored(&fixture.database).len(), 3);
+
+    // The same ID with another revision or another list is a reuse.
+    for (revision, body) in [
+        ("2", own.as_str()),
+        ("1", ""),
+        ("1", r#"{"own_operations":[]}"#),
+    ] {
+        let mut request_headers = delete("day-delete-1", "1", &generation);
+        request_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_str(revision).unwrap(),
+        );
+        let (status, _, reused) =
+            send(&app, "DELETE", "/v1/days/2026-06-14", request_headers, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{revision} {body}: {reused}");
+        assert_eq!(reused["error"]["code"], "operation_id_reused");
+    }
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+/// The area route takes the same authorisation in its body: later input inside the circle from
+/// another writer survives, the listed own batch goes, and malformed lists are refused.
+#[tokio::test]
+async fn an_authorised_area_delete_keeps_later_input_and_checks_its_list() {
+    let fixture = fixture("authorised-area");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    let r = ingest(
+        &app,
+        &auth,
+        "phone-batch-1",
+        &overland("phone-a", "2026-06-14T09:00:00Z", -0.1),
+    )
+    .await;
+    ingest(
+        &app,
+        &auth,
+        "other-batch-1",
+        &overland("phone-b", "2026-06-14T09:30:00Z", -0.1),
+    )
+    .await;
+    ingest(
+        &app,
+        &auth,
+        "phone-batch-2",
+        &overland("phone-a", "2026-06-14T10:00:00Z", -0.1),
+    )
+    .await;
+    let mut request_headers = auth.clone();
+    request_headers.insert("Trackex-Operation-Id", HeaderValue::from_static("area-1"));
+    request_headers.insert(
+        "Trackex-History-Revision",
+        HeaderValue::from_str(&r.to_string()).unwrap(),
+    );
+    let area = |own: Value| {
+        json!({"lat": 51.5, "lon": -0.1, "radius_m": 100, "own_operations": own}).to_string()
+    };
+    let too_many: Vec<String> = (0..65).map(|k| format!("batch-{k}")).collect();
+    for body in [
+        area(json!(too_many)),
+        area(json!(["phone-batch-2", "phone-batch-2"])),
+        area(json!(["not a token"])),
+        json!({"lat": 51.5, "lon": -0.1, "radius_m": 100, "name": "home"}).to_string(),
+    ] {
+        let (status, _, refused) = send(
+            &app,
+            "POST",
+            "/v1/points/delete-area",
+            request_headers.clone(),
+            &body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {refused}");
+        assert_eq!(refused["error"]["code"], "invalid_body");
+    }
+    assert_eq!(stored(&fixture.database).len(), 3);
+    let (status, _, deleted) = send(
+        &app,
+        "POST",
+        "/v1/points/delete-area",
+        request_headers,
+        &area(json!(["phone-batch-2"])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], 2);
+    assert_eq!(stored(&fixture.database), ["phone-b"]);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+/// H3: `own_operations` names only the deleting device's own batches. Phone A cannot list phone
+/// B's batch accepted after R to delete it: the whole request is 409 and nothing is removed.
+/// Without the listing B's later fix survives, and B itself may list its own batch.
+#[tokio::test]
+async fn an_authorised_delete_refuses_another_devices_operation() {
+    let fixture = fixture("authorised-foreign");
+    let app = app(&fixture);
+    let (bearer_a, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let (bearer_b, _, _) = pair(&app, &fixture.fresh_invitation).await;
+    let auth_a = aware_headers(&bearer_a, &identity, &generation);
+    let auth_b = aware_headers(&bearer_b, &identity, &generation);
+    let r = ingest(
+        &app,
+        &auth_a,
+        "a-batch-1",
+        &overland("phone-a", "2026-06-14T09:00:00Z", -0.10),
+    )
+    .await;
+    ingest(
+        &app,
+        &auth_b,
+        "b-batch-1",
+        &overland("phone-b", "2026-06-14T10:00:00Z", -0.11),
+    )
+    .await;
+    let delete = |auth: &HeaderMap, operation_id: &'static str| {
+        let mut request_headers = auth.clone();
+        request_headers.insert(
+            "Trackex-Operation-Id",
+            HeaderValue::from_static(operation_id),
+        );
+        request_headers.insert(
+            "Trackex-History-Revision",
+            HeaderValue::from_str(&r.to_string()).unwrap(),
+        );
+        request_headers
+    };
+    let foreign = json!({"own_operations": ["b-batch-1"]}).to_string();
+
+    let (status, _, held) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_a, "a-day-1"),
+        &foreign,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    let area =
+        json!({"lat": 51.5, "lon": -0.11, "radius_m": 5000, "own_operations": ["b-batch-1"]})
+            .to_string();
+    let (status, _, held) = send(
+        &app,
+        "POST",
+        "/v1/points/delete-area",
+        delete(&auth_a, "a-area-1"),
+        &area,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{held}");
+    assert_eq!(held["error"]["code"], "history_recovery_changed");
+    assert_eq!(stored(&fixture.database), ["phone-a", "phone-b"]);
+
+    // Without the listing A's delete keeps B's later fix.
+    let (status, _, deleted) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_a, "a-day-2"),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], 1);
+    assert_eq!(stored(&fixture.database), ["phone-b"]);
+
+    // B may list its own batch.
+    let (status, _, deleted) = send(
+        &app,
+        "DELETE",
+        "/v1/days/2026-06-14",
+        delete(&auth_b, "b-day-1"),
+        &foreign,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(deleted["deleted"], 1);
+    assert!(stored(&fixture.database).is_empty());
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
 }

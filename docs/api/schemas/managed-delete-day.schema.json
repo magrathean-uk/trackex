@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DELETE /v1/days/{date} managed request body (optional; an empty body lists no own operations)",
+  "type": "object",
+  "properties": {
+    "own_operations": { "$ref": "defs.schema.json#/$defs/own_operations" }
+  },
+  "additionalProperties": false
+}

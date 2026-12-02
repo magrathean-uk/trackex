@@ -74,10 +74,18 @@ pub async fn overland(
             )
         })?;
         let deltas = admission.deltas().to_path_buf();
+        let submitter = device.device_id.clone();
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
                 let receipt = witness
-                    .accept_input_with_gaps(store.conn_mut(), &deltas, &operation_id, &batch, &gaps)
+                    .accept_input_with_gaps(
+                        store.conn_mut(),
+                        &deltas,
+                        &operation_id,
+                        &batch,
+                        &gaps,
+                        Some(&submitter),
+                    )
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
                 Ok(receipt)

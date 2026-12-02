@@ -11,11 +11,15 @@ use std::path::{Path, PathBuf};
 
 use hub::api::delete_keys::KeySet;
 use hub::cli;
-use hub::recovery::{self, Record, RecordState, TrustedHead, witness::Witness};
+use hub::recovery::witness::{DeletionAuthorisation, Witness};
+use hub::recovery::{self, Record, RecordState, TrustedHead};
 use hub::store::points::{NewPoint, Source, insert_point};
 use rusqlite::Connection;
 
 const DAY: i64 = 86_400_000;
+/// Synthetic paired device IDs: the deleting phone and another paired device.
+const PHONE_A: &str = "00000000-0000-4000-8000-00000000000a";
+const PHONE_B: &str = "00000000-0000-4000-8000-00000000000b";
 
 struct Fixture {
     _scratch: Scratch,
@@ -398,4 +402,187 @@ fn an_authority_and_store_older_than_the_journal_hold_staging() {
         "{error}"
     );
     assert!(!f.stages.join("older-authority").exists());
+}
+
+/// H3: a day delete authorised at an older revision keeps another writer's later fix and removes
+/// the listed own batch. After a volume rollback the staged history reproduces that exact result
+/// from the recorded removals, not by rerunning the predicate.
+#[test]
+fn an_authorised_delete_restages_exactly_after_a_volume_rollback() {
+    let (mut f, volume) = base();
+    let (mut conn, mut witness) = open(&f);
+    let authorised = witness
+        .accept_input(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)])
+        .unwrap()
+        .revision;
+    drop(witness);
+    drop(conn);
+    let saved_db = volume.join("db.sqlite");
+    let saved_journal = volume.join("journal.json");
+    copy_private(&f.database, &saved_db);
+    copy_private(&f.journal.join("journal.json"), &saved_journal);
+
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .accept_input(
+            &mut conn,
+            &f.deltas,
+            "input-other",
+            &[point("watch-fixture", Source::Watch, DAY + 5_000, None)],
+        )
+        .unwrap();
+    witness
+        .accept_input_from(
+            &mut conn,
+            &f.deltas,
+            "input-own",
+            &[phone(DAY + 9_000)],
+            PHONE_A,
+        )
+        .unwrap();
+    let authorisation =
+        DeletionAuthorisation::new(authorised, vec!["input-own".to_owned()], PHONE_A).unwrap();
+    let receipt = witness
+        .delete_day_authorised(&mut conn, "delete-day-1", "1970-01-02", &authorisation)
+        .unwrap();
+    assert_eq!(receipt.cutoff, authorised + 2);
+    assert_eq!(receipt.removed.len(), 2);
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-3", &[phone(4 * DAY + 1)])
+        .unwrap();
+    f.head = witness.read(&mut conn).unwrap();
+    f.digest = recovery::logical_digest(&conn).unwrap();
+    f.points = points(&conn);
+    assert_eq!(
+        f.points,
+        [
+            ("import".to_owned(), 1_000),
+            ("import".to_owned(), 2_000),
+            ("import".to_owned(), 3 * DAY + 1_000),
+            ("phone-fixture".to_owned(), 4 * DAY + 1),
+            ("watch-fixture".to_owned(), DAY + 5_000),
+        ]
+    );
+    // Same ID and authorisation: the original receipt, not a second application.
+    assert_eq!(
+        witness
+            .delete_day_authorised(&mut conn, "delete-day-1", "1970-01-02", &authorisation)
+            .unwrap(),
+        receipt
+    );
+    drop(witness);
+    drop(conn);
+
+    copy_private(&saved_db, &f.database);
+    copy_private(&saved_journal, &f.journal.join("journal.json"));
+    assert!(recovery(&f.config, &[Path::new("status")]).is_err());
+    stage(&f, "restored").unwrap();
+    let staged = Connection::open(f.stages.join("restored/staged.sqlite")).unwrap();
+    assert_eq!(recovery::logical_digest(&staged).unwrap(), f.digest);
+    assert_eq!(points(&staged), f.points, "exact authorised result");
+}
+
+fn changed(result: Result<recovery::DeletionReceipt, hub::recovery::witness::Error>) {
+    let error = result.unwrap_err();
+    assert_eq!(error.0, hub::recovery::witness::HISTORY_CHANGED, "{error}");
+}
+
+/// H3: a listed own operation counts only when the deleting device submitted it. Another paired
+/// device's batch, or one with no recorded submitter, refuses the whole request and removes
+/// nothing; without the listing the other writer's later point survives the predicate.
+#[test]
+fn an_authorised_delete_honours_only_the_deleting_devices_operations() {
+    let (f, _volume) = base();
+    let (mut conn, mut witness) = open(&f);
+    let authorised = witness
+        .accept_input_from(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)], PHONE_A)
+        .unwrap()
+        .revision;
+    witness
+        .accept_input_from(
+            &mut conn,
+            &f.deltas,
+            "input-b",
+            &[point("watch-fixture", Source::Watch, DAY + 5_000, None)],
+            PHONE_B,
+        )
+        .unwrap();
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-offline", &[phone(DAY + 7_000)])
+        .unwrap();
+    let before = points(&conn);
+    for listed in ["input-b", "input-offline"] {
+        let authorisation =
+            DeletionAuthorisation::new(authorised, vec![listed.to_owned()], PHONE_A).unwrap();
+        changed(witness.delete_day_authorised(
+            &mut conn,
+            "delete-day-1",
+            "1970-01-02",
+            &authorisation,
+        ));
+        assert_eq!(points(&conn), before, "{listed}: nothing removed");
+    }
+    // The submitting device may list its own batch.
+    let authorisation =
+        DeletionAuthorisation::new(authorised, vec!["input-b".to_owned()], PHONE_B).unwrap();
+    let receipt = witness
+        .delete_day_authorised(&mut conn, "delete-day-2", "1970-01-02", &authorisation)
+        .unwrap();
+    assert_eq!(receipt.removed.len(), 2, "the fix at R and B's own batch");
+    assert!(
+        points(&conn).contains(&("phone-fixture".to_owned(), DAY + 7_000)),
+        "later input nobody listed survives"
+    );
+    assert!(!points(&conn).contains(&("watch-fixture".to_owned(), DAY + 5_000)));
+}
+
+/// H3: the authorised revision itself must lie in the current identity and generation. After a
+/// restore activates a new generation, a revision from the previous generation is refused even
+/// though it is behind the head, and the activation revision itself is accepted.
+#[test]
+fn an_authorised_delete_refuses_a_revision_from_an_earlier_generation() {
+    let f = rolled_back();
+    stage(&f, "restored").unwrap();
+    recovery(
+        &f.config,
+        &[
+            Path::new("activate"),
+            &f.stages.join("restored/staged.sqlite"),
+        ],
+    )
+    .unwrap();
+    let (mut conn, mut witness) = open(&f);
+    let activated = witness.read(&mut conn).unwrap();
+    assert_eq!(activated.generation, f.head.generation + 1);
+    witness
+        .accept_input_from(
+            &mut conn,
+            &f.deltas,
+            "input-4",
+            &[phone(4 * DAY + 2)],
+            PHONE_A,
+        )
+        .unwrap();
+    let before = points(&conn);
+    for revision in [f.head.revision, f.head.revision - 1] {
+        let authorisation = DeletionAuthorisation::new(revision, Vec::new(), PHONE_A).unwrap();
+        changed(witness.delete_day_authorised(
+            &mut conn,
+            "delete-day-old",
+            "1970-01-05",
+            &authorisation,
+        ));
+    }
+    assert_eq!(points(&conn), before, "nothing removed");
+    let authorisation =
+        DeletionAuthorisation::new(activated.revision, Vec::new(), PHONE_A).unwrap();
+    let receipt = witness
+        .delete_day_authorised(&mut conn, "delete-day-new", "1970-01-05", &authorisation)
+        .unwrap();
+    assert_eq!(
+        receipt.removed.len(),
+        1,
+        "input-4 came after the authorised revision"
+    );
+    assert!(points(&conn).contains(&("phone-fixture".to_owned(), 4 * DAY + 2)));
 }
