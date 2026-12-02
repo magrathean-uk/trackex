@@ -24,7 +24,7 @@ use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::ingest::BODY_LIMIT;
@@ -220,7 +220,30 @@ impl Plan {
 
 fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError> {
     let tx = conn.transaction()?;
-    let mut plan = scan(&tx, target)?;
+    let effects = apply_tx(&tx, target)?;
+    tx.commit()?;
+    Ok(effects.removed.len())
+}
+
+#[derive(Default)]
+pub(crate) struct DeleteEffects {
+    pub removed: Vec<crate::recovery::PointKey>,
+    pub suppressed: Vec<crate::recovery::PointKey>,
+    flags: BTreeMap<crate::recovery::PointKey, crate::recovery::UndoFlag>,
+}
+
+impl DeleteEffects {
+    pub(crate) fn flags(self) -> Vec<crate::recovery::UndoFlag> {
+        self.flags.into_values().collect()
+    }
+}
+
+fn apply_tx(
+    tx: &rusqlite::Transaction<'_>,
+    target: Target<'_>,
+) -> Result<DeleteEffects, StoreError> {
+    let mut plan = scan(tx, target)?;
+    let mut effects = DeleteEffects::default();
     {
         let mut key = tx.prepare(
             "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES (?1, ?2, ?3)
@@ -228,21 +251,28 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
         )?;
         let mut del = tx.prepare("DELETE FROM points WHERE id = ?1")?;
         for (id, device_id, ts_ms, source) in &plan.deleted {
-            key.execute(params![device_id, ts_ms, source])?;
-            del.execute(params![id])?;
+            let point_key = crate::recovery::PointKey {
+                device_id: device_id.clone(),
+                ts_ms: *ts_ms,
+                source: source.clone(),
+            };
+            if key.execute(params![device_id, ts_ms, source])? == 1 {
+                effects.suppressed.push(point_key.clone());
+            }
+            if del.execute(params![id])? == 1 {
+                effects.removed.push(point_key);
+            }
         }
-        let mut brk = tx.prepare("UPDATE points SET break_before = 1 WHERE id = ?1")?;
         for id in &plan.set_break {
-            brk.execute(params![id])?;
+            capture_flag(tx, *id, true, &mut effects)?;
         }
-        let mut keep = tx.prepare("UPDATE points SET keep = 1 WHERE id = ?1")?;
         for id in &plan.set_keep {
-            keep.execute(params![id])?;
+            capture_flag(tx, *id, false, &mut effects)?;
         }
     }
     if let Target::Area(c) = target {
         for (day, b) in &plan.boxes {
-            if c.box_gap(*b) <= KEEP_MARGIN_M && guard_drawn_edges(&tx, &c, day)? {
+            if c.box_gap(*b) <= KEEP_MARGIN_M && guard_drawn_edges(tx, &c, day, &mut effects)? {
                 plan.days.insert(day.clone());
             }
         }
@@ -265,8 +295,22 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
             geometry::bump_generation(&tx, day)?;
         }
     }
-    tx.commit()?;
-    Ok(plan.deleted.len())
+    effects.removed.sort();
+    effects.suppressed.sort();
+    Ok(effects)
+}
+
+pub(crate) fn delete_day_tx(
+    tx: &rusqlite::Transaction<'_>,
+    day: &str,
+) -> Result<DeleteEffects, StoreError> {
+    apply_tx(tx, Target::Day(day))
+}
+pub(crate) fn delete_area_tx(
+    tx: &rusqlite::Transaction<'_>,
+    circle: &Circle,
+) -> Result<DeleteEffects, StoreError> {
+    apply_tx(tx, Target::Area(*circle))
 }
 
 /// The points [`apply`] decides from, in source-sequence order, mirroring
@@ -418,6 +462,51 @@ impl<'a> Scan<'a> {
     }
 }
 
+// Capture the original and final flags across both the raw and drawn-edge passes.
+fn capture_flag(
+    conn: &Connection,
+    id: i64,
+    is_break: bool,
+    effects: &mut DeleteEffects,
+) -> Result<(), StoreError> {
+    let sql = if is_break {
+        "UPDATE points SET break_before = 1 WHERE id = ?1 AND break_before = 0 RETURNING device_id, ts_ms, source, break_before, keep"
+    } else {
+        "UPDATE points SET keep = 1 WHERE id = ?1 AND keep = 0 RETURNING device_id, ts_ms, source, break_before, keep"
+    };
+    let row = conn
+        .prepare_cached(sql)?
+        .query_row(params![id], |r| {
+            Ok((
+                crate::recovery::PointKey {
+                    device_id: r.get(0)?,
+                    ts_ms: r.get(1)?,
+                    source: r.get(2)?,
+                },
+                r.get::<_, bool>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })
+        .optional()?;
+    if let Some((key, new_break, new_keep)) = row {
+        let flag = effects
+            .flags
+            .entry(key.clone())
+            .or_insert_with(|| crate::recovery::UndoFlag {
+                device_id: key.device_id,
+                ts_ms: key.ts_ms,
+                source: key.source,
+                old_break: if is_break { false } else { new_break },
+                old_keep: if is_break { new_keep } else { false },
+                new_break,
+                new_keep,
+            });
+        flag.new_break = new_break;
+        flag.new_keep = new_keep;
+    }
+    Ok(())
+}
+
 /// Applies the delete-area break and `keep` rule to every edge `day` can draw, after this
 /// deletion's rows and tombstones are written: each pair of consecutive points of one source on
 /// the day (visit points skipped, hidden points included) that no stored break, tombstone or
@@ -426,7 +515,12 @@ impl<'a> Scan<'a> {
 /// (another local day's point can lie between them with mixed UTC offsets), nor drawn joined yet
 /// (a point of another source between them is displayed until an import undo removes it).
 /// Returns whether any flag changed.
-fn guard_drawn_edges(conn: &Connection, c: &Circle, day: &str) -> Result<bool, StoreError> {
+fn guard_drawn_edges(
+    conn: &Connection,
+    c: &Circle,
+    day: &str,
+    effects: &mut DeleteEffects,
+) -> Result<bool, StoreError> {
     let (ids, points): (Vec<i64>, Vec<_>) = geometry::day_points_with_ids(conn, day)?
         .into_iter()
         .unzip();
@@ -464,13 +558,11 @@ fn guard_drawn_edges(conn: &Connection, c: &Circle, day: &str) -> Result<bool, S
             }
         }
     }
-    let mut brk = conn.prepare_cached("UPDATE points SET break_before = 1 WHERE id = ?1")?;
     for id in &set_break {
-        brk.execute(params![id])?;
+        capture_flag(conn, *id, true, effects)?;
     }
-    let mut keep = conn.prepare_cached("UPDATE points SET keep = 1 WHERE id = ?1")?;
     for id in &set_keep {
-        keep.execute(params![id])?;
+        capture_flag(conn, *id, false, effects)?;
     }
     Ok(!set_break.is_empty() || !set_keep.is_empty())
 }

@@ -46,6 +46,28 @@ pub struct Record {
     pub state: RecordState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<ImportUndoReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletion_receipt: Option<DeletionReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointKey {
+    pub device_id: String,
+    pub ts_ms: i64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeletionReceipt {
+    pub operation_id: String,
+    pub request_digest: String,
+    pub cutoff: u64,
+    pub revision: u64,
+    pub removed: Vec<PointKey>,
+    pub suppressed: Vec<PointKey>,
+    pub flags: Vec<UndoFlag>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +209,7 @@ pub fn verify_journal(
     {
         return Err(Held::InvalidChain);
     }
-    if genesis.receipt.is_some() {
+    if genesis.receipt.is_some() || genesis.deletion_receipt.is_some() {
         return Err(Held::InvalidChain);
     }
     let mut operation_ids = std::collections::HashSet::new();
@@ -223,6 +245,17 @@ pub fn verify_journal(
                 return Err(Held::InvalidChain);
             }
         }
+        if let Some(receipt) = &prepare.deletion_receipt {
+            if prepare.receipt.is_some()
+                || !crate::store::points::is_run_token(&receipt.operation_id)
+                || !valid_hash(&receipt.request_digest)
+                || receipt.cutoff != last.revision
+                || receipt.revision != prepare.revision
+                || !operation_ids.insert(receipt.operation_id.clone())
+            {
+                return Err(Held::InvalidChain);
+            }
+        }
         let Some(commit) = records.next() else {
             return Err(Held::UnresolvedTail);
         };
@@ -231,6 +264,7 @@ pub fn verify_journal(
             || commit.generation != prepare.generation
             || commit.revision != prepare.revision
             || commit.receipt != prepare.receipt
+            || commit.deletion_receipt != prepare.deletion_receipt
             || commit.digest != prepare.digest
             || commit.predecessor.as_deref() != Some(record_hash(prepare).as_str())
         {

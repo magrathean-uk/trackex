@@ -137,6 +137,7 @@ impl Witness {
             digest: digest.clone(),
             state: RecordState::Committed,
             receipt: None,
+            deletion_receipt: None,
         };
         let hash = record_hash(&genesis);
         let head = TrustedHead {
@@ -196,13 +197,20 @@ impl Witness {
     {
         self.issue_with_receipt(conn, |tx, _, _| {
             change(tx).map_err(err)?;
-            Ok(None)
+            Ok((None, None))
         })
     }
 
     fn issue_with_receipt<F>(&mut self, conn: &mut Connection, change: F) -> Result<TrustedHead>
     where
-        F: FnOnce(&Transaction<'_>, u64, u64) -> Result<Option<super::ImportUndoReceipt>>,
+        F: FnOnce(
+            &Transaction<'_>,
+            u64,
+            u64,
+        ) -> Result<(
+            Option<super::ImportUndoReceipt>,
+            Option<super::DeletionReceipt>,
+        )>,
     {
         let (head, bytes) = self.proof(conn)?;
         let mut journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
@@ -214,7 +222,7 @@ impl Witness {
             .checked_add(1)
             .filter(|v| *v <= i64::MAX as u64)
             .ok_or_else(|| err("revision exhausted"))?;
-        let receipt = change(&tx, head.revision, revision)?;
+        let (receipt, deletion_receipt) = change(&tx, head.revision, revision)?;
         let digest = logical_digest(&tx).map_err(err)?;
         let predecessor_digest = &journal
             .records
@@ -236,6 +244,7 @@ impl Witness {
             digest: digest.clone(),
             state: RecordState::Prepared,
             receipt,
+            deletion_receipt,
         };
         let mut held = head.clone();
         held.journal_tip = record_hash(&prepare);
@@ -301,6 +310,13 @@ impl Witness {
         let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
         for record in &journal.records {
             if matches!(record.state, RecordState::Committed) {
+                if record
+                    .deletion_receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
                 if let Some(receipt) = &record.receipt {
                     if receipt.operation_id == operation_id {
                         if !matches_request(receipt) {
@@ -331,9 +347,126 @@ impl Witness {
                 flags: effects.flags,
             };
             outcome = Some(receipt.clone());
-            Ok(Some(receipt))
+            Ok((Some(receipt), None))
         })?;
         outcome.ok_or_else(|| err("missing undo receipt"))
+    }
+
+    /// Capture a day deletion against the witnessed state using a stable caller operation ID.
+    pub fn delete_day(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        day: &str,
+    ) -> Result<super::DeletionReceipt> {
+        if crate::geo::parse_date(day).is_none() {
+            return Err(err("invalid day"));
+        }
+        let digest = request_digest(b"day", day.as_bytes());
+        self.delete_with_proof(conn, operation_id, &digest, |tx| {
+            crate::api::delete::delete_day_tx(tx, day)
+        })
+    }
+
+    /// Capture an area deletion without retaining its circle in the independent journal.
+    pub fn delete_area(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        circle: &crate::api::delete::Circle,
+    ) -> Result<super::DeletionReceipt> {
+        if !(-90.0..=90.0).contains(&circle.lat)
+            || !(-180.0..=180.0).contains(&circle.lon)
+            || !(crate::api::delete::MIN_RADIUS_M..=crate::api::delete::MAX_RADIUS_M)
+                .contains(&circle.radius_m)
+        {
+            return Err(err("invalid circle"));
+        }
+        let mut canonical = Vec::new();
+        for value in [circle.lat, circle.lon, circle.radius_m] {
+            canonical.extend_from_slice(
+                &(if value == 0.0 { 0.0f64 } else { value })
+                    .to_bits()
+                    .to_be_bytes(),
+            );
+        }
+        let digest = request_digest(b"area", &canonical);
+        self.delete_with_proof(conn, operation_id, &digest, |tx| {
+            crate::api::delete::delete_area_tx(tx, circle)
+        })
+    }
+
+    fn delete_with_proof<F>(
+        &mut self,
+        conn: &mut Connection,
+        operation_id: &str,
+        digest: &str,
+        change: F,
+    ) -> Result<super::DeletionReceipt>
+    where
+        F: FnOnce(
+            &Transaction<'_>,
+        ) -> std::result::Result<
+            crate::api::delete::DeleteEffects,
+            crate::store::StoreError,
+        >,
+    {
+        if !crate::store::points::is_run_token(operation_id) {
+            return Err(err("invalid operation ID"));
+        }
+        let matches = |r: &super::DeletionReceipt| {
+            r.operation_id == operation_id && r.request_digest == digest
+        };
+        self.check_db(conn)?;
+        if let Some(pending) = self.read_authority()?.pending {
+            if !pending.deletion_receipt.as_ref().is_some_and(&matches) {
+                return Err(err("different pending operation"));
+            }
+            self.resume(conn)?;
+        }
+        let (_, bytes) = self.proof(conn)?;
+        let journal: Journal = serde_json::from_slice(&bytes).map_err(err)?;
+        for record in &journal.records {
+            if matches!(record.state, RecordState::Committed) {
+                if record
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|r| r.operation_id == operation_id)
+                {
+                    return Err(err("operation ID reused"));
+                }
+                if let Some(receipt) = &record.deletion_receipt {
+                    if receipt.operation_id == operation_id {
+                        if !matches(receipt) {
+                            return Err(err("operation ID reused"));
+                        }
+                        File::open(&self.authority)
+                            .and_then(|dir| dir.sync_all())
+                            .map_err(err)?;
+                        return Ok(receipt.clone());
+                    }
+                }
+            }
+        }
+        let mut outcome = None;
+        self.issue_with_receipt(conn, |tx, cutoff, revision| {
+            let effects = change(tx).map_err(err)?;
+            let removed = effects.removed.clone();
+            let suppressed = effects.suppressed.clone();
+            let flags = effects.flags();
+            let receipt = super::DeletionReceipt {
+                operation_id: operation_id.to_owned(),
+                request_digest: digest.to_owned(),
+                cutoff,
+                revision,
+                removed,
+                suppressed,
+                flags,
+            };
+            outcome = Some(receipt.clone());
+            Ok((None, Some(receipt)))
+        })?;
+        outcome.ok_or_else(|| err("missing deletion receipt"))
     }
 
     /// Finish only the exact independently published prepare with matching committed SQLite state.
@@ -436,6 +569,16 @@ impl Witness {
         )
     }
 }
+fn request_digest(kind: &[u8], request: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"trackex-deletion-request-v1\0");
+    hash.update(kind);
+    hash.update(b"\0");
+    hash.update(request);
+    super::hex(&hash.finalize())
+}
+
 fn committed(p: &Record) -> Record {
     Record {
         identity: p.identity.clone(),
@@ -445,6 +588,7 @@ fn committed(p: &Record) -> Record {
         digest: p.digest.clone(),
         state: RecordState::Committed,
         receipt: p.receipt.clone(),
+        deletion_receipt: p.deletion_receipt.clone(),
     }
 }
 fn settled(c: &Record) -> TrustedHead {

@@ -122,6 +122,7 @@ fn pending_requires_prepare_and_exact_committed_state() {
         digest: digest.clone(),
         state: RecordState::Prepared,
         receipt: None,
+        deletion_receipt: None,
     };
     let mut held = old.clone();
     held.journal_tip = record_hash(&p);
@@ -191,6 +192,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         digest: digest.clone(),
         state: RecordState::Prepared,
         receipt: None,
+        deletion_receipt: None,
     };
     let c = Record {
         identity: p.identity.clone(),
@@ -200,6 +202,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         digest: digest.clone(),
         state: RecordState::Committed,
         receipt: None,
+        deletion_receipt: None,
     };
     let mut held = old;
     held.journal_tip = record_hash(&p);
@@ -362,4 +365,134 @@ fn import_undo_receipt_retry_and_interrupted_settlement() {
         receipt
     );
     assert_eq!(fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn day_and_area_deletion_receipts_capture_exact_effects_and_retry() {
+    use hub::api::delete::Circle;
+    use hub::store::points::{NewPoint, Source, insert_point};
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    w.enrol_fresh(&mut f.db, true).unwrap();
+    w.issue(&mut f.db, |tx| {
+        for (ts, lon) in [(1, -0.003), (10_001, 0.003)] {
+            insert_point(
+                tx,
+                &NewPoint {
+                    device_id: "synthetic".into(),
+                    ts_ms: ts,
+                    utc_offset_min: 0,
+                    lat: 0.0,
+                    lon,
+                    altitude: None,
+                    horizontal_accuracy: 5.0,
+                    speed: 0.0,
+                    course: -1.0,
+                    source: Source::Phone,
+                    event: None,
+                    synthetic: false,
+                    break_before: false,
+                    keep: false,
+                    import_run: None,
+                },
+            )
+            .unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let circle = Circle {
+        lat: 0.0,
+        lon: 0.0,
+        radius_m: 100.0,
+    };
+    let area = w.delete_area(&mut f.db, "area-1", &circle).unwrap();
+    assert!(area.removed.is_empty());
+    assert!(area.suppressed.is_empty());
+    assert!(area.flags.iter().any(|f| !f.old_break && f.new_break));
+    assert_eq!(w.delete_area(&mut f.db, "area-1", &circle).unwrap(), area);
+    assert!(w.delete_day(&mut f.db, "area-1", "1970-01-01").is_err());
+    // Restore the independently held post-commit boundary and settle the same reservation.
+    let path = f.journal.join("journal.json");
+    let bytes = fs::read(&path).unwrap();
+    let mut journal: Journal = serde_json::from_slice(&bytes).unwrap();
+    journal.records.pop().unwrap();
+    let prepare = journal.records.last().unwrap().clone();
+    write(path.clone(), &journal);
+    let authority_path = f.authority.join("authority.json");
+    let mut authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
+    let predecessor = &journal.records[journal.records.len() - 2];
+    authority["head"]["revision"] = predecessor.revision.into();
+    authority["head"]["committed_hash"] = record_hash(predecessor).into();
+    authority["head"]["journal_tip"] = record_hash(&prepare).into();
+    authority["pending"] = serde_json::to_value(&prepare).unwrap();
+    write(authority_path, &authority);
+    assert!(w.delete_day(&mut f.db, "another", "1970-01-01").is_err());
+    assert_eq!(w.delete_area(&mut f.db, "area-1", &circle).unwrap(), area);
+    assert_eq!(fs::read(path).unwrap(), bytes);
+    let day = w.delete_day(&mut f.db, "day-1", "1970-01-01").unwrap();
+    assert_eq!(day.removed.len(), 2);
+    assert_eq!(day.suppressed, day.removed);
+    assert_eq!(w.delete_day(&mut f.db, "day-1", "1970-01-01").unwrap(), day);
+    assert!(w.delete_day(&mut f.db, "day-1", "1970-01-02").is_err());
+}
+
+#[test]
+fn area_receipt_includes_drawn_edge_flags_across_local_days() {
+    use hub::api::delete::Circle;
+    use hub::store::points::{NewPoint, Source, insert_point};
+    let mut f = Fixture::new();
+    let mut w = f.lock();
+    w.enrol_fresh(&mut f.db, true).unwrap();
+    let t0 = 1_781_479_800_000_i64;
+    w.issue(&mut f.db, |tx| {
+        for (ts, offset, lat, lon) in [
+            (t0, 0, 0.0, -0.003),
+            (t0 + 10_000, 60, 0.0045, 0.0),
+            (t0 + 20_000, 0, 0.0, 0.003),
+        ] {
+            insert_point(
+                tx,
+                &NewPoint {
+                    device_id: "synthetic".into(),
+                    ts_ms: ts,
+                    utc_offset_min: offset,
+                    lat,
+                    lon,
+                    altitude: None,
+                    horizontal_accuracy: 5.0,
+                    speed: 0.0,
+                    course: -1.0,
+                    source: Source::Phone,
+                    event: None,
+                    synthetic: false,
+                    break_before: false,
+                    keep: false,
+                    import_run: None,
+                },
+            )
+            .unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+    let receipt = w
+        .delete_area(
+            &mut f.db,
+            "drawn-edge",
+            &Circle {
+                lat: 0.0,
+                lon: 0.0,
+                radius_m: 100.0,
+            },
+        )
+        .unwrap();
+    assert!(receipt.removed.is_empty());
+    assert!(
+        receipt
+            .flags
+            .iter()
+            .any(|flag| flag.ts_ms == t0 + 20_000 && !flag.old_break && flag.new_break)
+    );
 }
