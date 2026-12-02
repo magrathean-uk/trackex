@@ -46,7 +46,7 @@ pub struct Step {
 /// logical history unchanged; a migration that rewrites digested rows must declare its
 /// [`DigestRule::Transform`] here, or a managed `migrate` refuses it and rolls back.
 pub fn digest_rule(version: u32) -> DigestRule {
-    debug_assert!(version >= 1 && version <= LATEST);
+    debug_assert!((1..=LATEST).contains(&version));
     DigestRule::Unchanged
 }
 

@@ -334,7 +334,7 @@ fn parse_pair(bytes: &[u8]) -> Result<PairRequest, ApiError> {
             "pairing request must be a JSON object",
         ));
     }
-    let Json(request) = Json::<PairRequest>::from_bytes(&bytes)
+    let Json(request) = Json::<PairRequest>::from_bytes(bytes)
         .map_err(|e| ApiError::invalid_body(format!("invalid pairing request: {e}")))?;
     if !token::is_code_shaped(&request.code) {
         return Err(ApiError::invalid_body("code has the wrong shape"));

@@ -38,18 +38,19 @@ const STREAMS: &[(&str, &str)] = &[
 ];
 
 fn config() -> ProptestConfig {
-    let mut c = ProptestConfig::default();
-    c.cases = match std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-    {
-        Some(n) => (n / 50).max(DEFAULT_CASES),
-        None => DEFAULT_CASES,
-    };
-    c.failure_persistence = None;
-    // Each case enrols a witness: bound shrinking so a failure reports in minutes.
-    c.max_shrink_iters = 256;
-    c
+    ProptestConfig {
+        cases: match std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(n) => (n / 50).max(DEFAULT_CASES),
+            None => DEFAULT_CASES,
+        },
+        failure_persistence: None,
+        // Each case enrols a witness: bound shrinking so a failure reports in minutes.
+        max_shrink_iters: 256,
+        ..ProptestConfig::default()
+    }
 }
 
 fn base_ms() -> i64 {

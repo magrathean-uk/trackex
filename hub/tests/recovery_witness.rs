@@ -657,7 +657,7 @@ fn accepted_input_delta_is_linked_private_and_retried() {
         receipt
     );
     assert!(
-        w.accept_input(&mut f.db, &root, "input-1", &[p.clone()])
+        w.accept_input(&mut f.db, &root, "input-1", std::slice::from_ref(&p))
             .is_err()
     );
     let (head, journal) = w.proof(&mut f.db).unwrap();

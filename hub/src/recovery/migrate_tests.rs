@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 use super::crash_tests::{
     FIRST, Fixture, NOW, SECOND, STEPS, app, cli, client, commits, fixture, gate, ingest,
-    point_times, private_dir, revision, send, states,
+    point_times, private_dir, send, states,
 };
 use super::witness::fault::{self, Mode, Step};
 use super::witness::{Settlement, Witness};
@@ -109,8 +109,11 @@ fn witness_files(f: &Fixture) -> (Vec<u8>, Vec<u8>, usize) {
     )
 }
 
+type Grants = (Vec<(String, Vec<u8>)>, Vec<Vec<u8>>, Option<Vec<u8>>);
+type ReceiptTamper = dyn Fn(&mut MigrationReceipt, &mut String);
+
 /// Paired devices, invitations and the hub secret, which a restore would wipe.
-fn grants(f: &Fixture) -> (Vec<(String, Vec<u8>)>, Vec<Vec<u8>>, Option<Vec<u8>>) {
+fn grants(f: &Fixture) -> Grants {
     let conn = Connection::open(&f.database).unwrap();
     let devices = conn
         .prepare("SELECT device_id, bearer_hash FROM devices ORDER BY device_id")
@@ -281,7 +284,7 @@ async fn interrupted_migration(index: usize, step: Step, mode: Mode) {
             };
             assert_eq!(user_version(&f), expected, "{step:?}");
             if committed {
-                if index % 2 == 0 {
+                if index.is_multiple_of(2) {
                     // Service start settles the committed upgrade.
                     match gate(&f).settle_interrupted().unwrap() {
                         Some(Settlement::Committed(head)) => assert_eq!(head.revision, 2),
@@ -297,7 +300,7 @@ async fn interrupted_migration(index: usize, step: Step, mode: Mode) {
                 // Service start cannot settle on the old schema and stays held.
                 assert!(gate(&f).settle_interrupted().is_err());
                 assert!(gate(&f).open_check().is_err());
-                if index % 2 == 0 {
+                if index.is_multiple_of(2) {
                     cli(&f, &["abort-prepare"]).unwrap();
                     assert_eq!(states(&f), ["C", "P", "C", "P", "A"]);
                 }
@@ -460,7 +463,7 @@ async fn a_declared_digest_transform_is_witnessed_and_bound_by_the_chain() {
         )
     };
     assert!(tamper(&|_, _| {}).is_ok(), "the rechained control verifies");
-    let cases: [&dyn Fn(&mut MigrationReceipt, &mut String); 4] = [
+    let cases: [&ReceiptTamper; 4] = [
         &|r, _| r.transforms.clear(),
         &|r, _| r.to = r.from,
         &|r, _| r.transforms = vec![r.from],

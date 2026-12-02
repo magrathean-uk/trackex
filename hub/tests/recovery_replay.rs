@@ -242,14 +242,13 @@ fn replay_is_atomic_and_preserves_later_input() {
             .unwrap(),
         1
     );
-    assert_eq!(
+    assert!(
         copy.query_row(
             "SELECT break_before AND keep FROM points WHERE ts_ms=10",
             [],
             |r| r.get::<_, bool>(0)
         )
-        .unwrap(),
-        true
+        .unwrap()
     );
     assert_eq!(fs::read(package.join("snapshot.sqlite")).unwrap(), before);
     assert_eq!(

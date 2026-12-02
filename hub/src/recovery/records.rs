@@ -168,10 +168,10 @@ pub(crate) fn chain_to_head(
     local: Option<&[u8]>,
     head: &TrustedHead,
 ) -> Result<(Journal, Vec<u8>)> {
-    if let Some(bytes) = local {
-        if let Ok(journal) = verify_journal(Some(head), Some(bytes)) {
-            return Ok((journal, bytes.to_vec()));
-        }
+    if let Some(bytes) = local
+        && let Ok(journal) = verify_journal(Some(head), Some(bytes))
+    {
+        return Ok((journal, bytes.to_vec()));
     }
     let Some(deltas) = deltas else {
         let held = verify_journal(Some(head), local).err();
