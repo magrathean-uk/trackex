@@ -268,6 +268,8 @@ public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
     func historyStatus() async throws -> HubHistoryStatus
     func managedHistoryKnown() async -> Bool
+    /// The pinned protocol to use before submitting an otherwise unbound input batch.
+    func inputUploadsUseManagedRecovery() async throws -> Bool
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt?
     func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt?
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
@@ -303,6 +305,7 @@ public extension HubAPI {
 
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
     func managedHistoryKnown() async -> Bool { false }
+    func inputUploadsUseManagedRecovery() async throws -> Bool { await managedHistoryKnown() }
     func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }
     func inputReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubInputReceipt? { nil }
 }

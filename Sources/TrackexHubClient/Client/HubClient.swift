@@ -13,7 +13,7 @@ public actor HubClient: HubAPI {
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
     /// Proof obtained by this process for the active pairing. Retained high-water state alone does not admit new input.
-    private var inputAdmission: (credential: HubDeviceCredential, acceptance: HubInputAcceptance)?
+    private var inputAdmission: (credential: HubDeviceCredential, acceptance: HubInputAcceptance?)?
     /// Session events for pairing changes: fixed words and status codes only, never the bearer, code, pin,
     /// hub address or any coordinate.
     private let diagnostics: (any DiagnosticsLog)?
@@ -65,7 +65,7 @@ public actor HubClient: HubAPI {
 
     func recordHistoryStatus(_ status: HubHistoryStatus, ifStill credential: HubDeviceCredential) throws {
         let acceptance = try store.recordHistoryStatus(status, ifStill: credential)
-        inputAdmission = acceptance.map { (credential, $0) }
+        inputAdmission = (credential, acceptance)
     }
 
     /// The managed boundary this process has authenticated for the current pairing.
@@ -80,7 +80,14 @@ public actor HubClient: HubAPI {
     }
 
     func invalidateInputPosition(ifStill credential: HubDeviceCredential) {
-        if verifiedInputAcceptance(for: credential) != nil { inputAdmission = nil }
+        if let inputAdmission, credential.isSamePairing(as: inputAdmission.credential) { self.inputAdmission = nil }
+    }
+
+    public func inputUploadsUseManagedRecovery() async throws -> Bool {
+        if store.managedHistoryKnown() { return true }
+        if let current = try credential(), !current.rePairRequired,
+           let inputAdmission, current.isSamePairing(as: inputAdmission.credential) { return inputAdmission.acceptance != nil }
+        return try await historyStatus() != .legacy
     }
 
     /// Writes `change(current)` only while the store still holds the pairing a request started with
@@ -190,8 +197,8 @@ public actor HubClient: HubAPI {
             hubURL: stored.hubURL, tlsPin: stored.tlsPin, deviceID: reply.deviceID, bearer: reply.token,
             expiresAt: reply.expiresAt, atMaxLifetime: reply.atMaxLifetime)
         guard try persist(ifStill: stored, { _ in rotated }) else { throw HubError.notPaired }
-        if rotated.deviceID == stored.deviceID, let acceptance = verifiedInputAcceptance(for: stored) {
-            inputAdmission = (rotated, acceptance)
+        if rotated.deviceID == stored.deviceID, let inputAdmission, stored.isSamePairing(as: inputAdmission.credential) {
+            self.inputAdmission = (rotated, inputAdmission.acceptance)
         }
         return rotated.publicCredential
     }
@@ -343,17 +350,6 @@ extension HubClient {
         do { return try body() } catch { throw HubError.malformedReply }
     }
 
-    func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
-        let envelope = try? HubWire.errorEnvelope(response.body)
-        switch response.status {
-        case 401 where bearerRoute:
-            return .unauthorized
-        case 400..<500:
-            return .rejected(status: response.status, code: envelope?.code ?? "unknown", message: envelope?.message ?? "")
-        default:
-            return .server(status: response.status, code: envelope?.code)
-        }
-    }
 }
 
 extension HubClient {

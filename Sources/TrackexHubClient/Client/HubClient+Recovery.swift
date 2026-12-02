@@ -2,6 +2,18 @@ import Foundation
 import TrackexCore
 
 extension HubClient {
+    func failure(_ response: HubTransportResponse, bearerRoute: Bool) -> HubError {
+        let envelope = try? HubWire.errorEnvelope(response.body)
+        switch response.status {
+        case 401 where bearerRoute:
+            return .unauthorized
+        case 400..<500:
+            return .rejected(status: response.status, code: envelope?.code ?? "unknown", message: envelope?.message ?? "")
+        default:
+            return .server(status: response.status, code: envelope?.code)
+        }
+    }
+
     func recordRecoveryFailure(_ response: HubTransportResponse, from credential: HubDeviceCredential) -> HubError {
         let error = failure(response, bearerRoute: true)
         if case .server(status: 503, code: "history_unavailable") = error { try? markHistoryHeld(ifStill: credential) }
