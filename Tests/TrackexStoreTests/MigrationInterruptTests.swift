@@ -55,6 +55,53 @@ import TrackexCore
         #expect(try reopened.rowCount("point") == 1)
     }
 
+    /// Leaves a hot rollback journal at `path`: what a process killed while a migration commits (the system
+    /// ended the launch) leaves behind. An open transaction's file and journal are copied from `scratch`, so the
+    /// copy holds no lock, and the journal header is completed as SQLite completes it once synced, just before
+    /// it writes the changed pages to the file. Apple's SQLite writes those pages only at commit, so a live
+    /// journal still carries a zeroed header here and the header is written by hand.
+    static func hotJournal(at path: String, from scratch: String) throws {
+        try olderStore(at: scratch)
+        let queue = try DatabaseQueue(path: scratch)
+        try queue.inDatabase { db in
+            try db.execute(sql: "BEGIN IMMEDIATE")
+            try db.execute(sql: "DELETE FROM point")
+            try db.execute(sql: "CREATE TABLE filler (b BLOB)")
+            let files = FileManager.default
+            for suffix in ["", "-journal"] {
+                try files.copyItem(atPath: scratch + suffix, toPath: path + suffix)
+            }
+            try db.execute(sql: "ROLLBACK")
+        }
+        let journal = try #require(FileHandle(forUpdatingAtPath: path + "-journal"))
+        defer { try? journal.close() }
+        // The journal magic, then a record count of 0xffffffff: SQLite takes the count from the file size.
+        try journal.seek(toOffset: 0)
+        try journal.write(contentsOf: Data([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7, 0xff, 0xff, 0xff, 0xff]))
+    }
+
+    @Test func aHotJournalLeftByAnInterruptedMigrationIsRecoveredByTheLaunchCheck() throws {
+        let temporary = try TempDatabase(), scratch = try TempDatabase()
+        try Self.hotJournal(at: temporary.path, from: scratch.path)
+        let journal = temporary.path + "-journal"
+        #expect(try Data(contentsOf: URL(fileURLWithPath: journal)).count > 0)
+        var readOnly = Configuration()
+        readOnly.readonly = true
+        #expect(throws: DatabaseError.self, "the journal is hot: a read-only open cannot read past it") {
+            try DatabaseQueue(path: temporary.path, configuration: readOnly).read { db in
+                try Int.fetchOne(db, sql: "SELECT count(*) FROM point")
+            }
+        }
+
+        // Every launch runs this check first: a read-only open could not roll the journal back and would fail.
+        #expect(try PhoneStore.needsMigration(path: temporary.path), "the older store still has migrations pending")
+        let journalLeft = (try? Data(contentsOf: URL(fileURLWithPath: journal)))?.count ?? 0
+        #expect(journalLeft == 0, "the check rolled the journal back")
+        let reopened = try temporary.open()
+        #expect(try reopened.appliedMigrations() == Schema.migrationIdentifiers)
+        #expect(try reopened.rowCount("point") == 1, "the interrupted transaction left nothing behind")
+    }
+
     @Test func onlyAnExistingStoreWithMigrationsPendingNeedsMigration() throws {
         let temporary = try TempDatabase()
         #expect(try PhoneStore.needsMigration(path: temporary.path) == false, "a fresh install")

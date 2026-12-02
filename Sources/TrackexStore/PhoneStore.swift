@@ -84,12 +84,13 @@ public final class PhoneStore: Sendable {
 
     /// True when a store exists at `path` and opening it will run a migration: the launch then says it is
     /// updating the history. False for a missing file (a fresh install migrates an empty store at once).
-    /// Opens the file read-only and creates nothing; throws when it cannot be read (before the first unlock).
+    /// Creates nothing; throws when the file cannot be read (before the first unlock). Opens an existing file
+    /// writable, never read-only: a launch killed inside a migration leaves a hot rollback journal, which only a
+    /// writable connection can roll back (a read-only one fails with `SQLITE_READONLY_ROLLBACK` on stock SQLite,
+    /// launch after launch), so the check recovers the file first and then reads the applied migrations.
     public static func needsMigration(path: String) throws -> Bool {
         guard FileManager.default.fileExists(atPath: path) else { return false }
-        var configuration = Configuration()
-        configuration.readonly = true
-        let queue = try DatabaseQueue(path: path, configuration: configuration)
+        let queue = try DatabaseQueue(path: path)
         return try queue.read { db in try !Schema.migrator.hasCompletedMigrations(db) }
     }
 
