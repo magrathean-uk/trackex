@@ -324,6 +324,7 @@ extension HubClient {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
             response.managedMutation = try response.verifyRecovery(of: request)
+            if request.isHistoryRead, let served = try response.recoveryPosition() { HubRecoveryRead.served?.record(served) }
         }
         return (stored, response)
     }

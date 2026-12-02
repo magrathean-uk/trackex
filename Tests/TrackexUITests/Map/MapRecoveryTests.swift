@@ -1,3 +1,4 @@
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -20,5 +21,27 @@ import TrackexCore
         #expect(!model.drawsFromTiles)
         #expect(model.recoveryHold == reason)
         #expect(model.phase == .failed(reason.mapCaption))
+    }
+
+    /// H4: a refresh that only reports a newer revision of the same recovery keeps the drawn history.
+    @Test func aRevisionAdvanceKeepsDrawnHistory() async {
+        let managed = RouteTileRefresh(
+            tilesAllowed: false, pending: [], recovery: .managed(identity: "fixture", generation: 2, revision: 8))
+        let history = MapStubHistory(levels: [MapSimplification.coarsest: bigHistory(days: 3, vertices: 20)])
+        let tiles = StubTiles(managed)
+        let model = MapModel(history: history, zones: nil, tiles: tiles)
+        await model.load()
+        let epoch = model.recoveryEpoch
+        #expect(!model.allDays.isEmpty)
+
+        tiles.answer.withLock { $0.recovery = .managed(identity: "fixture", generation: 2, revision: 9) }
+        await model.reload()
+        #expect(model.recoveryEpoch == epoch)
+        #expect(!model.allDays.isEmpty)
+        #expect(model.recoveryHold == nil)
+
+        tiles.answer.withLock { $0.recovery = .managed(identity: "fixture", generation: 3, revision: 10) }
+        await model.reload()
+        #expect(model.recoveryEpoch > epoch)
     }
 }

@@ -52,6 +52,11 @@ struct HubRequest: Sendable {
             || path.hasPrefix("/v1/history/inputs/"))
     }
 
+    /// Reuses a cursor or a cache validator, which the hub admits only at the exact revision it was issued at.
+    var isContinuation: Bool {
+        ifNoneMatch != nil || query.contains { $0.0 == "cursor" }
+    }
+
     var isHistoryMutation: Bool {
         if method == "DELETE" { return path.hasPrefix("/v1/days/") }
         let deletions = ["/v1/points/delete-area", "/v1/points/delete-keys"]

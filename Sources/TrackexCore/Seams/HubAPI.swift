@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import os
 
 /// The single-use invitation printed by `trackex-hub invite` (interface 6).
@@ -192,6 +193,18 @@ public struct HubRecoveryPosition: Sendable, Equatable, Codable {
         self.generation = generation
         self.revision = revision
     }
+
+    /// The same recovery identity and generation. A revision advance inside one recovery is new history (an
+    /// upload or a deletion landing), never a recovery.
+    public func isSameRecovery(as other: HubRecoveryPosition) -> Bool {
+        identity == other.identity && generation == other.generation
+    }
+
+    /// A fresh read bound to this position may be answered at `served`: the same recovery at this revision or
+    /// later, since the hub serves a fresh read at its current head.
+    public func admitsFreshRead(servedAt served: HubRecoveryPosition) -> Bool {
+        isSameRecovery(as: served) && served.revision >= revision
+    }
 }
 
 public enum HubHistoryStatus: Sendable, Equatable {
@@ -248,6 +261,23 @@ public struct HubInputReceipt: Sendable, Equatable, Decodable {
 /// Binds every request in one managed history read to the validated revision.
 public enum HubRecoveryRead {
     @TaskLocal public static var position: HubRecoveryPosition?
+    /// Receives the position each managed read is served at, so a cursor continuation can be bound to the
+    /// revision its earlier page was served at.
+    @TaskLocal public static var served: HubRecoveryServed?
+}
+
+/// The position the latest managed history read was served at. A fresh read is served at the hub's current
+/// head, which uploads move on; a continuation of it (its cursor) is valid only at that same head.
+public final class HubRecoveryServed: Sendable {
+    private let latest = Mutex<HubRecoveryPosition?>(nil)
+
+    public init() {}
+
+    public var position: HubRecoveryPosition? { latest.withLock { $0 } }
+
+    public func record(_ position: HubRecoveryPosition) {
+        latest.withLock { $0 = position }
+    }
 }
 
 /// A durable outbox operation supplies its own identity and original admitted generation.

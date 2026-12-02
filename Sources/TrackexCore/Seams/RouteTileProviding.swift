@@ -58,6 +58,14 @@ public enum RouteTileRecovery: Sendable, Hashable {
         return reason
     }
 
+    /// The recovery boundary: a managed position without its revision. Uploads move the revision on every few
+    /// seconds while recording; that is new history, which the summary's revalidation follows, so caches and drawn
+    /// geometry are dropped only when the boundary changes (another identity or generation, a hold, legacy).
+    public var boundary: RouteTileRecovery {
+        guard case let .managed(identity, generation, _) = self else { return self }
+        return .managed(identity: identity, generation: generation, revision: 0)
+    }
+
     public var isVerified: Bool {
         switch self {
         case .legacy, .managed: true

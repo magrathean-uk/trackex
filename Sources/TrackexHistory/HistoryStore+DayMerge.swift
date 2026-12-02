@@ -85,6 +85,10 @@ extension HistoryStore {
         return (hubPoints + extra).enumerated().sorted { a, b in
             if a.element.timestamp != b.element.timestamp { return a.element.timestamp < b.element.timestamp }
             if a.element.source.priority != b.element.source.priority { return a.element.source.priority < b.element.source.priority }
+            // A pending Watch copy of a hub point goes first: a privacy gap carrier re-queued after the hub
+            // acknowledged it carries the break, which must cut the line before the hub copy, not after it.
+            let aPending = a.offset >= hubPoints.count
+            if aPending != (b.offset >= hubPoints.count) { return aPending }
             return a.offset < b.offset
         }.map(\.element)
     }

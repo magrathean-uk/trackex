@@ -49,6 +49,9 @@ extension RouteTileStore {
             state.recoveryVerified = recovery.isVerified
             guard previous != recovery else { return (true, false) }
             guard !(previous == .unverified && recovery == .legacy) else { return (true, false) }
+            // A later revision of the same recovery is new history (an upload landed): tiles and the summary stay,
+            // and the summary's revalidation picks the change up.
+            guard previous.boundary != recovery.boundary else { return (true, false) }
 
             state.epoch += 1
             state.memory.removeAll()

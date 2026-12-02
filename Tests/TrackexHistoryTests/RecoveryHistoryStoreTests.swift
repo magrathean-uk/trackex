@@ -48,4 +48,28 @@ import TrackexCore
         #expect(read.value.map(\.date) == [day2])
         #expect(await rig.hub.observedRecoveryPositions == [old, current])
     }
+
+    /// H4: every managed upload moves the hub's revision on. A read crossing one is served at the newer
+    /// revision of the same recovery and is the hub's answer, not a hold.
+    @Test func aManagedReadCrossingAnUploadIsServedNotHeld() async throws {
+        let rig = try Rig()
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        await rig.hub.setDays([.init(nil, [summary(day1)], "next", "a"), .init("next", [summary(day2)], nil, "b")])
+        await rig.hub.landAnUploadOnEveryFirstPage()
+        let read = try await rig.history.days(from: day1, to: day10)
+        #expect(read.value.map(\.date) == [day1, day2])
+        #expect(read.origin == .hub)
+    }
+
+    /// H4: a cursor continuation bound to an older revision is refused by the hub (409). Paging restarts from
+    /// the first page and the read is served; it is never reported as a recovery hold.
+    @Test func aCursorContinuationRefusedAfterAnUploadRestartsPagingSilently() async throws {
+        let rig = try Rig()
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        await rig.hub.setDays([.init(nil, [summary(day1)], "next", "a"), .init("next", [summary(day2)], nil, "b")])
+        await rig.hub.refuseContinuation("next", times: 2)
+        let read = try await rig.history.days(from: day1, to: day10)
+        #expect(read.value.map(\.date) == [day1, day2])
+        #expect(await rig.hub.requests.map(\.cursor) == [nil, "next", nil, "next", nil, "next"])
+    }
 }

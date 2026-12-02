@@ -139,4 +139,25 @@ import TrackexStore
         let alone = HistoryStore.dayPoints(hub: hub, pending: [], undone: [key])
         #expect(alone.map(\.breakBefore) == [false, false, false, false, false, true, false])
     }
+
+    /// M3: a late Watch transfer re-queues an acknowledged successor S as its privacy gap's carrier. Until the
+    /// carrier is acknowledged the hub copy of S (no break) and the pending copy (break) share a time and install;
+    /// day detail must not join the point before the gap to S, in the drawn segments or the distance.
+    @Test func aRequeuedWatchGapCarrierBreaksTheLineBeforeItsHubCopy() throws {
+        let watch = walk(on: day2, count: 4).map { point in
+            var point = point
+            point.source = .watch
+            return point
+        }
+        var carrier = watch[2]
+        carrier.breakBefore = true
+        carrier.uploadDeviceID = "watch-install-a"
+        let points = HistoryStore.dayPoints(hub: watch, pending: [carrier], undone: [])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map { $0.map(\.timestamp) } == [
+            [watch[0].timestamp, watch[1].timestamp], [watch[2].timestamp, watch[2].timestamp, watch[3].timestamp]
+        ])
+        let expectedDistance = watch[0].distance(to: watch[1]) + watch[2].distance(to: watch[3])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
+    }
 }

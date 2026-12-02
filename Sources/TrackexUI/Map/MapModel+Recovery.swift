@@ -28,7 +28,8 @@ extension MapModel {
     }
 
     func recoveryBoundaryChanged(from previous: RouteTileRecovery, to current: RouteTileRecovery) -> Bool {
-        guard previous != current else { return false }
+        // A newer revision of the same recovery is new history, not a boundary: the drawn history stays.
+        guard previous.boundary != current.boundary else { return false }
         return previous.position != nil || current.position != nil || previous.hold != nil || current.hold != nil
     }
 }
