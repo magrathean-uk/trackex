@@ -29,10 +29,22 @@ extension PhoneStore {
         }
     }
 
+    // swiftlint:disable:next function_body_length
     private static func deleteLocally(
         _ target: DeletionTarget, nowMs: Int64, store: PhoneStore,
         admission: (HubRecoveryMutation?, Bool), _ db: Database
     ) throws -> DeletionTicket {
+        // Capture attempted uploads before point deletion cascades through pending rows and batches.
+        let ownOperations: [String]
+        if let position = admission.0?.position {
+            ownOperations = try String.fetchAll(db, sql: """
+                SELECT DISTINCT a.operation_id FROM managed_input_attempt a
+                WHERE a.recovery_identity = ? AND a.generation = ?
+                ORDER BY a.operation_id
+                """, arguments: [position.identity, Int64(position.generation)])
+        } else {
+            ownOperations = []
+        }
         let removed: Int
         let day: String?, circle: ZoneCircle?
         var heldBack: [Int64: Bool] = [:]
@@ -72,6 +84,13 @@ extension PhoneStore {
             arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed])
         let operation = db.lastInsertedRowID
         try saveRecoveryDelete(operation, recovery: admission.0, hold: admission.1, db)
+        if admission.0 != nil {
+            try db.execute(sql: "UPDATE recovery_delete SET own_sealed = 0 WHERE operation_id = ?", arguments: [operation])
+        }
+        for inputID in ownOperations {
+            try db.execute(sql: "INSERT INTO recovery_delete_own (operation_id, input_id) VALUES (?, ?)",
+                           arguments: [operation, inputID])
+        }
         for (id, removedGap) in heldBack {
             try db.execute(sql: "INSERT INTO area_delete_hold (point_id, operation_id, removed_gap) VALUES (?, ?, ?)",
                            arguments: [id, operation, removedGap])

@@ -19,6 +19,63 @@ func syntheticInputReceipt(_ binding: HubRecoveryMutation, count: Int) throws ->
     private let old = HubRecoveryPosition(identity: "synthetic-hub", generation: 1, revision: 4)
     private let restored = HubRecoveryPosition(identity: "synthetic-hub", generation: 2, revision: 9)
 
+    @Test func deletionPersistsAnAttemptedInputAcrossReopen() async throws {
+        let database = try OutboxDatabase()
+        let rig = try OutboxRig(store: database.open())
+        await rig.hub.setRecovery(.managed(old))
+        let accepted = old
+        let sink = rig.store.pointSink(managedInputPosition: { accepted })
+        _ = try await sink.commit(outboxTrack(from: 20, count: 1), origin: .phone, endOfStream: true)
+        await rig.hub.script(.applyThenLose)
+        await rig.outbox.flush()
+        let input = try #require(await rig.hub.inputBindings.first)
+        let ticket = try await rig.coordinator().delete(.day(outboxDay1))
+        let reopened = try database.open()
+        #expect(try await reopened.recoveryDeleteOwnOperations(ticket.id.rawValue) == [input.operationID])
+        #expect(try await reopened.recoveryDelete(ticket.id.rawValue)?.position == old)
+    }
+
+    @Test func deletionIncludesAnInputInFlightAtTheTap() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        await rig.hub.setCachedAcceptance(old)
+        let accepted = old
+        let sink = rig.store.pointSink(managedInputPosition: { accepted })
+        _ = try await sink.commit(outboxTrack(from: 20, count: 1), origin: .phone, endOfStream: true)
+        await rig.hub.hold()
+        let flush = Task { await rig.outbox.flush() }
+        await rig.hub.waitUntilHeld()
+        let input = try #require(await rig.hub.inputBindings.first)
+        let ticket = try await rig.coordinator().delete(.day(outboxDay1))
+        #expect(try await rig.store.recoveryDeleteOwnOperations(ticket.id.rawValue) == [input.operationID])
+        await rig.hub.setRecovery(.managed(.init(identity: old.identity, generation: old.generation, revision: old.revision + 1)))
+        await rig.hub.release()
+        await flush.value
+        #expect(try await rig.store.recoveryDeleteOwnOperations(ticket.id.rawValue) == [input.operationID])
+        #expect(await rig.hub.deletionOwnOperations.last == [input.operationID])
+        #expect(await rig.hub.stored.isEmpty)
+    }
+
+    @Test func deletionSealsTheProvedLaterInputBeforeSending() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        let accepted = old
+        let sink = rig.store.pointSink(managedInputPosition: { accepted })
+        _ = try await sink.commit(outboxTrack(from: 20, count: 1), origin: .phone, endOfStream: true)
+        await rig.hub.script(.applyThenLose)
+        await rig.outbox.flush()
+        let input = try #require(await rig.hub.inputBindings.first)
+        await rig.hub.setCachedAcceptance(old)
+        await rig.hub.setRecovery(.managed(.init(identity: old.identity, generation: old.generation, revision: old.revision + 1)))
+        let ticket = try await rig.coordinator().delete(.day(outboxDay1))
+        rig.clock.advance(PhoneStore.landingWindow)
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(try await rig.store.recoveryDeleteOwnOperationsSealed(ticket.id.rawValue))
+        #expect(try await rig.store.recoveryDeleteOwnOperations(ticket.id.rawValue) == [input.operationID])
+        #expect(await rig.hub.deletionOwnOperations.last == [input.operationID])
+        #expect(await rig.hub.stored.isEmpty)
+    }
+
     @Test func aRestoredReceiptSettlesALostReplyWhileUnprovedInputStaysLocal() async throws {
         let rig = try OutboxRig()
         await rig.hub.setRecovery(.managed(old))

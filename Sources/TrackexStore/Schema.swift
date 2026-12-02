@@ -12,7 +12,7 @@ enum Schema {
         "0014-outbox-held-by-delete", "0015-import-undo", "0016-zone-records", "0017-watch-committed",
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
         "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
-        "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input"
+        "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input", "0027-delete-own-operations"
     ]
 
     static var migrator: DatabaseMigrator {
@@ -292,6 +292,15 @@ enum Schema {
         registerRecoveryDeleteMigration(&m)
         registerWatchPrivacyGapMigration(&m)
         registerManagedInputMigration(&m)
+        m.registerMigration("0027-delete-own-operations") { db in
+            try db.execute(sql: """
+                ALTER TABLE recovery_delete ADD COLUMN own_sealed INTEGER NOT NULL DEFAULT 1;
+                CREATE TABLE recovery_delete_own (
+                    operation_id INTEGER NOT NULL REFERENCES recovery_delete(operation_id) ON DELETE CASCADE,
+                    input_id TEXT NOT NULL, PRIMARY KEY (operation_id, input_id)
+                ) WITHOUT ROWID;
+                """)
+        }
         return m
     }
 }

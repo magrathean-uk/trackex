@@ -1,18 +1,25 @@
 import Foundation
 import TrackexCore
 
+enum ManagedDeleteOperations {
+    @TaskLocal static var current: [String] = []
+}
+
 extension HubClient {
     // MARK: Interface 5
 
     public func deleteDay(_ date: LocalDay) async throws -> Int {
-        let (_, response) = try await authorised(HubRequest(method: "DELETE", path: "/v1/days/\(date)"))
+        let body = try HubRecoveryMutation.current.map { _ in
+            try JSONSerialization.data(withJSONObject: ["own_operations": ManagedDeleteOperations.current], options: [.sortedKeys])
+        }
+        let (_, response) = try await authorised(HubRequest(method: "DELETE", path: "/v1/days/\(date)", body: body))
         return try response.managedDeletedCount() ?? decode { try HubWire.deleted(response.body) }
     }
 
     public func deleteArea(_ circle: ZoneCircle) async throws -> Int {
-        let body = try JSONSerialization.data(
-            withJSONObject: ["lat": circle.centre.latitude, "lon": circle.centre.longitude, "radius_m": circle.radiusMetres],
-            options: [.sortedKeys])
+        var fields: [String: Any] = ["lat": circle.centre.latitude, "lon": circle.centre.longitude, "radius_m": circle.radiusMetres]
+        if HubRecoveryMutation.current != nil { fields["own_operations"] = ManagedDeleteOperations.current }
+        let body = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
         let (_, response) = try await authorised(HubRequest(method: "POST", path: "/v1/points/delete-area", body: body))
         return try response.managedDeletedCount() ?? decode { try HubWire.deleted(response.body) }
     }

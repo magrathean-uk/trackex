@@ -12,6 +12,12 @@ extension StoreOutbox {
     }
 
     func deletionAdmission() async -> DeletionAdmission {
+        if await hub.managedHistoryKnown() {
+            if let client = hub as? HubClient, let position = await client.savedDeletionPosition() {
+                return .managed(position)
+            }
+            if let position = await hub.inputAcceptance()?.position { return .managed(position) }
+        }
         do {
             switch try await hub.historyStatus() {
             case .legacy: return await hub.managedHistoryKnown() ? .held : .legacy
@@ -26,6 +32,7 @@ extension StoreOutbox {
         }
     }
 
+    // swiftlint:disable function_body_length
     /// Sends one delete in flight and acknowledges it on the hub's reply.
     func sendDelete(_ operation: Int64, target: DeletionTarget) async throws {
         try await waitForLandings(operation)
@@ -36,25 +43,31 @@ extension StoreOutbox {
             if let binding {
                 guard case .managed(let current) = try await hub.historyStatus(),
                       current.identity == binding.position.identity,
-                      current.generation >= binding.position.generation,
+                      current.generation == binding.position.generation,
                       current.revision >= binding.position.revision else {
                     try await store.quarantine(operation, errorCode: "history_recovery_changed")
                     return
                 }
                 if let receipt = try await hub.deletionReceipt(binding.operationID, at: current) {
                     guard receipt.generation == binding.position.generation,
-                          receipt.revision == binding.position.revision + 1 else {
+                          receipt.revision > binding.position.revision else {
                         try await store.quarantine(operation, errorCode: "history_recovery_changed")
                         return
                     }
                     deleted = receipt.removed
                 } else {
-                    guard current == binding.position else {
+                    guard case .managed(let rechecked) = try await hub.historyStatus(),
+                          rechecked.identity == binding.position.identity,
+                          rechecked.generation == binding.position.generation,
+                          rechecked.revision >= binding.position.revision else {
                         try await store.quarantine(operation, errorCode: "history_recovery_changed")
                         return
                     }
-                    deleted = try await HubRecoveryMutation.$current.withValue(binding) {
-                        try await delete(target)
+                    let ownOperations = try await deleteOwnOperations(operation, binding: binding, current: rechecked)
+                    deleted = try await ManagedDeleteOperations.$current.withValue(ownOperations) {
+                        try await HubRecoveryMutation.$current.withValue(binding) {
+                            try await delete(target)
+                        }
                     }
                 }
             } else {
@@ -67,8 +80,9 @@ extension StoreOutbox {
                 }
             }
         } catch HubError.rejected(let status, let code, _) where status == 409 && code == "history_recovery_changed" {
-            // Retry through the receipt lookup, never as a fresh predicate at a new frontier.
-            throw HubError.server(status: 503, code: "history_unavailable")
+            // The hub cannot prove this original authorisation; a new tap is required.
+            try await store.quarantine(operation, errorCode: "history_recovery_changed")
+            return
         } catch {
             diagnostics.record("delete_failed", operation: operation, fields: diagnostics.failure(error))
             throw error
@@ -77,6 +91,33 @@ extension StoreOutbox {
         try await step(.replied(operation))
         let previouslyRecorded = binding == nil ? 0 : try await store.operation(operation)?.hubDeleted ?? 0
         try await settleDelete(operation, hubDeleted: max(0, deleted - previouslyRecorded))
+    }
+
+    // swiftlint:enable function_body_length
+    private func deleteOwnOperations(
+        _ operation: Int64, binding: HubRecoveryMutation, current: HubRecoveryPosition
+    ) async throws -> [String] {
+        let candidates = try await store.recoveryDeleteOwnOperations(operation)
+        if try await store.recoveryDeleteOwnOperationsSealed(operation) { return candidates }
+        var own: [String] = []
+        for candidate in candidates {
+            if let receipt = try await hub.inputReceipt(candidate, at: current) {
+                guard receipt.generation == binding.position.generation else {
+                    throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "input generation changed")
+                }
+                if receipt.revision > binding.position.revision { own.append(candidate) }
+            }
+        }
+        guard own.count <= 64 else {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "too many input operations")
+        }
+        guard case .managed(let latest) = try await hub.historyStatus(),
+              latest.identity == binding.position.identity, latest.generation == binding.position.generation,
+              latest.revision >= current.revision else {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        }
+        try await store.sealRecoveryDeleteOwnOperations(operation, ownOperations: own)
+        return own
     }
 
     private func delete(_ target: DeletionTarget) async throws -> Int {

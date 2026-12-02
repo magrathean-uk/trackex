@@ -7,7 +7,7 @@ import TrackexStore
 /// `OutboxDeletionCoordinator`: local deletion first, the hub delete behind every earlier operation,
 /// and `.pending` until the hub replied `{"deleted": n}`. Every test checks that nothing reports
 /// success before that reply.
-@Suite struct OutboxDeletionCoordinatorTests {
+@Suite struct OutboxDeletionCoordinatorTests { // swiftlint:disable:this type_body_length
     private let day1Points = outboxTrack(from: 0, count: 3)
     private let day2Points = outboxTrack(from: 86_400, count: 2, startMetres: 3000)
 
@@ -211,7 +211,8 @@ import TrackexStore
         await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 3, revision: 12)))
         await rig.outbox.flush(trigger: .relaunch)
         #expect(await rig.hub.deletionBindings.count == 1)
-        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+        #expect(try await coordinator.state(of: ticket.id) == .quarantined(
+            localDeleted: 0, errorCode: "history_recovery_changed"))
     }
 
     @Test func aManagedDayDeleteReusesThePendingCutoffAndAllowsAFreshRequest() async throws {
@@ -228,7 +229,7 @@ import TrackexStore
         #expect(try await rig.store.recoveryDelete(next.id.rawValue)?.position.revision == 6)
     }
 
-    @Test func managedDeleteWithoutReceiptAtANewerFrontierIsQuarantined() async throws {
+    @Test func managedDeleteWithoutReceiptAtANewerFrontierIsRetried() async throws {
         let rig = try OutboxRig()
         let first = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
         await rig.hub.setRecovery(.managed(first))
@@ -236,10 +237,51 @@ import TrackexStore
         let ticket = try await coordinator.delete(.day(outboxDay1))
         await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 2, revision: 11)))
         await rig.outbox.flush()
-        #expect(await rig.hub.calls.isEmpty)
+        #expect(await rig.hub.calls == [.deleteDay(outboxDay1)])
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+        #expect(await rig.hub.deletionBindings.first?.position == first)
+        #expect(try await rig.store.tombstones().count == 1)
+    }
+
+    @Test func aLaterPointFromAnotherDeviceSurvivesTheManagedDelete() async throws {
+        let rig = try OutboxRig()
+        let original = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(original))
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        let other = outboxTrack(from: 20, count: 1)[0]
+        await rig.hub.addLaterInput(other, operationID: "other-input", revision: 11)
+        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 2, revision: 11)))
+        await rig.outbox.flush()
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+        #expect(await rig.hub.stored.count == 1)
+    }
+
+    @Test func anOfflineManagedDeleteUsesItsSavedPosition() async throws {
+        let rig = try OutboxRig()
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(position))
+        await rig.hub.setCachedAcceptance(position)
+        await rig.hub.setRecoveryError(.unreachable, known: true)
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        await rig.outbox.flush()
+        #expect(try await coordinator.state(of: ticket.id) == .pending(localDeleted: 0))
+        #expect(try await rig.store.recoveryDelete(ticket.id.rawValue)?.position == position)
+        await rig.hub.setRecovery(.managed(position))
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
+    }
+
+    @Test func anIdentityChangeQuarantinesTheDelete() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(.init(identity: "first-hub", generation: 2, revision: 10)))
+        let coordinator = rig.coordinator()
+        let ticket = try await coordinator.delete(.day(outboxDay1))
+        await rig.hub.setRecovery(.managed(.init(identity: "other-hub", generation: 2, revision: 11)))
+        await rig.outbox.flush()
         #expect(try await coordinator.state(of: ticket.id) == .quarantined(
             localDeleted: 0, errorCode: "history_recovery_changed"))
-        #expect(try await rig.store.tombstones().count == 1)
     }
 
     @Test(arguments: [HubError.unauthorized, HubError.server(status: 502, code: nil)])

@@ -145,7 +145,9 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         let expected = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in
             guard request.path == "/v1/history/deletions/delete-1" else {
-                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#)
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#, headers: [
+                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+                ])
             }
             return .json(200, """
                 {"recovery_id":"fixture-hub","operation_id":"delete-1","generation":1,"revision":10,
@@ -165,7 +167,9 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         let expected = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in
             guard request.path == "/v1/history/inputs/input-1" else {
-                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#)
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#, headers: [
+                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+                ])
             }
             return .json(200, """
                 {"recovery_id":"fixture-hub","operation_id":"input-1","generation":1,"revision":10,
@@ -220,6 +224,7 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         }
         #expect(removed == 3)
         #expect(stub.requests.last?.header("Trackex-Operation-Id") == "delete-1")
+        #expect(String(data: try #require(stub.requests.last?.body), encoding: .utf8) == #"{"own_operations":[]}"#)
         #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
         let wrong = HubRecoveryMutation(position: position, operationID: "delete-2")
         await HubRecoveryMutation.$current.withValue(wrong) {

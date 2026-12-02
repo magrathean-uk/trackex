@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import Foundation
 import Synchronization
 import Testing
@@ -82,9 +83,16 @@ actor ScriptedHub: HubAPI {
     private var recoveryStatus: HubHistoryStatus = .legacy
     private var recoveryError: HubError?
     private var recoveryKnown = false
+    private var cachedAcceptance: HubInputAcceptance?
+    func setCachedAcceptance(_ position: HubRecoveryPosition) {
+        cachedAcceptance = HubInputAcceptance(position: position)
+    }
+    func inputAcceptance() async -> HubInputAcceptance? { cachedAcceptance }
+
     private var recoveryReceipts: [String: HubDeletionReceipt] = [:]
     private var recoveryInputReceipts: [String: HubInputReceipt] = [:]
     private(set) var deletionBindings: [HubRecoveryMutation] = []
+    private(set) var deletionOwnOperations: [[String]] = []
     private(set) var inputBindings: [HubRecoveryMutation] = []
     private(set) var inputReceiptQueries: [String] = []
 
@@ -119,6 +127,13 @@ actor ScriptedHub: HubAPI {
     private(set) var calls: [Call] = []
     private(set) var submittedWatchPrivacyGaps: [[WatchPrivacyGap]] = []
     private(set) var stored: [HubKey: Point] = [:]
+    private var laterInputs: [HubKey: (revision: UInt64, operationID: String)] = [:]
+
+    func addLaterInput(_ point: Point, operationID: String, revision: UInt64) {
+        let key = HubKey(point, device: "another-device")
+        stored[key] = point
+        laterInputs[key] = (revision, operationID)
+    }
     /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
     private(set) var undoneKeys: Set<UndoneKey> = []
     /// Features received that the hub already held (a resent batch).
@@ -269,15 +284,23 @@ actor ScriptedHub: HubAPI {
         let reply = await receive(call)
         if case .fail(let error) = reply { throw error }
         if case .managed(let current) = recoveryStatus {
-            guard let binding = HubRecoveryMutation.current, binding.position == current else {
+            guard let binding = HubRecoveryMutation.current, binding.position.identity == current.identity,
+                  binding.position.generation == current.generation, binding.position.revision <= current.revision else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
             }
             deletionBindings.append(binding)
         }
-        let keys = stored.filter { matching($0.value) }.map(\.key)
+        deletionOwnOperations.append(ManagedDeleteOperations.current)
+        let binding = HubRecoveryMutation.current
+        let keys = stored.filter { key, point in
+            guard matching(point) else { return false }
+            guard let binding, let later = laterInputs[key], later.revision > binding.position.revision else { return true }
+            return ManagedDeleteOperations.current.contains(later.operationID)
+        }.map(\.key)
         for key in keys { stored[key] = nil }
         if let binding = HubRecoveryMutation.current {
-            try recordRecoveryDelete(binding, revision: binding.position.revision + 1,
+            guard case .managed(let head) = recoveryStatus else { throw HubError.malformedReply }
+            try recordRecoveryDelete(binding, revision: head.revision + 1,
                                      removed: keys.count, suppressed: keys.count, kept: 0)
         }
         if case .applyThenLose = reply { throw SimulatedCrash() }
