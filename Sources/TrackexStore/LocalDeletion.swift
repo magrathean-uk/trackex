@@ -113,6 +113,8 @@ extension PhoneStore {
     /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.
     private static func earlierDayDelete(_ day: LocalDay, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int64? {
         if let recovery {
+            guard let generation = Int64(exactly: recovery.generation),
+                  let revision = Int64(exactly: recovery.revision) else { return nil }
             // Repeated taps while this exact operation is pending reuse it. Once acknowledged, fresh
             // authorisation can cover records that were accepted after the original operation.
             return try Int64.fetchOne(db, sql: """
@@ -120,7 +122,7 @@ extension PhoneStore {
                 WHERE o.kind = 'delete' AND o.delete_day = ? AND o.state IN ('queued', 'in_flight')
                   AND r.recovery_id = ? AND r.generation = ? AND r.revision = ?
                 ORDER BY o.id DESC LIMIT 1
-                """, arguments: [day.description, recovery.identity, Int64(recovery.generation), Int64(recovery.revision)])
+                """, arguments: [day.description, recovery.identity, generation, revision])
         }
         return try Int64.fetchOne(db, sql: """
             SELECT id FROM outbox_operation
