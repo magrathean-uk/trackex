@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexStore
 @testable import TrackexHubClient
 
 private let pairReply = """
@@ -58,6 +59,39 @@ struct HubClientRequestTests {
         try await client.ingest(points, identity: UploadIdentity(install: "install-1"))
         let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
         #expect(records.map(\.deviceID) == ["install-1", "watch-1", "import"])
+    }
+
+    @Test func foregroundSplitPreservesEqualTimeWatchInstallsAndLegacyFallback() async throws {
+        let (client, stub) = try await paired { request in
+            let count = (try? OverlandCodec.decode(request.body).count) ?? 0
+            return count == 3
+                ? .json(422, #"{"error":{"code":"invalid_feature","message":"split"}}"#)
+                : .json(200, #"{"result":"ok"}"#)
+        }
+        let store = try PhoneStore.inMemory()
+        let watch = samplePoint(source: .watch)
+        let installs = [UUID(), UUID()]
+        // A Watch point stored without a Watch origin models a legacy row with null watch_install.
+        #expect(try await store.pointSink.commit([watch], origin: .phone, endOfStream: true).stored == 1)
+        for install in installs {
+            let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            #expect(try await store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
+        }
+        let expected = Set(installs.map(\.uuidString) + ["phone-install"])
+        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
+        await outbox.flush()
+
+        let requests = stub.requests.filter { $0.path == "/v1/ingest/overland" }
+        #expect(requests.count == 3)
+        let original = try OverlandCodec.decode(try #require(requests.first).body)
+        #expect(original.count == 3)
+        #expect(original.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        #expect(Set(original.map(\.deviceID)) == expected)
+        let repacked = try requests.dropFirst().flatMap { try OverlandCodec.decode($0.body) }
+        #expect(repacked.count == 3)
+        #expect(repacked.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        #expect(Set(repacked.map(\.deviceID)) == expected)
+        #expect(try await store.pendingPoints().isEmpty)
     }
 
     @Test func ingestPreservesEachRescuedRecordsDeviceID() async throws {
