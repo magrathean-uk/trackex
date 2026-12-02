@@ -163,7 +163,7 @@ impl Witness {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
-        sync_database(&self.db_path)?;
+        sync_database_parent(&self.db_path)?;
         auth.enrolling = false;
         self.write_authority(&auth)?;
         Ok(head)
@@ -231,7 +231,7 @@ impl Witness {
         journal.records.push(prepare.clone());
         self.write_journal(&journal)?;
         tx.commit().map_err(err)?;
-        sync_database(&self.db_path)?;
+        sync_database_parent(&self.db_path)?;
         let commit = committed(&prepare);
         journal.records.push(commit.clone());
         self.write_journal(&journal)?;
@@ -257,7 +257,7 @@ impl Witness {
             let bytes = serde_json::to_vec(&journal).map_err(err)?;
             admit(conn, Some(&auth.head), Some(&bytes))
                 .map_err(|e| err(format!("enrolment held: {e:?}")))?;
-            sync_database(&self.db_path)?;
+            seal_interrupted_database(conn, &self.db_path)?;
             sync_journal(&self.journal)?;
             auth.enrolling = false;
             self.write_authority(&auth)?;
@@ -295,7 +295,7 @@ impl Witness {
         // Validates the entire chain and the exact durable marker and logical state before writing.
         admit(conn, Some(&settled_head), Some(&bytes))
             .map_err(|e| err(format!("resume held: {e:?}")))?;
-        sync_database(&self.db_path)?;
+        seal_interrupted_database(conn, &self.db_path)?;
         if tail_hash == expected_prepare {
             self.write_journal(&journal)?;
         } else {
@@ -401,31 +401,45 @@ fn durable_db(conn: &Connection, root: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-// A visible commit after process interruption may still be in the OS cache. Seal the
-// database, remaining SQLite recovery files and directory changes before settling the witness.
-fn sync_database(path: &Path) -> Result<()> {
-    let open = |path: &Path| {
-        OpenOptions::new()
+// A visible commit after process interruption may still be in the OS cache. Let SQLite
+// checkpoint the WAL so the connection retains ownership of its database descriptors and locks.
+// In rollback mode FULL syncs database pages before invalidating its journal.
+fn seal_interrupted_database(conn: &Connection, path: &Path) -> Result<()> {
+    let mode: String = conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(err)?;
+    if mode.eq_ignore_ascii_case("wal") {
+        let (busy, frames, copied): (i64, i64, i64) = conn
+            .query_row("PRAGMA main.wal_checkpoint(FULL)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .map_err(err)?;
+        if busy != 0 || frames < 0 || frames != copied {
+            return Err(err("SQLite WAL checkpoint incomplete"));
+        }
+    } else {
+        let mut sidecar = path.as_os_str().to_owned();
+        sidecar.push("-journal");
+        match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(path)
-    };
-    let sync = |file: File| {
-        if !file.metadata().map_err(err)?.is_file() {
-            return Err(err("unsafe SQLite recovery file"));
-        }
-        file.sync_all().map_err(err)
-    };
-    sync(open(path).map_err(err)?)?;
-    for suffix in ["-wal", "-journal"] {
-        let mut sidecar = path.as_os_str().to_owned();
-        sidecar.push(suffix);
-        match open(Path::new(&sidecar)) {
-            Ok(file) => sync(file)?,
+            .open(Path::new(&sidecar))
+        {
+            Ok(file) => {
+                if !file.metadata().map_err(err)?.is_file() {
+                    return Err(err("unsafe SQLite recovery file"));
+                }
+                file.sync_all().map_err(err)?;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(err(e)),
         }
     }
+    sync_database_parent(path)
+}
+
+// FULL rollback mode does not guarantee that a journal unlink was synced.
+fn sync_database_parent(path: &Path) -> Result<()> {
     let parent = path.parent().ok_or_else(|| err("database has no parent"))?;
     File::open(parent)
         .and_then(|dir| dir.sync_all())

@@ -134,15 +134,24 @@ fn pending_requires_prepare_and_exact_committed_state() {
     journal.records.push(p.clone());
     write(path.clone(), &journal);
     assert!(w.resume(&mut f.db).is_err()); // predecessor marker alone cannot prove success
+    let reader = Connection::open(f.journal.join("nested/db.sqlite")).unwrap();
+    let read_tx = reader.unchecked_transaction().unwrap();
+    let observed: i64 = read_tx
+        .query_row("SELECT revision FROM recovery_state", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(observed, 0);
     f.db.execute("UPDATE recovery_state SET revision=1,digest=?1", [&digest])
         .unwrap();
     assert!(f.journal.join("nested/db.sqlite-wal").is_file());
-    let sidecar = f.journal.join("nested/db.sqlite-journal");
-    fs::create_dir(&sidecar).unwrap();
+    f.db.busy_timeout(std::time::Duration::ZERO).unwrap();
     let error = w.resume(&mut f.db).unwrap_err();
-    assert!(error.to_string().contains("unsafe SQLite recovery file"));
+    assert!(
+        error
+            .to_string()
+            .contains("SQLite WAL checkpoint incomplete")
+    );
     assert!(w.read(&mut f.db).is_err());
-    fs::remove_dir(sidecar).unwrap();
+    drop(read_tx);
     let head = w.resume(&mut f.db).unwrap();
     assert_eq!(head.revision, 1);
     assert_eq!(w.read(&mut f.db).unwrap(), head);
