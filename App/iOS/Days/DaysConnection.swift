@@ -39,8 +39,11 @@ enum DaysStateText {
     }
 
     /// The unavailable message when nothing could be read and nothing is saved.
-    static func unavailable(offline: Bool) -> Message {
-        offline
+    static func unavailable(offline: Bool, recoveryHeld: Bool = false) -> Message {
+        if recoveryHeld {
+            return Message(symbol: "lock.shield", title: "History is held", detail: "Trackex could not verify the hub’s recovery.")
+        }
+        return offline
             ? Message(symbol: "wifi.slash", title: "Offline", detail: "No saved days on this iPhone.")
             : Message(symbol: "wifi.exclamationmark", title: "Hub unreachable", detail: "Days could not be loaded.")
     }
