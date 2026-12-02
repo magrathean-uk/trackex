@@ -7,6 +7,8 @@
 //! making the prepare durable and keep it held until the SQLite and journal commits are durable.
 
 #[cfg(unix)]
+pub mod replay;
+#[cfg(unix)]
 pub mod witness;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};

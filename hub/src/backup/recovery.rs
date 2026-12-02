@@ -37,6 +37,7 @@ pub struct VerifiedBase {
     pub generation: u64,
     pub revision: u64,
     pub committed_hash: String,
+    snapshot_sha256: String,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -182,6 +183,7 @@ fn verify_inner(
         generation: manifest.generation,
         revision: manifest.revision,
         committed_hash: manifest.committed_hash,
+        snapshot_sha256: manifest.sha256,
     })
 }
 
@@ -227,4 +229,42 @@ fn file_digest(path: &Path) -> Result<String> {
         hash.update(&buffer[..n]);
     }
     Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Copy an anchored package to a new private stage. The caller keeps the package stable and
+/// excludes uncooperative writers throughout. No SQLite connection may own the destination yet.
+pub(crate) fn copy_replay_image(
+    package: &Path,
+    base: &VerifiedBase,
+    destination: &Path,
+) -> Result<()> {
+    let source = package.join(DB);
+    let before = fs::symlink_metadata(&source).map_err(error)?;
+    if !before.is_file() || before.nlink() != 1 {
+        return Err("unsafe snapshot".into());
+    }
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(source)
+        .map_err(error)?;
+    let meta = input.metadata().map_err(error)?;
+    if !meta.is_file() || meta.nlink() != 1 || meta.permissions().mode() & 0o077 != 0 {
+        return Err("unsafe snapshot".into());
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(destination)
+        .map_err(error)?;
+    std::io::copy(&mut input, &mut output).map_err(error)?;
+    output.sync_all().map_err(error)?;
+    drop(output);
+    drop(input);
+    if file_digest(destination)? != base.snapshot_sha256 {
+        return Err("copied image digest mismatch".into());
+    }
+    Ok(())
 }
