@@ -22,23 +22,10 @@ extension HistoryStore {
 
 extension HistoryStore {
     /// Day detail from hub, cached and pending points with breaks across undone keys (DEC-060). A hub
-    /// `break_before` that an undone key between that point and its previous hub point of the same source
-    /// may explain is cleared first and derived again on the merged sequence, so a hub break derived from a
-    /// tombstone moves to the first point after the gap when a pending point now sits inside it.
+    /// break can be an explicit segment start as well as a tombstone-derived break. Without provenance,
+    /// preserve it and also mark the first merged point after an undone key.
     static func dayPoints(hub: [Point], pending: [Point], undone: [HistoryUndoneKey]) -> [Point] {
-        let gaps = UndoneGaps(undone)
-        guard !gaps.isEmpty else { return merge(hub, pending: pending) }
-        var previous: [PointSource: Int64] = [:]
-        let cleared = hub.map { point in
-            var point = point
-            let now = point.milliseconds
-            if point.breakBefore, let before = previous[point.source], gaps.between(point.source, before, now) {
-                point.breakBefore = false
-            }
-            previous[point.source] = now
-            return point
-        }
-        return breakAcrossUndone(merge(cleared, pending: pending), gaps: gaps)
+        breakAcrossUndone(merge(hub, pending: pending), gaps: UndoneGaps(undone))
     }
 
     /// Sets `break_before` on a point when a key an import undo removed (DEC-060) lies strictly between it

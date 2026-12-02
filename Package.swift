@@ -41,7 +41,7 @@ let package = Package(
         .testTarget(name: "TrackexStoreTests", dependencies: ["TrackexStore"]),
         .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
         .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),
-        .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory"]),
+        .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory", "TrackexImport"]),
         .testTarget(name: "TrackexImportTests", dependencies: ["TrackexImport"]),
         .testTarget(name: "TrackexUITests", dependencies: ["TrackexUI"]),
         .testTarget(name: "TrackexE2ETests", dependencies: ["TrackexE2E", "TrackexCore"]),

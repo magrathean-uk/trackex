@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexImport
 import TrackexStore
 @testable import TrackexHistory
 
@@ -112,10 +113,9 @@ import TrackexStore
         #expect(samePhone.allSatisfy { !$0.breakBefore })
     }
 
-    /// After a tombstone-only undo the hub marks its first point after the gap. When an earlier point after the
-    /// gap is still pending on the phone, only that pending point starts the new line: the hub's derived break
-    /// does not survive and the edge between the two survivors stays.
-    @Test func aHubBreakDerivedFromAnUndoneKeyMovesToAPendingPointInsideTheGap() async throws {
+    /// A legacy hub does not identify the reason for a break. It must survive even when a pending point
+    /// moves the undo gap's derived break earlier: the hub break may be a genuine GPX segment start.
+    @Test func aHubSegmentStartSurvivesAPendingPointInsideAnUndoGap() async throws {
         let gpx = gpxWalk()
         let key = HistoryUndoneKey(
             milliseconds: Int64((gpx[5].timestamp.timeIntervalSince1970 * 1000).rounded()), source: .gpx, confirmedAt: nil)
@@ -124,7 +124,16 @@ import TrackexStore
         let hub = Array(gpx[0..<5]) + [hubAfter, gpx[8]]
         let points = HistoryStore.dayPoints(hub: hub, pending: [gpx[6]], undone: [key])
         #expect(points.map(\.timestamp) == (Array(gpx[0..<5]) + Array(gpx[6..<9])).map(\.timestamp))
-        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, false, false])
+        #expect(points.map(\.breakBefore) == [false, false, false, false, false, true, true, false])
+        let segments = RouteSegments.split(points)
+        #expect(segments.map(\.count) == [5, 1, 2])
+        let expectedDistance = zip(gpx[0..<4], gpx[1..<5]).reduce(0.0) { $0 + $1.0.distance(to: $1.1) }
+            + gpx[7].distance(to: gpx[8])
+        #expect(abs(DayStats(points: points).distanceMetres - expectedDistance) < 0.001)
+        let export = try #require(GPXExporter.data(for: day2, points: points, clipCircles: []))
+        let xml = try #require(String(bytes: export, encoding: .utf8))
+        let exportedRuns = xml.components(separatedBy: "<trkseg>").dropFirst()
+        #expect(exportedRuns.map { $0.components(separatedBy: "<trkpt ").count - 1 } == [5, 1, 2])
 
         // With nothing pending inside the gap the hub's break stays where it was.
         let alone = HistoryStore.dayPoints(hub: hub, pending: [], undone: [key])
