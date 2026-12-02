@@ -33,7 +33,7 @@ fn private_dir(path: &Path) {
 }
 
 fn fixture(tag: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
         "trackex-recovery-http-{tag}-{}",
         std::process::id()
     ));
