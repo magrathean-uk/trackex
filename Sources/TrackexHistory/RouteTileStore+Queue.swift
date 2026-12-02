@@ -28,6 +28,7 @@ extension RouteTileStore {
     /// Queues `keys` and downloads while slots are free. A `probe` asks for `probeKey` only to learn
     /// whether the hub serves tiles: unless a draw asks for the same key, its reply is not kept.
     private func run(_ keys: [RouteTileKey], probe: Bool, onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
+        guard state.withLock({ $0.recoveryVerified && $0.recovery.isVerified }) else { return }
         let now = clock()
         applyDeferredRevalidation(now: now)
         let excess: [RouteTileKey] = state.withLock { state in
@@ -92,7 +93,7 @@ extension RouteTileStore {
                 guard !state.inFlight.contains(key), Self.needsLoad(key, state, now: now) else { continue }
                 state.inFlight.insert(key)
                 state.running += 1
-                claims.append(Claim(key: key, epoch: state.epoch, generation: state.generation))
+                claims.append(Claim(key: key, epoch: state.epoch, generation: state.generation, recovery: state.recovery))
             }
             return (claims, dropped)
         }
@@ -108,8 +109,9 @@ extension RouteTileStore {
         await run([Self.probeKey], probe: true) { _ in }
     }
 
-    func markServed() {
+    func markServed(epoch: Int) {
         state.withLock { state in
+            guard state.epoch == epoch else { return }
             state.tilesServed = true
             state.tilesUnsupported = false
         }

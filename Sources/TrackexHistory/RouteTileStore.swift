@@ -87,6 +87,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var trimmingDisk = false
         /// Clears removing files right now: the disk is neither read nor written meanwhile.
         var clearingDisk = 0
+        /// Only verified legacy state or the exact managed position may admit map reads.
+        var recovery: RouteTileRecovery = .unverified
+        var recoveryVerified = false
         /// Keys waiting for a download slot, each with when it was last asked for.
         var queue: [RouteTileKey: Queued] = [:]
         var order: UInt64 = 0
@@ -118,12 +121,14 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var key: RouteTileKey
         var epoch: Int
         var generation: Int
+        var recovery: RouteTileRecovery
     }
 
-    let state = Mutex(State())
+    let state: Mutex<State>
+    let recoveryObserver = Mutex<(@Sendable (RouteTileRecoveryHold) -> Void)?>(nil)
     let hub: any HubTileFetching
     let directory: URL
-    private let limits: Limits
+    let limits: Limits
     let diskLimit: Int
     let partialRetry: TimeInterval
     let backoff: TimeInterval
@@ -134,6 +139,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     /// The pending tracks with the newest tombstone sequence read before their points (`RouteTileRefresh.deletionSequence`).
     private let pendingTracks: @Sendable () async throws -> (tracks: [DayTrack], deletionSequence: Int64)
     private let isPaired: @Sendable () async -> Bool
+    let historyStatus: @Sendable () async throws -> HubHistoryStatus
+    let managedHistoryKnown: @Sendable () async -> Bool
+    let requiresRecoveryStatus: Bool
 
     /// Tiles from `tiles`, cached in `directory` (a folder under Caches, never backed up), following the
     /// deletions and pending points of `store` and the pairing of `hub` (the same `HubClient` in the app).
@@ -155,7 +163,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             isPaired: {
                 if case .paired = await hub.pairingState() { return true }
                 return false
-            }, revalidateInterval: RouteTileStore.defaultRevalidateInterval)
+            }, historyStatus: { try await hub.historyStatus() },
+            managedHistoryKnown: { await hub.managedHistoryKnown() }, requiresRecoveryStatus: true,
+            revalidateInterval: RouteTileStore.defaultRevalidateInterval)
     }
 
     init(
@@ -164,8 +174,14 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         clock: @escaping @Sendable () -> Date = { Date() },
         deletionState: @escaping @Sendable () async throws -> RouteTileDeletionState,
         pendingTracks: @escaping @Sendable () async throws -> (tracks: [DayTrack], deletionSequence: Int64) = { ([], 0) },
-        isPaired: @escaping @Sendable () async -> Bool = { true }, revalidateInterval: TimeInterval = 0
+        isPaired: @escaping @Sendable () async -> Bool = { true },
+        historyStatus: @escaping @Sendable () async throws -> HubHistoryStatus = { .legacy },
+        managedHistoryKnown: @escaping @Sendable () async -> Bool = { false }, requiresRecoveryStatus: Bool = false,
+        revalidateInterval: TimeInterval = 0
     ) {
+        self.state = Mutex(State(
+            recovery: requiresRecoveryStatus ? .unverified : .legacy,
+            recoveryVerified: !requiresRecoveryStatus))
         self.revalidateInterval = revalidateInterval
         self.hub = hub
         self.directory = directory
@@ -177,6 +193,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         self.deletionState = deletionState
         self.pendingTracks = pendingTracks
         self.isPaired = isPaired
+        self.historyStatus = historyStatus
+        self.managedHistoryKnown = managedHistoryKnown
+        self.requiresRecoveryStatus = requiresRecoveryStatus
         Self.excludeFromBackup(directory)
     }
 
@@ -207,7 +226,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     public func cachedTile(_ key: RouteTileKey) -> RouteTile? {
         state.withLock { state in
-            guard var entry = state.memory[key] else { return nil }
+            guard state.recoveryVerified, state.recovery.isVerified, var entry = state.memory[key] else { return nil }
             state.tick &+= 1
             entry.lastUse = state.tick
             state.memory[key] = entry
@@ -216,25 +235,58 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     }
 
     public func refresh() async -> RouteTileRefresh {
-        guard let deletions = await readDeletions() else { return .none }
-        // A reload is when the hub is tried again.
-        state.withLock { $0.quietUntil = nil }
+        guard let deletions = await readDeletions() else {
+            if await recoveryWasManaged() {
+                holdForRecovery(.cannotVerify)
+                return RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .held(.cannotVerify))
+            }
+            return .none
+        }
         let read = try? await pendingTracks()
         let pending = read?.tracks ?? []
         let paired = await isPaired()
-        var summary = paired ? await readSummary() : nil
+        let recovery = await verifiedRecoveryStatus(paired: paired)
+        installRecovery(recovery)
+        if let reason = recovery.hold {
+            return RouteTileRefresh(
+                tilesAllowed: false, pending: pending, deletionSequence: read?.deletionSequence ?? 0,
+                recovery: .held(reason))
+        }
+        // A reload is when the hub is tried again.
+        state.withLock { $0.quietUntil = nil }
+        var summary: RouteTileSummary?
+        if paired, let position = recovery.position {
+            summary = await HubRecoveryRead.$position.withValue(position) { await readSummary() }
+        } else if paired {
+            summary = await readSummary()
+        }
+        let currentRecovery = state.withLock { $0.recovery }
+        if let reason = currentRecovery.hold {
+            return RouteTileRefresh(
+                tilesAllowed: false, pending: pending, deletionSequence: read?.deletionSequence ?? 0,
+                recovery: .held(reason))
+        }
         revalidateIfDue(revision: summary?.revision)
         if paired { await probeTileRoute() }
+        let afterProbe = state.withLock { $0.recovery }
+        if let reason = afterProbe.hold {
+            return RouteTileRefresh(
+                tilesAllowed: false, pending: pending, deletionSequence: read?.deletionSequence ?? 0,
+                recovery: .held(reason))
+        }
         // The permission is decided on the deletions as they are after every wait above: a day deleted while the
         // summary or the probe was asked for has dropped the cache and the summary, and holds tiles back.
-        guard let settled = await readDeletions() else { return .none }
+        guard let settled = await readDeletions() else {
+            holdForRecovery(.cannotVerify)
+            return RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .held(.cannotVerify))
+        }
         if settled.fingerprint != deletions.fingerprint { summary = nil }
         let unsupported = state.withLock { $0.tilesUnsupported }
-        let hasCache = countedDiskBytes() > 0 || state.withLock { !$0.memory.isEmpty }
+        let hasCache = state.withLock { !$0.memory.isEmpty } || (recovery.position == nil && countedDiskBytes() > 0)
         return RouteTileRefresh(
             tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported,
             pending: settled.fingerprint == deletions.fingerprint ? pending : [], hasCache: hasCache,
-            deletionSequence: read?.deletionSequence ?? 0, summary: summary)
+            deletionSequence: read?.deletionSequence ?? 0, summary: summary, recovery: recovery)
     }
 
     public func trimMemory() {
@@ -265,94 +317,6 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
 
     /// Bytes of tile files on disk as the store counts them, for tests.
     var diskUsage: Int { countedDiskBytes() }
-
-    // MARK: Loading
-
-    /// True when the drawn content of `key` changed (it came from disk or the hub sent a new tile).
-    func loadOne(_ claim: Claim) async -> Bool {
-        let (key, epoch, generation) = (claim.key, claim.epoch, claim.generation)
-        defer {
-            state.withLock { state in
-                state.inFlight.remove(key)
-                state.running -= 1
-            }
-        }
-        if key == Self.probeKey, state.withLock({ $0.probeOnly }) { return await probeOnce(epoch: epoch) }
-        var changed = false
-        var etag = state.withLock { $0.memory[key]?.etag }
-        if !state.withLock({ $0.memory[key] != nil }), let (tile, tag) = readDisk(key) {
-            changed = insert(tile, etag: tag, checked: -1, epoch: epoch)
-            etag = tag
-        }
-        let quiet = state.withLock { state in state.quietUntil.map { clock() < $0 } ?? false }
-        guard !quiet else {
-            postponePartial(key, epoch: epoch)
-            return changed
-        }
-        do {
-            let reply = try await hub.tile(key, ifNoneMatch: etag)
-            markServed()
-            switch reply {
-            case .notModified:
-                state.withLock { state in
-                    if state.epoch == epoch, var entry = state.memory[key] {
-                        entry.checked = generation
-                        state.memory[key] = entry
-                    }
-                }
-                touch(key)
-            case let .fresh(payload, tag?):
-                let tile = try RouteTilePayload.decode(payload, for: key)
-                writeDisk(key, payload: payload, etag: tag, epoch: epoch)
-                changed = insert(tile, etag: tag, checked: generation, epoch: epoch) || changed
-            case let .fresh(payload, nil):
-                // Partial: drawn, never kept as final; asked for again after a wait that doubles while the
-                // hub keeps answering partial.
-                let tile = try RouteTilePayload.decode(payload, for: key)
-                changed = insertPartial(tile, checked: generation, epoch: epoch) || changed
-            }
-        } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
-            // A hub without tiles or payload v2: the next refresh turns tiles off; stop asking meanwhile.
-            state.withLock { $0.tilesUnsupported = true }
-            quieten(after: key, epoch: epoch)
-        } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
-            // Unreachable, unpaired or refused: serve the cache and stop asking until the next reload or
-            // the backoff ends.
-            quieten(after: key, epoch: epoch)
-        } catch {
-            // A 5xx or a malformed tile: keep what is cached; the next refresh tries again, and a partial
-            // tile's retry waits longer.
-            postponePartial(key, epoch: epoch)
-        }
-        return changed
-    }
-
-    /// Puts `tile` in memory unless a clear happened since the load began; evicts the least recently
-    /// used tiles past the limits. True when it was stored and differs from what was there.
-    func insert(
-        _ tile: RouteTile, etag: String?, checked: Int, epoch: Int, retryAt: Date? = nil, retries: Int = 0
-    ) -> Bool {
-        state.withLock { state in
-            guard state.epoch == epoch else { return false }
-            let previous = state.memory[tile.key]
-            state.tick &+= 1
-            state.bytes += tile.cost - (previous?.tile.cost ?? 0)
-            state.memory[tile.key] = Entry(
-                tile: tile, etag: etag, checked: checked, lastUse: state.tick, retryAt: retryAt, retries: retries)
-            Self.evict(&state, limits: limits, keeping: tile.key)
-            return previous?.tile != tile
-        }
-    }
-
-    private static func evict(_ state: inout State, limits: Limits, keeping key: RouteTileKey) {
-        guard state.bytes > limits.bytes || state.memory.count > limits.entries else { return }
-        // Oldest first; the tile just stored stays even when it alone is over the limit.
-        for (victim, entry) in state.memory.sorted(by: { $0.value.lastUse < $1.value.lastUse }) where victim != key {
-            guard state.bytes > limits.bytes || state.memory.count > limits.entries else { break }
-            state.memory[victim] = nil
-            state.bytes -= entry.tile.cost
-        }
-    }
 
     private static func excludeFromBackup(_ directory: URL) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

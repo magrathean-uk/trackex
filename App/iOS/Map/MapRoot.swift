@@ -39,6 +39,10 @@ struct MapRoot: View {
         .overlay(alignment: .topLeading) {
             if DemoMode.isOnNow {
                 SampleDataChip()
+            } else if model.recoveryHold != nil {
+                historyNotice
+                    .padding(.horizontal, TTSpace.screenPadding)
+                    .padding(.top, TTSpace.s)
             } else if shellStatus.isPaired, shellStatus.pairingLoss == nil {
                 historyNotice
                     .padding(.horizontal, TTSpace.screenPadding)
@@ -89,6 +93,8 @@ struct MapRoot: View {
         switch model.phase {
         case .loading:
             EmptyView()
+        case .failed(let message) where model.recoveryHold != nil:
+            notice(model.recoveryHold?.mapCaption ?? message, identifier: "map.historyHeld", retry: true)
         case .failed:
             notice(NetworkPath.shared.isOffline ? "Offline. Check your connection and try again." : "Map history could not be loaded.",
                    identifier: "map.historyUnavailable", retry: true)
@@ -126,7 +132,9 @@ struct MapRoot: View {
     private var accessibilityValue: String {
         switch model.phase {
         case .loading: return "Loading history"
-        case .failed: return "History could not be loaded"
+        case .failed:
+            if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
+            return "History could not be loaded"
         case .ready:
             let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }
