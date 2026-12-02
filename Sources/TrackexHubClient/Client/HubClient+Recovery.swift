@@ -1,3 +1,4 @@
+import Foundation
 import TrackexCore
 
 extension HubClient {
@@ -20,6 +21,26 @@ extension HubClient {
         }
         try recordHistoryStatus(status, ifStill: credential)
         return status
+    }
+
+    public func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? {
+        guard OverlandCodec.isImportRunToken(operationID) else { throw HubError.malformedReply }
+        let request = HubRequest(method: "GET", path: "/v1/history/deletions/\(operationID)")
+        let (_, response) = try await HubRecoveryRead.$position.withValue(expected) {
+            try await authorised(request, accepting: [404])
+        }
+        if response.status == 404 {
+            guard case .rejected(status: 404, code: "not_found", message: _) = failure(response, bearerRoute: true) else {
+                throw HubError.malformedReply
+            }
+            return nil
+        }
+        guard response.status == 200, let receipt = try? JSONDecoder().decode(HubDeletionReceipt.self, from: response.body),
+              receipt.recoveryID == expected.identity, receipt.operationID == operationID,
+              receipt.generation <= expected.generation, receipt.generation <= receipt.revision,
+              receipt.revision <= expected.revision, min(receipt.removed, receipt.suppressed, receipt.kept) >= 0
+        else { throw HubError.malformedReply }
+        return receipt
     }
 }
 

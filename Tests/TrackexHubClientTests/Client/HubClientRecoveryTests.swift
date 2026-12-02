@@ -1,0 +1,108 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+
+private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
+
+@Suite struct HubClientRecoveryTests {
+    @Test func recoveryStatusUsesThePinnedBearerAndAllThreeHeaders() async throws {
+        let (client, stub) = try await paired { _ in
+            .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "fixture-recovery-id", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+            ])
+        }
+        #expect(try await client.historyStatus() == .managed(.init(identity: "fixture-recovery-id", generation: 2, revision: 13)))
+        let pairing = try #require(stub.requests.first)
+        #expect(pairing.header("Trackex-Recovery") == "1")
+        let status = try #require(stub.requests.last)
+        #expect(status.target == "/v1/history/status")
+        #expect(status.header("Trackex-Recovery") == "1")
+        #expect(status.header("Authorization")?.hasPrefix("Bearer ") == true)
+    }
+
+    @Test func aMissingLegacyEndpointIsDifferentFromAHeldOrIncompleteRecoveryReply() async throws {
+        let (legacy, legacyStub) = try await paired { _ in
+            .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+        }
+        #expect(try await legacy.historyStatus() == .legacy)
+        #expect(legacyStub.requests.last?.target == "/v1/history/status")
+        let (partial, partialStub) = try await paired { _ in
+            .json(200, "{}", headers: ["Trackex-Recovery-Id": "fixture-recovery-id"])
+        }
+        await #expect(throws: HubError.malformedReply) { try await partial.historyStatus() }
+        #expect(partialStub.requests.count == 2)
+        let (held, heldStub) = try await paired { _ in
+            .json(503, #"{"error":{"code":"history_unavailable","message":"held"}}"#)
+        }
+        await #expect(throws: HubError.server(status: 503, code: "history_unavailable")) { try await held.historyStatus() }
+        #expect(await held.managedHistoryKnown())
+        #expect(heldStub.requests.count == 2)
+    }
+
+    @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {
+        let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired { request in
+            let revision = request.path == "/v1/days" ? "13" : "14"
+            return .json(200, #"{"days":[],"cursor":null}"#, headers: [
+                "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": revision
+            ])
+        }
+        try await HubRecoveryRead.$position.withValue(expected) {
+            _ = try await client.days(from: recoveryDay, to: recoveryDay, cursor: nil, ifNoneMatch: nil)
+            let error = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+            await #expect(throws: error) { try await client.tileSummary(ifNoneMatch: "\"old-tag\"") }
+        }
+        let requests = Array(stub.requests.dropFirst())
+        #expect(requests.count == 2)
+        for request in requests {
+            #expect(request.header("Trackex-Recovery") == "1")
+            #expect(request.header("Trackex-Recovery-Id") == "current-hub")
+            #expect(request.header("Trackex-Restore-Generation") == "2")
+            #expect(request.header("Trackex-History-Revision") == "13")
+        }
+    }
+
+    @Test func recoveryStatusCannotGoBackwardsOrBecomeLegacyAfterRelaunch() async throws {
+        let secure = InMemorySecureItemStore()
+        let replies = Mutex(0)
+        let (client, stub) = try await paired(secure: secure) { _ in
+            let reply = replies.withLock { seen in seen += 1; return seen }
+            if reply == 3 {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+            }
+            return .json(200, "{}", headers: [
+                "Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": reply == 1 ? "2" : "1",
+                "Trackex-History-Revision": reply == 1 ? "13" : "12"
+            ])
+        }
+        let expected: HubHistoryStatus = .managed(.init(identity: "current-hub", generation: 2, revision: 13))
+        #expect(try await client.historyStatus() == expected)
+        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
+        let error = HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
+        await #expect(throws: error) { try await relaunched.historyStatus() }
+        await #expect(throws: error) { try await relaunched.historyStatus() }
+        #expect(stub.requests.count == 4)
+    }
+
+    @Test func aDeletionReceiptCanProveAnOperationFromAnEarlierGeneration() async throws {
+        let expected = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
+        let (client, stub) = try await paired { request in
+            guard request.path == "/v1/history/deletions/delete-1" else {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#)
+            }
+            return .json(200, """
+                {"recovery_id":"fixture-hub","operation_id":"delete-1","generation":1,"revision":10,
+                 "removed":3,"suppressed":4,"kept":2}
+                """, headers: [
+                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
+                ])
+        }
+        let receipt = try #require(try await client.deletionReceipt("delete-1", at: expected))
+        #expect(receipt.generation == 1 && receipt.revision == 10)
+        #expect(receipt.removed == 3 && receipt.suppressed == 4 && receipt.kept == 2)
+        #expect(try await client.deletionReceipt("other", at: expected) == nil)
+        #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
+    }
+}

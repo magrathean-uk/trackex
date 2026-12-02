@@ -199,6 +199,22 @@ public enum HubHistoryStatus: Sendable, Equatable {
     case managed(HubRecoveryPosition)
 }
 
+public struct HubDeletionReceipt: Sendable, Equatable, Decodable {
+    public let recoveryID: String
+    public let operationID: String
+    public let generation: UInt64
+    public let revision: UInt64
+    public let removed: Int
+    public let suppressed: Int
+    public let kept: Int
+
+    enum CodingKeys: String, CodingKey {
+        case recoveryID = "recovery_id"
+        case operationID = "operation_id"
+        case generation, revision, removed, suppressed, kept
+    }
+}
+
 /// Binds every request in one managed history read to the validated revision.
 public enum HubRecoveryRead {
     @TaskLocal public static var position: HubRecoveryPosition?
@@ -209,6 +225,7 @@ public protocol HubAPI: Sendable {
     func pairingState() async -> PairingState
     func historyStatus() async throws -> HubHistoryStatus
     func managedHistoryKnown() async -> Bool
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt?
     /// Redeems an invitation; pins `tlsPin` before sending the code and stores the bearer in the Keychain.
     /// A 401 `invitation_invalid` is `HubError.rejected(status: 401, code: "invitation_invalid", message:)`.
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
@@ -235,6 +252,7 @@ public protocol HubAPI: Sendable {
 public extension HubAPI {
     func historyStatus() async throws -> HubHistoryStatus { .legacy }
     func managedHistoryKnown() async -> Bool { false }
+    func deletionReceipt(_ operationID: String, at expected: HubRecoveryPosition) async throws -> HubDeletionReceipt? { nil }
 }
 
 /// `{"deleted": n, "kept": m}` of `POST /v1/points/delete-keys`: points removed, and keys left in place because

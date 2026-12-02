@@ -297,7 +297,7 @@ extension HubClient {
         guard (200..<300).contains(response.status) || accepting.contains(response.status) else {
             throw failure(response, bearerRoute: true)
         }
-        if let expected = request.historyPosition {
+        if let expected = request.historyPosition, (200..<300).contains(response.status) || response.status == 304 {
             guard let current = try credential(), !current.rePairRequired, current.isSamePairing(as: stored),
                   try response.recoveryPosition() == expected else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
