@@ -113,4 +113,20 @@ import TrackexCore
         let receipt = try await store.pointSink.commit(points, origin: watchOrigin(1), endOfStream: true)
         #expect(receipt.stored == points.count)
     }
+
+    @Test func equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed() async throws {
+        let store = try PhoneStore.inMemory()
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
+        let other = UUID()
+        let fix = batch(0, [300])
+        let first = try await store.pointSink.commit(fix, origin: watchOrigin(1), endOfStream: true)
+        let second = try await store.pointSink.commit(fix, origin: watchOrigin(1, install: other), endOfStream: true)
+        #expect(first.ackedSeq == 1)
+        #expect(first.stored == 1)
+        #expect(second.ackedSeq == 1)
+        #expect(second.stored == 1)
+        #expect(try await store.pointSink.commit(fix, origin: watchOrigin(1), endOfStream: true).repeatedBatch)
+        #expect(try await store.pointSink.commit(fix, origin: watchOrigin(1, install: other), endOfStream: true).repeatedBatch)
+        #expect(try await store.pendingPoints().count == 2)
+    }
 }

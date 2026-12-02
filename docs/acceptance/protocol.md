@@ -10,6 +10,20 @@ Each phase names the master-plan success criteria it shows (SC1 to SC13, listed 
 - Location is set to Always, Motion and notifications are allowed, the complication is on the watch face, and both apps are logging diagnostics.
 - Keep notes on paper and logs in `~/dev/machine/records/trackex/acceptance/`, never in the repository. Coordinates never go into this repository.
 
+## Migration and recovery rehearsal
+
+Before a device candidate, rehearse migration 0022 using synthetic data and a scratch hub. An older app binary is not a supported writer for a database migrated to 0022. Keep a consistent pre-upgrade copy with the writer stopped; if that copy must be restored, either keep writes frozen until it is upgraded again or retain and explicitly replay every later input and deletion in order. A copy alone cannot recover input accepted after it was taken. Do not downgrade or restore the pilot database for this rehearsal.
+
+The focused `WatchMigrationTests.migratedCopyReplaysAndRecoversToTheHub` case starts a hub on loopback, migrates two copies of a seeded 0021 database, uploads the retained legacy marker and queued batch, deletes a day, and checks two same-millisecond Watch identities and a later sequence across replay. It compares canonical local and hub keys in the test and checks aggregate counts. `MigrationTests.failedPointMigrationRollsBack` covers the separate aborted schema transaction. Device acceptance and a rehearsal against safe representative data remain release checks.
+
+With the candidate hub binary built at the path below, run the opt-in case through the shared Xcode gate and retain its test output as evidence:
+
+```sh
+TRACKEX_TEST_HUB_BINARY="$CLEAN_DEV_BUILDS/trackex/cargo/debug/trackex-hub" scripts/swift-test.sh TrackexE2ETests --filter migratedCopyReplaysAndRecoversToTheHub
+```
+
+Confirm the named test ran and passed, with no skip; without `TRACKEX_TEST_HUB_BINARY` it is deliberately disabled. The portable store regression is `scripts/swift-test.sh TrackexStoreTests --filter equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed`. Run it on both the older baseline and candidate to establish the regression result.
+
 ## Phase 1: ordinary use with phone and watch
 
 Condition: carry the phone and wear the watch as normal. Open the app, use the all-time map, the period filter, the colour-by-speed switch and a day view. Let imports (Health workouts, a GPX file, a repeated import) and the hub catch up.
