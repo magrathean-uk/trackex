@@ -27,6 +27,7 @@ enum ManagedInputRows {
         let deviceID: String
         let afterMilliseconds: Int64
 
+        // swiftlint:disable:next nesting
         enum CodingKeys: String, CodingKey {
             case deviceID = "device_id"
             case afterMilliseconds = "after_ms"
@@ -132,8 +133,10 @@ enum ManagedInputRows {
                    received_count
             FROM managed_input_attempt WHERE batch_id = ?
             """, arguments: [batch]) else { return nil }
+        let generation: Int64 = row["generation"]
+        let revision: Int64 = row["revision"]
         let position = HubRecoveryPosition(
-            identity: row["recovery_identity"], generation: UInt64(row["generation"]), revision: UInt64(row["revision"]))
+            identity: row["recovery_identity"], generation: UInt64(generation), revision: UInt64(revision))
         let gaps = try JSONDecoder().decode([StoredGap].self, from: row["watch_privacy_gaps"] as Data)
         let attempt = ManagedInputAttempt(
             operationID: row["operation_id"], position: position, bodyDigest: row["body_digest"],
@@ -143,6 +146,8 @@ enum ManagedInputRows {
         return attempt
     }
 
+    // The transaction verifies all parts of the reserved upload together.
+    // swiftlint:disable:next function_parameter_count
     static func reserve(
         _ attempt: ManagedInputAttempt, batch: Int64, points: [Point], gaps: [WatchPrivacyGap],
         position: HubRecoveryPosition?, nowMs: Int64, _ db: Database
@@ -215,4 +220,37 @@ enum ManagedInputRows {
     private static func gapOrder(_ left: WatchPrivacyGap, _ right: WatchPrivacyGap) -> Bool {
         (left.deviceID, left.afterMilliseconds) < (right.deviceID, right.afterMilliseconds)
     }
+}
+
+extension Schema {
+    static func registerManagedInputMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0026-managed-input") { db in
+            try db.execute(sql: """
+                CREATE TABLE point_input_position (
+                    point_id INTEGER PRIMARY KEY REFERENCES point(id) ON DELETE CASCADE,
+                    recovery_identity TEXT NOT NULL,
+                    generation INTEGER NOT NULL CHECK (generation >= 0),
+                    revision INTEGER NOT NULL CHECK (revision >= 0 AND revision >= generation)
+                );
+                CREATE INDEX point_input_cohort
+                    ON point_input_position(recovery_identity, generation, revision, point_id);
+                ALTER TABLE watch_held ADD COLUMN recovery_identity TEXT;
+                ALTER TABLE watch_held ADD COLUMN recovery_generation INTEGER;
+                ALTER TABLE watch_held ADD COLUMN recovery_revision INTEGER;
+                ALTER TABLE watch_held ADD COLUMN recorded_after_ms INTEGER;
+                CREATE TABLE managed_input_attempt (
+                    batch_id INTEGER PRIMARY KEY REFERENCES outbox_operation(id) ON DELETE CASCADE,
+                    operation_id TEXT NOT NULL UNIQUE,
+                    recovery_identity TEXT NOT NULL,
+                    generation INTEGER NOT NULL CHECK (generation >= 0),
+                    revision INTEGER NOT NULL CHECK (revision >= 0 AND revision >= generation),
+                    body_digest BLOB NOT NULL CHECK (length(body_digest) = 32),
+                    watch_privacy_gaps BLOB NOT NULL,
+                    received_count INTEGER NOT NULL CHECK (received_count > 0),
+                    created_ms INTEGER NOT NULL
+                );
+                """)
+        }
+    }
+
 }

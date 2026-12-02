@@ -43,6 +43,33 @@ func syntheticInputReceipt(_ binding: HubRecoveryMutation, count: Int) throws ->
         #expect(try await rig.store.pendingPoints().map(\.timestamp) == earlier.map(\.timestamp))
     }
 
+    @Test func aLostManagedWatchGapReplyRetiresTheExactMarkerFromItsReceipt() async throws {
+        let rig = try OutboxRig()
+        await rig.hub.setRecovery(.managed(old))
+        let sink = rig.store.pointSink(managedInputPosition: { old })
+        let install = UUID()
+        var interior = outboxTrack(from: 10, count: 1, startMetres: 150)[0]
+        interior.source = .watch
+        var successor = outboxTrack(from: 30, count: 1, startMetres: 300)[0]
+        successor.source = .watch
+        let deletion = try await rig.store.deleteLocally(.area(ZoneCircle(centre: interior.coordinate, radiusMetres: 20)))
+        try await rig.store.markInFlight(deletion.id.rawValue)
+        try await rig.store.acknowledgeDelete(deletion.id.rawValue, hubDeleted: 0)
+        _ = try await sink.commit([interior, successor], origin: .watch(WatchBatchKey(installID: install, seq: 1)),
+                                  endOfStream: true)
+        #expect(try await rig.store.pendingPoints().first?.breakBefore == true)
+        await rig.hub.script(.applyThenLose)
+        await rig.outbox.flush()
+        let binding = try #require(await rig.hub.inputBindings.first)
+        let gap = WatchPrivacyGap(deviceID: install.uuidString, afterMilliseconds: interior.timestamp.epochMilliseconds)
+        #expect(await rig.hub.submittedWatchPrivacyGaps == [[gap]])
+        await rig.hub.setRecovery(.managed(restored))
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.inputReceiptQueries == [binding.operationID])
+        #expect(await rig.hub.submittedWatchPrivacyGaps == [[gap]])
+        #expect(try await rig.store.pendingPoints().isEmpty)
+    }
+
     @Test func aTemporaryFailureReusesTheOriginalOperationWithinItsGeneration() async throws {
         let rig = try OutboxRig()
         let accepted = old

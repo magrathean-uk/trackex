@@ -89,7 +89,8 @@ import TrackexCore
         #expect(try store.rowCount("point") == 0)
 
         let older = makePoint(-3600, source: .watch)
-        let newer = makePoint(3600, metresNorth: 30, source: .watch)
+        var newer = makePoint(3600, metresNorth: 30, source: .watch)
+        newer.uploadDeviceID = watchInstall.uuidString
         let receipt = try await store.pointSink.commit([older, newer], origin: watchOrigin(1), endOfStream: true)
         #expect(receipt.droppedByTombstone == 1)
         #expect(receipt.stored == 1)

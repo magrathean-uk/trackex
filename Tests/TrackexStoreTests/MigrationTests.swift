@@ -44,10 +44,10 @@ import TrackexCore
 
     /// The full order: import undo, zone records, then the watch floor migrations.
     @Test func phoneMigrationsRunInTheirNumberedOrder() {
-        #expect(Array(Schema.migrationIdentifiers.suffix(11)) == [
+        #expect(Array(Schema.migrationIdentifiers.suffix(12)) == [
             "0015-import-undo", "0016-zone-records", "0017-watch-committed", "0018-point-watch-install",
             "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window",
-            "0022-watch-point-identity", "0023-area-delete-holds", "0024-recovery-deletes", "0025-watch-privacy-gaps"
+            "0022-watch-point-identity", "0023-area-delete-holds", "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input"
         ])
         #expect(Schema.zoneRecordsMigration == "0016-zone-records")
     }

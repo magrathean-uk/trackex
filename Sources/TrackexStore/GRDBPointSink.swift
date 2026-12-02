@@ -165,8 +165,9 @@ public struct GRDBPointSink: PointSink {
         return receipt
     }
 
-    /// Zones, tombstones, points with markers and one pending-upload row each, and the stream's new
-    /// filter state; adds its counts to `receipt`.
+    // Zones, tombstones, points with markers and pending rows, and the stream filter state.
+    // The filtering and admission state commit atomically with the points.
+    // swiftlint:disable:next cyclomatic_complexity function_body_length
     private func write(
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
         inputAcceptance: HubInputAcceptance? = nil,
@@ -270,109 +271,9 @@ public struct GRDBPointSink: PointSink {
             arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
 
-    private enum AdmissionLineage: Equatable {
-        case legacy
-        case managed(identity: String, generation: UInt64)
-
-        init(_ position: HubRecoveryPosition?) {
-            if let position { self = .managed(identity: position.identity, generation: position.generation) }
-            else { self = .legacy }
-        }
-    }
-
-    private func admittedPosition(for point: Point, acceptance: HubInputAcceptance?) -> HubRecoveryPosition? {
-        guard let acceptance else { return nil }
-        if importRun == nil, let cutoff = acceptance.recordedAtOrAfter, point.timestamp < cutoff { return nil }
-        return acceptance.position
-    }
-
-    /// Separates unproved, pre-cutoff and newly admitted input before zone filtering can synthesize an edge.
-    private func admissionBoundaries(
-        in points: [Point], acceptance: HubInputAcceptance?,
-        previousRaw: Point?, previousRawPosition: HubRecoveryPosition?,
-        held: Point?, heldPosition: HubRecoveryPosition?
-    ) -> [Point] {
-        var lineage: AdmissionLineage?
-        var conflictingStoredState = false
-        if previousRaw != nil {
-            lineage = AdmissionLineage(previousRawPosition)
-        }
-        if held != nil {
-            let heldLineage = AdmissionLineage(heldPosition)
-            if let lineage, lineage != heldLineage { conflictingStoredState = true }
-            else { lineage = heldLineage }
-        }
-
-        var result: [Point] = []
-        result.reserveCapacity(points.count)
-        for var point in points {
-            let nextLineage = AdmissionLineage(admittedPosition(for: point, acceptance: acceptance))
-            if conflictingStoredState || (lineage != nil && lineage != nextLineage) {
-                point.breakBefore = true
-            }
-            result.append(point)
-            lineage = nextLineage
-            conflictingStoredState = false
-        }
-        return result
-    }
-
-    private func sameStoredFix(_ left: Point?, _ right: Point?) -> Bool {
-        guard let left, let right else { return false }
-        return left.timestamp.storeMilliseconds == right.timestamp.storeMilliseconds && left.source == right.source
-    }
-
 }
 
 extension GRDBPointSink {
-    // MARK: Import preview
-
-    /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
-    /// keys in `seen` (the earlier routes of the same preview) had been stored. It runs the commit's own
-    /// zone, tombstone and duplicate rules in a read transaction and writes nothing: no point, filter state
-    /// or pending row. The result's `keys` are the idempotency keys the commit would store, for the caller
-    /// to add to `seen` before the next route.
-    public func preview(
-        _ points: [Point], origin: PointOrigin, endOfStream: Bool = true, excluding seen: Set<StoredPointKey> = []
-    ) async throws -> CommitPreview {
-        let stream = Self.streamKey(origin)
-        let watchInstall: String?
-        if case .watch(let batch) = origin { watchInstall = batch.installID.uuidString } else { watchInstall = nil }
-        return try await store.writer.read { db in
-            let (filtered, _) = try self.zoneFiltered(
-                points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, db).kept
-            var result = CommitPreview()
-            result.receipt.droppedInZone = filtered.droppedInZone
-            result.receipt.droppedByTombstone = filtered.points.count - kept.count
-            var added: Set<StoredPointKey> = []
-            let statement = try db.cachedStatement(sql: """
-                SELECT EXISTS (
-                    SELECT 1 FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?))
-                """)
-            for p in kept {
-                let key = StoredPointKey(p, watchInstall: watchInstall)
-                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) ?? false
-                if stored || seen.contains(key) || !added.insert(key).inserted {
-                    result.receipt.duplicates += 1
-                } else {
-                    result.keys.append(key)
-                }
-            }
-            result.receipt.stored = result.keys.count
-            return result
-        }
-    }
-
-    /// The zones and deletions a commit applies, as they stand now. An import preview captures it before
-    /// its dry run; the import's commit compares it with the current one, so a zone edited, a day or area
-    /// deleted or an import undone since the preview is never committed under counts the owner did not see.
-    /// It is a persisted counter that every such write raises, so an edit that is later reverted still
-    /// counts as a change.
-    public func rulesRevision() async throws -> StoreRulesRevision {
-        try await store.writer.read { db in try Self.rulesRevision(db) }
-    }
-
     /// Records `(installID, seq)` and returns the new `acked_seq`: the highest `n` such that batches `1...n` are
     /// all recorded or below the watch's floor. `committed_seq` moves over every batch recorded in sequence, and
     /// records at or below it are pruned, since it alone identifies them as committed.
