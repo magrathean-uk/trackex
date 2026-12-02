@@ -222,6 +222,34 @@ enum ManagedInputRows {
     }
 }
 
+extension PhoneStore {
+    /// Bind eligible legacy rows only after the current generation has been verified.
+    public func bindUnpositionedInput(_ batch: Int64, acceptance: HubInputAcceptance) async throws {
+        guard let cutoff = acceptance.recordedAtOrAfter else { return }
+        let position = acceptance.position
+        try ManagedInputRows.validate(position)
+        let cutoffMs = Int64(ceil(cutoff.timeIntervalSince1970 * 1000))
+        try await writer.write { db in
+            guard try ManagedInputRows.attempt(for: batch, db) == nil,
+                  try ManagedInputRows.position(for: batch, db) == nil else { return }
+            try db.execute(sql: """
+                INSERT INTO point_input_position (point_id, recovery_identity, generation, revision)
+                SELECT p.id, ?, ?, ? FROM point p
+                JOIN pending_upload u ON u.point_id = p.id
+                WHERE u.batch_id = ? AND p.t_ms >= ?
+                  AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = p.id)
+                """, arguments: [position.identity, Int64(position.generation), Int64(position.revision), batch, cutoffMs])
+            if db.changesCount > 0 {
+                // Older rows form their own held batch; they must not prevent eligible input from sending.
+                try db.execute(sql: """
+                    UPDATE pending_upload SET batch_id = NULL WHERE batch_id = ?
+                    AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = pending_upload.point_id)
+                    """, arguments: [batch])
+            }
+        }
+    }
+}
+
 extension Schema {
     static func registerManagedInputMigration(_ m: inout DatabaseMigrator) {
         m.registerMigration("0026-managed-input") { db in

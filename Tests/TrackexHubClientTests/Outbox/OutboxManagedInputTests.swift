@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHubClient
@@ -114,5 +115,73 @@ func syntheticInputReceipt(_ binding: HubRecoveryMutation, count: Int) throws ->
         #expect(fresh.operationID != original.operationID && fresh.position == newPosition)
         #expect(await replacement.hub.stored.keys.map(\.timestamp) == later.map(\.timestamp))
         #expect(try await replacement.store.pendingPoints().map(\.timestamp) == earlier.map(\.timestamp))
+    }
+}
+
+@Suite struct LegacyManagedInputTests {
+    @Test func unboundRelaunchRowsAreSplitAtThePersistedBoundaryAndSendAgainRetries() async throws {
+        let secure = InMemorySecureItemStore()
+        let (original, stub) = try await paired(secure: secure) { request in
+            let headers = ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
+                           "Trackex-History-Revision": request.path == "/v1/history/status" ? "13" : "14"]
+            if request.path == "/v1/history/status" { return .json(200, "{}", headers: headers) }
+            let operation = request.header("Trackex-Operation-Id") ?? "missing"
+            return .json(200, "{\"result\":\"ok\",\"received\":1,\"receipt_id\":\"\(operation)\",\"applied_revision\":14}",
+                         headers: headers)
+        }
+        _ = try await original.historyStatus()
+        let cutoff = try #require(await original.inputAcceptance()?.recordedAtOrAfter)
+        let database = try OutboxDatabase()
+        let offline = try database.open()
+        var early = samplePoint()
+        early.timestamp = cutoff.addingTimeInterval(-60)
+        var later = samplePoint()
+        later.timestamp = cutoff.addingTimeInterval(60)
+        _ = try await offline.pointSink.commit([early, later], origin: .phone, endOfStream: true)
+        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
+        let store = try database.open()
+        let outbox = StoreOutbox(store: store, hub: relaunched, deviceID: outboxDeviceID)
+        // Simulate the old build's permanent hold before the owner taps Send again.
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        try await store.quarantine(batch.id, errorCode: "input_recovery_unproved")
+        #expect(try await outbox.sendQuarantinedAgain() == 1)
+        let uploads = stub.requests.filter { $0.path == "/v1/ingest/overland" }
+        #expect(uploads.count == 1)
+        let sent = try OverlandCodec.decode(try #require(uploads.first).body)
+        #expect(sent.map(\.point.timestamp.epochMilliseconds) == [later.timestamp.epochMilliseconds])
+        #expect(try await store.pendingPoints().map(\.timestamp.epochMilliseconds) == [early.timestamp.epochMilliseconds])
+        #expect(try await store.operations().contains { $0.state == .quarantined && $0.errorCode == "input_recovery_unproved" })
+    }
+
+    @Test func generationChangeQuarantinesRowsBoundDuringAnEarlierAttempt() async throws {
+        let secure = InMemorySecureItemStore()
+        let generation = Mutex(false)
+        let (original, stub) = try await paired(secure: secure) { request in
+            let changed = generation.withLock { $0 }
+            let headers = ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": changed ? "3" : "2",
+                           "Trackex-History-Revision": changed ? "14" : "13"]
+            if request.path == "/v1/history/status" { return .json(200, "{}", headers: headers) }
+            if request.path.hasPrefix("/v1/history/inputs/") {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#, headers: headers)
+            }
+            return .json(503, #"{"error":{"code":"temporary","message":"try again"}}"#, headers: headers)
+        }
+        _ = try await original.historyStatus()
+        let database = try OutboxDatabase()
+        let offline = try database.open()
+        var point = samplePoint()
+        point.timestamp = Date().addingTimeInterval(1)
+        _ = try await offline.pointSink.commit([point], origin: .phone, endOfStream: true)
+        let store = try database.open()
+        let first = StoreOutbox(store: store, hub: HubClient(secureStore: secure, requestTimeout: 5), deviceID: outboxDeviceID)
+        await first.flush(trigger: .relaunch)
+        #expect(stub.requests.filter { $0.path == "/v1/ingest/overland" }.count == 1)
+        generation.withLock { $0 = true }
+        let retry = StoreOutbox(store: store, hub: HubClient(secureStore: secure, requestTimeout: 5), deviceID: outboxDeviceID)
+        await retry.flush(trigger: .relaunch)
+        #expect(stub.requests.filter { $0.path == "/v1/ingest/overland" }.count == 1)
+        #expect(try await store.pendingPoints().count == 1)
+        #expect(try await store.operations().contains { $0.state == .quarantined && $0.errorCode == "input_recovery_unproved" })
     }
 }
