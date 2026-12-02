@@ -13,7 +13,8 @@ use crate::store::migrations;
 
 pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <command>
   enrol --fresh                    enrol a new empty managed database
-  snapshot <directory> <name>      write an independently witnessed snapshot
+  snapshot <directory> <name>      write an independently witnessed snapshot and complete
+                                   the replay record store
   stage <package> <directory> <name>
                                    build a private stage from the anchored history
   activate <staged.sqlite>         reserve a generation and publish the verified stage
@@ -85,8 +86,9 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
     check_paths(config, recovery)?;
     let _offline = lock_database(&config.database)?;
     let mut conn = open_database(config, matches!(command, RecoveryCommand::EnrolFresh))?;
-    let mut witness =
-        Witness::lock(&recovery.authority, &recovery.journal, &conn).map_err(recovery_error)?;
+    let mut witness = Witness::lock(&recovery.authority, &recovery.journal, &conn)
+        .and_then(|witness| witness.with_records(&recovery.deltas))
+        .map_err(recovery_error)?;
     match command {
         RecoveryCommand::Help => println!("{USAGE}"),
         RecoveryCommand::EnrolFresh => report(
@@ -95,6 +97,10 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
                 .map_err(recovery_error)?,
         ),
         RecoveryCommand::Snapshot(out, name) => {
+            // A history enrolled before the replay record store existed gets it completed here.
+            witness
+                .backfill_records(&mut conn)
+                .map_err(recovery_error)?;
             let package =
                 backup::snapshot(&mut conn, &witness, out, name).map_err(recovery_error)?;
             println!("{}", package.display());

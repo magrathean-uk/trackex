@@ -67,9 +67,17 @@ Use a separate verified database copy with no stale `-wal` or `-shm` from a diff
 
 #### Managed recovery
 
-The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories. `journal` contains the active database and journal. `authority` holds the current independent checkpoint. `deltas` holds protected input needed for replay. Use distinct directories and keep the authority outside the rollback set for both the database and its backup. Keep an independently retained current copy of it for host loss.
+The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories, each with its own role:
 
-On a new empty managed hub, stop the service and run `trackex-hub recovery enrol --fresh`. To take a witnessed backup while the service is stopped, run `trackex-hub recovery snapshot <backup-directory> <name>`. Keep the manifest and SQLite image together. Preserve the journal, authority and the required protected input independently.
+| Root | Holds | Rollback domain |
+| --- | --- | --- |
+| `journal` | the active database and its working journal | the database volume; a provider or filesystem snapshot restore rolls both back |
+| `authority` | the current independent checkpoint (`authority.json`) | outside the database volume and its backups |
+| `deltas` | accepted input deltas and `records/`, a write-once copy of every journal record named by its hash | outside the database volume |
+
+Use distinct directories and keep `authority` and `deltas` off the database volume and out of its snapshot set. Back up `deltas` (including `records/`) with the ordinary backups, never older than the newest witnessed package you would stage from, and keep an independently retained current copy of `authority` for host loss. After a rollback of the database volume, the stale database is held; `recovery stage` and `recovery activate` rebuild the journal from the rolled-back copy plus `deltas/records/` up to the current authority and replay to the exact current history under the same recovery identity. A missing or altered record (every record in `records/` is checked, including those the rolled-back journal already holds), or a record the current authority does not cover (for example an older `authority.json` put back), holds staging. So does a working journal that records history beyond the current authority, as when `authority` and `deltas` are restored from before a settled deletion: restore both to at least the journal's revision, never older.
+
+On a new empty managed hub, stop the service and run `trackex-hub recovery enrol --fresh`. To take a witnessed backup while the service is stopped, run `trackex-hub recovery snapshot <backup-directory> <name>`. Keep the manifest and SQLite image together. Preserve the authority and the `deltas` directory independently. The snapshot command also completes `deltas/records/` from the verified journal, so after upgrading a managed hub enrolled before this store existed, take one snapshot before relying on a volume rollback.
 
 For a restore, stop the service and keep an unmodified copy of the old database and any sidecars. If the active file is missing, place a private working copy at its configured path while the service is stopped. Stage from the original witnessed backup package under a separate private directory outside the journal. Use the matching certificate and key for same-trust recovery.
 

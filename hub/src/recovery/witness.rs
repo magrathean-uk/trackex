@@ -139,6 +139,9 @@ pub struct Witness {
     journal: PathBuf,
     db_path: PathBuf,
     cache: Option<Arc<ProofCache>>,
+    /// The deltas root whose `records` store replicates every journal record outside the
+    /// database's rollback domain ([`super::records`]). Serving and offline commands set it.
+    records: Option<PathBuf>,
     _lock: File,
 }
 
@@ -272,8 +275,59 @@ impl Witness {
             journal: j,
             db_path,
             cache: None,
+            records: None,
             _lock: lock,
         })
+    }
+
+    /// Replicate every journal record this witness writes into `deltas` (a private root outside
+    /// both witness roots), and rebuild a rolled-back journal from those records when staging and
+    /// activating. Without it the journal exists only beside the database.
+    pub fn with_records(mut self, deltas: &Path) -> Result<Self> {
+        let root = private_root(deltas)?;
+        if root.starts_with(&self.authority)
+            || self.authority.starts_with(&root)
+            || root.starts_with(&self.journal)
+            || self.journal.starts_with(&root)
+        {
+            return Err(err("deltas root overlaps witness"));
+        }
+        self.records = Some(root);
+        Ok(self)
+    }
+
+    /// Publish `records` to the replay record store before any authority settles on them.
+    fn replicate(&self, records: &[&Record]) -> Result<()> {
+        match &self.records {
+            Some(root) => super::records::publish(root, records).map_err(err),
+            None => Ok(()),
+        }
+    }
+
+    /// Complete the replay record store from the journal proved against the current authority
+    /// and SQLite state, for a history whose earlier revisions predate the store. Returns the
+    /// number of records published.
+    pub fn backfill_records(&self, conn: &mut Connection) -> Result<usize> {
+        let root = self
+            .records
+            .as_ref()
+            .ok_or_else(|| err("no replay record store configured"))?;
+        let proved = self.prove(conn)?;
+        super::records::backfill(root, &proved.journal.journal).map_err(err)
+    }
+
+    /// The verified chain for `head`: the local journal, or after a rollback of the database
+    /// volume its prefix extended from the replay record store. With `whole_store`, any record of
+    /// the head's identity the chain lacks also holds.
+    fn chain_to(&self, head: &TrustedHead, whole_store: bool) -> Result<(Journal, Vec<u8>)> {
+        let local = read_private(&self.journal.join("journal.json")).ok();
+        let (journal, bytes) =
+            super::records::chain_to_head(self.records.as_deref(), local.as_deref(), head)
+                .map_err(err)?;
+        if let (true, Some(root)) = (whole_store, &self.records) {
+            super::records::check_store(root, head, &journal).map_err(err)?;
+        }
+        Ok((journal, bytes))
     }
 
     /// [`Witness::lock`] for a serving process that reuses proof work through `cache`. Every
@@ -488,7 +542,7 @@ impl Witness {
         self.write_authority(&auth)?;
         self.write_journal(&Journal {
             version: 1,
-            records: vec![genesis],
+            records: vec![genesis.clone()],
         })?;
         tx.execute(
             "INSERT INTO recovery_state VALUES (1,?1,0,0,?2)",
@@ -497,6 +551,7 @@ impl Witness {
         .map_err(err)?;
         tx.commit().map_err(err)?;
         sync_database_parent(&self.db_path)?;
+        self.replicate(&[&genesis])?;
         auth.enrolling = false;
         self.write_authority(&auth)?;
         Ok(head)
@@ -627,7 +682,7 @@ impl Witness {
         self.write_authority(&next)?;
         self.write_journal(&Journal {
             version: 1,
-            records: vec![genesis],
+            records: vec![genesis.clone()],
         })?;
         let changed = tx
             .execute(
@@ -640,6 +695,7 @@ impl Witness {
         }
         tx.commit().map_err(err)?;
         sync_database_parent(&self.db_path)?;
+        self.replicate(&[&genesis])?;
         next.enrolling = false;
         self.write_authority(&next)?;
         Ok(head)
@@ -667,9 +723,7 @@ impl Witness {
         {
             return Err(err("independent recovery proof is held"));
         }
-        let bytes = read_private(&self.journal.join("journal.json"))?;
-        verify_journal(Some(&authority.head), Some(&bytes))
-            .map_err(|held| err(format!("independent journal held: {held:?}")))?;
+        let (_, bytes) = self.chain_to(&authority.head, true)?;
         Ok((authority.head, bytes))
     }
 
@@ -794,10 +848,9 @@ impl Witness {
         if previous.journal_tip != previous.committed_hash {
             return Err(err("recovery authority has an unresolved tail"));
         }
-        let journal_bytes = read_private(&self.journal.join("journal.json"))?;
-        let journal: Journal = serde_json::from_slice(&journal_bytes).map_err(err)?;
-        verify_journal(Some(&previous), Some(&journal_bytes))
-            .map_err(|held| err(format!("recovery journal held: {held:?}")))?;
+        let (journal, journal_bytes) = self
+            .chain_to(&previous, true)
+            .map_err(|e| err(format!("recovery journal held: {e}")))?;
         let staged_meta = fs::symlink_metadata(staged_db).map_err(err)?;
         if !staged_meta.is_file() || staged_meta.permissions().mode() & 0o077 != 0 {
             return Err(err("unsafe staged database"));
@@ -892,8 +945,9 @@ impl Witness {
             });
             self.write_authority(&authority)?;
             let mut pending_journal = journal;
-            pending_journal.records.push(prepare);
+            pending_journal.records.push(prepare.clone());
             self.write_journal(&pending_journal)?;
+            self.replicate(&[&prepare])?;
             Ok(ActivationTicket { id: id.clone() })
         })();
 
@@ -1004,9 +1058,11 @@ impl Witness {
             .iter()
             .position(|record| record_hash(record) == prepare_hash);
         if prepare_index.is_none() {
-            let bytes = serde_json::to_vec(&journal).map_err(err)?;
-            verify_journal(Some(&activation.previous), Some(&bytes))
-                .map_err(|held| err(format!("activation journal held: {held:?}")))?;
+            // Interrupted before the journal prepare: the predecessor chain may need the store.
+            journal = self
+                .chain_to(&activation.previous, false)
+                .map_err(|e| err(format!("activation journal held: {e}")))?
+                .0;
             journal.records.push(prepare.clone());
             self.write_journal(&journal)?;
             prepare_index = Some(journal.records.len() - 1);
@@ -1041,6 +1097,7 @@ impl Witness {
             .map_err(|held| err(format!("published recovery image held: {held:?}")))?;
         seal_interrupted_database(conn, &self.db_path)?;
         self.write_journal(&journal)?;
+        self.replicate(&[&prepare, &commit])?;
         authority.head = settled_head;
         authority.pending = None;
         authority.activation = None;
@@ -1207,6 +1264,7 @@ impl Witness {
         step(fault::Step::BeforeJournalPrepare)?;
         journal.records.push(prepare.clone());
         self.write_journal(journal).map_err(failed)?;
+        self.replicate(&[prepare]).map_err(failed)?;
         step(fault::Step::BeforeSqliteCommit)?;
         step(fault::Step::SqliteCommit)?;
         tx.commit().map_err(|e| failed(err(e)))?;
@@ -1216,6 +1274,7 @@ impl Witness {
         journal.records.push(commit.clone());
         let bytes = serde_json::to_vec(journal).map_err(|e| failed(err(e)))?;
         publish(&self.journal, "journal.json", &bytes).map_err(failed)?;
+        self.replicate(&[&commit]).map_err(failed)?;
         step(fault::Step::BeforeSettledAuthority)?;
         auth.head = settled(&commit);
         auth.pending = None;
@@ -1393,6 +1452,7 @@ impl Witness {
         } else {
             self.write_journal(&journal)?;
         }
+        self.replicate(&[&journal.records[journal.records.len() - 2], &abort])?;
         auth.head = aborted_head.clone();
         auth.pending = None;
         self.write_authority(&auth)?;
@@ -1761,6 +1821,7 @@ impl Witness {
                 .map_err(|e| err(format!("enrolment held: {e:?}")))?;
             seal_interrupted_database(conn, &self.db_path)?;
             sync_journal(&self.journal)?;
+            self.replicate(&[&journal.records[0]])?;
             auth.enrolling = false;
             self.write_authority(&auth)?;
             return Ok(auth.head);
@@ -1803,6 +1864,7 @@ impl Witness {
         } else {
             sync_journal(&self.journal)?;
         }
+        self.replicate(&[&prepare, &commit])?;
         auth.head = settled_head.clone();
         auth.pending = None;
         self.write_authority(&auth)?;

@@ -235,6 +235,7 @@ fn prove_blocking(
         return Err(format!("database schema version {version} is not current"));
     }
     let witness = Witness::lock_cached(authority, journal, &conn, Arc::clone(proofs))
+        .and_then(|witness| witness.with_records(deltas))
         .map_err(witness_message)?;
     let head = witness.read(&mut conn).map_err(witness_message)?;
     Ok((head, witness))
@@ -300,6 +301,7 @@ fn settle_blocking(
     }
     // The serving cache: settling or aborting clears it, so the next proof runs in full.
     let mut witness = Witness::lock_cached(&authority, &journal, &conn, Arc::clone(proofs))
+        .and_then(|witness| witness.with_records(&deltas))
         .map_err(witness_message)?;
     witness
         .settle_interrupted(&mut conn, &deltas)
