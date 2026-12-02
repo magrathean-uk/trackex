@@ -56,6 +56,33 @@ struct OutboxInProcessFirstTests {
         #expect(rig.log.names.count { $0 == "acknowledged" } == 1)
     }
 
+    @Test func cancelledSendWithWatchGapKeepsLandingWindow() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let expiry = BackgroundTimeExpiry()
+        let rig = try UploadRig(stub, pin: certificate.pin, sendsInProcess: { true }, runWithBackgroundTime: { body in
+            try await BackgroundTimeExpiry.$current.withValue(expiry) { try await body() }
+        })
+        let install = UUID()
+        var hidden = outboxTrack(from: 10, count: 1, startMetres: 150)[0]
+        hidden.source = .watch
+        var successor = outboxTrack(from: 30, count: 1, startMetres: 300)[0]
+        successor.source = .watch
+        let deletion = try await rig.store.deleteLocally(.area(ZoneCircle(centre: hidden.coordinate, radiusMetres: 20)))
+        try await rig.store.markInFlight(deletion.id.rawValue)
+        try await rig.store.acknowledgeDelete(deletion.id.rawValue, hubDeleted: 0)
+        _ = try await rig.store.pointSink.commit([hidden, successor], origin: .watch(
+            WatchBatchKey(installID: install, seq: 1)), endOfStream: true)
+        await rig.hub.script(.waitForCancellation)
+        let outbox = rig.outbox
+        let flush = Task { await outbox.flush() }
+        try await eventually("the in-process send started") { await rig.hub.ingestCalls == 1 }
+        expiry.expire()
+        await flush.value
+        let nextDelete = try await rig.store.deleteLocally(.day(outboxDay1))
+        #expect(try await rig.store.landingDeadline(beforeDelete: nextDelete.id.rawValue) != nil)
+    }
+
     @Test func aBatchWhoseTimeHadAlreadyRunOutGoesStraightToTheBackgroundSession() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }

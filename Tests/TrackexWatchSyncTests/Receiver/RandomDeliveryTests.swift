@@ -25,7 +25,7 @@ import TrackexCore
             if rounds >= 10 { break }
         }
         let stored = try await h.pending()
-        #expect(stored == appended, "seed \(seed)")
+        #expect(stored == (await h.expected(appended)), "seed \(seed)")
         #expect(Set(stored.map(\.timestamp)).count == stored.count, "seed \(seed)")
     }
 

@@ -22,7 +22,7 @@ extension StoreOutbox {
         } catch HubError.notPaired {
             return await hub.managedHistoryKnown() ? .held : .provisional
         } catch {
-            return .held
+            return await hub.managedHistoryKnown() ? .held : .provisional
         }
     }
 
