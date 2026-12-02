@@ -4,5 +4,52 @@
   "enabled": true,
   "heavy": false,
   "buildDirs": [],
-  "depDirs": []
+  "depDirs": [],
+  "lanes": {
+    "hub-test": {
+      "host": "linux",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo test --locked",
+      "reason": "Rust hub; 373 passed on Hostman 2 Dec 2026; run from synced repo root (fixtures)"
+    },
+    "hub-fmt": {
+      "host": "linux",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo fmt --check",
+      "reason": "Rust format check; passed on Hostman 2 Dec 2026"
+    },
+    "hub-audit": {
+      "host": "linux",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo audit && cargo deny check licenses",
+      "reason": "cargo audit and licence check; passed on Hostman 2 Dec 2026"
+    },
+    "hub-packaging": {
+      "host": "linux",
+      "cmd": "hub/scripts/tests/deb.sh",
+      "reason": "Debian package static test for Linux hub; verify on Hostman"
+    },
+    "swift-test": {
+      "host": "mac",
+      "cmd": "scripts/swift-test.sh",
+      "reason": "SwiftPM targets import CoreLocation, MapKit, SwiftUI, WatchConnectivity"
+    },
+    "build-apps": {
+      "host": "mac",
+      "cmd": "scripts/build-apps.sh",
+      "reason": "XcodeGen and xcodebuild iPhone plus Watch app, simulator"
+    },
+    "lint-design": {
+      "host": "linux",
+      "cmd": "scripts/lint-design.sh",
+      "reason": "grep-style design lint; verify on Hostman"
+    },
+    "contract": {
+      "host": "linux",
+      "cmd": "python3 -I tools/contract/check.py",
+      "reason": "JSON schema and fixture check, pure Python"
+    },
+    "legal": {
+      "host": "linux",
+      "cmd": "python3 -I scripts/generate-third-party-legal.py --check",
+      "reason": "third-party licence files current, pure Python"
+    }
+  }
 }

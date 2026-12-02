@@ -829,7 +829,7 @@ fn cli_version_prints_the_package_version_without_a_config() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "trackex-hub 1.0.0\n");
+    assert_eq!(text(&out.stdout), "trackex-hub 1.0.1\n");
 }
 
 #[cfg(target_os = "macos")]
@@ -935,7 +935,7 @@ fn cli_status_reports_one_json_line_without_changing_anything() {
     let line = text(&fresh.stdout);
     assert_eq!(line.lines().count(), 1, "{line}");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(value["version"], "1.0.0");
+    assert_eq!(value["version"], "1.0.1");
     assert_eq!(value["lan"], false);
     assert_eq!(value["schema_version"], serde_json::Value::Null);
     assert_eq!(value["tls_pin"], serde_json::Value::Null);

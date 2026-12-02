@@ -136,4 +136,4 @@ Result: 4+.
 | Licence agreement | Apple's standard EULA |
 | Content rights | No third-party content |
 | Export compliance | `ITSAppUsesNonExemptEncryption` false in the Info.plist (HTTPS only) |
-| Version | 1.0.0 (`Config/Version.xcconfig`) |
+| Version | 1.0.1 (`Config/Version.xcconfig`) |
