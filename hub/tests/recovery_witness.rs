@@ -270,7 +270,19 @@ fn import_undo_receipt_retry_and_interrupted_settlement() {
     use hub::store::points::{NewPoint, Source, insert_point};
     let mut f = Fixture::new();
     let mut w = f.lock();
-    w.enrol_fresh(&mut f.db, true).unwrap();
+    let genesis = w.enrol_fresh(&mut f.db, true).unwrap();
+    let out_of_range = KeySet {
+        source: Source::Gpx,
+        run: "run".into(),
+        ts_ms: vec![i64::MIN, i64::MAX],
+    };
+    assert_eq!(
+        w.import_undo(&mut f.db, "invalid-operation", &out_of_range)
+            .unwrap_err()
+            .to_string(),
+        "invalid undo request"
+    );
+    assert_eq!(w.read(&mut f.db).unwrap(), genesis);
     w.issue(&mut f.db, |tx| {
         for (ts, run) in [(1, Some("run")), (2, Some("other")), (3, None), (4, None)] {
             let p = NewPoint {

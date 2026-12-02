@@ -269,9 +269,14 @@ impl Witness {
     ) -> Result<super::ImportUndoReceipt> {
         if !crate::store::points::is_run_token(operation_id)
             || !crate::store::points::is_run_token(&set.run)
-            || !matches!(set.source.as_str(), "health" | "gpx" | "timeline")
+            || !set.source.is_import()
             || set.ts_ms.is_empty()
             || set.ts_ms.len() > crate::api::delete_keys::MAX_KEYS
+            || !set
+                .ts_ms
+                .iter()
+                .copied()
+                .all(crate::api::delete_keys::valid_utc_key_millis)
         {
             return Err(err("invalid undo request"));
         }

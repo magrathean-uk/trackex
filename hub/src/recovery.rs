@@ -212,6 +212,11 @@ pub fn verify_journal(
                 || receipt.revision != prepare.revision
                 || receipt.requested.is_empty()
                 || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
+                || !receipt
+                    .requested
+                    .iter()
+                    .copied()
+                    .all(crate::api::delete_keys::valid_utc_key_millis)
                 || !receipt.requested.windows(2).all(|w| w[0] < w[1])
                 || !operation_ids.insert(receipt.operation_id.clone())
             {

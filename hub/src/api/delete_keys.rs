@@ -33,6 +33,11 @@ use crate::store::tiles;
 /// Most timestamps in one request (the ingest batch limit).
 pub const MAX_KEYS: usize = 1000;
 
+/// The parser accepts four-digit UTC years, including year zero.
+pub(crate) fn valid_utc_key_millis(ms: i64) -> bool {
+    (-62_167_219_200_000..=253_402_300_799_999).contains(&ms)
+}
+
 /// A validated `delete-keys.schema.json` body: one import source, the run token and its keys in
 /// UTC ms.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,6 +325,12 @@ mod tests {
 
     #[test]
     fn delete_keys_body_rules() {
+        let min = parse_timestamp("0000-01-01T00:00:00Z").unwrap().0;
+        let max = parse_timestamp("9999-12-31T23:59:59.999Z").unwrap().0;
+        assert!(valid_utc_key_millis(min));
+        assert!(valid_utc_key_millis(max));
+        assert!(!valid_utc_key_millis(min - 1));
+        assert!(!valid_utc_key_millis(max + 1));
         let ok =
             parse_keys(br#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00.250Z"]}"#)
                 .unwrap();
