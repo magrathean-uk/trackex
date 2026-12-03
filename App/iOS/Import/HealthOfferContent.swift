@@ -15,77 +15,50 @@ struct HealthOfferContent: View {
     var body: some View {
         if compact { liveState } else { offer }
         if let note = model.healthNote {
-            Text(note).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
+            Text(note).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
         }
     }
 
     @ViewBuilder private var offer: some View {
         if !model.healthAvailable {
             Text(Self.unavailableText)
-                .font(TrackexType.rowTitle)
-                .foregroundStyle(Color.textSecondary)
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.text2)
         } else if !model.healthAsked {
             Text(Self.explanation)
-                .font(TrackexType.rowTitle)
-                .foregroundStyle(Color.textPrimary)
-            Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
-                .buttonStyle(CapsuleButtonStyle())
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.text)
+            Button("Allow Health and Import") { Task { await model.allowHealthAndImport() } }
+                .buttonStyle(MagraSecondaryButtonStyle())
                 .disabled(model.healthBlocked || !model.zonesSettled)
         } else {
-            let busy = model.healthBlocked || !model.zonesSettled
-            Button("Import Health routes now") { Task { await model.previewHealth() } }
-                .font(TrackexType.rowTitle)
-                .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
-                .disabled(busy)
+            Button("Import Health Routes Now") { Task { await model.previewHealth() } }
+                .buttonStyle(MagraSecondaryButtonStyle())
+                .disabled(model.healthBlocked || !model.zonesSettled)
         }
     }
 
     @ViewBuilder private var liveState: some View {
         if model.previews.healthChecking {
-            progressBlock(
-                "Checking Health routes", done: model.previews.healthProgress.map { ($0.done, $0.total) },
-                caption: { Self.checkingCaption(done: $0, total: $1) }, cancel: { model.cancelHealthPreview() })
+            let progress = model.previews.healthProgress
+            ImportProgressBlock(
+                text: "Checking Health routes", done: progress?.done, total: progress?.total ?? 0,
+                caption: progress.map { Self.checkingCaption(done: $0.done, total: $0.total) } ?? "",
+                waiting: "Reading", note: nil, cancelTitle: "Cancel", cancelling: false,
+                cancelHint: "Stops reading. Nothing is imported.", cancel: { model.cancelHealthPreview() })
         }
         if model.healthRunning {
-            progressBlock(
-                "Importing Health routes", done: model.healthProgress.map { ($0.done, $0.total) },
-                caption: { Self.runningCaption(done: $0, total: $1, points: model.healthProgress?.pointsRead ?? 0) },
-                cancel: nil)
+            let progress = model.healthProgress
+            ImportProgressBlock(
+                text: "Importing Health routes", done: progress?.done, total: progress?.total ?? 0,
+                caption: progress.map { Self.runningCaption(done: $0.done, total: $0.total, points: $0.pointsRead) } ?? "",
+                waiting: "Reading", note: nil, cancelTitle: "Cancel", cancelling: false,
+                cancelHint: "Stops reading. Nothing is imported.", cancel: nil)
         }
         ForEach(model.errors.indices, id: \.self) { index in
-            Label(model.errors[index], systemImage: "exclamationmark.triangle")
-                .font(TrackexType.rowTitle)
-                .foregroundStyle(Color.statusError)
-        }
-    }
-
-    private func progressBlock(
-        _ text: String, done: (Int, Int)?, caption: (Int, Int) -> String, cancel: (() -> Void)?
-    ) -> some View {
-        VStack(alignment: .leading, spacing: MagraSpace.xs) {
-            Text(text).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-            if let done, done.1 > 0 {
-                let words = caption(done.0, done.1)
-                ProgressView(value: Double(done.0), total: Double(done.1))
-                    .tint(Color.trackexAccent)
-                    .accessibilityLabel("\(text) progress")
-                    .accessibilityValue(words)
-                Text(words)
-                    .font(TrackexType.caption.monospacedDigit())
-                    .foregroundStyle(Color.textSecondary)
-                    .accessibilityHidden(true)
-            } else {
-                ProgressView().tint(Color.trackexAccent)
-                    .accessibilityLabel("\(text) progress")
-                    .accessibilityValue("Reading")
-            }
-            if let cancel {
-                Button("Cancel", action: cancel)
-                    .buttonStyle(.borderless)
-                    .font(TrackexType.rowTitle)
-                    .foregroundStyle(Color.trackexAccent)
-                    .accessibilityHint("Stops reading. Nothing is imported.")
-            }
+            Label(model.errors[index], magra: .triangleAlert)
+                .font(MagraType.bodyEmphasized)
+                .foregroundStyle(MagraColor.danger)
         }
     }
 
@@ -100,5 +73,53 @@ struct HealthOfferContent: View {
     /// "12 of 40 routes read": the preview's progress line.
     static func checkingCaption(done: Int, total: Int) -> String {
         "\(done.formatted()) of \(total.formatted()) routes read"
+    }
+}
+
+/// One import's progress: its title, a determinate meter with its caption (or a status word while the total
+/// is not yet known), an optional note and an optional Cancel link. Shared by Health and Files, preview and run.
+struct ImportProgressBlock: View {
+    let text: String
+    let done: Int?
+    let total: Int
+    let caption: String
+    /// The status line while no total is known: "Reading" or "Preparing".
+    let waiting: String
+    let note: LocalizedStringKey?
+    let cancelTitle: String
+    let cancelling: Bool
+    let cancelHint: String
+    let cancel: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            Text(text).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
+            if let done, total > 0 {
+                MagraMeter(share: Double(done) / Double(total), label: "\(text) progress")
+                    .accessibilityValue(caption)
+                Text(caption)
+                    .font(MagraType.caption.monospacedDigit())
+                    .foregroundStyle(MagraColor.text2)
+                    .accessibilityHidden(true)
+            } else {
+                Text(waiting)
+                    .font(MagraType.subtitle)
+                    .foregroundStyle(MagraColor.text2)
+                    .accessibilityLabel("\(text) progress")
+                    .accessibilityValue(waiting)
+            }
+            if let note {
+                Text(note).font(MagraType.caption).foregroundStyle(MagraColor.text2)
+            }
+            if let cancel {
+                Button(cancelling ? "Cancelling" : cancelTitle, action: cancel)
+                    .buttonStyle(MagraLinkButtonStyle())
+                    .font(MagraType.bodyEmphasized)
+                    .frame(minHeight: MagraLayout.minimumTapTarget)
+                    .disabled(cancelling)
+                    .accessibilityLabel(cancelling ? "Cancelling import" : cancelTitle)
+                    .accessibilityHint(cancelHint)
+            }
+        }
     }
 }

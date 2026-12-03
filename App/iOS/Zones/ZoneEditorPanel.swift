@@ -4,8 +4,8 @@ import TrackexCore
 import TrackexUI
 
 /// The content-sized panel at the foot of the Zones map (`zones.panel`): the purge result, then the zone
-/// list or, while a zone is open, the editor (`zones.editor`). Opaque `surfaceRaised` with 16 pt top
-/// corners. The list shows up to `TrackexLayout.zonePeekRows` rows and scrolls in place beyond them; at the
+/// list or, while a zone is open, the editor (`zones.editor`). The system material (`trackexFloatingSurface`),
+/// a floating card at `MagraRadius.card`. The list shows up to `TrackexLayout.zonePeekRows` rows and scrolls in place beyond them; at the
 /// accessibility sizes it shows every row that fits. The view caps the panel (`panelCap`), so the list and
 /// the editor take what the heading leaves under the cap and scroll inside it.
 extension ZoneEditorView {
@@ -16,8 +16,8 @@ extension ZoneEditorView {
             }
             if let message = model.errorMessage {
                 Text(message)
-                    .font(TrackexType.bannerBody)
-                    .foregroundStyle(Color.statusError)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if model.draft != nil {
@@ -32,8 +32,8 @@ extension ZoneEditorView {
             } else {
                 if ZoneRestore.backupUnreadable {
                     Text("Your zone backup is kept. Check that iCloud Keychain is syncing, then reopen Trackex.")
-                        .font(TrackexType.bannerBody)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("zones.backupUnreadable")
                 }
@@ -44,40 +44,33 @@ extension ZoneEditorView {
         .padding(.top, MagraSpace.m)
         .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            UnevenRoundedRectangle(topLeadingRadius: TrackexRadius.floating, topTrailingRadius: TrackexRadius.floating, style: .continuous)
-                .fill(Color.surfaceRaised)
-                .overlay {
-                    UnevenRoundedRectangle(
-                        topLeadingRadius: TrackexRadius.floating, topTrailingRadius: TrackexRadius.floating, style: .continuous
-                    )
-                    .stroke(Color.hairline, lineWidth: 0.5)
-                }
-                .ignoresSafeArea(edges: .bottom)
-        }
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .padding(.horizontal, MagraSpace.s)
+        .padding(.bottom, MagraSpace.s)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("zones.panel")
     }
 
     private func resultLine(_ offer: PurgeOffer) -> some View {
         let (symbol, colour): (String, Color) = switch offer.outcome {
-        case .confirmed: ("checkmark.circle.fill", .statusOK)
-        case .failed, .quarantined: ("exclamationmark.triangle.fill", .statusError)
-        default: ("clock", .statusPending)
+        case .confirmed: ("checkmark.circle.fill", MagraColor.success)
+        case .failed, .quarantined: ("exclamationmark.triangle.fill", MagraColor.danger)
+        default: ("clock", MagraColor.warning)
         }
         return HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
             Image(systemName: symbol).foregroundStyle(colour).accessibilityHidden(true)
             Text(offer.summary)
                 .font(MagraType.label)
-                .foregroundStyle(Color.textPrimary)
+                .foregroundStyle(MagraColor.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: MagraSpace.s)
             Button("Done") { model.declinePurge() }
-                .font(MagraType.body)
+                .buttonStyle(MagraLinkButtonStyle())
+                .font(MagraType.bodyEmphasized)
                 .trackexMinimumTapTarget()
         }
         .padding(.horizontal, MagraSpace.m)
-        .background(Color.surfaceControl, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .background(MagraColor.well, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityIdentifier("zonePurgeResult")
     }
 
@@ -90,10 +83,11 @@ extension ZoneEditorView {
                 set: { model.setName($0) }
             ))
             .disabled(model.editsLocked)
-            .font(TrackexType.rowTitle)
+            .font(MagraType.body)
+            .foregroundStyle(MagraColor.text)
             .padding(.horizontal, MagraSpace.m)
             .frame(minHeight: MagraLayout.minimumTapTarget)
-            .background(Color.surfaceControl, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .background(MagraColor.well, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityIdentifier("zones.name")
             radius
             actions
@@ -110,13 +104,13 @@ extension ZoneEditorView {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    Text("Radius").font(MagraType.label).foregroundStyle(Color.textPrimary)
+                    Text("Radius").font(MagraType.label).foregroundStyle(MagraColor.text)
                     Spacer()
-                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(Color.textPrimary)
+                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(MagraColor.text)
                 }
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Radius").font(MagraType.label).foregroundStyle(Color.textPrimary)
-                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(Color.textPrimary)
+                    Text("Radius").font(MagraType.label).foregroundStyle(MagraColor.text)
+                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(MagraColor.text)
                 }
             }
             .accessibilityHidden(true)  // the slider reads the radius
@@ -128,7 +122,6 @@ extension ZoneEditorView {
                 in: ZoneEditorModel.radiusRange,
                 step: 10
             )
-            .tint(Color.trackexAccent)
             .disabled(model.editsLocked)
             .frame(minHeight: MagraLayout.minimumTapTarget)
             .accessibilityLabel("Radius")
@@ -139,8 +132,8 @@ extension ZoneEditorView {
                 Spacer()
                 Text(rangeUpperLabel)
             }
-            .font(TrackexType.caption)
-            .foregroundStyle(Color.textTertiary)
+            .font(MagraType.caption)
+            .foregroundStyle(MagraColor.text2)
             .accessibilityHidden(true)
         }
     }
@@ -161,27 +154,21 @@ extension ZoneEditorView {
 
     @ViewBuilder private var actionButtons: some View {
         Button { model.cancelDraft() } label: {
-            Text("Cancel").actionLabel()
+            Text("Cancel").frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.textPrimary)
-        .background(Color.surfaceControl, in: Capsule())
+        .buttonStyle(MagraSecondaryButtonStyle())
         .accessibilityIdentifier("zones.cancel")
         if let zone = existingZone {
             Button { model.askDelete(zone) } label: {
-                Label("Delete", systemImage: "trash").actionLabel()
+                Label("Delete", magra: .trash2).frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.textPrimary)
-            .background(Color.surfaceControl, in: Capsule())
+            .buttonStyle(MagraSecondaryButtonStyle())
             .accessibilityIdentifier("zones.delete")
         }
         Button { Task { await model.saveDraft() } } label: {
-            Text("Save").actionLabel()
+            Text("Save")
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.onFill)
-        .background(Color.trackexAccent, in: Capsule())
+        .buttonStyle(MagraPrimaryButtonStyle())
         .disabled(model.isSaving)
         .accessibilityIdentifier("zones.save")
     }
@@ -197,7 +184,7 @@ extension ZoneEditorView {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
             Text(model.zones.isEmpty ? "No zones" : (model.zones.count == 1 ? "1 zone" : "\(model.zones.count) zones"))
                 .font(MagraType.cardTitle)
-                .foregroundStyle(model.zones.isEmpty ? Color.textSecondary : Color.textPrimary)
+                .foregroundStyle(model.zones.isEmpty ? MagraColor.text2 : MagraColor.text)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if !model.zones.isEmpty {
@@ -207,8 +194,8 @@ extension ZoneEditorView {
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                 if rowHeights[zone.id] != height { rowHeights[zone.id] = height }
                             }
-                            .listRowBackground(Color.surfaceRaised)
-                            .listRowSeparatorTint(Color.hairline)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparatorTint(MagraColor.hairline)
                             .listRowInsets(EdgeInsets())
                             .swipeActions {
                                 Button("Delete", role: .destructive) { model.askDelete(zone) }
@@ -246,39 +233,9 @@ extension ZoneEditorView {
             model.beginEdit(zone)
             centre(on: zone.circle.centre, metres: max(zone.circle.radiusMetres * 6, 600))
         } label: {
-            HStack(spacing: MagraSpace.m) {
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        Text(zone.name).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                        Spacer(minLength: MagraSpace.s)
-                        Text("\(Int(zone.circle.radiusMetres)) m").font(TrackexType.caption).foregroundStyle(Color.textSecondary)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(zone.name).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text("\(Int(zone.circle.radiusMetres)) m").font(TrackexType.caption).foregroundStyle(Color.textSecondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.vertical, MagraSpace.xs)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
-            .contentShape(Rectangle())
+            MagraRow(zone.name, value: "\(Int(zone.circle.radiusMetres)) m", showsChevron: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityLabel("\(zone.name), \(Int(zone.circle.radiusMetres)) metres")
-    }
-}
-private extension View {
-    /// An editor action's label: at least 44 pt tall and as wide as its neighbours.
-    func actionLabel() -> some View {
-        font(MagraType.bodyEmphasized)
-            .padding(.horizontal, MagraSpace.l)
-            .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
-            .contentShape(Capsule())
     }
 }

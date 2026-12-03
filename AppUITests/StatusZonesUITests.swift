@@ -84,7 +84,7 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.buttons["zones.delete"].waitForExistence(timeout: 10), "an existing zone can be deleted")
         designShot(app, "design-zones-edit")
         app.buttons["zones.delete"].tap()
-        let confirm = app.buttons["Delete zone"]
+        let confirm = app.buttons["Delete Zone"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "deleting a zone asks first")
         confirm.tap()
         XCTAssertTrue(zoneRow.waitForNonExistence(timeout: 10), "the zone is gone")

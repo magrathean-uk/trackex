@@ -77,7 +77,6 @@ struct ZoneEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Material.regularMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .tint(Color.trackexAccent)
         .task {
             model.start()
         }
@@ -98,7 +97,7 @@ struct ZoneEditorView: View {
             "Delete \(model.pendingDelete?.name ?? "this zone")?", isPresented: deleteBinding, titleVisibility: .visible,
             presenting: model.pendingDelete
         ) { zone in
-            Button("Delete zone", role: .destructive) { Task { await model.delete(zone) } }
+            Button("Delete Zone", role: .destructive) { Task { await model.delete(zone) } }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Points you chose to keep inside it will show on the map again.")
@@ -167,16 +166,16 @@ struct ZoneEditorView: View {
                 model.beginNew(at: point)
             } label: {
                 HStack(spacing: MagraSpace.xs) {
-                    if canAddHere { Image(systemName: "plus").foregroundStyle(Color.trackexAccent) }
+                    if canAddHere { Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true) }
                     Text(canAddHere ? "Add zone here" : "Move the map to the place first")
-                        .foregroundStyle(canAddHere ? Color.textPrimary : Color.textSecondary)
+                        .foregroundStyle(canAddHere ? MagraColor.text : MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(TrackexType.bannerTitle)
+                .font(MagraType.bodyEmphasized)
                 .padding(.horizontal, MagraSpace.m)
                 .padding(.vertical, MagraSpace.xs)
                 .frame(minHeight: TrackexLayout.compactBarHeight)
-                .trackexFloatingSurface(Capsule())
+                .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                 .frame(minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
             }
@@ -221,7 +220,7 @@ struct ZoneEditorView: View {
         Map(position: $position, bounds: MapCameraBounds(maximumDistance: Self.maximumCameraDistance)) {
             // The veil first, so it sits under the rings and the user's position.
             MapPolygon(coordinates: MapVeilPolygon.coordinates)
-                .foregroundStyle(Color.surfaceRaised.opacity(TrackexOpacity.mapVeil))
+                .foregroundStyle(MagraColor.card.opacity(TrackexOpacity.mapVeil))
                 .mapOverlayLevel(level: .aboveRoads)
             UserAnnotation()
             ForEach(model.zones) { zone in
