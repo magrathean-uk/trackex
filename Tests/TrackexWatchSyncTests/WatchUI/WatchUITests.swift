@@ -61,12 +61,12 @@ import TrackexWatchSync
 
     @Test func theControlSaysWhatItDoesToVoiceOver() {
         #expect(status(.dormant).controlAccessibilityLabel == "Stop tracking")
-        #expect(status(.idle).controlAccessibilityLabel == "Turn on tracking")
+        #expect(status(.idle).controlAccessibilityLabel == "Turn On Tracking")
         #expect(status(.needsReArm).controlAccessibilityLabel == "Re-arm tracking")
     }
 
     @Test func startingAndArmingShareOneNameOnTheButton() {
-        #expect(status(.idle).controlTitle == "Turn on tracking")
+        #expect(status(.idle).controlTitle == "Turn On Tracking")
         #expect(status(.needsReArm).controlTitle == "Re-arm")
         #expect(status(.dormant).controlTitle == "Stop")
     }

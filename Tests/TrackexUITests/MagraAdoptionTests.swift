@@ -109,6 +109,33 @@ import Testing
         for (mirror, kit) in fonts { #expect(mirror == kit) }
     }
 
+    /// The Watch colour roles are the kit's dark roles: text, status and on-accent ink resolve like `MagraColor` in
+    /// dark, the ground, card and well match the kit's dark app surfaces and the accent is the configured dark accent.
+    @MainActor @Test func watchColourRolesMatchTheKit() throws {
+        var dark = EnvironmentValues()
+        dark.colorScheme = .dark
+        func components(_ color: Color) -> [Double] {
+            let r = color.resolve(in: dark)
+            return [Double(r.red), Double(r.green), Double(r.blue), Double(r.opacity)]
+        }
+        func components(_ hex: UInt32) -> [Double] {
+            [Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255, 1]
+        }
+        func same(_ a: [Double], _ b: [Double]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) < 0.002 } }
+        let kitRoles: KeyValuePairs<String, (watch: Color, kit: Color)> = [
+            "text": (WatchColorRoles.text, MagraColor.text), "text2": (WatchColorRoles.text2, MagraColor.text2),
+            "text3": (WatchColorRoles.text3, MagraColor.text3), "onAccent": (WatchColorRoles.onAccent, MagraColor.onAccent),
+            "success": (WatchColorRoles.success, MagraColor.success),
+            "warning": (WatchColorRoles.warning, MagraColor.warning), "danger": (WatchColorRoles.danger, MagraColor.danger)
+        ]
+        for (name, pair) in kitRoles { #expect(same(components(pair.watch), components(pair.kit)), "\(name)") }
+        let surfaces: KeyValuePairs<String, (watch: Color, hex: UInt32)> = [
+            "ground": (WatchColorRoles.ground, MagraContrast.groundDark), "card": (WatchColorRoles.card, MagraContrast.cardDark),
+            "well": (WatchColorRoles.well, MagraContrast.wellDark), "accent": (WatchColorRoles.accent, try Self.configuredAccent().dark)
+        ]
+        for (name, pair) in surfaces { #expect(same(components(pair.watch), components(pair.hex)), "\(name)") }
+    }
+
     @MainActor @Test func magraComponentsConstruct() {
         _ = MagraCard { Text("x") }
         _ = MagraEmptyState("x", message: "y", icon: .mapPin)

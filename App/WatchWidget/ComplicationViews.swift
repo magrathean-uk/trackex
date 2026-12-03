@@ -91,12 +91,12 @@ struct ComplicationState: Equatable {
     /// The design-system colour for the state, the same mapping as `WatchStatus.tone` and the watch
     /// screen's `colour(for:)`.
     var colour: Color {
-        if blocked != nil { return .statusError }
+        if blocked != nil { return WatchColorRoles.danger }
         return switch state {
-        case "full", "zone-sleep": .trackexAccent
-        case "dormant", "stopped": .textSecondary
-        case "needs-re-arm": .statusError
-        default: .statusPending
+        case "full", "zone-sleep": WatchColorRoles.accent
+        case "dormant", "stopped": WatchColorRoles.text2
+        case "needs-re-arm": WatchColorRoles.danger
+        default: WatchColorRoles.warning
         }
     }
 }
@@ -121,15 +121,15 @@ struct TrackexComplicationView: View {
             VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Label {
                     Text(state.text)
-                        .foregroundStyle(Color.textPrimary)
+                        .foregroundStyle(WatchColorRoles.text)
                 } icon: {
                     glyph
                 }
                 .font(MagraType.cardTitle)
                 if let hint = state.hint {
                     Text(hint)
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(WatchColorRoles.text2)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)

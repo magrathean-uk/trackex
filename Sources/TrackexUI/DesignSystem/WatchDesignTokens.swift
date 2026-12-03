@@ -84,18 +84,26 @@ public enum WatchMagraType {
     public static let code = Font.system(.caption, design: .monospaced)
 }
 
-/// Colour roles for the Watch interface, named as magra names them, filled from the Trackex colour sets
-/// (watchOS is always dark, so the dark values apply).
+/// magra colour roles for the Watch, at the kit's dark values (watchOS is always dark): the ground is OLED
+/// black, cards and wells the kit's dark card and well, text the kit's primary ink, and text2, text3, status and
+/// on-accent ink the kit's dark roles. The accent is the product accent's dark value (`magra.config.json`, the
+/// TrackexAccent set). The values live in the Watch* colour sets; `MagraAdoptionTests.watchColourRolesMatchTheKit`
+/// checks them against the kit.
 public enum WatchColorRoles {
-    public static let ground = Color.surfaceBase
-    public static let card = Color.surfaceRaised
-    public static let text = Color.textPrimary
-    public static let text2 = Color.textSecondary
-    public static let text3 = Color.textTertiary
-    public static let hairline = Color.hairline
+    public static let ground = Color("WatchGround", bundle: .module)
+    public static let card = Color("WatchCard", bundle: .module)
+    public static let well = Color("WatchWell", bundle: .module)
+    /// The kit's text role: primary ink (white on the always-dark Watch).
+    public static let text = Color.primary
+    public static let text2 = Color("WatchText2", bundle: .module)
+    /// Marks only, never essential text.
+    public static let text3 = Color("WatchText3", bundle: .module)
+    /// The kit's hairline: primary ink at 8%.
+    public static let hairline = Color.primary.opacity(0.08)
     public static let accent = Color.trackexAccent
-    public static let onAccent = Color.onFill
-    public static let warning = Color.statusPending
-    public static let danger = Color.statusError
-    public static let success = Color.statusOK
+    /// Ink on an accent or danger fill.
+    public static let onAccent = Color("WatchOnAccent", bundle: .module)
+    public static let success = Color("WatchSuccess", bundle: .module)
+    public static let warning = Color("WatchWarning", bundle: .module)
+    public static let danger = Color("WatchDanger", bundle: .module)
 }

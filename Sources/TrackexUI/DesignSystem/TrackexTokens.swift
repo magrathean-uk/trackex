@@ -140,15 +140,6 @@ public enum TrackexType {
     public static let bannerBody = Font.caption
     /// Watch state glyph. title2 semibold.
     public static let watchGlyph = Font.system(.title2, weight: .semibold)
-    /// Watch state word. title3 semibold.
-    public static let watchState = Font.system(.title3, weight: .semibold)
-    /// Watch caption line, tabular.
-    public static let watchCaption = Font.caption.monospacedDigit()
-    /// Watch control label. body semibold.
-    public static let watchControl = Font.system(.body, weight: .semibold)
-    /// Watch pilot state line. The plain headline text style. Only DesignSystemTests uses it: the visible state word
-    /// uses `watchState`, and the long-press diagnostics list uses `pilotDetail`.
-    public static let pilotState = Font.headline
-    /// Watch pilot detail in the diagnostics list (`WatchDiagnosticsView`).
-    public static let pilotDetail = Font.caption
+    // The Watch's state word, caption, control and diagnostics use magra type (`MagraType.section`, `caption`,
+    // `bodyEmphasized`) through the watchOS mirror; only the glyph size is Trackex's own.
 }

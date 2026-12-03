@@ -38,11 +38,6 @@ import Testing
         }
     }
 
-    @Test func pilotTypeTokensKeepThePlainTextStyles() {
-        #expect(TrackexType.pilotState == Font.headline)
-        #expect(TrackexType.pilotDetail == Font.caption)
-    }
-
     @Test func typeTokensMatchTheDesignTable() {
         let tabular: [(Font, Font)] = [
             (TrackexType.heroMetric, .system(.title, weight: .semibold)),
@@ -52,8 +47,7 @@ import Testing
             (TrackexType.mapPill, .system(.subheadline, weight: .semibold)),
             (TrackexType.mapPillDetail, .system(.caption, weight: .medium)),
             (TrackexType.stripLabel, .system(.caption, weight: .semibold)),
-            (TrackexType.axisLabel, .system(.caption, weight: .medium)),
-            (TrackexType.watchCaption, .caption)
+            (TrackexType.axisLabel, .system(.caption, weight: .medium))
         ]
         for (token, base) in tabular {
             #expect(token == base.monospacedDigit())
@@ -63,8 +57,6 @@ import Testing
             (TrackexType.bannerTitle, .system(.subheadline, weight: .semibold)),
             (TrackexType.bannerBody, .caption),
             (TrackexType.watchGlyph, .system(.title2, weight: .semibold)),
-            (TrackexType.watchState, .system(.title3, weight: .semibold)),
-            (TrackexType.watchControl, .system(.body, weight: .semibold)),
             (TrackexType.footnote, .system(.caption, weight: .medium))
         ]
         for (token, expected) in plain { #expect(token == expected) }
@@ -143,6 +135,15 @@ import Testing
         Swatch(.statusPending, "StatusPending", 0xF4C452, 1, light: 0x755000),  // magra-allow: raw-value asset under test
         Swatch(.statusError, "StatusError", 0xFF6159, 1, light: 0xB2222A),  // magra-allow: raw-value asset under test
         Swatch(.statusOK, "StatusOK", 0x5FD49B, 1, light: 0x16623A),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.ground, "WatchGround", 0x000000, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.card, "WatchCard", 0x1C1C1E, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.well, "WatchWell", 0x2C2C2E, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.text2, "WatchText2", 0xB5C0CE, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.text3, "WatchText3", 0x8996A7, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.onAccent, "WatchOnAccent", 0x000000, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.success, "WatchSuccess", 0x5BD88A, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.warning, "WatchWarning", 0xFFB847, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.danger, "WatchDanger", 0xFF736B, 1),  // magra-allow: raw-value asset under test
         Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),  // magra-allow: raw-value asset under test
         Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),  // magra-allow: raw-value asset under test
         Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),  // magra-allow: raw-value asset under test

@@ -26,13 +26,13 @@ struct WatchDiagnosticsView: View {
                 Text(tracker.policy.state == .zoneSleep ? "GPS sleeping in zone" : "GPS outside zone sleep")
             }
             Section("Logs") {
-                Button("Export logs to phone") { tracker.exportLogs() }
+                Button("Export Logs") { tracker.exportLogs() }
                 if let status = tracker.logExportStatus { Text(status) }
             }
         }
-        .font(TrackexType.pilotDetail)
-        .foregroundStyle(Color.textPrimary)
-        .tint(.trackexAccent)
+        .font(MagraType.caption)
+        .foregroundStyle(WatchColorRoles.text)
+        .tint(WatchColorRoles.accent)
         .navigationTitle("Diagnostics")
     }
 }

@@ -125,11 +125,8 @@ SF Pro (the system font) only, always a text style so Dynamic Type works. Every 
 | `bannerTitle` | subheadline semibold | compact state titles |
 | `bannerBody` | caption | state explanations |
 | `watchGlyph` | title2 semibold | new: watch state glyph |
-| `watchState` | title3 semibold | new: watch state word |
-| `watchCaption` | caption, tabular | Watch caption line |
-| `watchControl` | body semibold | new: watch control label |
 
-Widget and complication text uses `watchState` (rectangular title), `watchCaption` and the system defaults for inline and corner slots.
+The Watch state word, caption and control use magra type through the watchOS mirror (`MagraType.section`, `caption` with tabular digits, `bodyEmphasized`). Complication text uses `MagraType.cardTitle` (rectangular title), `MagraType.footnote` and the system defaults for inline and corner slots.
 
 ## Space, shape and motion
 
@@ -159,7 +156,7 @@ Reference the magra-v1 Apple app leg and design kit at Magrathean source `98c3d5
 |---|---|---|
 | Ground, card, well and label | `surfaceBase`, `surfaceRaised`, `surfaceControl`, `textPrimary`, `textSecondary` | The asset catalogue holds the default light and explicit dark variants. `TabView`, system sheets and alerts use Apple rendering. |
 | Product accent, on-accent, danger | `trackexAccent`, `onFill`, `trackexActionInk`, `statusError`, `onErrorFill` | Amber primary action, readable plain action and a separate filled danger pairing. The map and speed key keep the established geographic palette. |
-| Captions and helper text at 12 pt | `TrackexType.caption`, `footnote`, `stripLabel`, `bannerBody`, `watchCaption` | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
+| Captions and helper text at 12 pt | `TrackexType.caption`, `footnote`, `stripLabel`, `bannerBody`, `MagraType.caption` on the Watch | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
 | 4 pt grid, 10 pt corner, 44 pt target, 48 pt action | `TrackexSpace`, `MagraRadius.card`, `MagraLayout.minimumTapTarget` and `MagraLayout.buttonHeight` | Welcome and Watch use the shared app corner. System map offsets, chart strokes and the Map legend's 16 pt floating shape have their own roles. |
 | Acknowledge, swap, value and reduced motion | `TrackexMotionDuration`, `TrackexMotion` | Keep the native interaction curves for existing actions and the 120 ms fade for Reduce Motion. |
 
@@ -313,29 +310,29 @@ Save the current page and reconcile it with live permissions, pairing, zones and
 
 ### Watch app
 
-Below the system clock, use the 49 mm Ultra 2 safe area, 12 pt horizontal insets and `surfaceBase`. Centre the glyph and word in a single baseline-aligned row, separated by 8 pt (`watch.state`). Use the table below for colour and action, with primary text for the secondary-tone word. In pilot builds, preserve the one-second hold on the state for diagnostics and expose it as a VoiceOver custom action. Give that gesture a minimum 44 pt target. Allow 8 pt before the captions and at least 8 pt before the bottom control. At default text size all content fits on one screen. If the state does not fit alongside the glyph, wrap the word then stack the glyph above it. Let both captions and the button label grow; use a single Crown-scrollable column when the full content exceeds the safe height. Keep the control in the scroll content in that case. Avoid forced single lines and scale-to-fit.
+Below the system clock, use the 49 mm Ultra 2 safe area, 12 pt horizontal insets and the magra Watch ground (`WatchColorRoles.ground`, OLED black). The Watch is always dark and uses magra's dark roles (`WatchColorRoles`: text, text2, well, accent, onAccent, success, warning, danger, in the Watch* colour sets) and the `MagraType`/`MagraSpace` mirror. The state word is `MagraType.section`. Centre the glyph and word in a single baseline-aligned row, separated by 8 pt (`watch.state`). Use the table below for colour and action, with primary text for the secondary-tone word. In pilot builds, preserve the one-second hold on the state for diagnostics and expose it as a VoiceOver custom action. Give that gesture a minimum 44 pt target. Allow 8 pt before the captions and at least 8 pt before the bottom control. At default text size all content fits on one screen. If the state does not fit alongside the glyph, wrap the word then stack the glyph above it. Let both captions and the button label grow; use a single Crown-scrollable column when the full content exceeds the safe height. Keep the control in the scroll content in that case. Avoid forced single lines and scale-to-fit.
 
-- One caption (`watchCaption`, `textSecondary`), two short lines: the phone and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space. The phone line claims only what the watch knows: "Phone with you" (a recent heartbeat), "Checking for phone" (the watch has asked the phone and waits for its answer), "Phone is elsewhere" (A is tracking after taking over and the phone is in touch again, but has not been heard from since the takeover, for example after it answered from far away; until a heartbeat from after the takeover), "Phone left behind" (A is tracking because the phone is out of touch), "No word from phone since 10:42" or "No word from phone" (quiet while the watch is not tracking: the phone may be in the next room). When the watch cannot record, the line is the fix instead: "Allow location in Settings", "Choose Always for background tracking" or "Turn on Precise Location".
-- One full-width control with the 10 pt continuous corner at the bottom (`watch.control`, at least 44 pt high, outlined with primary text in Always On) (`watchControl`): Stop on `surfaceControl` with `textPrimary`; "Turn on tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `trackexAccent` with `onFill`; Re-arm on `statusError` with `onErrorFill`.
+- One caption (`MagraType.caption` with tabular digits, `text2`), two short lines: the phone and the handover ("312 waiting · last 10:42", or "All handed over · 10:42", or "Never handed over"). This keeps the four facts M04-T04 requires in the least space. The phone line claims only what the watch knows: "Phone with you" (a recent heartbeat), "Checking for phone" (the watch has asked the phone and waits for its answer), "Phone is elsewhere" (A is tracking after taking over and the phone is in touch again, but has not been heard from since the takeover, for example after it answered from far away; until a heartbeat from after the takeover), "Phone left behind" (A is tracking because the phone is out of touch), "No word from phone since 10:42" or "No word from phone" (quiet while the watch is not tracking: the phone may be in the next room). When the watch cannot record, the line is the fix instead: "Allow location in Settings", "Choose Always for background tracking" or "Turn on Precise Location".
+- One full-width control with the 10 pt continuous corner at the bottom (`watch.control`, at least 44 pt high, outlined in `text2` with `text` in Always On) (`MagraType.bodyEmphasized`): Stop on `well` with `text`; "Turn On Tracking" (starting under B, arming under A, the same name as the Action button shortcut and the nudge notification) on `accent` with `onAccent`; Re-arm on `danger` with `onAccent`.
 
 | state | glyph | colour | word | control |
 |---|---|---|---|---|
-| full | `location.fill` | `trackexAccent` | Tracking | Stop |
-| zoneSleep | `moon.fill` | `trackexAccent` | In a zone | Stop |
-| dormant (A, normal) | `location` | `textSecondary` | Armed | Stop |
-| idle (B, normal) | `location` | `textSecondary` | Idle | Turn on tracking |
-| idle (A) | `location.slash` | `statusPending` | Not armed | Turn on tracking |
-| stopped | `location.slash` | `textSecondary` | Stopped | Turn on tracking |
-| blocked (armed or tracking, location off, While Using only, or not precise) | `location.slash` | `statusError` | Location off, Location limited or Precise off | Stop |
-| needsReArm | `exclamationmark.circle.fill` | `statusError` | Re-arm | Re-arm |
+| full | `location.fill` | `accent` | Tracking | Stop |
+| zoneSleep | `moon.fill` | `accent` | In a zone | Stop |
+| dormant (A, normal) | `location` | `text2` | Armed | Stop |
+| idle (B, normal) | `location` | `text2` | Idle | Turn On Tracking |
+| idle (A) | `location.slash` | `warning` | Not armed | Turn On Tracking |
+| stopped | `location.slash` | `text2` | Stopped | Turn On Tracking |
+| blocked (armed or tracking, location off, While Using only, or not precise) | `location.slash` | `danger` | Location off, Location limited or Precise off | Stop |
+| needsReArm | `exclamationmark.circle.fill` | `danger` | Re-arm | Re-arm |
 
 ### Complication
 
-Glyph first: the glyph shapes from the watch table carry the state, so the complication still reads when Wayfinder's night mode tints everything red. The glyph is `widgetAccentable`; its tint is the state colour (normally `trackexAccent`, `statusError` for re-arm).
+Glyph first: the glyph shapes from the watch table carry the state, so the complication still reads when Wayfinder's night mode tints everything red. The glyph is `widgetAccentable`; its tint is the state colour (normally `accent`, `danger` for re-arm).
 
 - **Circular**: the glyph alone, large.
 - **Corner**: the glyph, with a curved label of the waiting count when points wait, otherwise the state word.
-- **Rectangular**: glyph and state word on the first line (`watchState`), a second line only when there is something to act on: the fix when the watch cannot record ("Allow location in Settings", "Choose Always", "Turn on Precise Location"), "Tap to restore tracking" after a restart under A, or "312 waiting". It never repeats the phone line.
+- **Rectangular**: glyph and state word on the first line (`MagraType.cardTitle`), a second line only when there is something to act on: the fix when the watch cannot record ("Allow location in Settings", "Choose Always", "Turn on Precise Location"), "Tap to restore tracking" after a restart under A, or "312 waiting". It never repeats the phone line.
 - **Inline**: "Trackex · Tracking".
 - **After a restart** the complication looks again about every 15 minutes, without the app running. Under A an armed or tracking state from an earlier boot reads "Re-arm"; under B a tracking state from an earlier boot reads "Idle", because nothing needs re-arming and nothing is recording. A boot time that moves while the app runs is a clock correction and is adopted, not shown as a restart.
 - Tap opens the app as now.
