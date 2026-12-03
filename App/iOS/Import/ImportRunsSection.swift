@@ -80,7 +80,7 @@ struct ImportRunsSection: View {
     private func detail(_ run: ImportRun) -> String {
         let days = run.firstDay == run.lastDay
             ? DaysText.shortDate(run.firstDay) : "\(DaysText.shortDate(run.firstDay)) to \(DaysText.shortDate(run.lastDay))"
-        let created = run.created.formatted(.dateTime.day().month(.abbreviated).year())
+        let created = run.created.formatted(.dateTime.day().month(.abbreviated).year().hour().minute())
         return "\(days). Imported \(created)"
     }
 

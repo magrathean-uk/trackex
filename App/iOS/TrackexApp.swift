@@ -43,15 +43,18 @@ private struct LaunchGate: View {
             RootView(model: model)
         } else if launcher.updatingHistory {
             gate {
-                MagraEmptyState(
-                    LaunchGateText.updatingTitle, message: LaunchGateText.updatingDetail, icon: .history)
+                VStack(spacing: MagraSpace.m) {
+                    MagraEmptyState(
+                        LaunchGateText.updatingTitle, message: LaunchGateText.updatingDetail, icon: .history)
+                    ProgressView()
+                }
             }
         } else if launcher.buildFailed {
             gate {
                 MagraErrorState(LaunchGateText.title, message: LaunchGateText.detail) { launcher.tryAgain() }
             }
         } else {
-            MagraColor.ground.ignoresSafeArea()
+            MagraColor.ground.ignoresSafeArea().overlay { ProgressView() }
         }
     }
 

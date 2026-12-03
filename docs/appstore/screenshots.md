@@ -1,6 +1,6 @@
 # App Store screenshots
 
-The screenshots are native simulator captures of the sample data a customer reaches with "Try with sample data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The pictures are binary output and stay out of git.
+The screenshots are native simulator captures of the sample data a customer reaches with "Try with Sample Data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The pictures are binary output and stay out of git.
 
 ## Scenes
 
@@ -81,7 +81,7 @@ sample-routes.txt
       "build": "1.0 (18), Debug",
       "commit": "e8a4539",
       "simulator": {"device": "iPhone 17 Pro Max", "runtime": "iOS-27-2"},
-      "source": "simulator capture of the sample data reached through Try with sample data"
+      "source": "simulator capture of the sample data reached through Try with Sample Data"
     }
   ]
 }

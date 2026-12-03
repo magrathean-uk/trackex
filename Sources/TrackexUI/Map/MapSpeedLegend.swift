@@ -46,6 +46,8 @@ public struct MapSpeedLegend: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: maximumWidth, alignment: .leading)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // The band colours are drawn for the always-dark map, so the key stays dark in light appearance too.
+        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.speedLegend")
     }
@@ -112,6 +114,23 @@ public struct MapSpeedLegend: View {
     nonisolated static func spokenScale(locale: Locale) -> String {
         let bands = SpeedBand.allCases.map { "\($0.name) \(SpeedBandRows.rangeSpoken($0, locale: locale))" }
         return "Typical speeds: " + bands.joined(separator: ", ") + ". Amber: no speed recorded."
+    }
+}
+
+/// The strip and the band rows on a dark map-coloured well, for cards outside the map (Day details): the band
+/// colours only read against the dark cartography they label, whatever the system appearance.
+public struct SpeedBandKeyWell: View {
+    public init() {}
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            SpeedBandScale()
+            SpeedBandRows()
+        }
+        .padding(MagraSpace.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .environment(\.colorScheme, .dark)
     }
 }
 

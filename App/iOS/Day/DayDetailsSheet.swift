@@ -113,8 +113,7 @@ struct DayDetailsSheet: View {
                     .font(TrackexType.stripLabel).foregroundStyle(MagraColor.text2)
                     TrackexSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
                     // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
-                    SpeedBandScale()
-                    SpeedBandRows()
+                    SpeedBandKeyWell()
                 } else {
                     Text("No speed was recorded for this day.")
                         .font(MagraType.body).foregroundStyle(MagraColor.text2)

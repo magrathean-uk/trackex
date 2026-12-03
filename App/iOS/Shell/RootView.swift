@@ -10,7 +10,7 @@ struct RootView: View {
     var body: some View {
         switch model.router.route {
         case .loading:
-            MagraColor.ground.ignoresSafeArea()
+            MagraColor.ground.ignoresSafeArea().overlay { ProgressView() }
         case .onboarding:
             NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:

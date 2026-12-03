@@ -48,7 +48,7 @@ ZONES
 Mark places such as home and work as zones. Points inside them are removed on your devices before anything is uploaded.
 
 TRY IT FIRST
-No hub yet? Tap "Try with sample data" on the first screen to explore a fictional history before you set anything up.
+No hub yet? Tap "Try with Sample Data" on the first screen to explore a fictional history before you set anything up.
 
 PRIVACY
 No accounts, no analytics, no advertising, no tracking. Location and Health data go only to the hub you run.
