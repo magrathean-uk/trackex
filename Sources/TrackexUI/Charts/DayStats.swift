@@ -113,12 +113,12 @@ public enum DayRoute {
         return duration > 0 ? distance / duration : nil
     }
 
-    /// The speed band (`TTRoute.band(for:)`) of an edge's speed (distance over time, else the end point's
+    /// The speed band (`TrackexRoute.band(for:)`) of an edge's speed (distance over time, else the end point's
     /// reported speed); nil when neither is known.
     static func speedBand(from a: Point, to b: Point) -> SpeedBand? {
         let seconds = b.timestamp.timeIntervalSince(a.timestamp)
         let speed: Double? = seconds > 0 ? a.distance(to: b) / seconds : DisplayedPoints.plausibleSpeed(of: b)
-        return TTRoute.band(for: speed)
+        return TrackexRoute.band(for: speed)
     }
 }
 

@@ -30,7 +30,7 @@ public final class DayModel {
     public private(set) var points: [Point] = []
     public private(set) var stats = DayStats(points: [])
     public private(set) var lines: [TrackLine] = []
-    public private(set) var chart: TTSeriesCanvas.Model?
+    public private(set) var chart: TrackexSeriesCanvas.Model?
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
     public private(set) var purgedAreas: [PurgedArea] = []

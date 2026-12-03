@@ -121,7 +121,7 @@ final class TrackexMapZoomUITests: XCTestCase {
 
     /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels. The map under
     /// the veil is muted and dark with no points of interest, so none of its pixels is both; the route's five
-    /// speed bands (`TTRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
+    /// speed bands (`TrackexRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
     /// of the hue circle (B4 added a green and a lime), so no hue is ruled out.
     private func glowPixels(
         in screenshot: XCUIScreenshot, region: CGRect, excluding controls: [CGRect]

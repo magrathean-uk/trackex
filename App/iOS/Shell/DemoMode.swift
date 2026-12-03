@@ -17,7 +17,7 @@ import TrackexWatchSync
 /// an armed watch can record a real outing that would commit once sample data ends. The owner stops tracking on
 /// the watch first; its earlier history is untouched.
 ///
-/// The onboarding's "Try with sample data" (page 1, and the App Review path) runs
+/// The onboarding's "Try with Sample Data" (page 1, and the App Review path) runs
 /// `if await model.services.demo.enter() { model.finishOnboarding() }`; a false result means this phone already
 /// holds data or a pairing, or the watch is armed (`refusal` says which), and onboarding carries on. Settings'
 /// "Connect your own hub" calls `leave()`.
@@ -71,7 +71,7 @@ final class DemoMode {
         if isOn { resolveRoutes() }
     }
 
-    /// "Try with sample data": true once sample data is on. Refused (false) when the phone is paired, records
+    /// "Try with Sample Data": true once sample data is on. Refused (false) when the phone is paired, records
     /// or holds anything. Nothing is stopped: on a fresh phone nothing runs.
     @discardableResult
     func enter() async -> Bool {

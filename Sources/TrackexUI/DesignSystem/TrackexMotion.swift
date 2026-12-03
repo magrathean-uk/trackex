@@ -6,19 +6,19 @@ import SwiftUI
 /// across it. It never introduces content, never announces a screen, and never
 /// decorates a container.
 ///
-/// Every duration here resolves to `TTMotionDuration`. Feature code may not
+/// Every duration here resolves to `MagraDuration` (the kit ladder). Feature code may not
 /// construct an `Animation` — it calls one of these accessors. Reduce Motion
 /// resolves every state change to the same short opacity-safe fade.
-public enum TTMotion {
+public enum TrackexMotion {
     // Existing constant names, re-pointed onto the ladder. Names are kept because
     // call sites reference them; only the values collapse.
     /// Deliberately shorter than any ladder rung: this is the minimal fade
     /// substituted for users who asked for less motion, not a "fast" option.
-    public static let reduceMotionFadeDuration: Double = 0.12
-    public static let loadingStepDuration: Double = TTMotionDuration.acknowledge
-    public static let contentSwapDuration: Double = TTMotionDuration.swap
-    public static let flyoverEntryDuration: Double = TTMotionDuration.swap
-    public static let valueChangeDuration: Double = TTMotionDuration.value
+    public static let reduceMotionFadeDuration: Double = MagraDuration.reducedFade
+    public static let loadingStepDuration: Double = MagraDuration.acknowledge
+    public static let contentSwapDuration: Double = MagraDuration.swap
+    public static let flyoverEntryDuration: Double = MagraDuration.swap
+    public static let valueChangeDuration: Double = MagraDuration.value
 
     // The curve constants. These are the only bare `Animation` values in
     // the app; feature code routes through the policy methods below.
@@ -29,11 +29,11 @@ public enum TTMotion {
     // "no perceptible overshoot", NOT "no springs" — a blanket anti-spring rule
     // would be contradicted by this very line, and by Apple's own guidance that
     // springs are the right default for UI motion.
-    public static let acknowledgeCurve = Animation.easeOut(duration: TTMotionDuration.acknowledge)
-    public static let swapCurve = Animation.easeOut(duration: TTMotionDuration.swap)
-    public static let valueCurve = Animation.snappy(duration: TTMotionDuration.value)
+    public static let acknowledgeCurve = Animation.easeOut(duration: MagraDuration.acknowledge)
+    public static let swapCurve = Animation.easeOut(duration: MagraDuration.swap)
+    public static let valueCurve = Animation.snappy(duration: MagraDuration.value)
     /// A page slide: Apple's `.smooth` spring (no overshoot) at the VALUE rung, close to the system push.
-    public static let pageCurve = Animation.smooth(duration: TTMotionDuration.value)
+    public static let pageCurve = Animation.smooth(duration: MagraDuration.value)
 
     public static var fade: Animation {
         .easeOut(duration: reduceMotionFadeDuration)

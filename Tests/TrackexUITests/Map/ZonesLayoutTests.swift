@@ -21,10 +21,10 @@ struct ZonesLayoutTests {
     @Test("Add zone here sits above the panel and the map's Legal link")
     func addHereAboveThePanelAndAttribution() {
         let padding = ZonesLayout.addHereBottomPadding(
-            panelHeight: 120, mapHeight: seMap, top: seTop, bottom: 0, cellHeight: TTLayout.minimumTapTarget)
+            panelHeight: 120, mapHeight: seMap, top: seTop, bottom: 0, cellHeight: MagraLayout.minimumTapTarget)
         // The drawn capsule's foot is 4 pt above the cell's foot.
-        let capsuleFoot = padding + TTLayout.compactBarInset
-        #expect(capsuleFoot == 120 + TTLayout.mapAttributionClearance + TTSpace.s)
+        let capsuleFoot = padding + TrackexLayout.compactBarInset
+        #expect(capsuleFoot == 120 + TrackexLayout.mapAttributionClearance + MagraSpace.s)
     }
 
     @Test("Add zone here never goes behind the bar, at any panel height or cell height", arguments: [
@@ -33,8 +33,8 @@ struct ZonesLayoutTests {
     func addHereStaysUnderTheBar(panelHeight: CGFloat, cellHeight: CGFloat) {
         let padding = ZonesLayout.addHereBottomPadding(
             panelHeight: panelHeight, mapHeight: seMap, top: seTop, bottom: 0, cellHeight: cellHeight)
-        let capsuleTop = seMap - padding - cellHeight + TTLayout.compactBarInset
-        #expect(capsuleTop >= seTop + TTSpace.s)
+        let capsuleTop = seMap - padding - cellHeight + TrackexLayout.compactBarInset
+        #expect(capsuleTop >= seTop + MagraSpace.s)
         #expect(padding >= 0)
     }
 }

@@ -17,6 +17,7 @@ let package = Package(
         .executable(name: "TrackexE2E", targets: ["TrackexE2E"])
     ],
     dependencies: [
+        .package(path: "magra/app/MagraUI"),
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.9.0"),
         .package(url: "https://github.com/vincentneo/CoreGPX", exact: "0.9.4")
     ],
@@ -33,7 +34,10 @@ let package = Package(
         .target(name: "TrackexImport", dependencies: [
             "TrackexCore", "TrackexStore", .product(name: "CoreGPX", package: "CoreGPX")
         ]),
-        .target(name: "TrackexUI", dependencies: ["TrackexCore"], resources: [.process("Resources")]),
+        // MagraUI (the adopted magra kit) supports iOS and macOS only; watchOS uses TrackexUI's token mirror.
+        .target(name: "TrackexUI", dependencies: [
+            "TrackexCore", .product(name: "MagraUI", package: "MagraUI", condition: .when(platforms: [.iOS, .macOS]))
+        ], resources: [.process("Resources")]),
         .executableTarget(name: "TrackexE2E", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
         .testTarget(name: "TrackexCoreTests", dependencies: ["TrackexCore"]),
         .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),

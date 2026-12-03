@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import Trackex
 
-/// The first-run flow (docs/design/DESIGN.md, "First run"): eight pages, Back on 2 to 7, "Set up later" on 4 and
+/// The first-run flow (docs/design/DESIGN.md, "First run"): eight pages, Back on 2 to 7, "Set Up Later" on 4 and
 /// 5, "Already paired" on a Back to Connect, the saved page reconciled with the live facts on resume.
 @Suite struct OnboardingFlowStateTests {
     private let fresh = OnboardingFacts(locationAnswered: false, paired: false, zonesSettled: false, healthAvailable: true)

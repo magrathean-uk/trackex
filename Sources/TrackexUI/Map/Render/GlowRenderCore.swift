@@ -37,7 +37,7 @@ public struct GlowRenderCore: GlowRendering {
 
         let device = context.convertToUserSpace(CGSize(width: 1, height: 1))
         let minimumStep = Self.minimumStepPixels * min(abs(device.width), abs(device.height))
-        let haloReach = style.lineWidth * TTRoute.haloWidthFactor / 2 + minimumStep
+        let haloReach = style.lineWidth * TrackexRoute.haloWidthFactor / 2 + minimumStep
         let visible = bounds.insetBy(dx: -haloReach, dy: -haloReach)
 
         for track in tracks {
@@ -49,11 +49,11 @@ public struct GlowRenderCore: GlowRendering {
                 }
                 guard !path.isEmpty else { continue }
                 let colour = Self.colour(for: line)
-                let alpha = TTRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
+                let alpha = TrackexRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
                 // A wide faint halo under a narrow core gives the glow.
                 stroke(
-                    path, width: style.lineWidth * TTRoute.haloWidthFactor, colour: colour,
-                    alpha: alpha * TTRoute.haloAlpha, in: context)
+                    path, width: style.lineWidth * TrackexRoute.haloWidthFactor, colour: colour,
+                    alpha: alpha * TrackexRoute.haloAlpha, in: context)
                 stroke(path, width: style.lineWidth, colour: colour, alpha: alpha, in: context)
             }
         }
@@ -135,9 +135,9 @@ public struct GlowRenderCore: GlowRendering {
         return pieces
     }
 
-    /// The colour of a line: its mean speed's band (`TTRoute.band(for:)`), or the amber glow colour when its
+    /// The colour of a line: its mean speed's band (`TrackexRoute.band(for:)`), or the amber glow colour when its
     /// speed is unknown.
     static func colour(for line: TrackLine) -> CGColor {
-        TTRoute.speedColour(line.meanSpeed)
+        TrackexRoute.speedColour(line.meanSpeed)
     }
 }

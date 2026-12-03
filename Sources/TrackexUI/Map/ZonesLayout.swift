@@ -24,8 +24,8 @@ public enum ZonesLayout {
     public static func addHereBottomPadding(
         panelHeight: CGFloat, mapHeight: CGFloat, top: CGFloat, bottom: CGFloat, cellHeight: CGFloat
     ) -> CGFloat {
-        let wanted = panelHeight + bottom + TTLayout.mapAttributionClearance + TTSpace.s - TTLayout.compactBarInset
-        let highest = mapHeight - top - TTSpace.s + TTLayout.compactBarInset - cellHeight
+        let wanted = panelHeight + bottom + TrackexLayout.mapAttributionClearance + MagraSpace.s - TrackexLayout.compactBarInset
+        let highest = mapHeight - top - MagraSpace.s + TrackexLayout.compactBarInset - cellHeight
         return max(0, min(wanted, highest))
     }
 }

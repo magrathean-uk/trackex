@@ -37,7 +37,7 @@ import TrackexCore
     }
 
     @Test func speedBinsMapToTheFiveSpeedBands() {
-        // B4: a bin's speed lands in the band of `TTRoute.band(for:)` away from the edges (7, 15, 35 and
+        // B4: a bin's speed lands in the band of `TrackexRoute.band(for:)` away from the edges (7, 15, 35 and
         // 90 km/h: 1.94, 4.17, 9.72 and 25 m/s).
         for (speed, band) in [(0.3, 0), (1.4, 0), (3.0, 1), (6.0, 2), (8.0, 2), (13.0, 3), (20.0, 3), (33.0, 4), (90.0, 4)] {
             #expect(RouteTileGeometry.band(ofBin: RouteTilePayload.speedBin(metresPerSecond: speed)) == band, "\(speed) m/s")
@@ -59,8 +59,8 @@ import TrackexCore
             RouteTileStroke(band: 0, visits: 1), RouteTileStroke(band: 0, visits: 2),
             RouteTileStroke(band: 3, visits: RouteTileStroke.maxVisits), RouteTileStroke(band: nil, visits: 3)
         ])
-        #expect(TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 2)
-            > TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 1))
+        #expect(TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 2)
+            > TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 1))
         // Without the split, and for a v1 tile, one glow stroke at one visit.
         #expect(Array(paths(tile, byBand: false).0.keys) == [RouteTileStroke(band: nil, visits: 1)])
         #expect(Array(paths(plainTile(key, [[10, 10, 20, 20]])).0.keys) == [RouteTileStroke(band: nil, visits: 1)])
@@ -164,7 +164,7 @@ import TrackexCore
         for (stroke, batches) in RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget) {
             context.setStrokeColor(RouteTileGeometry.colour(band: stroke.band))
             for path in batches {
-                for w in [width * TTRoute.haloWidthFactor, width] {
+                for w in [width * TrackexRoute.haloWidthFactor, width] {
                     context.setLineWidth(w)
                     context.addPath(path)
                     context.strokePath()

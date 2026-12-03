@@ -17,12 +17,12 @@ extension TrackexAppUITests {
         let sample = app.buttons["onboarding.sample"]
         XCTAssertTrue(sample.waitForExistence(timeout: 30), "Welcome is reachable at the largest text size")
         XCTAssertTrue(sample.isHittable)
-        XCTAssertEqual(primary.label, "Get started")
+        XCTAssertEqual(primary.label, "Get Started")
         XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
         designShot(app, "design-welcome-large-text-reduce-motion")
 
         primary.tap()
-        let allowLocation = NSPredicate(format: "label == %@", "Allow location")
+        let allowLocation = NSPredicate(format: "label == %@", "Allow Location")
         XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: allowLocation, evaluatedWith: primary)], timeout: 10), .completed)
         primary.tap()
         let denied = app.staticTexts.matching(identifier: "onboarding.title").firstMatch
@@ -49,7 +49,7 @@ extension TrackexAppUITests {
 
     /// Takes each first-run page shown ("Step N of 8" on `onboarding.progress`) with the pinned actions
     /// (`onboarding.primary`, `onboarding.secondary`) until the tab bar shows or two minutes pass: Tracking is
-    /// passed with "Continue anyway", so Location is never asked; Connect pastes the invitation into
+    /// passed with "Continue Anyway", so Location is never asked; Connect pastes the invitation into
     /// `onboarding.invitation`; page 7 settles the zones (none to restore) and skips Health; page 8 allows the
     /// stop alert. With `shots`, Welcome and Connect are attached. Returns whether it typed and the pages seen.
     func walkOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) -> (typed: Bool, seen: Set<Int>) {
@@ -85,13 +85,13 @@ extension TrackexAppUITests {
         switch step {
         case 1:
             let sample = app.buttons["onboarding.sample"]
-            XCTAssertEqual(sample.label, "Try with sample data")
+            XCTAssertEqual(sample.label, "Try with Sample Data")
             XCTAssertGreaterThanOrEqual(sample.frame.height, 44)
-            XCTAssertEqual(primary.label, "Get started")
+            XCTAssertEqual(primary.label, "Get Started")
             XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
             if primary.exists, primary.isEnabled { primary.tap() }
         case 2:
-            // "Continue anyway": the system Location prompt never shows.
+            // "Continue Anyway": the system Location prompt never shows.
             if secondary.exists { secondary.tap() }
         case 5 where !typed:
             typed = pasteInvitation(app, invite: invite, shots: shots)

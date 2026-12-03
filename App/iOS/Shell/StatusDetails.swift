@@ -13,7 +13,7 @@ struct StatusUploadDetail: View {
     var body: some View {
         let status = model.outboxStatus
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 StatusGroup(notes: [
                     model.hubUnreachable ? SyncText.hubUnreachable : nil,
                     (watchBatchesWaiting ?? 0) > 0 ? SyncText.watchWaitingNote : nil,
@@ -33,13 +33,12 @@ struct StatusUploadDetail: View {
                     heldBack(status)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle("Upload details")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .accessibilityIdentifier("settings.uploadDetail")
     }
 
@@ -47,7 +46,7 @@ struct StatusUploadDetail: View {
         StatusGroup(title: "Held back", notes: [SyncText.uploadNote(status)]) {
             StatusValueRow(
                 title: "Held back points", value: SyncText.count(status?.quarantinedPoints),
-                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil)
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? MagraColor.danger : nil)
             StatusDivider()
             StatusValueRow(title: "Held back operations", value: SyncText.operations(status?.quarantinedOperations))
             if let reason = SyncText.heldBackReason(status) {
@@ -55,12 +54,10 @@ struct StatusUploadDetail: View {
                 StatusValueRow(title: "Hub reason", value: reason, selectable: true)
             }
             StatusDivider()
-            Button("Send again") { Task { await model.sendHeldBackAgain() } }
-                .font(TTType.rowTitle)
-                .foregroundStyle(SyncText.canSendAgain(status) ? Color.trackexAccent : Color.textTertiary)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .padding(.horizontal, TTSpace.m)
-                .contentShape(Rectangle())
+            Button { Task { await model.sendHeldBackAgain() } } label: {
+                StatusActionLabel(title: "Send Again", enabled: SyncText.canSendAgain(status))
+            }
+                .buttonStyle(MagraPlainButtonStyle())
                 .disabled(!SyncText.canSendAgain(status))
                 .accessibilityLabel(SyncText.sendAgainLabel(status))
                 .accessibilityIdentifier("sync.sendAgain")
@@ -81,7 +78,7 @@ struct StatusHubDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 StatusGroup(notes: [pairingError]) {
                     StatusValueRow(title: "Address", value: SettingsText.hubAddress(model.router.pairing), selectable: true)
                     StatusDivider()
@@ -95,14 +92,9 @@ struct StatusHubDetail: View {
                             confirmPairAgain = true
                         }
                     } label: {
-                        Text(model.router.pairingLoss == .notPaired ? "Pair" : "Pair again")
-                            .font(TTType.rowTitle)
-                            .foregroundStyle(Color.trackexAccent)
-                            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                            .padding(.horizontal, TTSpace.m)
-                            .contentShape(Rectangle())
+                        StatusActionLabel(title: model.router.pairingLoss == .notPaired ? "Pair" : "Pair Again")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MagraPlainButtonStyle())
                     .accessibilityIdentifier("settings.pairAgain")
                     if model.router.isPaired {
                         StatusDivider()
@@ -113,16 +105,15 @@ struct StatusHubDetail: View {
                     connectionResult(connectionTest)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle("Hub")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .accessibilityIdentifier("settings.hubDetail")
         .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
-            Button("Pair again", role: .destructive) { Task { await pairAgain() } }
+            Button("Pair Again", role: .destructive) { Task { await pairAgain() } }
         } message: {
             Text("This removes the pairing from this iPhone only. Your history on the hub is not touched. "
                 + "You need a new invitation from the hub.")
@@ -143,14 +134,9 @@ struct StatusHubDetail: View {
             connectionTest = ConnectionTest(hub: model.services.hub)
             testRun += 1
         } label: {
-            Text("Test connection")
-                .font(TTType.rowTitle)
-                .foregroundStyle(testRunning ? Color.textTertiary : Color.trackexAccent)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .padding(.horizontal, TTSpace.m)
-                .contentShape(Rectangle())
+            StatusActionLabel(title: "Test Connection", enabled: !testRunning)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle())
         .disabled(testRunning)
         .accessibilityIdentifier("settings.testConnection")
     }
@@ -166,16 +152,16 @@ struct StatusHubDetail: View {
                 let state = test.states[check.rawValue]
                 StatusValueRow(
                     title: state == .passed ? check.passedTitle : check.title, value: state.summary,
-                    tint: Self.tint(state))
+                    tone: Self.tone(state))
             }
         }
         .accessibilityIdentifier("settings.connectionTest")
     }
 
-    private static func tint(_ state: ConnectionCheckState) -> Color? {
+    private static func tone(_ state: ConnectionCheckState) -> MagraStatus.Tone? {
         switch state {
-        case .failed: .statusError
-        case .passed: .statusOK
+        case .failed: .danger
+        case .passed: .success
         default: nil
         }
     }
@@ -186,62 +172,98 @@ struct StatusHubDetail: View {
     }
 }
 
-/// Rows on one raised surface, with an optional caption above and footnotes below.
+/// Rows in one card, under an optional section header, with footnotes below.
 struct StatusGroup<Content: View>: View {
     var title: String?
     var notes: [String?] = []
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            if let title { TTListSectionHeader(title) }
-            VStack(spacing: 0) { content }
-                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            if let title {
+                MagraSection(title) { card }
+            } else {
+                card
+            }
             ForEach(notes.compactMap { $0 }, id: \.self) { note in
                 Text(note)
-                    .font(TTType.footnote)
-                    .foregroundStyle(Color.textSecondary)
+                    .font(MagraType.footnote)
+                    .foregroundStyle(MagraColor.text2)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
+
+    private var card: some View {
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) { content }
+        }
+    }
 }
 
-/// A read-only title and value, side by side where they fit, the value under the title where they do not.
+/// The label of a text action row in a card: accent ink on a 44 pt row; text-2 while disabled.
+struct StatusActionLabel: View {
+    let title: String
+    var enabled = true
+    /// A destructive answer to a danger state takes the danger ink.
+    var destructive = false
+
+    var body: some View {
+        Text(title)
+            .font(MagraType.bodyEmphasized)
+            .foregroundStyle(ink)
+            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
+            .padding(.horizontal, MagraSpace.cardPadding)
+            .contentShape(Rectangle())
+    }
+
+    private var ink: AnyShapeStyle {
+        guard enabled else { return AnyShapeStyle(MagraColor.text2) }
+        return destructive ? AnyShapeStyle(MagraColor.danger) : AnyShapeStyle(.tint)
+    }
+}
+
+/// A read-only title and value, side by side where they fit, the value under the title where they do not. A
+/// tone turns the value into a status word.
 struct StatusValueRow: View {
     let title: String
     let value: String
     var tint: Color?
+    var tone: MagraStatus.Tone?
     var selectable = false
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
                 titleText
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
                 valueText.multilineTextAlignment(.trailing)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: MagraSpace.stack) {
                 titleText
                 valueText
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, TTSpace.m)
-        .padding(.vertical, TTSpace.s)
-        .frame(minHeight: TTLayout.minimumTapTarget)
+        .padding(.horizontal, MagraSpace.cardPadding)
+        .padding(.vertical, MagraSpace.s)
+        .frame(minHeight: MagraLayout.rowMinHeight)
         .accessibilityElement(children: .combine)
     }
 
     private var titleText: some View {
-        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
+        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var valueText: some View {
-        let text = Text(value)
-            .font(TTType.rowTitle.monospacedDigit())
-            .foregroundStyle(tint ?? Color.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-        if selectable { text.textSelection(.enabled) } else { text }
+        if let tone {
+            MagraStatus(value, tone: tone).fixedSize(horizontal: false, vertical: true)
+        } else {
+            let text = Text(value)
+                .font(MagraType.body.monospacedDigit())
+                .foregroundStyle(tint ?? MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            if selectable { text.textSelection(.enabled) } else { text }
+        }
     }
 }

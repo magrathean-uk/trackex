@@ -1,7 +1,7 @@
 import SwiftUI
 import TrackexUI
 
-/// The Pair card over the Map tab while the phone has no working pairing: after "Set up later" on first run
+/// The Pair card over the Map tab while the phone has no working pairing: after "Set Up Later" on first run
 /// (DESIGN.md, "First run": the map then shows its Pair card) and after a pairing was lost. Pair opens the
 /// pairing sheet; the card goes once the pairing works. Not in sample data, which has its own way to a hub.
 struct MapPairCard: View {
@@ -14,24 +14,24 @@ struct MapPairCard: View {
 
     var body: some View {
         if let loss = model.router.pairingLoss, Self.isShown(loss: loss, sampleData: DemoMode.isOnNow) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 Image(systemName: "link.badge.plus")
-                    .foregroundStyle(Color.statusPending)
+                    .foregroundStyle(MagraColor.warning)
                     .accessibilityHidden(true)
                 Text(loss.cardText)
-                    .font(TTType.bodyText)
-                    .foregroundStyle(Color.textPrimary)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button(loss == .notPaired ? "Pair" : "Pair again") { pairing = true }
-                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                Button(loss == .notPaired ? "Pair" : "Pair Again") { pairing = true }
+                    .buttonStyle(MagraSecondaryButtonStyle())
                     .fixedSize()
                     .accessibilityIdentifier("map.pairCard.pair")
             }
-            .padding(TTSpace.cardPadding)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-            .padding(.horizontal, TTSpace.screenPadding)
-            .padding(.bottom, TTSpace.s)
+            .padding(MagraSpace.cardPadding)
+            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .padding(.horizontal, MagraSpace.screenPadding)
+            .padding(.bottom, MagraSpace.s)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("map.pairCard")
             .pairingSheet(isPresented: $pairing, model: model)

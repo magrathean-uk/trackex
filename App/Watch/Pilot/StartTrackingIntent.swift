@@ -5,7 +5,7 @@ import Foundation
 /// because a location session can only start in the foreground, and drives `WatchTracker`: it arms tracking,
 /// or re-arms it after a restart.
 struct StartTrackingIntent: AppIntent {
-    static let title: LocalizedStringResource = "Turn on tracking"
+    static let title: LocalizedStringResource = "Turn On Tracking"
     static let openAppWhenRun = true
 
     @MainActor
@@ -21,7 +21,7 @@ struct TrackexWatchShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: StartTrackingIntent(),
             phrases: ["Turn on tracking with \(.applicationName)", "Track with \(.applicationName)"],
-            shortTitle: "Turn on tracking",
+            shortTitle: "Turn On Tracking",
             systemImageName: "location.fill")
     }
 }

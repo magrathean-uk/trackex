@@ -19,12 +19,12 @@ struct HistoryFreshnessTests {
 
     @Test("The base-map veil is surfaceRaised at half opacity")
     func veil() throws {
-        let components = try #require(TTRoute.mapVeil.components)
+        let components = try #require(TrackexRoute.mapVeil.components)
         #expect(abs(components[0] - 0x13 / 255) < 0.001)
         #expect(abs(components[1] - 0x15 / 255) < 0.001)
         #expect(abs(components[2] - 0x18 / 255) < 0.001)
-        #expect(TTRoute.mapVeil.alpha == 0.5)
-        #expect(TTOpacity.mapVeil == 0.5)
+        #expect(TrackexRoute.mapVeil.alpha == 0.5)
+        #expect(TrackexOpacity.mapVeil == 0.5)
         #expect(MKMapRectEqualToRect(MapVeilOverlay().boundingMapRect, .world))
         #expect(MapVeilPolygon.coordinates.count == 10)
         #expect(Set(MapVeilPolygon.coordinates.map(\.longitude)) == [-180, -90, 0, 90, 180])

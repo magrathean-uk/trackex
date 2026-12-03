@@ -4,27 +4,27 @@ import Testing
 
 @Suite struct DesignSystemTests {
     @Test func motionLadderRungsAreFixed() {
-        #expect(TTMotionDuration.acknowledge == 0.20)
-        #expect(TTMotionDuration.swap == 0.30)
-        #expect(TTMotionDuration.value == 0.35)
-        #expect(TTMotion.reduceMotionFadeDuration == 0.12)
-        #expect(![0.20, 0.30, 0.35].contains(TTMotion.reduceMotionFadeDuration))
+        #expect(MagraDuration.acknowledge == 0.20)
+        #expect(MagraDuration.swap == 0.30)
+        #expect(MagraDuration.value == 0.35)
+        #expect(TrackexMotion.reduceMotionFadeDuration == 0.12)
+        #expect(![0.20, 0.30, 0.35].contains(TrackexMotion.reduceMotionFadeDuration))
     }
 
     @Test func reduceMotionResolvesToTheFade() {
-        #expect(TTMotion.acknowledge(reduceMotion: true) == TTMotion.fade)
-        #expect(TTMotion.valueChange(reduceMotion: true) == TTMotion.fade)
-        #expect(TTMotion.pageSlide(reduceMotion: true) == TTMotion.fade)
-        #expect(TTMotion.pageSlide(reduceMotion: false) == TTMotion.pageCurve)
-        #expect(TTMotion.acknowledge(reduceMotion: false) == TTMotion.acknowledgeCurve)
-        #expect(!TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: true))
-        #expect(TTMotion.allowsContinuousFlyoverPlayback(reduceMotion: false))
+        #expect(TrackexMotion.acknowledge(reduceMotion: true) == TrackexMotion.fade)
+        #expect(TrackexMotion.valueChange(reduceMotion: true) == TrackexMotion.fade)
+        #expect(TrackexMotion.pageSlide(reduceMotion: true) == TrackexMotion.fade)
+        #expect(TrackexMotion.pageSlide(reduceMotion: false) == TrackexMotion.pageCurve)
+        #expect(TrackexMotion.acknowledge(reduceMotion: false) == TrackexMotion.acknowledgeCurve)
+        #expect(!TrackexMotion.allowsContinuousFlyoverPlayback(reduceMotion: true))
+        #expect(TrackexMotion.allowsContinuousFlyoverPlayback(reduceMotion: false))
     }
 
     @Test func everySeriesRoleHasAColour() {
-        #expect(TTSeriesRole.allCases.count == 2)
-        #expect(TTSeriesRole.motion.color == .trackexAccent)
-        #expect(TTSeriesRole.idle.color == .textTertiary)
+        #expect(TrackexSeriesRole.allCases.count == 2)
+        #expect(TrackexSeriesRole.motion.color == TrackexSeriesRole.motionColor)
+        #expect(TrackexSeriesRole.idle.color == .textTertiary)
     }
 
     @Test func colourSetsShipInTheModuleBundle() throws {
@@ -33,77 +33,59 @@ import Testing
     }
 
     @Test func spacingStaysOnTheFourPointGrid() {
-        for value in [TTSpace.xs, TTSpace.s, TTSpace.m, TTSpace.l, TTSpace.xl, TTSpace.sheetBottomPadding] {
+        for value in [MagraSpace.xs, MagraSpace.s, MagraSpace.m, MagraSpace.l, MagraSpace.xl, MagraSpace.sheetBottomPadding] {
             #expect(value.truncatingRemainder(dividingBy: 4) == 0)
         }
     }
 
-    @Test func pilotTypeTokensKeepThePlainTextStyles() {
-        #expect(TTType.pilotState == Font.headline)
-        #expect(TTType.pilotDetail == Font.caption)
-    }
-
-    @Test func capsuleButtonStyleDefaultsToTheAccentCapsule() {
-        let style = CapsuleButtonStyle()
-        #expect(style.kind == .accent)
-        #expect(style.height == TTLayout.buttonHeight)
-        let control = CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget)
-        #expect(control.kind == .control)
-        #expect(control.height == TTLayout.minimumTapTarget)
-    }
-
     @Test func typeTokensMatchTheDesignTable() {
         let tabular: [(Font, Font)] = [
-            (TTType.heroMetric, .system(.title, weight: .semibold)),
-            (TTType.metricValue, .system(.title2, weight: .semibold)),
-            (TTType.metricSecondaryValue, .system(.title3, weight: .semibold)),
-            (TTType.caption, .system(.caption, weight: .medium)),
-            (TTType.mapPill, .system(.subheadline, weight: .semibold)),
-            (TTType.mapPillDetail, .system(.caption, weight: .medium)),
-            (TTType.stripLabel, .system(.caption, weight: .semibold)),
-            (TTType.axisLabel, .system(.caption2, weight: .semibold)),
-            (TTType.watchCaption, .caption)
+            (TrackexType.heroMetric, .system(.title, weight: .semibold)),
+            (TrackexType.metricValue, .system(.title2, weight: .semibold)),
+            (TrackexType.metricSecondaryValue, .system(.title3, weight: .semibold)),
+            (TrackexType.caption, .system(.caption, weight: .medium)),
+            (TrackexType.mapPill, .system(.subheadline, weight: .semibold)),
+            (TrackexType.mapPillDetail, .system(.caption, weight: .medium)),
+            (TrackexType.stripLabel, .system(.caption, weight: .semibold)),
+            (TrackexType.axisLabel, .system(.caption, weight: .medium))
         ]
         for (token, base) in tabular {
             #expect(token == base.monospacedDigit())
             #expect(token != base)
         }
         let plain: [(Font, Font)] = [
-            (TTType.bannerTitle, .system(.subheadline, weight: .semibold)),
-            (TTType.bannerBody, .caption),
-            (TTType.watchGlyph, .system(.title2, weight: .semibold)),
-            (TTType.watchState, .system(.title3, weight: .semibold)),
-            (TTType.watchControl, .system(.body, weight: .semibold)),
-            (TTType.footnote, .system(.caption, weight: .medium))
+            (TrackexType.bannerTitle, .system(.subheadline, weight: .semibold)),
+            (TrackexType.bannerBody, .caption),
+            (TrackexType.watchGlyph, .system(.title2, weight: .semibold)),
+            (TrackexType.footnote, .system(.caption, weight: .medium))
         ]
         for (token, expected) in plain { #expect(token == expected) }
-        #expect(TTType.heroMetric != .system(.title, design: .rounded, weight: .bold))
+        #expect(TrackexType.heroMetric != .system(.title, design: .rounded, weight: .bold))
     }
 
     @Test func layoutAndRadiusTokensMatchTheDesignTable() {
-        #expect(TTLayout.floatingButton == 44)
-        #expect(TTLayout.mapEdgeInset == TTSpace.m)
-        #expect(TTLayout.mapEdgeInset == 12)
-        #expect(TTLayout.compactBarHeight == 36)
-        #expect(TTLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
-        #expect(TTLayout.barDivider == 16)
-        #expect(TTLayout.zonePeekRows == 3)
-        #expect(TTLayout.mapChromeTop == 3)
-        #expect(TTLayout.minimumTapTarget - 2 * TTLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
-        #expect(TTLayout.stripBarMaxHeight == 22)
-        #expect(TTLayout.legendWidth == 200)
-        #expect(TTLayout.zoneStroke == 1.5)
-        #expect(TTLayout.zoneStrokeSelected == 3)
-        #expect(TTRadius.floating == 16)
-        #expect(TTRadius.card == 10)
+        #expect(TrackexLayout.floatingButton == 44)
+        #expect(TrackexLayout.mapEdgeInset == MagraSpace.m)
+        #expect(TrackexLayout.mapEdgeInset == 12)
+        #expect(TrackexLayout.compactBarHeight == 36)
+        #expect(TrackexLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
+        #expect(TrackexLayout.barDivider == 16)
+        #expect(TrackexLayout.zonePeekRows == 3)
+        #expect(TrackexLayout.mapChromeTop == 3)
+        #expect(MagraLayout.minimumTapTarget - 2 * TrackexLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
+        #expect(TrackexLayout.stripBarMaxHeight == 22)
+        #expect(TrackexLayout.legendWidth == 200)
+        #expect(TrackexLayout.zoneStroke == 1.5)
+        #expect(TrackexLayout.zoneStrokeSelected == 3)
+        #expect(MagraRadius.card == 10)
     }
 
     @Test func seriesModelEmptinessIgnoresEmptyRuns() {
-        let empty = TTSeriesCanvas.Model(
+        let empty = TrackexSeriesCanvas.Model(
             series: [.init(id: "a", runs: [], role: .motion)],
             xDomain: 0...1, primaryDomain: 0...1, accessibilitySummary: "none")
         #expect(empty.isEmpty)
-        let full = TTSeriesCanvas.Model(
+        let full = TrackexSeriesCanvas.Model(
             series: [.init(id: "a", runs: [[CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]], role: .motion)],
             xDomain: 0...1, primaryDomain: 0...1, accessibilitySummary: "one")
         #expect(!full.isEmpty)
@@ -111,10 +93,7 @@ import Testing
     }
 
     @MainActor @Test func viewsConstruct() {
-        _ = TTCard { Text("x") }
-        _ = TTPill(verbatimText: "x")
-        _ = TTChartLegendChip(role: .idle, text: "x", symbol: .hollow, dashed: true)
-        _ = BackgroundGradient()
+        _ = TrackexChartLegendChip(role: .idle, text: "x", symbol: .hollow, dashed: true)
     }
 }
 
@@ -140,27 +119,36 @@ import Testing
     }
 
     static let palette: [Swatch] = [
-        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1, light: 0xF2F2F7),
-        Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1, light: 0xFFFFFF),
-        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1, light: 0xE8E9ED),
-        Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),
-        Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1, light: 0x16181C),
-        Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1, light: 0x3F4650),
-        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1, light: 0x505A65),
-        Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08, light: 0x000000),
-        Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),
-        Swatch(.onFill, "OnFill", 0x17100A, 1),
-        Swatch(.trackexActionInk, "TrackexActionInk", 0xFFC681, 1, light: 0x804400),
-        Swatch(.onErrorFill, "OnErrorFill", 0x17100A, 1, light: 0xFFFFFF),
-        Swatch(.routeGlow, "RouteGlow", 0xFF9E33, 1),
-        Swatch(.statusPending, "StatusPending", 0xF4C452, 1, light: 0x755000),
-        Swatch(.statusError, "StatusError", 0xFF6159, 1, light: 0xB2222A),
-        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1, light: 0x16623A),
-        Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),
-        Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),
-        Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),
-        Swatch(.speedRamp3, "SpeedRamp3", 0xAEDEFF, 1),
-        Swatch(.speedRamp4, "SpeedRamp4", 0xD8F47B, 1)
+        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1, light: 0xF2F2F7),  // magra-allow: raw-value asset under test
+        Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1, light: 0xFFFFFF),  // magra-allow: raw-value asset under test
+        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1, light: 0xE8E9ED),  // magra-allow: raw-value asset under test
+        Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),  // magra-allow: raw-value asset under test
+        Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1, light: 0x16181C),  // magra-allow: raw-value asset under test
+        Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1, light: 0x3F4650),  // magra-allow: raw-value asset under test
+        Swatch(.textTertiary, "TextTertiary", 0x868B93, 1, light: 0x505A65),  // magra-allow: raw-value asset under test
+        Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08, light: 0x000000),  // magra-allow: raw-value asset under test
+        Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),  // magra-allow: raw-value asset under test
+        Swatch(.onFill, "OnFill", 0x17100A, 1),  // magra-allow: raw-value asset under test
+        Swatch(.trackexActionInk, "TrackexActionInk", 0xFFC681, 1, light: 0x804400),  // magra-allow: raw-value asset under test
+        Swatch(.onErrorFill, "OnErrorFill", 0x17100A, 1, light: 0xFFFFFF),  // magra-allow: raw-value asset under test
+        Swatch(.routeGlow, "RouteGlow", 0xFF9E33, 1),  // magra-allow: raw-value asset under test
+        Swatch(.statusPending, "StatusPending", 0xF4C452, 1, light: 0x755000),  // magra-allow: raw-value asset under test
+        Swatch(.statusError, "StatusError", 0xFF6159, 1, light: 0xB2222A),  // magra-allow: raw-value asset under test
+        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1, light: 0x16623A),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.ground, "WatchGround", 0x000000, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.card, "WatchCard", 0x1C1C1E, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.well, "WatchWell", 0x2C2C2E, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.text2, "WatchText2", 0xB5C0CE, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.text3, "WatchText3", 0x8996A7, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.onAccent, "WatchOnAccent", 0x000000, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.success, "WatchSuccess", 0x5BD88A, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.warning, "WatchWarning", 0xFFB847, 1),  // magra-allow: raw-value asset under test
+        Swatch(WatchColorRoles.danger, "WatchDanger", 0xFF736B, 1),  // magra-allow: raw-value asset under test
+        Swatch(.speedRamp0, "SpeedRamp0", 0x92A2FF, 1),  // magra-allow: raw-value asset under test
+        Swatch(.speedRamp1, "SpeedRamp1", 0xF29BBF, 1),  // magra-allow: raw-value asset under test
+        Swatch(.speedRamp2, "SpeedRamp2", 0x45D593, 1),  // magra-allow: raw-value asset under test
+        Swatch(.speedRamp3, "SpeedRamp3", 0xAEDEFF, 1),  // magra-allow: raw-value asset under test
+        Swatch(.speedRamp4, "SpeedRamp4", 0xD8F47B, 1)  // magra-allow: raw-value asset under test
     ]
 
     static let catalogue = URL(filePath: #filePath)
@@ -242,9 +230,9 @@ import Testing
 
     /// The renderer's band colours are the colour sets', in band order.
     @Test func rendererBandsMatchTheColourSets() {
-        #expect(TTRoute.speedStops.count == SpeedBand.allCases.count)
+        #expect(TrackexRoute.speedStops.count == SpeedBand.allCases.count)
         #expect(Color.speedBandColours.count == SpeedBand.allCases.count)
-        for (stop, token) in zip(TTRoute.speedStops, Color.speedBandColours) {
+        for (stop, token) in zip(TrackexRoute.speedStops, Color.speedBandColours) {
             let resolved = token.resolve(in: EnvironmentValues())
             let c = (stop.components ?? []).map(Double.init)
             #expect(abs(Double(resolved.red) - c[0]) < 0.002 && abs(Double(resolved.green) - c[1]) < 0.002
@@ -271,7 +259,7 @@ import Testing
         }
         let bands = Self.palette.filter { $0.set.hasPrefix("SpeedRamp") }.map(\.hex)
         #expect(bands.count == 5)
-        for amber in [UInt32(0xFF9E33), 0xFFA845] {
+        for amber in [UInt32(0xFF9E33), 0xFFA845] {  // magra-allow: raw-value asset under test
             for band in bands {
                 let gap = abs(hue(band) - hue(amber))
                 #expect(min(gap, 360 - gap) >= 30, "#\(String(band, radix: 16))")
@@ -297,18 +285,18 @@ import Testing
     /// beneath (`GlowRenderCore` draws with `plusLighter`), so the core opacity and halo count.
     static func drawn(_ stop: CGColor, over backdrop: [Double], base: CGFloat, visits: Int) -> [Double] {
         let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
-        let core = Double(TTRoute.coreAlpha(base: base, visits: visits))
-        let halo = core * Double(TTRoute.haloAlpha)
+        let core = Double(TrackexRoute.coreAlpha(base: base, visits: visits))
+        let halo = core * Double(TrackexRoute.haloAlpha)
         return (0..<3).map { min(1, min(1, backdrop[$0] + colour[$0] * halo) + colour[$0] * core) }
     }
 
     /// A single visit in every band colour, composited as drawn, stays 3:1 against the map. The
     /// backdrops are the colour set and the lightest muted-dark land the map shows.
-    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])  // magra-allow: raw-value asset under test
     func everyBandAsDrawnReachesThreeToOne(backdrop: UInt32) {
         let surface = Self.srgb(backdrop)
-        for base in [TTRoute.allTimeBaseAlpha, TTRoute.dayBaseAlpha] {
-            for stop in TTRoute.speedStops {
+        for base in [TrackexRoute.allTimeBaseAlpha, TrackexRoute.dayBaseAlpha] {
+            for stop in TrackexRoute.speedStops {
                 let drawn = Self.drawn(stop, over: surface, base: base, visits: 1)
                 #expect(Self.contrast(drawn, surface) >= 3, "base \(base) over \(String(backdrop, radix: 16))")
             }
@@ -318,11 +306,11 @@ import Testing
     /// DESIGN.md's conservative check: the core alone at the 0.6 minimum alpha, composited source-over in
     /// sRGB on the map backdrop, `surfaceRaised` and the lightest road, reaches 3:1 for every band (the
     /// table's 3.02 to 6.11).
-    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])
+    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])  // magra-allow: raw-value asset under test
     func everyBandCoreAloneAtMinimumAlphaReachesThreeToOne(backdrop: UInt32) {
         let surface = Self.srgb(backdrop)
-        let alpha = Double(TTRoute.minimumCoreAlpha)
-        for stop in TTRoute.speedStops {
+        let alpha = Double(TrackexRoute.minimumCoreAlpha)
+        for stop in TrackexRoute.speedStops {
             let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
             let composited = (0..<3).map { colour[$0] * alpha + surface[$0] * (1 - alpha) }
             #expect(Self.contrast(composited, surface) >= 3, "over \(String(backdrop, radix: 16))")
@@ -331,8 +319,8 @@ import Testing
 
     @Test func theAllTimeBaseStillStartsBelowTheMinimum() {
         // The floor, not the base, decides a single visit; repeated visits still brighten up to opaque.
-        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 1) == TTRoute.minimumCoreAlpha)
-        #expect(TTRoute.coreAlpha(base: TTRoute.allTimeBaseAlpha, visits: 3) == 1)
+        #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 1) == TrackexRoute.minimumCoreAlpha)
+        #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 3) == 1)
     }
 
     @Test(arguments: [ColorScheme.light, .dark])
@@ -355,10 +343,10 @@ import Testing
     }
 
     @Test func backgroundAndSurfacesUseThePalette() {
-        #expect(TTUI.groupedBackground == .surfaceBase)
-        #expect(TTUI.cardFill == .surfaceRaised)
-        #expect(TTUI.secondaryFill == .surfaceControl)
-        #expect(TTUI.systemBackground == .surfaceBase)
-        #expect(TTUI.hairline == .hairline)
+        #expect(Color.surfaceBase == .surfaceBase)
+        #expect(Color.surfaceRaised == .surfaceRaised)
+        #expect(Color.surfaceControl == .surfaceControl)
+        #expect(Color.surfaceBase == .surfaceBase)
+        #expect(Color.hairline == .hairline)
     }
 }

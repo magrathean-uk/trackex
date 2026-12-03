@@ -113,7 +113,7 @@ struct OnboardingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private var reduceMotion: Bool { systemReduceMotion || UITestArguments.reducesMotion }
-    /// "Try with sample data" on Welcome: the shell's route into sample mode; false when it was refused (the
+    /// "Try with Sample Data" on Welcome: the shell's route into sample mode; false when it was refused (the
     /// phone is paired or holds data). Unset, the button does nothing.
     private let onTrySample: (@MainActor () async -> Bool)?
 
@@ -124,11 +124,13 @@ struct OnboardingView: View {
 
     var body: some View {
         ZStack {
-            Color.surfaceBase.ignoresSafeArea()
+            MagraColor.ground.ignoresSafeArea()
             if let flow = coordinator.flow {
                 pager(flow)
             } else {
-                ProgressView().tint(Color.trackexAccent)
+                MagraLoadingSwap(isLoading: true, height: MagraLayout.heroVisualHeight) { EmptyView() }
+                    .padding(MagraSpace.xl)
+                    .magraReadableColumn()
             }
         }
         .task { await coordinator.start() }
@@ -165,10 +167,10 @@ struct OnboardingView: View {
     /// A thin strip inside the page margin, so it never takes a tap meant for the page.
     private func edgeSwipe(_ back: @escaping @MainActor () -> Void) -> some View {
         Color.clear
-            .frame(width: TTSpace.l)
+            .frame(width: MagraSpace.l)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: TTSpace.s, coordinateSpace: .global)
+                DragGesture(minimumDistance: MagraSpace.s, coordinateSpace: .global)
                     .onChanged { value in
                         guard abs(value.translation.width) > abs(value.translation.height) else { return }
                         dragOffset = max(0, value.translation.width)

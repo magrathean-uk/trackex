@@ -80,28 +80,27 @@ struct OnboardingPage<Hero: View, Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.l) {
+            VStack(alignment: .leading, spacing: MagraSpace.l) {
                 hero
-                    .padding(.bottom, TTSpace.xs)
+                    .padding(.bottom, MagraSpace.xs)
                 Text(title)
-                    .font(TTType.pageTitle)
-                    .foregroundStyle(Color.textPrimary)
+                    .font(MagraType.sheetTitle)
+                    .foregroundStyle(MagraColor.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($headingFocused)
                     .accessibilityIdentifier("onboarding.title")
                 if let message {
                     Text(message)
-                        .font(TTType.bodyText)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.insight)
+                        .foregroundStyle(MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 content
             }
-            .frame(maxWidth: TTLayout.contentMaxWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, TTSpace.xl)
-            .padding(.vertical, TTSpace.xl)
+            .padding(.horizontal, MagraSpace.xl)
+            .padding(.vertical, MagraSpace.xl)
+            .magraReadableColumn()
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -110,11 +109,11 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { actions }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .toolbar(.hidden, for: .navigationBar)
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
-            try? await Task.sleep(for: TTDwell.confirmation)
+            try? await Task.sleep(for: MagraDuration.confirmation)
             headingFocused = true
         }
         // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
@@ -143,16 +142,16 @@ struct OnboardingPage<Hero: View, Content: View>: View {
 
     @ViewBuilder private var actions: some View {
         if primary != nil || secondary != nil {
-            VStack(spacing: TTSpace.xs) {
+            VStack(spacing: MagraSpace.xs) {
                 if let primary {
                     Button { run(primary) } label: {
                         Text(primary.title)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, TTSpace.l)
-                            .padding(.vertical, TTSpace.s)
+                            .padding(.horizontal, MagraSpace.l)
+                            .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(CapsuleButtonStyle(cornerRadius: TTRadius.card))
+                    .buttonStyle(MagraPrimaryButtonStyle())
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {
@@ -162,13 +161,13 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                 }
             }
             .disabled(busy)
-            .padding(.horizontal, TTSpace.xl)
-            .padding(.top, TTSpace.m)
-            .padding(.bottom, TTSpace.xs)
-            .frame(maxWidth: .infinity)
-            .background(Color.surfaceBase)
+            .padding(.horizontal, MagraSpace.xl)
+            .padding(.top, MagraSpace.m)
+            .padding(.bottom, MagraSpace.sheetBottomPadding)
+            .magraReadableColumn()
+            .background(MagraColor.ground)
             .overlay(alignment: .top) {
-                Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+                Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth).accessibilityHidden(true)
             }
         }
     }
@@ -210,15 +209,15 @@ struct OnboardingProgressBar: View {
     private static let height: CGFloat = 4
 
     var body: some View {
-        HStack(spacing: TTSpace.xs) {
+        HStack(spacing: MagraSpace.xs) {
             ForEach(1...max(1, progress.count), id: \.self) { segment in
                 Capsule()
-                    .fill(segment <= progress.index ? Color.trackexAccent : Color.surfaceControl)
+                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.well)
                     .frame(height: Self.height)
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
+        .animation(TrackexMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.accessibilityLabel)
         .accessibilityIdentifier("onboarding.progress")
@@ -233,12 +232,12 @@ struct OnboardingHeroTile: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TTType.heroSymbol)
-            .foregroundStyle(Color.trackexAccent)
+            .font(TrackexType.heroSymbol)
+            .foregroundStyle(.tint)
             .frame(width: tile, height: tile)
             .background(
-                Color.trackexAccent.opacity(TTOpacity.medium),
-                in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+                Color.accentColor.opacity(MagraOpacity.medium),
+                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -252,20 +251,18 @@ struct OnboardingFactGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    if index > 0 {
-                        Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        if index > 0 {
+                            Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
+                                .accessibilityHidden(true)
+                        }
+                        row
                     }
-                    row
                 }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
         }
     }
 }
@@ -277,10 +274,10 @@ enum OnboardingFactTone: Sendable {
 
     var color: Color {
         switch self {
-        case .accent: .trackexAccent
-        case .good: .statusOK
-        case .bad: .statusError
-        case .pending: .textTertiary
+        case .accent: .accentColor
+        case .good: MagraColor.success
+        case .bad: MagraColor.danger
+        case .pending: MagraColor.text3
         }
     }
 }
@@ -304,22 +301,22 @@ struct OnboardingFactRow<Accessory: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(TTType.label)
+                    .font(MagraType.label)
                     .foregroundStyle(tone.color)
-                    .frame(minWidth: TTSpace.xl)
+                    .frame(minWidth: MagraSpace.xl)
                     .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Text(title)
-                    .font(TTType.cardTitle)
-                    .foregroundStyle(Color.textPrimary)
+                    .font(MagraType.cardTitle)
+                    .foregroundStyle(MagraColor.text)
                 if let detail {
                     Text(detail)
-                        .font(TTType.footnote)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(MagraColor.text2)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -327,8 +324,8 @@ struct OnboardingFactRow<Accessory: View>: View {
             .accessibilityElement(children: .combine)
             accessory
         }
-        .padding(TTSpace.m)
-        .frame(minHeight: TTLayout.minimumTapTarget + TTSpace.m, alignment: .leading)
+        .padding(MagraSpace.m)
+        .frame(minHeight: MagraLayout.minimumTapTarget + MagraSpace.m, alignment: .leading)
     }
 }
 
@@ -354,14 +351,13 @@ struct OnboardingTextButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(TTType.label)
-                .foregroundStyle(Color.trackexAccent)
+                .font(MagraType.label)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraLinkButtonStyle())
         .accessibilityIdentifier(identifier ?? title)
     }
 }
@@ -371,17 +367,16 @@ struct OnboardingGlyph: View {
     let symbol: String
 
     private static let tile: CGFloat = 96
-    private static let tileRadius: CGFloat = 28
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TTType.heroSymbol)
+            .font(TrackexType.heroSymbol)
             .imageScale(.large)
-            .foregroundStyle(Color.trackexAccent)
+            .foregroundStyle(.tint)
             .frame(width: Self.tile, height: Self.tile)
             .background(
-                Color.trackexAccent.opacity(TTOpacity.tint),
-                in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
+                Color.accentColor.opacity(MagraOpacity.tint),
+                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
             )
             .accessibilityHidden(true)
     }

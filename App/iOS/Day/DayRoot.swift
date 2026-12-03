@@ -13,7 +13,8 @@ struct DayRoot: View {
         if let day = openedDay {
             DayScreen(day: day, environment: environment).id(day)
         } else {
-            ContentUnavailableView("No day selected", systemImage: "calendar")
+            MagraEmptyState("No day selected", message: "Choose a day from Days or the map.", icon: .calendar)
+                .padding(MagraSpace.screenPadding)
         }
     }
 }
@@ -76,24 +77,10 @@ struct DayMapScreen: View {
             }
             switch model.phase {
             case .loading:
-                ProgressView()
+                MagraLoadingSwap(isLoading: true, height: 96) { EmptyView() }
+                    .padding(.horizontal, MagraSpace.screenPadding)
             case let .failed(message):
-                ContentUnavailableView {
-                    if model.cacheCause == .recoveryHeld {
-                        Label("History is held", systemImage: "lock.shield")
-                    } else {
-                        Label("No day", systemImage: "calendar.badge.exclamationmark")
-                    }
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("Try again") { Task { await model.load() } }
-                    // Offline and never cached: the day can still be deleted by its date.
-                    if model.canDelete {
-                        Button("Delete this day", role: .destructive) { model.askToDelete() }
-                            .accessibilityIdentifier("day.delete.unread")
-                    }
-                }
+                failedPanel(message)
             case .ready:
                 if model.dayIsGone { deletedPanel }
             }
@@ -102,14 +89,14 @@ struct DayMapScreen: View {
         .overlay(alignment: .top) {
             DayBar(model: model, back: { dismiss() }, step: step)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapChromeTop)
+                .padding(.horizontal, TrackexLayout.mapEdgeInset)
+                .padding(.top, TrackexLayout.mapChromeTop)
         }
         .overlay(alignment: .bottomTrailing) {
             if model.phase == .ready, !model.dayIsGone { detailsButton }
         }
         .overlay(alignment: .bottomLeading) {
-            if DemoMode.isOnNow { SampleDataLabel().padding(TTLayout.mapEdgeInset) }
+            if DemoMode.isOnNow { SampleDataLabel().padding(TrackexLayout.mapEdgeInset) }
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
@@ -119,7 +106,7 @@ struct DayMapScreen: View {
                 }
                 .presentationDetents([.medium, .large], selection: $detailsDetent)
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color.surfaceBase)
+                .presentationBackground(MagraColor.ground)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         })
         // A day that could not be read (offline, never cached) has no details sheet: its "Delete this day"
@@ -170,10 +157,10 @@ struct DayMapScreen: View {
     /// The map's fitting insets: below the measured bar and above the safe bottom, with 12 pt clearance.
     private var chromeInsets: UIEdgeInsets {
         UIEdgeInsets(
-            top: safeArea.top + TTLayout.mapChromeTop + barHeight + DayLayout.clearance,
-            left: TTLayout.mapEdgeInset + DayLayout.clearance,
+            top: safeArea.top + TrackexLayout.mapChromeTop + barHeight + DayLayout.clearance,
+            left: TrackexLayout.mapEdgeInset + DayLayout.clearance,
             bottom: safeArea.bottom + DayLayout.clearance,
-            right: TTLayout.mapEdgeInset + DayLayout.clearance)
+            right: TrackexLayout.mapEdgeInset + DayLayout.clearance)
     }
 
     /// Records the sheet's height after it stops changing, so the map is fitted once per detent rather
@@ -194,32 +181,52 @@ struct DayMapScreen: View {
             showDetails = true
         } label: {
             Image(systemName: "chart.xyaxis.line")
-                .font(TTType.bodyText)
-                .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
-                .ttFloatingSurface(Circle())
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.text)
+                .frame(width: TrackexLayout.floatingButton, height: TrackexLayout.floatingButton)
+                .trackexFloatingSurface(Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Day details")
         .accessibilityIdentifier("day.details")
-        .padding(TTLayout.mapEdgeInset)
+        .padding(TrackexLayout.mapEdgeInset)
+    }
+
+    /// A day that could not be read: the kit's error card with Try Again, and, offline and never cached, the
+    /// day can still be deleted by its date.
+    private func failedPanel(_ message: String) -> some View {
+        VStack(spacing: MagraSpace.s) {
+            MagraErrorState(
+                model.cacheCause == .recoveryHeld ? "History is held" : "No day", message: message,
+                retry: { Task { await model.load() } })
+            if model.canDelete {
+                Button { model.askToDelete() } label: {
+                    Text("Delete this day").frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
+                }
+                .buttonStyle(MagraSecondaryButtonStyle())
+                .accessibilityIdentifier("day.delete.unread")
+            }
+        }
+        .padding(.horizontal, MagraSpace.screenPadding)
     }
 
     private var deletedPanel: some View {
-        VStack(spacing: TTSpace.l) {
-            Image(systemName: "trash").font(TTType.heroSymbol).foregroundStyle(Color.textSecondary)
-            Text("Day deleted from this phone").font(TTType.cardTitle)
-            if let banner = model.deletionBanner {
-                Text(banner)
-                    .font(TTType.bodyText)
-                    .foregroundStyle(model.deletion == .confirmed ? Color.statusOK : Color.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("day.deletion.status")
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Label("Day deleted from this phone", magra: .trash2).font(MagraType.cardTitle)
+                if let banner = model.deletionBanner {
+                    Text(banner)
+                        .font(MagraType.body)
+                        .foregroundStyle(model.deletion == .confirmed ? MagraColor.success : MagraColor.text2)
+                        .accessibilityIdentifier("day.deletion.status")
+                }
+                Button(origin.backTitle) { dismiss() }
+                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .padding(.top, MagraSpace.xs)
             }
-            Button(origin.backTitle) { dismiss() }.buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, TTSpace.l)
+        .padding(.horizontal, MagraSpace.screenPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -248,28 +255,28 @@ struct DayBar: View {
             }
             if model.phase == .ready, !model.dayIsGone {
                 summary
-                    .padding(.top, TTSpace.xs)
-                    .padding(.horizontal, TTSpace.s)
+                    .padding(.top, MagraSpace.xs)
+                    .padding(.horizontal, MagraSpace.s)
                 if model.fromCache {
                     let cause = model.cacheCause ?? .unreachable
                     Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
-                        .font(TTType.caption).foregroundStyle(Color.textSecondary)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, TTSpace.xs)
+                        .padding(.top, MagraSpace.xs)
                         .accessibilityIdentifier("day.cached")
                 }
                 if let banner = model.deletionBanner {
                     Text(banner)
-                        .font(TTType.caption).foregroundStyle(Color.statusError)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.danger)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, TTSpace.xs)
+                        .padding(.top, MagraSpace.xs)
                 }
             }
         }
-        .padding(.bottom, TTSpace.s)
+        .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity)
-        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -282,7 +289,7 @@ struct DayBar: View {
             stepButton(1)
             Spacer(minLength: 0)
             // The date is centred on the bar: the same width as Back, at the trailing edge.
-            Color.clear.frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+            Color.clear.frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .accessibilityHidden(true)
         }
     }
@@ -291,11 +298,11 @@ struct DayBar: View {
         VStack(spacing: 0) {
             date
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, TTSpace.m)
-                .padding(.top, TTSpace.s)
+                .padding(.horizontal, MagraSpace.m)
+                .padding(.top, MagraSpace.s)
             HStack(spacing: 0) {
                 backButton
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
                 stepButton(-1)
                 stepButton(1)
             }
@@ -303,9 +310,9 @@ struct DayBar: View {
     }
 
     private var date: some View {
-        Text(TTDateText.dayTitle(model.day))
-            .font(TTType.mapPill)
-            .foregroundStyle(Color.textPrimary)
+        Text(TrackexDateText.dayTitle(model.day))
+            .font(TrackexType.mapPill)
+            .foregroundStyle(MagraColor.text)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
             .accessibilityAddTraits(.isHeader)
@@ -315,9 +322,9 @@ struct DayBar: View {
     private var backButton: some View {
         Button(action: back) {
             Image(systemName: "arrow.left")
-                .font(TTType.bodyEmphasized)
-                .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+                .font(MagraType.bodyEmphasized)
+                .foregroundStyle(MagraColor.text)
+                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -331,9 +338,9 @@ struct DayBar: View {
             if let target { step(target) }
         } label: {
             Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(TTType.caption)
-                .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+                .font(TrackexType.caption)
+                .foregroundStyle(target == nil ? MagraColor.text3 : MagraColor.text)
+                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -351,7 +358,7 @@ struct DayBar: View {
                 summaryColumn(figures)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: TTSpace.xs) {
+                    HStack(spacing: MagraSpace.xs) {
                         ForEach(Array(figures.enumerated()), id: \.element.id) { index, figure in
                             if index > 0 {
                                 Text(verbatim: "\u{00B7}").accessibilityHidden(true)
@@ -364,8 +371,8 @@ struct DayBar: View {
                 }
             }
         }
-        .font(TTType.caption)
-        .foregroundStyle(Color.textSecondary)
+        .font(TrackexType.caption)
+        .foregroundStyle(MagraColor.text2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("day.summary")
     }
@@ -386,7 +393,7 @@ struct DayBar: View {
 
 /// Clearance kept between the fitted route and the chrome.
 private enum DayLayout {
-    static let clearance: CGFloat = TTSpace.m
+    static let clearance: CGFloat = MagraSpace.m
     /// The bar's height before it is measured.
     static let estimatedBarHeight: CGFloat = 72
 }

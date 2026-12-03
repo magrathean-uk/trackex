@@ -23,7 +23,7 @@ public struct MapSpeedLegend: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                withAnimation(TTMotion.animation(TTMotion.swapCurve, reduceMotion: reduceMotion)) { expanded.toggle() }
+                withAnimation(TrackexMotion.animation(TrackexMotion.swapCurve, reduceMotion: reduceMotion)) { expanded.toggle() }
             } label: {
                 header
             }
@@ -40,12 +40,12 @@ public struct MapSpeedLegend: View {
                 .transition(.opacity)
             }
         }
-        .padding(.horizontal, TTSpace.m)
-        .padding(.top, TTSpace.s)
-        .padding(.bottom, expanded ? TTSpace.m : TTSpace.xs)
+        .padding(.horizontal, MagraSpace.m)
+        .padding(.top, MagraSpace.s)
+        .padding(.bottom, expanded ? MagraSpace.m : MagraSpace.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: maximumWidth, alignment: .leading)
-        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.speedLegend")
     }
@@ -58,48 +58,48 @@ public struct MapSpeedLegend: View {
 
     /// The always-visible part, the whole of it one 44 pt button.
     private var header: some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: TTSpace.xs) {
+                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.xs) {
                         headerTitle.fixedSize()
                         headerUnit.fixedSize()
                     }
-                    VStack(alignment: .leading, spacing: TTSpace.xs) {
+                    VStack(alignment: .leading, spacing: MagraSpace.xs) {
                         headerTitle.fixedSize(horizontal: false, vertical: true)
                         headerUnit.fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                Spacer(minLength: TTSpace.xs)
+                Spacer(minLength: MagraSpace.xs)
                 Image(systemName: "chevron.up")
-                    .font(TTType.stripLabel)
-                    .foregroundStyle(Color.textSecondary)
+                    .font(TrackexType.stripLabel)
+                    .foregroundStyle(TrackexInk.text2)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
                     .accessibilityHidden(true)
             }
             SpeedBandScale()
         }
-        .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
         .contentShape(Rectangle())
     }
 
     private var headerTitle: some View {
-        Text("Route speed").font(TTType.mapPill).foregroundStyle(Color.textPrimary)
+        Text("Route speed").font(TrackexType.mapPill).foregroundStyle(TrackexInk.text)
     }
 
     private var headerUnit: some View {
-        Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+        Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TrackexType.caption).foregroundStyle(TrackexInk.text2)
     }
 
     private var keyBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(Color.hairline).frame(height: 1).padding(.top, TTSpace.xs)
+            Rectangle().fill(TrackexInk.hairline).frame(height: 1).padding(.top, MagraSpace.xs)
             SpeedBandRows()
             Text("Brighter routes have more visits.")
-                .font(TTType.footnote)
-                .foregroundStyle(Color.textSecondary)
+                .font(TrackexType.footnote)
+                .foregroundStyle(TrackexInk.text2)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, TTSpace.s)
+                .padding(.top, MagraSpace.s)
         }
     }
 
@@ -142,8 +142,8 @@ public struct SpeedBandScale: View {
                 }
             }
             .frame(height: tickRowHeight)
-            .font(TTType.stripLabel)
-            .foregroundStyle(Color.textSecondary)
+            .font(TrackexType.stripLabel)
+            .foregroundStyle(TrackexInk.text2)
         }
         .accessibilityHidden(true)
     }
@@ -156,7 +156,7 @@ public struct SpeedBandScale: View {
     /// The four band edges in the locale's road unit, whole numbers without the unit: 7, 15, 35, 90 km/h,
     /// or 4, 9, 22, 56 mph. Conversion and rounding are for display only; bands classify in m/s.
     nonisolated static func edgeLabels(locale: Locale) -> [String] {
-        TTRoute.bandEdges.map { edgeText($0, locale: locale) }
+        TrackexRoute.bandEdges.map { edgeText($0, locale: locale) }
     }
 
     nonisolated static func edgeText(_ metresPerSecond: Double, locale: Locale) -> String {
@@ -176,9 +176,9 @@ public struct SpeedBandRows: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Typical speeds")
-                .font(TTType.footnote)
-                .foregroundStyle(Color.textSecondary)
-                .padding(.vertical, TTSpace.s)
+                .font(TrackexType.footnote)
+                .foregroundStyle(TrackexInk.text2)
+                .padding(.vertical, MagraSpace.s)
             ForEach(SpeedBand.allCases, id: \.self) { band in
                 row(
                     glyph: Image(systemName: band.symbol).foregroundStyle(Color.speedBandColours[band.rawValue]),
@@ -190,29 +190,29 @@ public struct SpeedBandRows: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Amber line, no speed recorded")
         }
-        .font(TTType.label)
+        .font(MagraType.label)
     }
 
     @ViewBuilder
     private func row(glyph: some View, name: String, range: String?) -> some View {
         let lead = HStack(spacing: 10) {
             glyph.frame(width: glyphWidth)
-            Text(name).foregroundStyle(Color.textPrimary)
+            Text(name).foregroundStyle(TrackexInk.text)
         }
         Group {
             if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: TTSpace.xs) {
+                VStack(alignment: .leading, spacing: MagraSpace.xs) {
                     lead
                     if let range {
-                        Text(verbatim: range).foregroundStyle(Color.textSecondary).padding(.leading, glyphWidth + 10)
+                        Text(verbatim: range).foregroundStyle(TrackexInk.text2).padding(.leading, glyphWidth + 10)
                     }
                 }
-                .padding(.vertical, TTSpace.s)
+                .padding(.vertical, MagraSpace.s)
             } else {
-                HStack(spacing: TTSpace.s) {
+                HStack(spacing: MagraSpace.s) {
                     lead
-                    Spacer(minLength: TTSpace.s)
-                    if let range { Text(verbatim: range).foregroundStyle(Color.textSecondary).monospacedDigit() }
+                    Spacer(minLength: MagraSpace.s)
+                    if let range { Text(verbatim: range).foregroundStyle(TrackexInk.text2).monospacedDigit() }
                 }
             }
         }

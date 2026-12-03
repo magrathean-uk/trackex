@@ -98,52 +98,17 @@ struct ChooseDayScreen: View {
 struct ChooseDayRow: View {
     let day: DaySummary
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: TTSpace.s) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    // At accessibility sizes the distance goes under the date rather than squeezing it.
-                    VStack(alignment: .leading, spacing: 2) {
-                        date
-                        distance
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    date
-                    Spacer(minLength: TTSpace.s)
-                    distance
-                }
-                Image(systemName: "chevron.right")
-                    .font(TTType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.s)
-            .frame(minHeight: TTLayout.settingsRowMinHeight)
-            .contentShape(Rectangle())
+            MagraRow(DaysText.rowDate(day.date), value: Self.distance(day), showsChevron: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle(bleed: MagraSpace.cardPadding))
+        .padding(.horizontal, MagraSpace.cardPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.label(day))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("days.row")
-    }
-
-    private var date: some View {
-        Text(DaysText.rowDate(day.date))
-            .font(TTType.rowTitle)
-            .foregroundStyle(Color.textPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var distance: some View {
-        Text(Self.distance(day))
-            .font(TTType.label.monospacedDigit())
-            .foregroundStyle(Color.textSecondary)
-            .lineLimit(1)
     }
 
     /// The trailing figure: the distance, or "Updating" while an area deletion is unconfirmed.

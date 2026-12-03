@@ -63,72 +63,64 @@ struct WatchStatusScreen: View {
     }
 
     var body: some View {
-        Form {
-            if let status {
-                Section {
-                    row("State", status.stateText())
-                    row(WatchPhoneStatus.reportTitle, status.reportText())
-                    row(WatchPhoneStatus.heardTitle, status.heardText())
-                    row(WatchPhoneStatus.batchesTitle, status.batchesText)
-                } header: {
-                    TTListSectionHeader("Watch")
-                } footer: {
-                    Text(WatchPhoneStatus.batchesNote)
-                        .font(TTType.footnote)
-                        .foregroundStyle(Color.textTertiary)
-                }
-                if let line = status.staleLine() {
-                    Section {
-                        Label {
-                            Text(line)
-                                .font(TTType.rowTitle)
-                                .foregroundStyle(Color.textPrimary)
-                        } icon: {
-                            Image(systemName: "clock.badge.exclamationmark").foregroundStyle(Color.statusPending)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
+                if let status {
+                    readings(status)
+                    if let line = status.staleLine() {
+                        notice(line, symbol: "clock.badge.exclamationmark", tint: MagraColor.warning)
                     }
-                    .listRowBackground(Color.surfaceRaised)
-                }
-                if status.needsReArm {
-                    Section {
-                        Label {
-                            Text(WatchPhoneStatus.needsReArmLine)
-                                .font(TTType.rowTitle)
-                                .foregroundStyle(Color.textPrimary)
-                        } icon: {
-                            Image(systemName: status.glyph).foregroundStyle(Color.statusError)
-                        }
+                    if status.needsReArm {
+                        notice(WatchPhoneStatus.needsReArmLine, symbol: status.glyph, tint: MagraColor.danger)
                     }
-                    .listRowBackground(Color.surfaceRaised)
+                } else {
+                    MagraCard {
+                        Text(WatchPhoneStatus.noContact)
+                            .font(MagraType.body)
+                            .foregroundStyle(MagraColor.text2)
+                    }
                 }
-            } else {
-                Section {
-                    Text(WatchPhoneStatus.noContact)
-                        .font(TTType.rowTitle)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                .listRowBackground(Color.surfaceRaised)
             }
+            .magraTabPage()
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle("Watch")
-        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .task { await reload() }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             Task { @MainActor in await reload() }
         }
     }
 
-    private func row(_ title: String, _ value: String) -> some View {
-        LabeledContent {
-            Text(value)
-                .font(TTType.rowTitle.monospacedDigit())
-                .foregroundStyle(Color.textSecondary)
-        } label: {
-            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+    private func readings(_ status: WatchPhoneStatus) -> some View {
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            SettingsSection("Watch") {
+                StatusValueRow(title: "State", value: status.stateText())
+                SettingsDivider()
+                StatusValueRow(title: WatchPhoneStatus.reportTitle, value: status.reportText())
+                SettingsDivider()
+                StatusValueRow(title: WatchPhoneStatus.heardTitle, value: status.heardText())
+                SettingsDivider()
+                StatusValueRow(title: WatchPhoneStatus.batchesTitle, value: status.batchesText)
+            }
+            Text(WatchPhoneStatus.batchesNote)
+                .font(MagraType.footnote)
+                .foregroundStyle(MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .listRowBackground(Color.surfaceRaised)
+    }
+
+    private func notice(_ text: String, symbol: String, tint: Color) -> some View {
+        MagraCard {
+            Label {
+                Text(text)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            }
+        }
     }
 
     /// The saved context, with the phone's acknowledged sequence for that watch install (nil when the phone's

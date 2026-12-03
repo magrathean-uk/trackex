@@ -20,7 +20,7 @@ actor PilotLogRequests {
 
         var errorDescription: String? {
             switch self {
-            case .unavailable: "Watch log transfer is unavailable. Open both apps and retry Export logs."
+            case .unavailable: "Watch log transfer is unavailable. Open both apps and try Export Logs again."
             case .timedOut: "Watch logs have not arrived yet. They are kept when they arrive; export again later."
             }
         }

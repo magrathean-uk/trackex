@@ -37,8 +37,8 @@ enum HubSetupCopy {
     static let sendLinkNote = "Open the guide on your computer: send it with AirDrop, Messages or Mail."
     static let shareSubject = "Set up Trackex Hub"
 
-    static let primary = "My invitation is ready"
-    static let secondary = "Set up later"
+    static let primary = "My Invitation Is Ready"
+    static let secondary = "Set Up Later"
 
     /// Every string above, for the checks on dashes and on what the page asks of the phone.
     static var allText: [String] {
@@ -47,7 +47,7 @@ enum HubSetupCopy {
     }
 }
 
-/// Page 4: set up the hub on a computer. Static; "Set up later" goes to the notification hand-off and then the
+/// Page 4: set up the hub on a computer. Static; "Set Up Later" goes to the notification hand-off and then the
 /// map with its Pair card.
 struct OnboardingHubSetupPage: View {
     let onContinue: @MainActor () async -> Void
@@ -76,25 +76,18 @@ struct OnboardingHubSetupPage: View {
 /// "Send setup link": the share sheet with the web guide, for AirDrop, Messages or Mail to the computer.
 private struct SendSetupLinkButton: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
             ShareLink(item: HubSetupCopy.setupLink, subject: Text(HubSetupCopy.shareSubject)) {
                 Label(HubSetupCopy.sendLink, systemImage: "square.and.arrow.up")
-                    .font(TTType.label)
-                    .foregroundStyle(Color.trackexAccent)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
-                    .padding(.horizontal, TTSpace.m)
-                    .background(
-                        Color.trackexAccent.opacity(TTOpacity.medium),
-                        in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MagraSecondaryButtonStyle())
             .accessibilityIdentifier("onboarding.hubsetup.sendLink")
             Text(HubSetupCopy.sendLinkNote)
-                .font(TTType.footnote)
-                .foregroundStyle(Color.textSecondary)
+                .font(MagraType.footnote)
+                .foregroundStyle(MagraColor.text2)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

@@ -25,7 +25,7 @@ struct PurgeOffer: Equatable, Identifiable {
         case .offered:
             return "Remove the points already inside \(zoneName)? They are deleted from this phone and from your hub, "
                 + "and this cannot be undone. If you keep them, they stay hidden while the zone exists."
-        case .removing: return "Removing the points..."
+        case .removing: return "Removing the points"
         case let .pending(phone): return "Removed \(phone) here. Waiting for the hub."
         case let .confirmed(phone, hub): return "Removed \(phone) here and \(hub) on the hub."
         // The hub's reason code goes to the log, not the screen.

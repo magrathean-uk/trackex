@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 import TrackexCore
 
-/// Builds the speed-over-time chart of a day for `TTSeriesCanvas`. x is hours since the day's first
+/// Builds the speed-over-time chart of a day for `TrackexSeriesCanvas`. x is hours since the day's first
 /// point, y is the locale's road speed unit (km/h, or mph in a miles locale). Segments and unknown
 /// or implausible speeds split the series into runs, never a line across missing data.
 public enum SpeedChartModel {
@@ -19,7 +19,7 @@ public enum SpeedChartModel {
     }
 
     /// Nil when no point has a known speed, so the screen shows an empty state rather than a flat line.
-    public static func make(points: [Point], locale: Locale = .autoupdatingCurrent) -> TTSeriesCanvas.Model? {
+    public static func make(points: [Point], locale: Locale = .autoupdatingCurrent) -> TrackexSeriesCanvas.Model? {
         let ordered = points.sorted { $0.timestamp < $1.timestamp }
         guard let first = ordered.first else { return nil }
         let start = first.timestamp
@@ -50,8 +50,8 @@ public enum SpeedChartModel {
             return low...high
         }
         let fallbackOffset = first.utcOffsetMinutes
-        return TTSeriesCanvas.Model(
-            series: [TTSeriesCanvas.Series(id: "speed", runs: runs, role: .motion)],
+        return TrackexSeriesCanvas.Model(
+            series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion)],
             xDomain: 0...xTop,
             primaryDomain: 0...top,
             gridLineCount: 3,
@@ -75,11 +75,11 @@ public enum SpeedChartModel {
     /// nearest to it. On a domain so short that labels repeat, the middle one is dropped first.
     private static func xLabels(
         domainEnd: Double, start: Date, samples: [Sample], fallbackOffset: Int, locale: Locale
-    ) -> [TTSeriesCanvas.AxisLabel] {
-        let all = [0, domainEnd / 2, domainEnd].map { position -> TTSeriesCanvas.AxisLabel in
+    ) -> [TrackexSeriesCanvas.AxisLabel] {
+        let all = [0, domainEnd / 2, domainEnd].map { position -> TrackexSeriesCanvas.AxisLabel in
             let offset = nearest(to: position, in: samples)?.utcOffsetMinutes ?? fallbackOffset
             let text = DayFormat.clock(start.addingTimeInterval(position * 3600), offsetMinutes: offset, locale: locale)
-            return TTSeriesCanvas.AxisLabel(position: position, text: text)
+            return TrackexSeriesCanvas.AxisLabel(position: position, text: text)
         }
         let (first, middle, last) = (all[0], all[1], all[2])
         var labels = [first]

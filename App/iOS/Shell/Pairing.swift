@@ -120,7 +120,7 @@ extension PairingLoss {
 }
 
 /// Pairing by scanning the invitation's QR code with the camera, picking a picture of it, or pasting
-/// the invitation. First run shows it as a step; a lost pairing shows it as a sheet with "Not now".
+/// the invitation. First run shows it as a step; a lost pairing shows it as a sheet with "Not Now".
 struct PairingView: View {
     let model: AppModel
     let reason: PairingLoss?
@@ -146,68 +146,69 @@ struct PairingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: TTSpace.l) {
+            VStack(spacing: MagraSpace.l) {
                 OnboardingGlyph(symbol: "link")
-                    .padding(.bottom, TTSpace.m)
+                    .padding(.bottom, MagraSpace.m)
                 Text("Pair with your hub")
-                    .font(TTType.pageTitle)
-                    .foregroundStyle(Color.textPrimary)
+                    .font(MagraType.sheetTitle)
+                    .foregroundStyle(MagraColor.text)
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                 if let line = reason?.pairingLine {
                     Text(line)
-                        .font(TTType.bodyText)
-                        .foregroundStyle(Color.statusPending)
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.warning)
                         .multilineTextAlignment(.center)
                 }
                 Text("Create an invitation on your hub, then scan its QR code with the camera or paste the line it prints.")
-                    .font(TTType.bodyText)
-                    .foregroundStyle(Color.textSecondary)
+                    .font(MagraType.insight)
+                    .foregroundStyle(MagraColor.text2)
                     .multilineTextAlignment(.center)
                 invitationField
-                    .padding(.top, TTSpace.s)
+                    .padding(.top, MagraSpace.s)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: TTSpace.m) { inputButtons }
-                    VStack(spacing: TTSpace.m) { inputButtons }
+                    HStack(spacing: MagraSpace.m) { inputButtons }
+                    VStack(spacing: MagraSpace.m) { inputButtons }
                 }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .buttonStyle(MagraSecondaryButtonStyle())
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TTType.bodyText)
-                        .foregroundStyle(Color.statusError)
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.danger)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if retrySave {
-                    Button("Retry save") { retry() }
-                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                    Button("Retry Save") { retry() }
+                        .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
                         .disabled(busy)
                         .accessibilityIdentifier("pairing.retrySave")
                 }
                 if cameraBlocked {
                     Button("Open Settings") { PermissionRequester.openSystemSettings() }
-                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .buttonStyle(MagraSecondaryButtonStyle())
                 }
             }
-            .padding(.horizontal, TTSpace.screenPadding * 2)
-            .padding(.top, TTSpace.xl)
-            .frame(maxWidth: TTLayout.contentMaxWidth)
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, MagraSpace.xl)
+            .padding(.top, MagraSpace.xl)
+            .magraReadableColumn()
         }
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             Button(busy ? "Pairing" : "Pair") { pair() }
-                .buttonStyle(CapsuleButtonStyle())
+                .buttonStyle(MagraPrimaryButtonStyle())
                 .disabled(busy || text.isEmpty)
-                .padding(.horizontal, TTSpace.screenPadding * 2)
-                .padding(.vertical, TTSpace.s)
-                .background(Color.surfaceBase)
+                .padding(.horizontal, MagraSpace.xl)
+                .padding(.top, MagraSpace.s)
+                .padding(.bottom, MagraSpace.sheetBottomPadding)
+                .magraReadableColumn()
+                .background(MagraColor.ground)
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Color.surfaceBase, for: .navigationBar)
+        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .toolbar {
             if let notNow {
-                ToolbarItem(placement: .cancellationAction) { Button("Not now", action: notNow) }
+                ToolbarItem(placement: .cancellationAction) { Button("Not Now", action: notNow) }
             }
         }
         .onChange(of: photo) { _, item in
@@ -238,6 +239,7 @@ struct PairingView: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } }
                 }
             }
+            // The camera viewfinder stays dark in either appearance: a light bar over a live camera feed glares.
             .preferredColorScheme(.dark)
         }
     }
@@ -247,12 +249,12 @@ struct PairingView: View {
         Text(scanIgnoredOther
             ? "That is not a Trackex invitation. Point the camera at the invitation's QR code on your hub."
             : "Point the camera at the invitation's QR code on your hub.")
-            .font(TTType.bodyText)
-            .foregroundStyle(Color.textPrimary)
+            .font(MagraType.body)
+            .foregroundStyle(MagraColor.text)
             .multilineTextAlignment(.center)
-            .padding(TTSpace.cardPadding)
+            .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity)
-            .background(Color.surfaceBase.opacity(0.85))
+            .background(MagraColor.ground.opacity(0.85))
             .accessibilityIdentifier("pairing.scanHint")
     }
 
@@ -280,15 +282,16 @@ struct PairingView: View {
     /// visible label is gone; the accessibility label keeps `textFields["Invitation"]` for the UI test.
     private var invitationField: some View {
         TextField("Paste the invitation", text: $text, axis: .vertical)
+            // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
-            .font(TTType.code)
-            .foregroundStyle(Color.textPrimary)
+            .font(MagraType.code)
+            .foregroundStyle(MagraColor.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .textFieldStyle(.plain)
-            .padding(TTSpace.cardPadding)
+            .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity, minHeight: Self.fieldMinHeight, alignment: .topLeading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityLabel("Invitation")
             .accessibilityIdentifier("Invitation")
     }
@@ -360,7 +363,7 @@ struct PairingView: View {
 }
 
 extension View {
-    /// A sheet with the pairing screen and "Not now", for a lost pairing; it closes once pairing works.
+    /// A sheet with the pairing screen and "Not Now", for a lost pairing; it closes once pairing works.
     func pairingSheet(isPresented: Binding<Bool>, model: AppModel) -> some View {
         sheet(isPresented: isPresented) {
             NavigationStack {
@@ -369,7 +372,7 @@ extension View {
                     paired: { isPresented.wrappedValue = false })
             }
             .accessibilityIdentifier("pairing.sheet")
-            .presentationBackground(Color.surfaceBase)
+            .presentationBackground(MagraColor.ground)
         }
     }
 }

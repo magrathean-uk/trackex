@@ -19,75 +19,69 @@ struct LicencesScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.l) {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 intro
                 SettingsSection("Licence documents") {
                     LicencesRow(
-                        symbol: "doc", title: "Trackex licence", subtitle: "Full licence text",
+                        title: "Trackex licence", subtitle: "Full licence text",
                         page: .trackexLicence, identifier: "licences.trackexLicence")
                     SettingsDivider()
                     LicencesRow(
-                        symbol: "number", title: "Open-source components", subtitle: "Packages included in the app",
+                        title: "Open-source components", subtitle: "Packages included in the app",
                         page: .components, identifier: "licences.components")
                     SettingsDivider()
                     LicencesRow(
-                        symbol: "doc", title: "Notices and attribution", subtitle: "Credits and retained notices",
+                        title: "Notices and attribution", subtitle: "Credits and retained notices",
                         page: .notices, identifier: "licences.notices")
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle("Licences")
         .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("settings.licencesDetail")
     }
 
     private var intro: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
-            Image(systemName: "doc")
-                .font(TTType.cardTitle)
-                .foregroundStyle(Color.trackexAccent)
-                .frame(width: LicencesLayout.heroTile, height: LicencesLayout.heroTile)
-                .background(
-                    Color.trackexAccent.opacity(TTOpacity.light),
-                    in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
-                Text("Trackex")
-                    .font(TTType.section)
-                    .foregroundStyle(Color.textPrimary)
-                    .accessibilityAddTraits(.isHeader)
-                Text(TrackexLegal.licenceTitle)
-                    .font(TTType.rowTitle)
-                    .foregroundStyle(Color.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
+                Image(magra: .fileText)
+                    .font(MagraType.cardTitle)
+                    .foregroundStyle(.tint)
+                    .frame(width: LicencesLayout.heroTile, height: LicencesLayout.heroTile)
+                    .background(
+                        Color.accentColor.opacity(MagraOpacity.tint),
+                        in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: MagraSpace.xs) {
+                    Text("Trackex")
+                        .font(MagraType.section)
+                        .foregroundStyle(MagraColor.text)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(TrackexLegal.licenceTitle)
+                        .font(MagraType.bodyEmphasized)
+                        .foregroundStyle(MagraColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Text(TrackexLegal.spdx)
+                    .font(MagraType.code)
+                    .foregroundStyle(MagraColor.text2)
+                    .textSelection(.enabled)
+                Text(TrackexLegal.copyrightLine)
+                    .font(MagraType.footnote)
+                    .foregroundStyle(MagraColor.text2)
+                Button("Source Code") { openURL(TrackexLegal.sourceCodeURL) }
+                    .buttonStyle(MagraSecondaryButtonStyle())
+                    .accessibilityHint("Writes an email asking for the source code")
+                    .accessibilityIdentifier("licences.sourceCode")
             }
-            Text(TrackexLegal.spdx)
-                .font(TTType.code)
-                .foregroundStyle(Color.textSecondary)
-                .textSelection(.enabled)
-            Text(TrackexLegal.copyrightLine)
-                .font(TTType.footnote)
-                .foregroundStyle(Color.textSecondary)
-            Button("Source code") { openURL(TrackexLegal.sourceCodeURL) }
-                .font(TTType.label)
-                .foregroundStyle(Color.trackexAccent)
-                .frame(minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .contentShape(Rectangle())
-                .accessibilityHint("Writes an email asking for the source code")
-                .accessibilityIdentifier("licences.sourceCode")
         }
-        .padding(TTSpace.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .licencesCard()
     }
 }
 
-/// A Licences destination row: glyph, title over subtitle, chevron; the whole row pushes its page.
+/// A Licences destination row: title over subtitle, chevron; the whole row pushes its page.
 private struct LicencesRow: View {
-    let symbol: String
     let title: String
     let subtitle: String
     let page: LicencesPage
@@ -95,29 +89,10 @@ private struct LicencesRow: View {
 
     var body: some View {
         NavigationLink(value: SettingsPage.licence(page)) {
-            HStack(spacing: TTSpace.m) {
-                Image(systemName: symbol)
-                    .font(TTType.bodyText)
-                    .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TTLayout.settingsIconColumn)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                    Text(subtitle).font(TTType.footnote).foregroundStyle(Color.textSecondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(TTType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
-            .contentShape(Rectangle())
+            MagraRow(title, subtitle: subtitle, showsChevron: true)
+                .padding(.horizontal, MagraSpace.cardPadding)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -169,19 +144,18 @@ private struct LegalTextScreen: View {
         Group {
             if let loaded {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: TTSpace.m) {
+                    LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                         ForEach(loaded, id: \.part) { item in section(item) }
                     }
                     .textSelection(.enabled)
-                    .padding(.horizontal, TTSpace.l)
-                    .padding(.vertical, TTSpace.m)
+                    .magraTabPage()
                 }
                 .accessibilityIdentifier("licences.text")
             } else {
-                LicencesStatus(text: "Loading…")
+                LicencesStatus()
             }
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) {
@@ -199,19 +173,23 @@ private struct LegalTextScreen: View {
     @ViewBuilder private func section(_ item: Loaded) -> some View {
         if let heading = item.part.heading {
             Text(heading)
-                .font(TTType.section)
-                .foregroundStyle(Color.textPrimary)
+                .font(MagraType.section)
+                .foregroundStyle(MagraColor.text)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, TTSpace.s)
+                .padding(.top, MagraSpace.s)
         }
         switch item.result {
         case let .content(blocks):
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                Text(verbatim: block)
-                    .font(item.part.style == .prose ? TTType.rowTitle : TTType.code)
-                    .foregroundStyle(Color.textPrimary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+            MagraCard {
+                LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                        Text(verbatim: block)
+                            .font(item.part.style == .prose ? MagraType.body : MagraType.code)
+                            .foregroundStyle(MagraColor.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             }
         case let .unavailable(message):
             LicencesUnavailable(title: "Text unavailable", message: message) {
@@ -236,55 +214,42 @@ enum LicencesText {
     }
 }
 
-private enum LicencesLayout {
+enum LicencesLayout {
     /// The intro card's document tile.
-    static let heroTile: CGFloat = TTLayout.minimumTapTarget + TTSpace.m
+    static let heroTile: CGFloat = MagraLayout.minimumTapTarget + MagraSpace.m
+    /// The skeleton shown while a bundled list or text is read.
+    static let skeletonHeight: CGFloat = 120
 }
 
-/// A read in progress, centred, announced as a status.
+/// A read in progress: the kit's skeleton, announced as loading.
 private struct LicencesStatus: View {
-    let text: String
-
     var body: some View {
-        Text(text)
-            .font(TTType.label)
-            .foregroundStyle(Color.textSecondary)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        MagraLoadingSwap(isLoading: true, height: LicencesLayout.skeletonHeight) { EmptyView() }
+            .magraTabPage()
+            .frame(maxHeight: .infinity, alignment: .top)
             .accessibilityIdentifier("licences.loading")
     }
 }
 
-/// A bundled file that could not be read, with Try again. Back stays available.
+/// A bundled file that could not be read, with Try Again. Back stays available. The kit's failed-read card,
+/// kept as its own view so the retry button keeps its identifier.
 struct LicencesUnavailable: View {
     let title: String
     let message: String
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            Text(title).font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
-            Text(message).font(TTType.label).foregroundStyle(Color.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Try again", action: retry)
-                .font(TTType.label)
-                .foregroundStyle(Color.trackexAccent)
-                .frame(minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .contentShape(Rectangle())
-                .accessibilityIdentifier("licences.retry")
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Label(title, magra: .triangleAlert).font(MagraType.cardTitle).foregroundStyle(MagraColor.danger)
+                Text(message).font(MagraType.body).foregroundStyle(MagraColor.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Try Again", action: retry)
+                    .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
+                    .padding(.top, MagraSpace.xs)
+                    .accessibilityIdentifier("licences.retry")
+            }
         }
-        .padding(TTSpace.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .licencesCard()
         .accessibilityIdentifier("licences.unavailable")
-    }
-}
-
-extension View {
-    /// The raised, hairline-bordered surface of a Settings group, without its heading.
-    func licencesCard() -> some View {
-        background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 0.5))
     }
 }

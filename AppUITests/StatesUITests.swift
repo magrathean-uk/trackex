@@ -56,7 +56,7 @@ extension TrackexAppUITests {
         XCTAssertTrue(text.waitForExistence(timeout: 10) || state.label.contains(item.text),
                       "\(item.identifier) says \(item.text) (saw \(state.label))")
         if item.identifier == "days.unavailable" {
-            XCTAssertTrue(app.buttons["days.retry"].exists || app.buttons["Try again"].exists, "Try again")
+            XCTAssertTrue(app.buttons["Try Again"].exists, "Try Again")
         }
         designShot(app, item.shot)
     }

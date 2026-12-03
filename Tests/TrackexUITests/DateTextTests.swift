@@ -13,6 +13,6 @@ import TrackexCore
     ])
     func dayTitleReadsLikeTheMockup(_ iso: String, _ expected: String) throws {
         let day = try #require(LocalDay(iso))
-        #expect(TTDateText.dayTitle(day) == expected)
+        #expect(TrackexDateText.dayTitle(day) == expected)
     }
 }

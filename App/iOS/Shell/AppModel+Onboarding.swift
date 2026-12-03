@@ -38,14 +38,14 @@ extension AppModel {
             zonesSettled: zonesSettled, healthAvailable: healthAvailable)
     }
 
-    /// Ends first run on the Map tab (page 9). "Continue anyway" on Tracking promised a reminder: the Location
+    /// Ends first run on the Map tab (page 9). "Continue Anyway" on Tracking promised a reminder: the Location
     /// check is skipped until onboarding is finished, so it runs now instead of at the next foreground.
     func finishOnboarding() {
         router.finishOnboarding()
         checkLocationAccess()
     }
 
-    /// "Try with sample data" on Welcome: sample data on, then the Map tab. False when the phone is paired or
+    /// "Try with Sample Data" on Welcome: sample data on, then the Map tab. False when the phone is paired or
     /// holds anything (`DemoMode.enter()`); onboarding then stays where it is.
     func trySampleData() async -> Bool {
         guard await services.demo.enter() else { return false }

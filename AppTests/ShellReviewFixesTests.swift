@@ -88,11 +88,11 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 
     @Test func theUploadReadings() {
-        #expect(SyncText.lastUploadReading(nil) == "-")
+        #expect(SyncText.lastUploadReading(nil) == "Unavailable")
         #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")
         #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
         #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
-        #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "-")
+        #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "Unavailable")
         #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Held back")
         #expect(SyncText.uploadSummary(OutboxStatus(), history: savedCopy) == "Saved copy")
     }

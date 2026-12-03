@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MagraUI
 import SwiftUI
 import TrackexCore
 import TrackexDiagnostics
@@ -20,6 +21,7 @@ struct TrackexApp: App {
     var body: some Scene {
         WindowGroup {
             LaunchGate(launcher: ShellLauncher.shared)
+                .magraAccent(MagraConfig.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
@@ -31,8 +33,8 @@ struct TrackexApp: App {
     }
 }
 
-/// The root once the shell is built. Before that a spinner, "Updating your history" while an upgrade migrates
-/// the store, or a short explanation with a retry when building failed.
+/// The root once the shell is built. Before that the grouped ground, "Updating your history" while an upgrade
+/// migrates the store, or a short explanation with a retry when building failed.
 private struct LaunchGate: View {
     let launcher: ShellLauncher
 
@@ -40,23 +42,26 @@ private struct LaunchGate: View {
         if let model = launcher.model {
             RootView(model: model)
         } else if launcher.updatingHistory {
-            ContentUnavailableView {
-                ProgressView()
-                Text(LaunchGateText.updatingTitle)
-            } description: {
-                Text(LaunchGateText.updatingDetail)
+            gate {
+                MagraEmptyState(
+                    LaunchGateText.updatingTitle, message: LaunchGateText.updatingDetail, icon: .history)
             }
         } else if launcher.buildFailed {
-            ContentUnavailableView {
-                Label(LaunchGateText.title, systemImage: "exclamationmark.triangle")
-            } description: {
-                Text(LaunchGateText.detail)
-            } actions: {
-                Button(LaunchGateText.retry) { launcher.tryAgain() }
+            gate {
+                MagraErrorState(LaunchGateText.title, message: LaunchGateText.detail) { launcher.tryAgain() }
             }
         } else {
-            ProgressView()
+            MagraColor.ground.ignoresSafeArea()
         }
+    }
+
+    /// A state card on the grouped ground, in the readable column.
+    private func gate<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .magraReadableColumn()
+            .padding(.horizontal, MagraSpace.screenPadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(MagraColor.ground.ignoresSafeArea())
     }
 }
 
@@ -64,8 +69,8 @@ private struct LaunchGate: View {
 /// not unlocked since a restart, a full disk or a damaged store.
 enum LaunchGateText {
     static let title = "trackex could not open its data"
-    static let detail = "Tap Try again. If it keeps failing, free some storage or restart your iPhone, then open trackex again."
-    static let retry = "Try again"
+    static let detail = "Tap Try Again. If it keeps failing, free some storage or restart your iPhone, then open trackex again."
+    static let retry = "Try Again"
     static let updatingTitle = "Updating your history"
     static let updatingDetail = "This happens once after an update and can take a little while. Recording carries on."
 }
@@ -88,7 +93,7 @@ struct AppServices {
     let lastPhonePoint: @Sendable () async -> Point?
     /// True once the engine has handed over a real fix in this process (not only a restored state).
     let hasLiveFix: @Sendable () async -> Bool
-    /// Sample data (item 12G): "Try with sample data" calls `await demo.enter()`.
+    /// Sample data (item 12G): "Try with Sample Data" calls `await demo.enter()`.
     let demo: DemoMode
 
     nonisolated static func supportDirectory() -> URL {

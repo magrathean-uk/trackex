@@ -1,6 +1,7 @@
 #if DEBUG
 import ImageIO
 import SwiftUI
+import TrackexUI
 import UniformTypeIdentifiers
 import WidgetKit
 
@@ -32,8 +33,8 @@ enum ComplicationShots {
             let view = TrackexComplicationView(state: state, familyOverride: entry.family)
                 .padding(8)
                 .frame(width: entry.size.width + 16, height: entry.size.height + 16)
-                .foregroundStyle(Color.textPrimary)
-                .background(Color.surfaceBase)
+                .foregroundStyle(WatchColorRoles.text)
+                .background(WatchColorRoles.ground)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 4
             guard let image = renderer.cgImage else { continue }

@@ -1,7 +1,7 @@
 import XCTest
 
 /// App Store screenshots (docs/appstore/screenshots.md), taken from the sample data a customer reaches with
-/// "Try with sample data" on Welcome; nothing is seeded. Runs only when the runner has
+/// "Try with Sample Data" on Welcome; nothing is seeded. Runs only when the runner has
 /// TRACKEX_APPSTORE_SHOTS=1 (tools/appstore/export-screenshots.sh passes it as TEST_RUNNER_TRACKEX_APPSTORE_SHOTS),
 /// so the normal UI suite skips it. Each scene is a keep-always PNG attachment named `appstore-<nn>-<scene>`,
 /// exported from the result bundle untouched.

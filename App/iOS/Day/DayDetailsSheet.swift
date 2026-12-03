@@ -3,9 +3,10 @@ import TrackexCore
 import TrackexImport
 import TrackexUI
 
-/// Day details (`day.detailsSheet`, docs/design/mockups/day.html): one scrolling column with the four
-/// readings, "Speed over time" with its scrubber, readout and Slow/Fast ramp, then Export GPX and Delete this
-/// day as separate 44 pt rows. The delete confirmation and the share sheet are presented from here, because
+/// Day details (`day.detailsSheet`, docs/design/mockups/day.html): one scrolling column with the facts
+/// card, the four readings as metric tiles, "Speed over time" in a card with its scrubber, readout and
+/// Slow/Fast ramp, then Export GPX (the one primary action) and Delete this day.
+/// The delete confirmation and the share sheet are presented from here, because
 /// the day screen underneath cannot present while this sheet is up.
 struct DayDetailsSheet: View {
     let model: DayModel
@@ -16,23 +17,24 @@ struct DayDetailsSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 header
+                facts
                 DayFigureGrid(stats: model.stats)
                 chart
                 actions
                 if let banner = model.deletionBanner {
                     Text(banner)
-                        .font(TTType.caption)
-                        .foregroundStyle(Color.statusError)
+                        .font(MagraType.caption)
+                        .foregroundStyle(MagraColor.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.bottom, TTSpace.sheetBottomPadding)
+            .padding(.horizontal, MagraSpace.screenPadding)
+            .padding(.bottom, MagraSpace.sheetBottomPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .accessibilityIdentifier("day.detailsSheet")
         .alert(
             "Delete this day?",
@@ -51,53 +53,82 @@ struct DayDetailsSheet: View {
     private var header: some View {
         HStack {
             Text("Day details")
-                .font(TTType.cardTitle)
-                .foregroundStyle(Color.textPrimary)
+                .font(MagraType.cardTitle)
+                .foregroundStyle(MagraColor.text)
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: TTSpace.s)
+            Spacer(minLength: MagraSpace.s)
             Button("Done", action: done)
-                .font(TTType.bodyEmphasized)
-                .foregroundStyle(Color.trackexAccent)
-                .ttMinimumTapTarget()
+                .font(MagraType.bodyEmphasized)
+                .buttonStyle(MagraLinkButtonStyle())
+                .trackexMinimumTapTarget()
                 .accessibilityIdentifier("day.detailsDone")
         }
-        .padding(.top, TTSpace.s)
+        .padding(.top, MagraSpace.s)
+    }
+
+    /// The facts card: each label in text-2, its value on the right.
+    private var facts: some View {
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) {
+                factRow("Date", TrackexDateText.dayTitle(model.day))
+                if model.fromCache {
+                    Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
+                    factRow("Data", "Saved copy")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("day.facts")
+    }
+
+    private func factRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
+            Text(label).font(MagraType.body).foregroundStyle(MagraColor.text2)
+            Spacer(minLength: MagraSpace.s)
+            Text(value).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.vertical, MagraSpace.m)
+        .padding(.horizontal, MagraSpace.cardPadding)
+        .frame(minHeight: MagraLayout.rowMinHeight)
+        .accessibilityElement(children: .combine)
     }
 
     private var chart: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            Text("Speed over time").font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
-            if let chart = model.chart {
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        unitLabel
-                        Spacer()
-                        readout(chart)
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Text("Speed over time").font(MagraType.cardTitle).foregroundStyle(MagraColor.text)
+                if let chart = model.chart {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            unitLabel
+                            Spacer()
+                            readout(chart)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            unitLabel
+                            readout(chart)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        unitLabel
-                        readout(chart)
-                    }
+                    .font(TrackexType.stripLabel).foregroundStyle(MagraColor.text2)
+                    TrackexSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
+                    // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
+                    SpeedBandScale()
+                    SpeedBandRows()
+                } else {
+                    Text("No speed was recorded for this day.")
+                        .font(MagraType.body).foregroundStyle(MagraColor.text2)
                 }
-                .font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
-                TTSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
-                // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
-                SpeedBandScale()
-                SpeedBandRows()
-            } else {
-                Text("No speed was recorded for this day.")
-                    .font(TTType.bodyText).foregroundStyle(Color.textSecondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(stableFill: true)
     }
 
     private var unitLabel: some View {
         Text(verbatim: "Speed, " + DayFormat.speedUnit(locale: locale))
     }
 
-    private func readout(_ chart: TTSeriesCanvas.Model) -> some View {
+    private func readout(_ chart: TrackexSeriesCanvas.Model) -> some View {
         Text(scrubX.flatMap { chart.readout?($0) } ?? "Drag across the chart to read it")
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
@@ -107,9 +138,9 @@ struct DayDetailsSheet: View {
     private var exportAllowed: Bool { model.canExport && !DemoMode.isOnNow }
 
     private var actions: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: MagraSpace.s) {
             if exportAllowed, !model.points.isEmpty {
-                actionRow("Export GPX", systemImage: "square.and.arrow.up") {
+                Button {
                     gpx.start(
                         day: model.day, points: model.points,
                         rules: { [model] in
@@ -119,29 +150,20 @@ struct DayDetailsSheet: View {
                         },
                         revisionNow: { [model] in model.rulesRevisionNow() },
                         allowed: { [model] in model.canExport && !DemoMode.isOnNow })
+                } label: {
+                    Label("Export GPX", systemImage: "square.and.arrow.up")
                 }
+                .buttonStyle(MagraPrimaryButtonStyle())
                 .accessibilityLabel("Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")
-                Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, TTSpace.m)
             }
-            actionRow("Delete this day", systemImage: "trash") { model.askToDelete() }
-                .disabled(!model.canDelete)
-                .accessibilityIdentifier("day.delete")
-        }
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-    }
-
-    private func actionRow(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label {
-                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-            } icon: {
-                Image(systemName: systemImage).foregroundStyle(Color.textPrimary)
+            Button { model.askToDelete() } label: {
+                Label("Delete This Day", systemImage: "trash")
+                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
             }
-            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-            .padding(.horizontal, TTSpace.m)
-            .contentShape(Rectangle())
+            .buttonStyle(MagraSecondaryButtonStyle())
+            .disabled(!model.canDelete)
+            .accessibilityIdentifier("day.delete")
         }
-        .buttonStyle(.plain)
     }
 }

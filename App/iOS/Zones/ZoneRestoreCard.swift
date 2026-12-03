@@ -16,36 +16,34 @@ struct ZoneRestoreCard: View {
     @State private var zoneCount = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
-            Text(ZoneRestoreText.title)
-                .font(TTType.cardTitle)
-                .foregroundStyle(Color.textPrimary)
-            Text(ZoneRestoreText.detail)
-                .font(TTType.bannerBody)
-                .foregroundStyle(Color.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(ZoneRestoreText.addZones, action: addZones)
-                .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
-                .accessibilityIdentifier("zones.restoring.add")
-            if zoneCount > 0 {
-                Button(ZoneRestoreText.doneAddingZones, action: doneAdding)
-                    .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
-                    .accessibilityIdentifier("zones.restoring.done")
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
+                Text(ZoneRestoreText.title)
+                    .font(MagraType.cardTitle)
+                    .foregroundStyle(MagraColor.text)
+                Text(ZoneRestoreText.detail)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                action(ZoneRestoreText.addZones, id: "zones.restoring.add", addZones)
+                if zoneCount > 0 {
+                    action(ZoneRestoreText.doneAddingZones, id: "zones.restoring.done", doneAdding)
+                }
+                action(ZoneRestoreText.startWithoutZones, id: "zones.restoring.start") { choose(true) }
+                action(ZoneRestoreText.noZonesToRestore, id: "zones.restoring.none") { choose(false) }
             }
-            Button(ZoneRestoreText.startWithoutZones) { choose(true) }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
-                .accessibilityIdentifier("zones.restoring.start")
-            Button(ZoneRestoreText.noZonesToRestore) { choose(false) }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
-                .accessibilityIdentifier("zones.restoring.none")
         }
-        .padding(TTSpace.cardPadding)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("zones.restoring")
         .task {
             for await list in zones.updates() { zoneCount = list.count }
         }
+    }
+
+    private func action(_ title: String, id: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { Text(title).frame(maxWidth: .infinity) }
+            .buttonStyle(MagraSecondaryButtonStyle())
+            .accessibilityIdentifier(id)
     }
 }
 

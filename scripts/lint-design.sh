@@ -7,9 +7,9 @@ pattern='Color\((red|white|hue|\.sRGB|\.displayP3|\.init)|Color\(\s*(red|white):
 newpattern='CGColor\(|\.font\(\.(largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b'
 found=0
 while IFS= read -r f; do
-  case "$f" in Sources/TrackexUI/DesignSystem/*) continue ;; esac
+  case "$f" in Sources/TrackexUI/DesignSystem/*|magra/app/MagraUI/*) continue ;; esac
   [ -f "$f" ] || continue
   if grep -HnE -- "$pattern" "$f"; then found=1; fi
   if grep -HnE -- "$newpattern" "$f"; then found=1; fi
-done < <(git ls-files -co --exclude-standard -- 'Sources/*.swift' 'App/*.swift')
+done < <(git ls-files -co --exclude-standard -- 'Sources/*.swift' 'App/*.swift' 'magra/app/MagraUI/*.swift')
 [ "$found" -eq 0 ] || fail "hard-coded colour or font outside Sources/TrackexUI/DesignSystem/"

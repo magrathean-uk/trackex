@@ -126,7 +126,7 @@ struct WatchStatus: Equatable {
     }
 
     /// The one name for arming tracking: the button, VoiceOver and the Action button shortcut all say it.
-    static let turnOnTracking = "Turn on tracking"
+    static let turnOnTracking = "Turn On Tracking"
 
     /// What VoiceOver says for the control, which the title may shorten at large text sizes.
     var controlAccessibilityLabel: String {

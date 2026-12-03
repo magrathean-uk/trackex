@@ -2,7 +2,7 @@
 import MapKit
 
 /// The neutral veil over base cartography (docs/design/DESIGN.md, "Base cartography"): one world-covering
-/// overlay at the roads level, filled with `TTRoute.mapVeil`. Each map adds it once, before its route
+/// overlay at the roads level, filled with `TrackexRoute.mapVeil`. Each map adds it once, before its route
 /// overlay at the same level, so it draws above land cover and roads, below MapKit's labels and below the
 /// routes. It has no outline, accessibility element or gesture, and it stays installed whatever the map shows.
 public final class MapVeilOverlay: NSObject, MKOverlay {
@@ -18,10 +18,10 @@ public final class MapVeilOverlay: NSObject, MKOverlay {
     }
 }
 
-/// Fills every tile it is asked for with `TTRoute.mapVeil`.
+/// Fills every tile it is asked for with `TrackexRoute.mapVeil`.
 public final class MapVeilRenderer: MKOverlayRenderer, @unchecked Sendable {
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        context.setFillColor(TTRoute.mapVeil)
+        context.setFillColor(TrackexRoute.mapVeil)
         context.fill(rect(for: mapRect))
     }
 }

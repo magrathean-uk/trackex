@@ -157,16 +157,16 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
             (kmh(34.99), .cycle), (kmh(35), .drive), (kmh(89.99), .drive), (kmh(90), .fast), (kmh(300), .fast)
         ]
         for (speed, band) in cases {
-            #expect(TTRoute.band(for: speed) == band, "\(speed * 3.6) km/h")
-            #expect(TTRoute.speedColour(speed) == TTRoute.speedStops[band.rawValue])
+            #expect(TrackexRoute.band(for: speed) == band, "\(speed * 3.6) km/h")
+            #expect(TrackexRoute.speedColour(speed) == TrackexRoute.speedStops[band.rawValue])
         }
         // Walking (1.4 m/s), running (3), cycling (5.5), 50 km/h and 130 km/h each get their own colour.
-        let colours = [1.4, 3, 5.5, kmh(50), kmh(130)].map(TTRoute.speedColour)
+        let colours = [1.4, 3, 5.5, kmh(50), kmh(130)].map(TrackexRoute.speedColour)
         #expect(Set(colours.map { $0.components ?? [] }).count == 5)
         // Missing, negative and non-finite speeds have no band.
         for speed in [nil, -1, -0.001, .nan, .infinity] as [Double?] {
-            #expect(TTRoute.band(for: speed) == nil)
-            #expect(TTRoute.speedColour(speed) == TTRoute.glow)
+            #expect(TrackexRoute.band(for: speed) == nil)
+            #expect(TrackexRoute.speedColour(speed) == TrackexRoute.glow)
         }
     }
 
@@ -180,13 +180,13 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
 
     @Test func unknownSpeedFallsBackToTheGlowColour() {
         let unknown = line([(0, 0), (10, 0)], speed: nil)
-        #expect(GlowRenderCore.colour(for: unknown) == TTRoute.glow)
-        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: -1)) == TTRoute.glow)
+        #expect(GlowRenderCore.colour(for: unknown) == TrackexRoute.glow)
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: -1)) == TrackexRoute.glow)
     }
 
     /// Build 13: speed colour is the only mode; a known speed never draws in the plain glow colour.
     @Test func knownSpeedAlwaysDrawsTheSpeedColour() {
-        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: 36)) == TTRoute.speedColour(36))
+        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: 36)) == TrackexRoute.speedColour(36))
         func pixel(speed: Double) -> Int {
             let canvas = Canvas()
             GlowRenderCore().draw(

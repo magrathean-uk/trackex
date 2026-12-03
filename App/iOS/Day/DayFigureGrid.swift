@@ -34,40 +34,34 @@ struct DayFigure: Identifiable {
     }
 }
 
-/// Day details' four readings: 2 x 2, one column when a label or value needs the width.
+/// Day details' four readings as magra metric tiles: two columns on a compact width, one at accessibility
+/// sizes. The value and its unit are split; a missing speed reads "Unavailable", never a dash.
 struct DayFigureGrid: View {
     let stats: DayStats
     @Environment(\.locale) private var locale
 
     var body: some View {
-        let items = DayFigure.all(stats, includeMean: true, locale: locale)
-        ViewThatFits(in: .horizontal) {
-            grid(items, columns: 2)
-            grid(items, columns: 1)
-        }
-    }
-
-    private func grid(_ items: [DayFigure], columns: Int) -> some View {
-        VStack(spacing: TTSpace.m) {
-            ForEach(Array(DayFigureLayout.rows(items, columns: columns).enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: TTSpace.m) {
-                    ForEach(row) { item in
-                        figure(item)
-                            .fixedSize(horizontal: columns > 1, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
+        MagraMetricGrid {
+            ForEach(DayFigure.all(stats, includeMean: true, locale: locale)) { item in
+                tile(item)
             }
         }
     }
 
-    private func figure(_ item: DayFigure) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(item.value).font(TTType.metricSecondaryValue).foregroundStyle(Color.textPrimary)
-            Text(item.title).font(TTType.caption).foregroundStyle(Color.textSecondary)
+    private func tile(_ item: DayFigure) -> some View {
+        let missing = item.value == "-"
+        let parts = missing ? (value: "Unavailable", unit: String?.none) : FigureText.split(item.value)
+        return MagraMetricTile(item.title, icon: Self.icon(item.title), value: parts.value, unit: parts.unit)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.title)
+            .accessibilityValue(item.spoken)
+    }
+
+    private static func icon(_ title: String) -> MagraIcon {
+        switch title {
+        case "Distance": .mapPin
+        case "Duration": .clock
+        default: .chartColumn
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(item.title)
-        .accessibilityValue(item.spoken)
     }
 }

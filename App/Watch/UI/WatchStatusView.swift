@@ -1,7 +1,8 @@
 import SwiftUI
 import TrackexUI
 
-/// The watch app's status screen (`docs/design/mockups/watch.html`): the state glyph beside the state word
+/// The watch app's status screen (`docs/design/mockups/watch.html`), on magra's Watch tokens (`WatchColorRoles`,
+/// the `MagraType` and `MagraSpace` mirror): the state glyph beside the state word
 /// (`watch.state`), one caption with the phone line and the handover line, and one full-width control
 /// (`watch.control`). At the default text size it fits the 49 mm Ultra 2 on one screen; with larger text
 /// the whole column scrolls with the Crown, the control included. Nothing is forced onto one line or scaled
@@ -20,7 +21,7 @@ struct WatchStatusView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.surfaceBase)
+        .background(WatchColorRoles.ground)
         .sheet(isPresented: $showDiagnostics) {
             NavigationStack { WatchDiagnosticsView(tracker: model.tracker) }
         }
@@ -31,15 +32,15 @@ struct WatchStatusView: View {
         VStack(spacing: 0) {
             state(status)
             caption
-                .padding(.top, TTSpace.s)
+                .padding(.top, MagraSpace.s)
             if fills {
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
             } else {
-                Color.clear.frame(height: TTSpace.s)
+                Color.clear.frame(height: MagraSpace.s)
             }
             control(for: status)
         }
-        .padding(.horizontal, TTSpace.m)
+        .padding(.horizontal, MagraSpace.m)
     }
 
     /// The glyph beside the word, baseline aligned 8 pt apart; the glyph above the word where they do not
@@ -47,18 +48,18 @@ struct WatchStatusView: View {
     /// `DiagnosticsAccess` allows it (never in an App Store install).
     private func state(_ status: WatchStatus) -> some View {
         let glyph = Image(systemName: status.glyph)
-            .font(TTType.watchGlyph)
+            .font(TrackexType.watchGlyph)
             .foregroundStyle(colour(for: status.tone))
             .accessibilityHidden(true)
         let word = Text(status.label)
-            .font(TTType.watchState)
+            .font(MagraType.section)
             .foregroundStyle(stateColour(for: status.tone))
             .fixedSize(horizontal: false, vertical: true)
         let row = ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) { glyph; word.fixedSize() }
-            VStack(spacing: TTSpace.xs) { glyph; word }
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) { glyph; word.fixedSize() }
+            VStack(spacing: MagraSpace.xs) { glyph; word }
         }
-        .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+        .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
         .contentShape(Rectangle())
         return Group {
             if DiagnosticsAccess.isAvailable {
@@ -79,25 +80,24 @@ struct WatchStatusView: View {
             Text(WatchCaption.handover(waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(TTType.watchCaption)
-        .foregroundStyle(Color.textSecondary)
+        .font(MagraType.caption.monospacedDigit())
+        .foregroundStyle(WatchColorRoles.text2)
         .accessibilityElement(children: .combine)
     }
 
     private func control(for status: WatchStatus) -> some View {
         let filled = !luminanceReduced
-        let shape = RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
         let ink: Color = switch (filled, status.control) {
-        case (true, .arm): .onFill
-        case (true, .reArm): .onErrorFill
-        default: .textPrimary
+        case (true, .arm), (true, .reArm): WatchColorRoles.onAccent
+        default: WatchColorRoles.text
         }
         return Button { model.perform() } label: {
             Text(status.controlTitle)
-                .font(TTType.watchControl)
+                .font(MagraType.bodyEmphasized)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, TTSpace.xs)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                .padding(.vertical, MagraSpace.xs)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
         }
         .buttonStyle(.plain)
         .foregroundStyle(ink)
@@ -105,7 +105,7 @@ struct WatchStatusView: View {
             if filled {
                 shape.fill(fill(for: status.control))
             } else {
-                shape.strokeBorder(Color.textSecondary)
+                shape.strokeBorder(WatchColorRoles.text2, lineWidth: 1)
             }
         }
         .contentShape(shape)
@@ -115,24 +115,24 @@ struct WatchStatusView: View {
 
     private func fill(for control: WatchStatus.Control) -> Color {
         switch control {
-        case .stop: .surfaceControl
-        case .arm: .trackexAccent
-        case .reArm: .statusError
+        case .stop: WatchColorRoles.well
+        case .arm: WatchColorRoles.accent
+        case .reArm: WatchColorRoles.danger
         }
     }
 
     private func colour(for tone: WatchStatus.Tone) -> Color {
         switch tone {
-        case .accent: .trackexAccent
-        case .secondary: .textSecondary
-        case .pending: .statusPending
-        case .error: .statusError
+        case .accent: WatchColorRoles.accent
+        case .secondary: WatchColorRoles.text2
+        case .pending: WatchColorRoles.warning
+        case .error: WatchColorRoles.danger
         }
     }
 
     /// The word takes the state colour, except in the quiet grey states, where it stays primary text as in
     /// the mockup.
     private func stateColour(for tone: WatchStatus.Tone) -> Color {
-        tone == .secondary ? .textPrimary : colour(for: tone)
+        tone == .secondary ? WatchColorRoles.text : colour(for: tone)
     }
 }

@@ -205,7 +205,7 @@ extension WatchTracker {
             }, send: { url, id in link.sendLog(url, requestID: id) })
             logExportStatus = pending.isEmpty ? "Sending logs to phone" : "Waiting for phone connection"
         } catch {
-            logExportStatus = "Export failed. Retry Export logs."
+            logExportStatus = "Export failed. Try Export Logs again."
             record(.alert, ["type": .string("export_failed"), "error": .string("\(error)")])
         }
     }

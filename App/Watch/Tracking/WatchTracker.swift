@@ -217,7 +217,7 @@ final class WatchTracker {
             guard let self else { return }
             if let error {
                 self.pendingLogExports.insert(id)
-                self.logExportStatus = "Transfer failed. Retry Export logs."
+                self.logExportStatus = "Transfer failed. Try Export Logs again."
                 self.record(.transfer, ["direction": .string("log_failed"), "error": .string(error)])
             } else {
                 self.logExportStatus = "Logs sent to phone"

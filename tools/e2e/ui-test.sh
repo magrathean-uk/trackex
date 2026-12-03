@@ -67,6 +67,12 @@ GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 SHOTS="${TRACKEX_UI_SHOTS:-}"
 only_testing=(-only-testing:TrackexAppUITests)
+# TRACKEX_UI_ONLY narrows the run to named tests, comma-separated (e.g. TrackexAppUITests/testStatesAndFocus).
+if [ -n "${TRACKEX_UI_ONLY:-}" ]; then
+  only_testing=()
+  IFS=, read -r -a only_names <<<"$TRACKEX_UI_ONLY"
+  for name in "${only_names[@]}"; do only_testing+=("-only-testing:TrackexAppUITests/$name"); done
+fi
 [ "${TRACKEX_UI_APP_TESTS:-0}" = 1 ] && only_testing+=(-only-testing:TrackexTests)
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
 [[ "$SETTLE_TIMEOUT" =~ ^[0-9]+$ ]] || { echo "error: TRACKEX_UI_SETTLE_TIMEOUT must be whole seconds" >&2; exit 2; }
@@ -384,7 +390,8 @@ app_invite="$("$hub_bin" --config "$HUB_CFG" invite)"
 printf '%s' "$app_invite" | python3 -c 'import json,sys;json.load(sys.stdin)' || fail "unexpected invite output"
 
 # export_shots <result bundle> <directory>: exports the run's attachments and copies each PNG to
-# <directory>/<attachment name>.png. Fails when the export fails or the run holds no PNG attachment.
+# <directory>/<attachment name>.png and each text attachment (an accessibility audit report) to
+# <directory>/<attachment name>.txt. Fails when the export fails or the run holds no PNG attachment.
 export_shots() {
   local raw="$work/attachments"
   rm -rf "$raw"
@@ -400,15 +407,16 @@ count = 0
 for test in manifest:
     for item in test.get("attachments", []):
         exported, suggested = item["exportedFileName"], item["suggestedHumanReadableName"]
-        if not exported.lower().endswith(".png"):
+        ext = os.path.splitext(exported)[1].lower()
+        if ext not in (".png", ".txt"):
             continue
-        # Xcode suggests <attachment name>_<index>_<UUID>.png; keep the attachment name.
-        match = re.match(r"^(.+?)_[0-9]+_[0-9A-F-]{36}\.png$", suggested, re.IGNORECASE)
+        # Xcode suggests <attachment name>_<index>_<UUID>.<ext>; keep the attachment name.
+        match = re.match(r"^(.+?)_[0-9]+_[0-9A-F-]{36}\.(png|txt)$", suggested, re.IGNORECASE)
         name = match.group(1) if match else os.path.splitext(suggested)[0]
         name = re.sub(r"[^A-Za-z0-9._-]", "_", name).lstrip(".") or "attachment"
-        shutil.copyfile(os.path.join(raw, exported), os.path.join(out, name + ".png"))
-        print("ui-test: shot " + name + ".png")
-        count += 1
+        shutil.copyfile(os.path.join(raw, exported), os.path.join(out, name + ext))
+        print("ui-test: shot " + name + ext)
+        count += ext == ".png"
 if count == 0:
     sys.exit("ui-test: the run holds no PNG attachment")
 PY
@@ -417,6 +425,13 @@ PY
 # 8. Motion is granted up front; the test answers the other system alerts. Then the tests, one at a time
 #    with per-test time allowances; with TRACKEX_UI_SHOTS the run also writes a result bundle.
 xcrun simctl privacy "$udid" grant motion "$BUNDLE_ID" || true
+# TRACKEX_UI_APPEARANCE (light or dark) sets the simulator's appearance before the tests; XCUIDevice's
+# appearance setter does not change it on every runtime, so a dark design pass sets it here.
+case "${TRACKEX_UI_APPEARANCE:-}" in
+  "") ;;
+  light | dark) xcrun simctl ui "$udid" appearance "$TRACKEX_UI_APPEARANCE" || fail "could not set the appearance" ;;
+  *) fail "TRACKEX_UI_APPEARANCE must be light or dark" ;;
+esac
 test_log="$work/xcodebuild-test.log"
 shots_args=()
 [ -z "$SHOTS" ] || shots_args=(-resultBundlePath "$work/run.xcresult")
