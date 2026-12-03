@@ -84,24 +84,23 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                 hero
                     .padding(.bottom, MagraSpace.xs)
                 Text(title)
-                    .font(MagraType.pageTitle)
-                    .foregroundStyle(Color.textPrimary)
+                    .font(MagraType.sheetTitle)
+                    .foregroundStyle(MagraColor.text)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($headingFocused)
                     .accessibilityIdentifier("onboarding.title")
                 if let message {
                     Text(message)
-                        .font(MagraType.body)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.insight)
+                        .foregroundStyle(MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 content
             }
-            .frame(maxWidth: MagraLayout.contentMaxWidth, alignment: .leading)
-            .frame(maxWidth: .infinity)
             .padding(.horizontal, MagraSpace.xl)
             .padding(.vertical, MagraSpace.xl)
+            .magraReadableColumn()
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -110,7 +109,7 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { actions }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .toolbar(.hidden, for: .navigationBar)
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
@@ -152,7 +151,7 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                             .padding(.horizontal, MagraSpace.l)
                             .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(CapsuleButtonStyle(corners: .card))
+                    .buttonStyle(MagraPrimaryButtonStyle())
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {
@@ -164,11 +163,11 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             .disabled(busy)
             .padding(.horizontal, MagraSpace.xl)
             .padding(.top, MagraSpace.m)
-            .padding(.bottom, MagraSpace.xs)
-            .frame(maxWidth: .infinity)
-            .background(Color.surfaceBase)
+            .padding(.bottom, MagraSpace.sheetBottomPadding)
+            .magraReadableColumn()
+            .background(MagraColor.ground)
             .overlay(alignment: .top) {
-                Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+                Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth).accessibilityHidden(true)
             }
         }
     }
@@ -213,7 +212,7 @@ struct OnboardingProgressBar: View {
         HStack(spacing: MagraSpace.xs) {
             ForEach(1...max(1, progress.count), id: \.self) { segment in
                 Capsule()
-                    .fill(segment <= progress.index ? Color.trackexAccent : Color.surfaceControl)
+                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.well)
                     .frame(height: Self.height)
             }
         }
@@ -234,12 +233,11 @@ struct OnboardingHeroTile: View {
     var body: some View {
         Image(systemName: symbol)
             .font(TrackexType.heroSymbol)
-            .foregroundStyle(Color.trackexAccent)
+            .foregroundStyle(.tint)
             .frame(width: tile, height: tile)
             .background(
-                Color.trackexAccent.opacity(MagraOpacity.medium),
-                // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
-                in: RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
+                Color.accentColor.opacity(MagraOpacity.medium),
+                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -253,20 +251,18 @@ struct OnboardingFactGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group(subviews: content) { rows in
-                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                    if index > 0 {
-                        Rectangle().fill(Color.hairline).frame(height: 0.5).accessibilityHidden(true)
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                        if index > 0 {
+                            Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
+                                .accessibilityHidden(true)
+                        }
+                        row
                     }
-                    row
                 }
             }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
         }
     }
 }
@@ -278,10 +274,10 @@ enum OnboardingFactTone: Sendable {
 
     var color: Color {
         switch self {
-        case .accent: .trackexAccent
-        case .good: .statusOK
-        case .bad: .statusError
-        case .pending: .textTertiary
+        case .accent: .accentColor
+        case .good: MagraColor.success
+        case .bad: MagraColor.danger
+        case .pending: MagraColor.text3
         }
     }
 }
@@ -316,11 +312,11 @@ struct OnboardingFactRow<Accessory: View>: View {
             VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Text(title)
                     .font(MagraType.cardTitle)
-                    .foregroundStyle(Color.textPrimary)
+                    .foregroundStyle(MagraColor.text)
                 if let detail {
                     Text(detail)
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(MagraColor.text2)
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -356,13 +352,12 @@ struct OnboardingTextButton: View {
         Button(action: action) {
             Text(title)
                 .font(MagraType.label)
-                .foregroundStyle(Color.trackexAccent)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraLinkButtonStyle())
         .accessibilityIdentifier(identifier ?? title)
     }
 }
@@ -372,18 +367,16 @@ struct OnboardingGlyph: View {
     let symbol: String
 
     private static let tile: CGFloat = 96
-    private static let tileRadius: CGFloat = 28
 
     var body: some View {
         Image(systemName: symbol)
             .font(TrackexType.heroSymbol)
             .imageScale(.large)
-            .foregroundStyle(Color.trackexAccent)
+            .foregroundStyle(.tint)
             .frame(width: Self.tile, height: Self.tile)
             .background(
-                Color.trackexAccent.opacity(MagraOpacity.tint),
-                // magra-allow: radius the 96 pt pairing glyph tile keeps its shape until the wave 2 restyle.
-                in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
+                Color.accentColor.opacity(MagraOpacity.tint),
+                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
             )
             .accessibilityHidden(true)
     }

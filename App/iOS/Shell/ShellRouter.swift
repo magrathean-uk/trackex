@@ -4,7 +4,7 @@ import TrackexCore
 import TrackexDiagnostics
 import TrackexHubClient
 
-/// Decides the root: onboarding until its last page (Loading, or "Set up later") was finished, then always the
+/// Decides the root: onboarding until its last page (Loading, or "Set Up Later") was finished, then always the
 /// main stack; the page reached is saved meanwhile (`savedOnboarding`). A pairing lost after that does not
 /// send G back to onboarding: `pairingLoss` says why, for a card or sheet over the cached map.
 @MainActor @Observable

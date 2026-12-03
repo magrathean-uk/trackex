@@ -71,7 +71,10 @@ struct OnboardingHealthPage: View {
             case .places: places
             case .zones: zoneReview
             case .health: health
-            case .done: ProgressView().tint(Color.trackexAccent)
+            case .done:
+                MagraLoadingSwap(isLoading: true, height: MagraLayout.heroVisualHeight) { EmptyView() }
+                    .padding(MagraSpace.xl)
+                    .magraReadableColumn()
             }
         }
         // Settled with no Health to offer: nothing is left on this page.
@@ -150,7 +153,7 @@ struct OnboardingHealthPage: View {
             primary: OnboardingAction(primaryTitle(running: running, asked: importer.healthAsked)) {
                 if importer.healthRunning { await onContinue() } else { await allow(importer) }
             },
-            secondary: OnboardingAction("Skip for now", perform: onContinue)) {
+            secondary: OnboardingAction("Skip for Now", perform: onContinue)) {
                 OnboardingFactGroup {
                     OnboardingFactRow(
                         symbol: "heart.fill", title: "Workout routes",
@@ -161,7 +164,7 @@ struct OnboardingHealthPage: View {
                 }
                 HealthOfferContent(model: importer, compact: true)
                 if let startNote {
-                    Text(startNote).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
+                    Text(startNote).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
                 }
             }
     }

@@ -6,7 +6,7 @@ import TrackexUI
 // a known total (`OnboardingReadiness`), then the stop-alert hand-off, then the Map tab whatever the answer.
 
 /// Page 8: the loading stages, then the notification hand-off, then `onFinish` (the Map tab). With
-/// `hubDeferred` ("Set up later" on page 4 or 5) only the hand-off shows. "Continue in the background" is always
+/// `hubDeferred` ("Set Up Later" on page 4 or 5) only the hand-off shows. "Continue in the Background" is always
 /// there, and a long Health import is never waited for.
 struct OnboardingLoadingPage: View {
     let model: AppModel
@@ -30,7 +30,7 @@ struct OnboardingLoadingPage: View {
         }
         .task {
             if hubDeferred {
-                // "Set up later" with notifications already answered: nothing to ask, straight to the map.
+                // "Set Up Later" with notifications already answered: nothing to ask, straight to the map.
                 if !(await model.notificationsNeedAsking()) { onFinish() }
             } else {
                 await drive()
@@ -45,11 +45,11 @@ struct OnboardingLoadingPage: View {
         OnboardingPage(
             symbol: "bell.fill", title: "Know if tracking stops",
             message: "Allow a notification if Trackex stops recording and needs your attention.",
-            primary: OnboardingAction("Allow notifications") {
+            primary: OnboardingAction("Allow Notifications") {
                 await model.requestNotifications()
                 onFinish()
             },
-            secondary: OnboardingAction("Not now") { onFinish() })
+            secondary: OnboardingAction("Not Now") { onFinish() })
     }
 
     /// Asks for notifications only while they were never asked; otherwise straight to the map. Once only.
@@ -72,7 +72,7 @@ struct OnboardingLoadingPage: View {
         if !Task.isCancelled, runner.phase == .ready { await continueToMap() }
     }
 
-    /// Try again returns at once, so "Continue in the background" is never blocked behind the run.
+    /// Try again returns at once, so "Continue in the Background" is never blocked behind the run.
     private func tryAgain() {
         retryTask?.cancel()
         retryTask = Task { await drive() }
@@ -87,7 +87,7 @@ struct OnboardingLoadingPage: View {
         OnboardingPage(
             symbol: failure == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.triangle.fill",
             title: failure == nil ? "Preparing your map" : "Import interrupted", message: message,
-            primary: failure == nil ? backgroundAction : OnboardingAction("Try again") { tryAgain() },
+            primary: failure == nil ? backgroundAction : OnboardingAction("Try Again") { tryAgain() },
             secondary: failure == nil ? nil : backgroundAction
         ) {
             VStack(alignment: .leading, spacing: MagraSpace.s) {
@@ -98,13 +98,12 @@ struct OnboardingLoadingPage: View {
                     }
                 }
                 Text("Elapsed \(OnboardingReadiness.elapsedText(runner.elapsed))")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textSecondary)
+                    .font(MagraType.caption)
+                    .foregroundStyle(MagraColor.text2)
                     .accessibilityIdentifier("onboarding.elapsed")
                 if let fraction = runner.readiness.activeStage?.fraction {
-                    ProgressView(value: fraction)
-                        .tint(Color.trackexAccent)
-                        .accessibilityLabel(runner.readiness.activeStage?.title ?? "Progress")
+                    MagraMeter(share: fraction, tint: .accentColor, label: runner.readiness.activeStage?.title ?? "Progress")
+                        .accessibilityIdentifier("onboarding.loading.progress")
                         .accessibilityIdentifier("onboarding.loading.progress")
                 }
             }
@@ -112,7 +111,7 @@ struct OnboardingLoadingPage: View {
     }
 
     private var backgroundAction: OnboardingAction {
-        OnboardingAction("Continue in the background") { await continueToMap() }
+        OnboardingAction("Continue in the Background") { await continueToMap() }
     }
 
     private var message: String {

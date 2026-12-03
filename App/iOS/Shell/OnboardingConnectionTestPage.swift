@@ -55,48 +55,43 @@ struct OnboardingConnectionTestPage: View {
             OnboardingAction("Continue", perform: onContinue)
         case let .failed(failure):
             if failure.needsNewPairing {
-                OnboardingAction("Back to pairing", perform: onBackToPairing)
+                OnboardingAction("Back to Pairing", perform: onBackToPairing)
             } else {
-                OnboardingAction("Try again") { await test.run() }
+                OnboardingAction("Try Again") { await test.run() }
             }
         }
     }
 
     private var secondary: OnboardingAction? {
         guard case let .failed(failure) = test.phase, failure.needsNewPairing else { return nil }
-        return OnboardingAction("Try again") { await test.run() }
+        return OnboardingAction("Try Again") { await test.run() }
     }
 
     private var back: OnboardingBack { test.failure == .pinMismatch ? .hidden : .flow }
 }
 
-/// One check of the connection test as a fact row: a symbol and word for waiting, checking, passed or failed.
+/// One check of the connection test as a row: the check's title and a status word for waiting, checking, passed
+/// or failed (the failure's own detail under the title).
 struct ConnectionCheckRow: View {
     let check: ConnectionCheck
     let state: ConnectionCheckState
 
     var body: some View {
-        OnboardingFactRow(symbol: symbol, title: state == .passed ? check.passedTitle : check.title, detail: detail, tone: tone)
+        MagraRow(state == .passed ? check.passedTitle : check.title, subtitle: subtitle, status: status)
+            .padding(.horizontal, MagraSpace.cardPadding)
             .accessibilityIdentifier("onboarding.check.\(check.rawValue)")
     }
 
-    private var symbol: String {
+    private var status: MagraStatus {
         switch state {
-        case .pending: "clock"
-        case .running: "circle.dotted"
-        case .passed: "checkmark.circle.fill"
-        case .failed: "exclamationmark.triangle.fill"
+        case .pending: MagraStatus(state.summary, tone: .neutral)
+        case .running: MagraStatus(state.summary, tone: .info)
+        case .passed: MagraStatus(state.summary, tone: .success)
+        case .failed: MagraStatus("Failed", tone: .danger)
         }
     }
 
-    private var tone: OnboardingFactTone {
-        switch state {
-        case .pending: .pending
-        case .running: .accent
-        case .passed: .good
-        case .failed: .bad
-        }
+    private var subtitle: String? {
+        if case let .failed(failure) = state { failure.detail } else { nil }
     }
-
-    private var detail: String? { state == .passed ? nil : state.summary }
 }

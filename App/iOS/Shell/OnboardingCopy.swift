@@ -23,8 +23,8 @@ enum OnboardingCopy {
     enum Welcome {
         static let title = "Welcome to Trackex"
         static let message = "See where you have been, from the streets you walk to the roads you travel."
-        static let primary = "Get started"
-        static let trySample = "Try with sample data"
+        static let primary = "Get Started"
+        static let trySample = "Try with Sample Data"
         static let sampleRefused = "Sample data is only for a new phone. This one is paired or already holds history."
         static let sampleRefusedWatch = "Your Apple Watch is set to record. Stop tracking on the watch, then try again."
         static let facts = [
@@ -38,8 +38,8 @@ enum OnboardingCopy {
     enum Tracking {
         static let title = "Track your movement"
         static let message = "Trackex records your location and speed as you move, even with your iPhone locked."
-        static let primary = "Allow location"
-        static let secondary = "Continue anyway"
+        static let primary = "Allow Location"
+        static let secondary = "Continue Anyway"
         static let openSettings = "Open Settings"
         static let facts = [
             OnboardingFactCopy(

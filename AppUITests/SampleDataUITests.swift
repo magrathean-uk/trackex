@@ -4,7 +4,7 @@ import XCTest
 /// `DemoMode.uiTestArgument` in the app, which lasts one launch): the map's chip, Days over fictional days,
 /// Settings with only "Connect your own hub" and About, and leaving it. Nothing here records or deletes.
 extension TrackexAppUITests {
-    /// "Try with sample data" on Welcome, on the fresh phone the run starts with (named to run before
+    /// "Try with Sample Data" on Welcome, on the fresh phone the run starts with (named to run before
     /// `testMapDaysSettingsAndDeletion` pairs it): sample data opens on the map, "Connect your own hub" reopens
     /// onboarding at Hub setup (Step 4 of 8), and Back returns to Welcome so the next test walks first run whole.
     func testFirstRunSampleDataEntryAndExit() throws {

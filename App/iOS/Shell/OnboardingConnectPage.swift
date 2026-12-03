@@ -71,7 +71,7 @@ struct OnboardingConnectPage: View {
         }
     }
 
-    private var later: OnboardingAction { OnboardingAction("Set up later", perform: onSetUpLater) }
+    private var later: OnboardingAction { OnboardingAction("Set Up Later", perform: onSetUpLater) }
 
     // MARK: Scan
 
@@ -82,7 +82,7 @@ struct OnboardingConnectPage: View {
             primary: scanPrimary, secondary: later) {
                 if pasting {
                     invitationField
-                    OnboardingTextButton("Paste from clipboard", identifier: "onboarding.connect.clipboard") {
+                    OnboardingTextButton("Paste from Clipboard", identifier: "onboarding.connect.clipboard") {
                         text = UIPasteboard.general.string ?? ""
                     }
                 } else {
@@ -91,16 +91,16 @@ struct OnboardingConnectPage: View {
                         Text(scanIgnoredOther
                             ? "That is not a Trackex invitation. Keep the camera on the QR code from your hub."
                             : "Hold the QR code inside the frame.")
-                            .font(TrackexType.footnote)
-                            .foregroundStyle(Color.textSecondary)
+                            .font(MagraType.footnote)
+                            .foregroundStyle(MagraColor.text2)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("onboarding.scanHint")
                     }
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.statusError)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(MagraColor.danger)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.connect.error")
                 }
@@ -120,12 +120,12 @@ struct OnboardingConnectPage: View {
             return OnboardingAction("Continue") { review(text) }
         }
         if scanning {
-            return OnboardingAction("Stop scanning") { scanning = false }
+            return OnboardingAction("Stop Scanning") { scanning = false }
         }
         if cameraUnusable {
-            return OnboardingAction("Paste invitation") { showPaste() }
+            return OnboardingAction("Paste Invitation") { showPaste() }
         }
-        return OnboardingAction("Scan QR code") { await startScan() }
+        return OnboardingAction("Scan QR Code") { await startScan() }
     }
 
     private var cameraUnusable: Bool { cameraStopped || !DataScannerViewController.isSupported }
@@ -134,17 +134,17 @@ struct OnboardingConnectPage: View {
     private var fallbacks: some View {
         HStack(spacing: MagraSpace.m) {
             if pasting {
-                OnboardingTextButton("Use camera", identifier: "onboarding.connect.camera") {
+                OnboardingTextButton("Use Camera", identifier: "onboarding.connect.camera") {
                     pasting = false
                     error = nil
                 }
             } else {
-                OnboardingTextButton("Paste invitation", identifier: "onboarding.connect.paste") { showPaste() }
+                OnboardingTextButton("Paste Invitation", identifier: "onboarding.connect.paste") { showPaste() }
             }
             PhotosPicker(selection: $photo, matching: .images) {
-                Text("Choose photo")
+                Text("Choose Photo")
                     .font(MagraType.label)
-                    .foregroundStyle(Color.trackexAccent)
+                    .foregroundStyle(.tint)
                     .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
                     .contentShape(Rectangle())
             }
@@ -172,16 +172,17 @@ struct OnboardingConnectPage: View {
                 Image(systemName: "qrcode.viewfinder")
                     .font(TrackexType.heroSymbol)
                     .imageScale(.large)
-                    .foregroundStyle(Color.textSecondary)
+                    .foregroundStyle(MagraColor.text2)
                     .accessibilityHidden(true)
             }
         }
         .frame(maxWidth: .infinity)
         .frame(height: scanning ? Self.scanningHeight : Self.restingHeight)
-        .background(Color.surfaceRaised)
+        .background(MagraColor.card)
         .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
+                .strokeBorder(MagraColor.hairline, lineWidth: MagraLayout.hairlineWidth)
         }
         .accessibilityIdentifier("onboarding.connect.finder")
     }
@@ -194,13 +195,13 @@ struct OnboardingConnectPage: View {
             // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
             .font(MagraType.code)
-            .foregroundStyle(Color.textPrimary)
+            .foregroundStyle(MagraColor.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .textFieldStyle(.plain)
             .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityLabel("Invitation")
             .accessibilityIdentifier("onboarding.invitation")
     }
@@ -265,7 +266,7 @@ extension OnboardingConnectPage {
         return OnboardingPage(
             symbol: "link", title: "Confirm your hub",
             message: "Compare the host and the start of its certificate fingerprint with your hub.",
-            primary: OnboardingAction("Pair with this hub") { await pair(invitation) },
+            primary: OnboardingAction("Pair with This Hub") { await pair(invitation) },
             secondary: later,
             back: .action {
                 _ = inputTurn.next()
@@ -279,8 +280,8 @@ extension OnboardingConnectPage {
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.statusError)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(MagraColor.danger)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.connect.error")
                 }
@@ -290,7 +291,7 @@ extension OnboardingConnectPage {
                     }
                 }
                 if retrySave {
-                    OnboardingTextButton("Retry save", identifier: "onboarding.connect.retrySave") {
+                    OnboardingTextButton("Retry Save", identifier: "onboarding.connect.retrySave") {
                         Task { await retry() }
                     }
                 }
@@ -338,7 +339,7 @@ extension OnboardingConnectPage {
         OnboardingPage(
             symbol: "clock", title: "Invitation expired",
             message: "Create a new invitation on your hub and scan its QR code.",
-            primary: OnboardingAction("Scan new invitation") {
+            primary: OnboardingAction("Scan New Invitation") {
                 _ = inputTurn.next()
                 text = ""
                 step = .scan

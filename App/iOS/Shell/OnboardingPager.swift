@@ -17,7 +17,7 @@ struct OnboardingHeader: View {
                 Button(action: back) {
                     Image(systemName: "chevron.left")
                         .font(MagraType.cardTitle)
-                        .foregroundStyle(Color.trackexAccent)
+                        .foregroundStyle(.tint)
                         .trackexMinimumTapTarget()
                 }
                 .accessibilityLabel("Back")
@@ -28,7 +28,7 @@ struct OnboardingHeader: View {
         }
         .padding(.horizontal, MagraSpace.xl)
         .frame(minHeight: MagraLayout.minimumTapTarget + MagraSpace.xs)
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
     }
 }
 

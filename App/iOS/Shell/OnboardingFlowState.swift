@@ -51,7 +51,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     static let pageCount = OnboardingPageID.allCases.count
 
     private(set) var page: OnboardingPageID
-    /// "Set up later" on Hub setup or Connect: pages 6 and 7 are skipped and page 8 is only the notification
+    /// "Set Up Later" on Hub setup or Connect: pages 6 and 7 are skipped and page 8 is only the notification
     /// hand-off before the map, which then shows its Pair card.
     private(set) var hubDeferred: Bool
     private(set) var facts: OnboardingFacts
@@ -82,7 +82,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     /// Back is offered on pages 2 to 7: Welcome has nothing before it and Loading owns work a Back must not strand.
     var canGoBack: Bool { (OnboardingPageID.tracking.rawValue...OnboardingPageID.health.rawValue).contains(page.rawValue) }
 
-    /// "Set up later" is offered on Hub setup and Connect.
+    /// "Set Up Later" is offered on Hub setup and Connect.
     var offersSetUpLater: Bool { page == .hubSetup || page == .connect }
 
     /// Connect after a successful pairing (Back from the connection test): "Already paired" and Continue, never a
@@ -109,7 +109,7 @@ struct OnboardingFlowState: Sendable, Equatable {
         page = previous
     }
 
-    /// "Set up later" on pages 4 and 5: straight to the notification hand-off on page 8.
+    /// "Set Up Later" on pages 4 and 5: straight to the notification hand-off on page 8.
     mutating func setUpLater() {
         guard offersSetUpLater else { return }
         hubDeferred = true

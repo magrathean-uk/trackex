@@ -5,7 +5,7 @@ import TrackexUI
 // Pages 1 to 3 of first run (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html). The
 // type names and initialisers are fixed by B6.0: OnboardingView calls them. The words are in OnboardingCopy.
 
-/// Page 1. "Get started" is the primary action; "Try with sample data" the secondary, which runs `onTrySample`
+/// Page 1. "Get Started" is the primary action; "Try with Sample Data" the secondary, which runs `onTrySample`
 /// (the shell's route into sample mode, `OnboardingView.onTrySample`). A refusal (false: the phone is paired or
 /// already holds data) leaves Welcome showing why.
 struct WelcomePage: View {
@@ -55,7 +55,7 @@ struct WelcomePage: View {
     }
 }
 
-/// Page 2: Location, While Using then Always, with Precise Location. "Continue anyway" is always the secondary
+/// Page 2: Location, While Using then Always, with Precise Location. "Continue Anyway" is always the secondary
 /// action, so the owner is never forced to grant Always (guideline 5.1.1). Motion is never asked.
 struct TrackingPage: View {
     let model: AppModel
@@ -191,11 +191,11 @@ private struct OnboardingNoteCard: View {
     var body: some View {
         Text(text)
             .font(MagraType.label)
-            .foregroundStyle(Color.textPrimary)
+            .foregroundStyle(MagraColor.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(MagraSpace.m)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
     }
 }
 

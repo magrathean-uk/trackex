@@ -58,7 +58,7 @@ import UIKit
             #expect(!text.localizedCaseInsensitiveContains("copy"), "copy offered in: \(text)")
             #expect(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "dash in: \(text)")
         }
-        #expect(HubSetupCopy.primary == "My invitation is ready" && HubSetupCopy.secondary == "Set up later")
+        #expect(HubSetupCopy.primary == "My Invitation Is Ready" && HubSetupCopy.secondary == "Set Up Later")
     }
 
     @Test func theCopyHasNoEmDashesOrEmptyStrings() {
