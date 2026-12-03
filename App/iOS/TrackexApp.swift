@@ -46,7 +46,7 @@ private struct LaunchGate: View {
                 VStack(spacing: MagraSpace.m) {
                     MagraEmptyState(
                         LaunchGateText.updatingTitle, message: LaunchGateText.updatingDetail, icon: .history)
-                    ProgressView()
+                    ProgressView().accessibilityLabel("Updating your history")
                 }
             }
         } else if launcher.buildFailed {
@@ -54,7 +54,7 @@ private struct LaunchGate: View {
                 MagraErrorState(LaunchGateText.title, message: LaunchGateText.detail) { launcher.tryAgain() }
             }
         } else {
-            MagraColor.ground.ignoresSafeArea().overlay { ProgressView() }
+            MagraColor.ground.ignoresSafeArea().overlay { ProgressView().accessibilityLabel("Loading Trackex") }
         }
     }
 
