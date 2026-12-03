@@ -6,6 +6,9 @@ import TrackexWatchSync
 /// A destination on the Settings stack.
 enum SettingsPage: Hashable {
     case upload, hub, watch, zones, diagnostics, licences
+    #if DEBUG
+    case magraFixtures
+    #endif
     /// A page below Licences: the Trackex licence, the components and one package, or the notices.
     case licence(LicencesPage)
     /// The Import view, scrolled to Apple Health or Files.
@@ -190,6 +193,10 @@ struct SettingsRoot: View {
 
     private var advanced: some View {
         SettingsSection("Advanced") {
+            #if DEBUG
+            SettingsRow(symbol: "square.grid.2x2", title: "Magra fixtures", value: nil) { path.append(.magraFixtures) }
+            SettingsDivider()
+            #endif
             SettingsRow(symbol: "stethoscope", title: "Diagnostics", value: nil) { path.append(.diagnostics) }
                 .accessibilityIdentifier("settings.diagnostics")
         }
@@ -253,6 +260,9 @@ struct SettingsRoot: View {
 
     @ViewBuilder private func destination(_ page: SettingsPage) -> some View {
         switch page {
+        #if DEBUG
+        case .magraFixtures: MagraFixturesScreen(title: "Magra fixtures")
+        #endif
         case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: watchBatchesWaiting)
         case .hub: StatusHubDetail(model: model)
         case .watch: FeatureHost.entry(WatchFeature.self, model.environment)

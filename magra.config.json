@@ -1,0 +1,38 @@
+{
+  "name": "Trackex",
+  "surface": "apple",
+  "platforms": [
+    "iPhone",
+    "iPad",
+    "Mac"
+  ],
+  "accent": {
+    "light": "#9F5100",
+    "dark": "#FFA845"
+  },
+  "brandMark": "default",
+  "sections": [
+    {
+      "id": "overview",
+      "label": "Overview",
+      "icon": "layout-grid"
+    },
+    {
+      "id": "records",
+      "label": "Records",
+      "icon": "receipt-text"
+    },
+    {
+      "id": "people",
+      "label": "People",
+      "icon": "users"
+    },
+    {
+      "id": "reports",
+      "label": "Reports",
+      "icon": "chart-column"
+    }
+  ],
+  "topics": {},
+  "locale": "en-GB"
+}

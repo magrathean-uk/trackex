@@ -1,0 +1,123 @@
+{
+  "source": "magrathean design/magra",
+  "commit": "38b8ff8547dfc1c26608787fbb603435e677a9b0",
+  "dirty": false,
+  "surface": "apple",
+  "files": [
+    {
+      "from": "starters/swiftui/.gitignore",
+      "to": "apple/.gitignore",
+      "sha256": "5b9db3770afdc93c19e6d7eae56290b5d8716c5f1d3701367ae8817507a79947",
+      "installed_sha256": "5b9db3770afdc93c19e6d7eae56290b5d8716c5f1d3701367ae8817507a79947"
+    },
+    {
+      "from": "starters/swiftui/README.md",
+      "to": "apple/README.md",
+      "sha256": "96f90a513f5f61098397e52f3ec56951bd2de0c93f0dc34bc49b5c73136d46c2",
+      "installed_sha256": "96f90a513f5f61098397e52f3ec56951bd2de0c93f0dc34bc49b5c73136d46c2"
+    },
+    {
+      "from": "starters/swiftui/Sources/FixturesScreen.swift",
+      "to": "apple/Sources/FixturesScreen.swift",
+      "sha256": "5e4f7db221293b79deb775e191f40760ae89cab2ba7d03c7ec33a8f4f2acd294",
+      "installed_sha256": "5e4f7db221293b79deb775e191f40760ae89cab2ba7d03c7ec33a8f4f2acd294"
+    },
+    {
+      "from": "starters/swiftui/Sources/InsightScreen.swift",
+      "to": "apple/Sources/InsightScreen.swift",
+      "sha256": "a133ff18d6a8f3b92e74281b37dc07764bfd46fe11e182363bcaf562a2447fc1",
+      "installed_sha256": "a133ff18d6a8f3b92e74281b37dc07764bfd46fe11e182363bcaf562a2447fc1"
+    },
+    {
+      "from": "starters/swiftui/Sources/MagraConfig.swift",
+      "to": "apple/Sources/MagraConfig.swift",
+      "sha256": "759f642d72b07a0eb711327e1e31d9594028f7d210cc11ddcc79abfc5ec498f6",
+      "installed_sha256": "f82a2a83aba02aa44dc199b58573577af390f3f2eaa71a3ea82cafa7079843ac",
+      "generated": "magra.config.json"
+    },
+    {
+      "from": "starters/swiftui/Sources/MagraStarterApp.swift",
+      "to": "apple/Sources/MagraStarterApp.swift",
+      "sha256": "9f69736a4946614f94da20b01b34cbf3b8ad063a65c832c06040e31c000d5c90",
+      "installed_sha256": "9f69736a4946614f94da20b01b34cbf3b8ad063a65c832c06040e31c000d5c90"
+    },
+    {
+      "from": "starters/swiftui/Sources/OnboardingScreen.swift",
+      "to": "apple/Sources/OnboardingScreen.swift",
+      "sha256": "4fb5dd55b68970d4972da8b73da92e09c93b0fcd316583fb0db8f25008e67a87",
+      "installed_sha256": "4fb5dd55b68970d4972da8b73da92e09c93b0fcd316583fb0db8f25008e67a87"
+    },
+    {
+      "from": "starters/swiftui/Sources/OverviewScreen.swift",
+      "to": "apple/Sources/OverviewScreen.swift",
+      "sha256": "09dceb55024f14de9eb423387197919cf750cd20c7327cee443bdde92fdcb83c",
+      "installed_sha256": "09dceb55024f14de9eb423387197919cf750cd20c7327cee443bdde92fdcb83c"
+    },
+    {
+      "from": "starters/swiftui/Sources/SampleData.swift",
+      "to": "apple/Sources/SampleData.swift",
+      "sha256": "70fb509b296481dbbbc95fa0e33b4479e9093a29c66b8aa7aabc84fa8058abfe",
+      "installed_sha256": "70fb509b296481dbbbc95fa0e33b4479e9093a29c66b8aa7aabc84fa8058abfe"
+    },
+    {
+      "from": "starters/swiftui/Sources/SettingsScreen.swift",
+      "to": "apple/Sources/SettingsScreen.swift",
+      "sha256": "6891a1590b3741053f71910f498c8acc86617e08de93565a7232087c39e3add9",
+      "installed_sha256": "6891a1590b3741053f71910f498c8acc86617e08de93565a7232087c39e3add9"
+    },
+    {
+      "from": "starters/swiftui/project.yml",
+      "to": "apple/project.yml",
+      "sha256": "207d2613f69aab7c5b8d8d70978d4dc5abaf2a94fc1c3d8b7d46667b41ad1bad",
+      "installed_sha256": "8a976a324f1e1cf45c27e3dbcc3d5dc3a2104c46a79b109ea44a90468a2114ed"
+    },
+    {
+      "from": "app/MagraUI/Package.swift",
+      "to": "magra/app/MagraUI/Package.swift",
+      "sha256": "0e093da3a382b63d1d09ce839ab84eb57473a5527ed3a3435d617911cec4808c",
+      "installed_sha256": "0e093da3a382b63d1d09ce839ab84eb57473a5527ed3a3435d617911cec4808c"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraSnapshots/main.swift",
+      "to": "magra/app/MagraUI/Sources/MagraSnapshots/main.swift",
+      "sha256": "a614818d8468c444e7c0b659c4bbf79078e99f9796e1a911b0f0c98113ad8db6",
+      "installed_sha256": "a614818d8468c444e7c0b659c4bbf79078e99f9796e1a911b0f0c98113ad8db6"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraChart.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraChart.swift",
+      "sha256": "a49f49f71ff24984333405ab3e40ad465a89a7a11be1e4398e343ca72d440731",
+      "installed_sha256": "a49f49f71ff24984333405ab3e40ad465a89a7a11be1e4398e343ca72d440731"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraComponents.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraComponents.swift",
+      "sha256": "808f7bd1640811bc6714a20c1c0fec7df20d4624e3fd9c82ea17ea4bae1e24fd",
+      "installed_sha256": "808f7bd1640811bc6714a20c1c0fec7df20d4624e3fd9c82ea17ea4bae1e24fd"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraIcon.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraIcon.swift",
+      "sha256": "f0fbf0d2967a7fe937cec109dce7f370f0fa4c203ac82d1eee73f5fe8a1978cb",
+      "installed_sha256": "f0fbf0d2967a7fe937cec109dce7f370f0fa4c203ac82d1eee73f5fe8a1978cb"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraInsight.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraInsight.swift",
+      "sha256": "2c994f227ebdc7624b640c7c6eb56b41fdb83220f5469294a4a2fc1d17526346",
+      "installed_sha256": "2c994f227ebdc7624b640c7c6eb56b41fdb83220f5469294a4a2fc1d17526346"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraTokens.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraTokens.swift",
+      "sha256": "9e2cc94d3d3ed4c30cb40de4b896036f1eb18bd3ca2e437a5c26d3bc1fdbc96a",
+      "installed_sha256": "9e2cc94d3d3ed4c30cb40de4b896036f1eb18bd3ca2e437a5c26d3bc1fdbc96a"
+    },
+    {
+      "from": "app/MagraUI/Sources/MagraUI/MagraTypeAndMotion.swift",
+      "to": "magra/app/MagraUI/Sources/MagraUI/MagraTypeAndMotion.swift",
+      "sha256": "ab8174a65bc2c192f4ebef4dd42c5fc47cc5405b3b415e80387fc4d82c4eba3f",
+      "installed_sha256": "ab8174a65bc2c192f4ebef4dd42c5fc47cc5405b3b415e80387fc4d82c4eba3f"
+    }
+  ]
+}

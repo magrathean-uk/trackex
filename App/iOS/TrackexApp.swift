@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import MagraUI
 import SwiftUI
 import TrackexCore
 import TrackexDiagnostics
@@ -20,6 +21,7 @@ struct TrackexApp: App {
     var body: some Scene {
         WindowGroup {
             LaunchGate(launcher: ShellLauncher.shared)
+                .magraAccent(MagraConfig.accent)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

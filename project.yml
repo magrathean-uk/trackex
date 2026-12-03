@@ -11,6 +11,8 @@ configFiles:
   Debug: Config/Version.xcconfig
   Release: Config/Version.xcconfig
 packages:
+  MagraUI:
+    path: magra/app/MagraUI
   Trackex:
     path: .
 settings:
@@ -30,6 +32,7 @@ targets:
     sources:
       - path: App/iOS
         excludes: [Info.plist, Trackex.entitlements]
+      - path: apple/Sources/MagraConfig.swift
       - path: LICENSE
         buildPhase: resources
       - path: NOTICE
@@ -44,6 +47,7 @@ targets:
         SUPPORTS_MACCATALYST: NO
         ENABLE_PREVIEWS: YES
     dependencies:
+      - package: MagraUI
       - package: Trackex
         products: [TrackexCore, TrackexDiagnostics, TrackexWatchSync, TrackexStore, TrackexTracking, TrackexHubClient, TrackexHistory, TrackexImport, TrackexUI]
       - target: TrackexWatch
