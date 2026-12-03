@@ -16,6 +16,7 @@ use crate::store::migrations;
 
 pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <command>
   enrol --fresh                    enrol a new empty managed database
+  enrol --existing <baseline>      enrol an existing history proved by a separate backup
   snapshot <directory> <name>      write an independently witnessed snapshot and complete
                                    the replay record store
   stage <package> <directory> <name>
@@ -35,6 +36,7 @@ Stop the hub first. These commands refuse a running hub on the configured databa
 pub enum RecoveryCommand {
     Help,
     EnrolFresh,
+    EnrolExisting(PathBuf),
     Snapshot(PathBuf, String),
     Stage(PathBuf, PathBuf, String),
     Activate(PathBuf),
@@ -58,6 +60,9 @@ impl RecoveryCommand {
         match (verb.to_str(), rest) {
             (Some("help" | "--help" | "-h"), []) => Ok(Self::Help),
             (Some("enrol"), [flag]) if flag == "--fresh" => Ok(Self::EnrolFresh),
+            (Some("enrol"), [flag, baseline]) if flag == "--existing" => {
+                Ok(Self::EnrolExisting(PathBuf::from(baseline)))
+            }
             (Some("snapshot"), [out, label]) => {
                 Ok(Self::Snapshot(PathBuf::from(out), name(label)?))
             }
@@ -88,6 +93,11 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
         .ok_or_else(|| recovery_error("missing [recovery] configuration"))?;
     check_paths(config, recovery)?;
     let _offline = lock_database(&config.database)?;
+    let _listener = if matches!(command, RecoveryCommand::EnrolExisting(_)) {
+        Some(reserve_listener(config.bind)?)
+    } else {
+        None
+    };
     let mut conn = open_database(config, matches!(command, RecoveryCommand::EnrolFresh))?;
     let mut witness = Witness::lock(&recovery.authority, &recovery.journal, &conn)
         .and_then(|witness| witness.with_records(&recovery.deltas))
@@ -99,6 +109,14 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
                 .enrol_fresh(&mut conn, true)
                 .map_err(recovery_error)?,
         ),
+        RecoveryCommand::EnrolExisting(baseline) => {
+            report(
+                witness
+                    .enrol_existing(&mut conn, baseline)
+                    .map_err(recovery_error)?,
+            );
+            println!("Take a recovery snapshot before relying on volume rollback.");
+        }
         RecoveryCommand::Snapshot(out, name) => {
             // A history enrolled before the replay record store existed gets it completed here.
             witness

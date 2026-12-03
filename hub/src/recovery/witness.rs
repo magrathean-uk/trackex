@@ -19,7 +19,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
+        fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         io::AsRawFd,
     },
     path::{Path, PathBuf},
@@ -512,8 +512,68 @@ impl Witness {
                 return Err(err("database is not empty"));
             }
         }
-        let identity = crate::auth::token::new_uuid();
         let digest = logical_digest(&tx).map_err(err)?;
+        self.publish_genesis(tx, digest)
+    }
+
+    /// Adopt an existing history only when a separate, intact baseline proves its full contents.
+    pub fn enrol_existing(
+        &mut self,
+        conn: &mut Connection,
+        baseline: &Path,
+    ) -> Result<TrustedHead> {
+        self.check_db(conn)?;
+        self.forget();
+        if has_artifacts(&self.authority, "authority.json")?
+            || has_artifacts(&self.journal, "journal.json")?
+        {
+            return Err(err(
+                "existing authority or journal requires an explicit restore",
+            ));
+        }
+        let meta = fs::symlink_metadata(baseline).map_err(err)?;
+        let live = fs::metadata(&self.db_path).map_err(err)?;
+        if !meta.is_file()
+            || meta.permissions().mode() & 0o077 != 0
+            || (meta.dev() == live.dev() && meta.ino() == live.ino())
+        {
+            return Err(err("baseline must be a separate private regular file"));
+        }
+        let mut baseline_conn = Connection::open_with_flags(
+            baseline,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(err)?;
+        let baseline_tx = baseline_conn.transaction().map_err(err)?;
+        check_integrity(&baseline_tx)?;
+        let baseline_digest = logical_digest(&baseline_tx).map_err(err)?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        let version: u32 = tx
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(err)?;
+        if version != migrations::LATEST {
+            return Err(err("schema not current"));
+        }
+        check_integrity(&tx)?;
+        let enrolled: bool = tx
+            .query_row("SELECT EXISTS(SELECT 1 FROM recovery_state)", [], |r| {
+                r.get(0)
+            })
+            .map_err(err)?;
+        if enrolled {
+            return Err(err("database already enrolled"));
+        }
+        let digest = logical_digest(&tx).map_err(err)?;
+        if digest != baseline_digest {
+            return Err(err("baseline digest does not match database"));
+        }
+        self.publish_genesis(tx, digest)
+    }
+
+    fn publish_genesis(&self, tx: Transaction<'_>, digest: String) -> Result<TrustedHead> {
+        let identity = crate::auth::token::new_uuid();
         let genesis = Record {
             identity: identity.clone(),
             generation: 0,
@@ -2641,4 +2701,16 @@ fn has_artifacts(root: &Path, name: &str) -> Result<bool> {
         }
     }
     Ok(false)
+}
+
+fn check_integrity(conn: &Connection) -> Result<()> {
+    let mut stmt = conn.prepare("PRAGMA integrity_check").map_err(err)?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(err)?;
+    let checks = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(err)?;
+    if checks.len() != 1 || checks[0] != "ok" {
+        return Err(err("database integrity check failed"));
+    }
+    Ok(())
 }
