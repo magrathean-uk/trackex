@@ -113,7 +113,7 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
             report(
                 witness
                     .enrol_existing(&mut conn, baseline)
-                    .map_err(recovery_error)?,
+                    .map_err(|e| recovery_error(format!("{e}. Run trackex-hub recovery settle first; if it holds with no recovery_state row, move the witness files and .authority.json-* / .journal.json-* temps aside and repeat enrol --existing")))?,
             );
             println!("Take a recovery snapshot before relying on volume rollback.");
         }

@@ -61,6 +61,19 @@ fn records_dir(deltas: &Path, create: bool) -> Result<Option<PathBuf>> {
     Ok(Some(dir))
 }
 
+/// Any surviving entry is evidence that the record store was previously used.
+pub(super) fn has_any(deltas: &Path) -> Result<bool> {
+    match records_dir(deltas, false)? {
+        Some(dir) => Ok(fs::read_dir(dir)
+            .map_err(err)?
+            .next()
+            .transpose()
+            .map_err(err)?
+            .is_some()),
+        None => Ok(false),
+    }
+}
+
 fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut file = OpenOptions::new()
         .read(true)

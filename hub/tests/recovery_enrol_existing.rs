@@ -10,7 +10,7 @@ use hub::{
     config::RecoveryConfig,
     recovery::{logical_digest, witness::Witness},
     store::{
-        migrations,
+        Store,
         points::{NewPoint, Source, insert_point},
     },
 };
@@ -19,7 +19,7 @@ use std::{
     ffi::OsString,
     fs,
     net::TcpListener,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -51,16 +51,17 @@ impl Fixture {
             p
         });
         let db = dirs[1].join("db.sqlite");
-        let mut conn = Connection::open(&db).unwrap();
-        fs::set_permissions(&db, fs::Permissions::from_mode(0o600)).unwrap();
-        migrations::migrate(&mut conn).unwrap();
-        insert_point(&conn, &point(100)).unwrap();
+        let store = Store::open(&db).unwrap();
+        let conn = store.conn();
+        insert_point(conn, &point(100)).unwrap();
         conn.execute("INSERT INTO deleted_keys VALUES ('phone', 3, 'phone')", [])
             .unwrap();
         conn.execute("INSERT INTO devices VALUES ('phone', 'Phone', ?1, 1, 9999999999999, 9999999999999, NULL, NULL, NULL)", [token::sha256(b"known_bearer_0123456789_0123456789_01234567")]).unwrap();
-        drop(conn);
         let base = root.join("baseline.sqlite");
-        fs::copy(&db, &base).unwrap();
+        conn.execute("VACUUM INTO ?1", [base.to_str().unwrap()])
+            .unwrap();
+        fs::set_permissions(&base, fs::Permissions::from_mode(0o600)).unwrap();
+        drop(store);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let bind = listener.local_addr().unwrap();
         drop(listener);
@@ -135,72 +136,106 @@ fn existing_history_snapshot_stage_activate() {
         before
     );
 }
+fn assert_refused(f: &Fixture, reason: &str) {
+    let before = logical_digest(&Connection::open(&f.db).unwrap()).unwrap();
+    let error = f.enrol().unwrap_err().to_string();
+    assert!(error.contains(reason), "expected {reason:?}, got {error}");
+    assert_eq!(
+        before,
+        logical_digest(&Connection::open(&f.db).unwrap()).unwrap()
+    );
+}
+
 #[test]
-fn refuses_invalid_or_interrupted_enrolment() {
-    for file in ["authority/authority.json", "journal/journal.json"] {
+fn refuses_prior_witness_evidence() {
+    for file in [
+        "authority/authority.json",
+        "journal/journal.json",
+        "authority/journal.v1.json",
+        "journal/authority.v1.json",
+        "authority/.authority.json-temp",
+        "journal/.journal.json-temp",
+    ] {
         let f = Fixture::new();
-        fs::write(f.root.join(file), b"interrupted").unwrap();
-        let e = f.enrol().unwrap_err().to_string();
-        assert!(
-            e.contains("existing authority or journal requires an explicit restore"),
-            "{e}"
-        );
+        fs::write(f.root.join(file), b"evidence").unwrap();
+        assert_refused(&f, "stage and activate from a witnessed package");
     }
+    let f = Fixture::new();
+    fs::create_dir(f.recovery.deltas.join("records")).unwrap();
+    fs::set_permissions(
+        f.recovery.deltas.join("records"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    fs::write(f.recovery.deltas.join("records/old-record"), b"evidence").unwrap();
+    assert_refused(&f, "prior witness records");
+}
+
+#[test]
+fn refuses_invalid_baselines_and_database() {
     let f = Fixture::new();
     Connection::open(&f.base)
         .unwrap()
         .execute("UPDATE points SET lat = 3.0", [])
         .unwrap();
-    assert!(f.enrol().is_err());
-    assert!(!f.recovery.authority.join("authority.json").exists());
+    assert_refused(&f, "baseline digest does not match");
     let f = Fixture::new();
     fs::remove_file(&f.base).unwrap();
-    assert!(f.enrol().is_err());
+    assert_refused(&f, "No such file");
     let f = Fixture::new();
     fs::write(&f.base, b"corrupt").unwrap();
-    assert!(f.enrol().is_err());
+    assert_refused(&f, "not a database");
     let f = Fixture::new();
     Connection::open(&f.db)
         .unwrap()
         .execute_batch("PRAGMA user_version=1")
         .unwrap();
-    assert!(f.enrol().is_err());
+    assert_refused(&f, "schema not current");
     let f = Fixture::new();
     f.enrol().unwrap();
-    assert!(f.enrol().is_err());
+    fs::remove_file(f.recovery.authority.join("authority.json")).unwrap();
+    fs::remove_file(f.recovery.journal.join("journal.json")).unwrap();
+    fs::remove_dir_all(f.recovery.deltas.join("records")).unwrap();
+    assert_refused(&f, "database already enrolled");
     let f = Fixture::new();
     let _guard = cli::lock_database(&f.db).unwrap();
-    assert!(f.enrol().is_err());
+    assert_refused(&f, "in use by another trackex-hub process");
     let f = Fixture::new();
     let _listener = TcpListener::bind(f.bind).unwrap();
-    assert!(f.enrol().is_err());
+    assert_refused(&f, "address");
 }
 
 #[test]
-fn interrupted_after_authority_write_is_not_retried() {
-    let f = Fixture::new();
-    f.enrol().unwrap();
-    let authority_path = f.recovery.authority.join("authority.json");
-    let mut authority: serde_json::Value =
-        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
-    authority["enrolling"] = true.into();
-    fs::write(&authority_path, serde_json::to_vec(&authority).unwrap()).unwrap();
-    fs::remove_file(f.recovery.journal.join("journal.json")).unwrap();
-    Connection::open(&f.db)
-        .unwrap()
-        .execute("DELETE FROM recovery_state", [])
-        .unwrap();
-    let error = f.enrol().unwrap_err().to_string();
-    assert!(
-        error.contains("existing authority or journal requires an explicit restore"),
-        "{error}"
-    );
-    assert!(!f.recovery.journal.join("journal.json").exists());
-    assert_eq!(
-        fs::read(&authority_path).unwrap(),
-        serde_json::to_vec(&authority).unwrap()
-    );
+fn refuses_linked_or_sidecar_baselines() {
+    for link in ["symlink", "hardlink"] {
+        let f = Fixture::new();
+        fs::remove_file(&f.base).unwrap();
+        if link == "symlink" {
+            symlink(&f.db, &f.base).unwrap();
+        } else {
+            fs::hard_link(&f.db, &f.base).unwrap();
+        }
+        assert_refused(&f, "separate private regular file");
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let f = Fixture::new();
+        fs::write(format!("{}{suffix}", f.base.display()), b"sidecar").unwrap();
+        assert_refused(&f, "SQLite sidecar");
+    }
 }
+
+#[test]
+fn refuses_empty_history() {
+    let f = Fixture::new();
+    for path in [&f.db, &f.base] {
+        Connection::open(path)
+            .unwrap()
+            .execute_batch("DELETE FROM points; DELETE FROM deleted_keys; DELETE FROM devices;")
+            .unwrap();
+    }
+    assert_refused(&f, "use enrol --fresh");
+}
+
 #[tokio::test]
 async fn prepaired_device_uploads_under_managed_admission() {
     let f = Fixture::new();

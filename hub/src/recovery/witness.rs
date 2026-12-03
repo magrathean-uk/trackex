@@ -19,6 +19,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
+        ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         io::AsRawFd,
     },
@@ -524,13 +525,29 @@ impl Witness {
     ) -> Result<TrustedHead> {
         self.check_db(conn)?;
         self.forget();
-        if has_artifacts(&self.authority, "authority.json")?
-            || has_artifacts(&self.journal, "journal.json")?
+        for root in [&self.authority, &self.journal] {
+            for entry in fs::read_dir(root).map_err(err)? {
+                let name = entry.map_err(err)?.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with("authority.")
+                    || name.starts_with("journal.")
+                    || name.starts_with(".authority.")
+                    || name.starts_with(".journal.")
+                {
+                    return Err(err(
+                        "prior witness evidence exists; stage and activate from a witnessed package",
+                    ));
+                }
+            }
+        }
+        if let Some(root) = &self.records
+            && super::records::has_any(root).map_err(err)?
         {
             return Err(err(
-                "existing authority or journal requires an explicit restore",
+                "prior witness records exist; stage and activate from a witnessed package",
             ));
         }
+        ensure_no_sqlite_sidecars(baseline)?;
         let meta = fs::symlink_metadata(baseline).map_err(err)?;
         let live = fs::metadata(&self.db_path).map_err(err)?;
         if !meta.is_file()
@@ -539,11 +556,35 @@ impl Witness {
         {
             return Err(err("baseline must be a separate private regular file"));
         }
+        let held = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(baseline)
+            .map_err(err)?;
+        let opened = held.metadata().map_err(err)?;
+        if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) {
+            return Err(err("baseline changed while opening"));
+        }
+        let absolute = fs::canonicalize(baseline).map_err(err)?;
+        let encoded: String = absolute
+            .as_os_str()
+            .as_bytes()
+            .iter()
+            .map(|b| format!("%{b:02X}"))
+            .collect();
+        let uri = format!("file:{encoded}?immutable=1");
         let mut baseline_conn = Connection::open_with_flags(
-            baseline,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            uri,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | rusqlite::OpenFlags::SQLITE_OPEN_URI
+                | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(err)?;
+        let after = fs::symlink_metadata(baseline).map_err(err)?;
+        if !after.is_file() || (after.dev(), after.ino()) != (opened.dev(), opened.ino()) {
+            return Err(err("baseline changed while opening"));
+        }
         let baseline_tx = baseline_conn.transaction().map_err(err)?;
         check_integrity(&baseline_tx)?;
         let baseline_digest = logical_digest(&baseline_tx).map_err(err)?;
@@ -564,6 +605,14 @@ impl Witness {
             .map_err(err)?;
         if enrolled {
             return Err(err("database already enrolled"));
+        }
+        let has_history: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM points) OR EXISTS(SELECT 1 FROM deleted_keys) OR EXISTS(SELECT 1 FROM devices)", [], |r| r.get(0)
+        ).map_err(err)?;
+        if !has_history {
+            return Err(err(
+                "database has no history; use enrol --fresh for a new hub",
+            ));
         }
         let digest = logical_digest(&tx).map_err(err)?;
         if digest != baseline_digest {
@@ -612,7 +661,13 @@ impl Witness {
             (&head.identity, &digest),
         )
         .map_err(err)?;
+        if let Some((error, _)) = fault::hit(&self.db_path, fault::Step::BeforeSqliteCommit) {
+            return Err(error);
+        }
         tx.commit().map_err(err)?;
+        if let Some((error, _)) = fault::hit(&self.db_path, fault::Step::BeforeJournalCommit) {
+            return Err(error);
+        }
         sync_database_parent(&self.db_path)?;
         self.replicate(&[&genesis])?;
         auth.enrolling = false;
@@ -2713,4 +2768,72 @@ fn check_integrity(conn: &Connection) -> Result<()> {
         return Err(err("database integrity check failed"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod enrol_crash_tests {
+    use super::*;
+    use crate::store::Store;
+    use std::os::unix::fs::DirBuilderExt;
+
+    #[test]
+    fn settle_interrupted_existing_enrolment_before_and_after_commit() {
+        for step in [
+            fault::Step::BeforeSqliteCommit,
+            fault::Step::BeforeJournalCommit,
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "trackex-enrol-crash-{}",
+                crate::auth::token::new_uuid()
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+            let authority = root.join("authority");
+            let journal = root.join("journal");
+            let deltas = root.join("deltas");
+            for dir in [&authority, &journal, &deltas] {
+                fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+            }
+            let db = journal.join("hub.sqlite");
+            let baseline = root.join("baseline.sqlite");
+            let mut store = Store::open(&db).unwrap();
+            store
+                .conn()
+                .execute("INSERT INTO deleted_keys VALUES ('phone', 3, 'phone')", [])
+                .unwrap();
+            store
+                .conn()
+                .execute("VACUUM INTO ?1", [baseline.to_str().unwrap()])
+                .unwrap();
+            fs::set_permissions(&baseline, fs::Permissions::from_mode(0o600)).unwrap();
+            let mut witness = Witness::lock(&authority, &journal, store.conn())
+                .unwrap()
+                .with_records(&deltas)
+                .unwrap();
+            fault::arm(&db, step, fault::Mode::Crash);
+            assert!(
+                witness
+                    .enrol_existing(store.conn_mut(), &baseline)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("injected Crash")
+            );
+            let result = witness.resume_pending(store.conn_mut(), &deltas);
+            if step == fault::Step::BeforeSqliteCommit {
+                assert!(result.unwrap_err().to_string().contains("enrolment held"));
+                assert!(
+                    !store
+                        .conn()
+                        .query_row("SELECT EXISTS(SELECT 1 FROM recovery_state)", [], |r| r
+                            .get::<_, bool>(0))
+                        .unwrap()
+                );
+            } else {
+                result.unwrap();
+                witness.read(store.conn_mut()).unwrap();
+            }
+            drop(witness);
+            drop(store);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 }
