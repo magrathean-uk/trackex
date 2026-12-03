@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The heading of a grouped list section (Settings, Import, Sync): `footnote` in capitals with a
 /// little tracking, `textSecondary` (tokens.css `.list .sec`). Use it as a `Section` header.
-public struct TTListSectionHeader: View {
+public struct TrackexListSectionHeader: View {
     let title: String
 
     public init(_ title: String) {
@@ -14,7 +14,7 @@ public struct TTListSectionHeader: View {
 
     public var body: some View {
         Text(title)
-            .font(TTType.footnote)
+            .font(TrackexType.footnote)
             .textCase(.uppercase)
             .tracking(Self.tracking)
             .foregroundStyle(Color.textSecondary)

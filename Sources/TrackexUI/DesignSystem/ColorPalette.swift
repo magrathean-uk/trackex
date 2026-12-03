@@ -37,20 +37,20 @@ public extension Color {
     /// "Nothing waiting to upload from this iPhone" and Health background import on; nowhere else.
     static let statusOK = Color("StatusOK", bundle: .module)
 
-    // Speed bands, walk to fast (`TTRoute.speedStops`, `SpeedBand`).
+    // Speed bands, walk to fast (`TrackexRoute.speedStops`, `SpeedBand`).
     static let speedRamp0 = Color("SpeedRamp0", bundle: .module)
     static let speedRamp1 = Color("SpeedRamp1", bundle: .module)
     static let speedRamp2 = Color("SpeedRamp2", bundle: .module)
     static let speedRamp3 = Color("SpeedRamp3", bundle: .module)
     static let speedRamp4 = Color("SpeedRamp4", bundle: .module)
-    /// The five band colours indexed by `SpeedBand.rawValue`, the same values as `TTRoute.speedStops`.
+    /// The five band colours indexed by `SpeedBand.rawValue`, the same values as `TrackexRoute.speedStops`.
     static let speedBandColours: [Color] = [speedRamp0, speedRamp1, speedRamp2, speedRamp3, speedRamp4]
 }
 
 /// The role a series plays in a chart. Charts bind to a role, never to a hue,
 /// so the same quantity is the same colour on every screen. Series are also
 /// distinguished by labels and mark form rather than hue alone.
-public enum TTSeriesRole: CaseIterable, Sendable {
+public enum TrackexSeriesRole: CaseIterable, Sendable {
     /// Distance and speed.
     case motion
     /// The baseline a comparison is drawn against.
@@ -65,5 +65,5 @@ public enum TTSeriesRole: CaseIterable, Sendable {
 }
 
 // Exclusion is encoded by form, not by another hue: an excluded sample is a
-// hollow mark in the series' own hue (`TTChartLegendChip.Symbol.hollow`), which
+// hollow mark in the series' own hue (`TrackexChartLegendChip.Symbol.hollow`), which
 // stays legible in greyscale.

@@ -74,9 +74,9 @@ struct V11TileBenchTests {
             of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
         for (stroke, batches) in paths {
             let colour = RouteTileGeometry.colour(band: stroke.band)
-            let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
+            let alpha = TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
             for path in batches {
-                for (width, a) in [(lineWidth * TTRoute.haloWidthFactor, alpha * TTRoute.haloAlpha), (lineWidth, alpha)] {
+                for (width, a) in [(lineWidth * TrackexRoute.haloWidthFactor, alpha * TrackexRoute.haloAlpha), (lineWidth, alpha)] {
                     context.setLineWidth(width)
                     context.setStrokeColor(colour.copy(alpha: a) ?? colour)
                     context.addPath(path)

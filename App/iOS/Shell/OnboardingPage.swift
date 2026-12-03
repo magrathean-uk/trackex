@@ -80,11 +80,11 @@ struct OnboardingPage<Hero: View, Content: View>: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.l) {
+            VStack(alignment: .leading, spacing: MagraSpace.l) {
                 hero
-                    .padding(.bottom, TTSpace.xs)
+                    .padding(.bottom, MagraSpace.xs)
                 Text(title)
-                    .font(TTType.pageTitle)
+                    .font(MagraType.pageTitle)
                     .foregroundStyle(Color.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
@@ -92,16 +92,16 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                     .accessibilityIdentifier("onboarding.title")
                 if let message {
                     Text(message)
-                        .font(TTType.bodyText)
+                        .font(MagraType.body)
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 content
             }
-            .frame(maxWidth: TTLayout.contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: MagraLayout.contentMaxWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, TTSpace.xl)
-            .padding(.vertical, TTSpace.xl)
+            .padding(.horizontal, MagraSpace.xl)
+            .padding(.vertical, MagraSpace.xl)
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -114,7 +114,7 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         .toolbar(.hidden, for: .navigationBar)
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
-            try? await Task.sleep(for: TTDwell.confirmation)
+            try? await Task.sleep(for: MagraDuration.confirmation)
             headingFocused = true
         }
         // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
@@ -143,16 +143,16 @@ struct OnboardingPage<Hero: View, Content: View>: View {
 
     @ViewBuilder private var actions: some View {
         if primary != nil || secondary != nil {
-            VStack(spacing: TTSpace.xs) {
+            VStack(spacing: MagraSpace.xs) {
                 if let primary {
                     Button { run(primary) } label: {
                         Text(primary.title)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, TTSpace.l)
-                            .padding(.vertical, TTSpace.s)
+                            .padding(.horizontal, MagraSpace.l)
+                            .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(CapsuleButtonStyle(cornerRadius: TTRadius.card))
+                    .buttonStyle(CapsuleButtonStyle(corners: .card))
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {
@@ -162,9 +162,9 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                 }
             }
             .disabled(busy)
-            .padding(.horizontal, TTSpace.xl)
-            .padding(.top, TTSpace.m)
-            .padding(.bottom, TTSpace.xs)
+            .padding(.horizontal, MagraSpace.xl)
+            .padding(.top, MagraSpace.m)
+            .padding(.bottom, MagraSpace.xs)
             .frame(maxWidth: .infinity)
             .background(Color.surfaceBase)
             .overlay(alignment: .top) {
@@ -210,7 +210,7 @@ struct OnboardingProgressBar: View {
     private static let height: CGFloat = 4
 
     var body: some View {
-        HStack(spacing: TTSpace.xs) {
+        HStack(spacing: MagraSpace.xs) {
             ForEach(1...max(1, progress.count), id: \.self) { segment in
                 Capsule()
                     .fill(segment <= progress.index ? Color.trackexAccent : Color.surfaceControl)
@@ -218,7 +218,7 @@ struct OnboardingProgressBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .animation(TTMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
+        .animation(TrackexMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.accessibilityLabel)
         .accessibilityIdentifier("onboarding.progress")
@@ -233,12 +233,13 @@ struct OnboardingHeroTile: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TTType.heroSymbol)
+            .font(TrackexType.heroSymbol)
             .foregroundStyle(Color.trackexAccent)
             .frame(width: tile, height: tile)
             .background(
-                Color.trackexAccent.opacity(TTOpacity.medium),
-                in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+                Color.trackexAccent.opacity(MagraOpacity.medium),
+                // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
+                in: RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -263,9 +264,9 @@ struct OnboardingFactGroup<Content: View>: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
         }
     }
 }
@@ -304,21 +305,21 @@ struct OnboardingFactRow<Accessory: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             if let symbol {
                 Image(systemName: symbol)
-                    .font(TTType.label)
+                    .font(MagraType.label)
                     .foregroundStyle(tone.color)
-                    .frame(minWidth: TTSpace.xl)
+                    .frame(minWidth: MagraSpace.xl)
                     .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Text(title)
-                    .font(TTType.cardTitle)
+                    .font(MagraType.cardTitle)
                     .foregroundStyle(Color.textPrimary)
                 if let detail {
                     Text(detail)
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textSecondary)
                 }
             }
@@ -327,8 +328,8 @@ struct OnboardingFactRow<Accessory: View>: View {
             .accessibilityElement(children: .combine)
             accessory
         }
-        .padding(TTSpace.m)
-        .frame(minHeight: TTLayout.minimumTapTarget + TTSpace.m, alignment: .leading)
+        .padding(MagraSpace.m)
+        .frame(minHeight: MagraLayout.minimumTapTarget + MagraSpace.m, alignment: .leading)
     }
 }
 
@@ -354,11 +355,11 @@ struct OnboardingTextButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(TTType.label)
+                .font(MagraType.label)
                 .foregroundStyle(Color.trackexAccent)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -375,12 +376,13 @@ struct OnboardingGlyph: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TTType.heroSymbol)
+            .font(TrackexType.heroSymbol)
             .imageScale(.large)
             .foregroundStyle(Color.trackexAccent)
             .frame(width: Self.tile, height: Self.tile)
             .background(
-                Color.trackexAccent.opacity(TTOpacity.tint),
+                Color.trackexAccent.opacity(MagraOpacity.tint),
+                // magra-allow: radius the 96 pt pairing glyph tile keeps its shape until the wave 2 restyle.
                 in: RoundedRectangle(cornerRadius: Self.tileRadius, style: .continuous)
             )
             .accessibilityHidden(true)

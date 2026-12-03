@@ -30,7 +30,7 @@ struct WatchDiagnosticsView: View {
                 if let status = tracker.logExportStatus { Text(status) }
             }
         }
-        .font(TTType.pilotDetail)
+        .font(TrackexType.pilotDetail)
         .foregroundStyle(Color.textPrimary)
         .tint(.trackexAccent)
         .navigationTitle("Diagnostics")

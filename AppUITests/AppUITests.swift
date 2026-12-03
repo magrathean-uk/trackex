@@ -111,21 +111,24 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-days-after-delete")
     }
 
-    /// The app is dark only: with the simulator in light mode the launched app still draws a dark surface.
-    func testAppStaysDarkWhenSystemIsLight() throws {
+    /// The app follows the device appearance (magra): with the simulator in light mode the launched app draws
+    /// a light surface. The Map tab's cartography stays dark, so the check opens Settings first.
+    func testAppFollowsALightSystemAppearance() throws {
         XCUIDevice.shared.appearance = .light
         defer { XCUIDevice.shared.appearance = .dark }
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        let settings = app.tabBars.buttons["Settings"]
+        if settings.waitForExistence(timeout: 10) { settings.tap() }
         sleep(2)
         let image = try XCTUnwrap(app.screenshot().image.cgImage)
         let data = try XCTUnwrap(image.dataProvider?.data as Data?)
-        // A pixel near the left edge, mid-height: the app surface.
+        // A pixel near the left edge, mid-height: the grouped page ground.
         let bytes = image.bitsPerPixel / 8
         let offset = (image.height / 2) * image.bytesPerRow + 4 * bytes
         let luminance = (Int(data[offset]) + Int(data[offset + 1]) + Int(data[offset + 2])) / 3
-        XCTAssertLessThan(luminance, 80, "surface is dark in a light system (luminance \(luminance))")
+        XCTAssertGreaterThan(luminance, 175, "surface is light in a light system (luminance \(luminance))")
     }
 
     /// At the largest accessibility text size: the remembered tab comes back on launch, the day bar keeps
@@ -205,7 +208,7 @@ final class TrackexAppUITests: XCTestCase {
         app.swipeUp()
         designShot(app, "design-settings-stopped-large-text-rows")
 
-        // Recovery: Always and precise. The literal equals `TTReduceTransparencyOverride.uiTestArgument`.
+        // Recovery: Always and precise. The literal equals `TrackexReduceTransparencyOverride.uiTestArgument`.
         try launchPaired(app, location: "always", extra: ["-trackexUITestReduceTransparency"])
         selectTab(app, "tab.map", "Map")
         designShot(app, "design-map-reduce-transparency")

@@ -54,7 +54,7 @@ struct ImportView: View {
                 Section {
                     if plan.routeIDs.isEmpty {
                         Text("No workout routes yet. Turn on background import to add new ones as Health records them.")
-                            .font(TTType.rowTitle)
+                            .font(TrackexType.rowTitle)
                             .foregroundStyle(Color.textPrimary)
                         confirmRow(
                             title: "Turn on", importHint: "Adds new workout routes automatically from now on.",
@@ -68,7 +68,7 @@ struct ImportView: View {
                             cancel: { model.cancelHealthPreview() })
                     }
                 } header: {
-                    TTListSectionHeader("Health import preview")
+                    TrackexListSectionHeader("Health import preview")
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
@@ -82,7 +82,7 @@ struct ImportView: View {
                     Section {
                         previewRows(file.preview, unit: "Tracks")
                     } header: {
-                        TTListSectionHeader("Preview: \(file.title)")
+                        TrackexListSectionHeader("Preview: \(file.title)")
                     }
                     .listRowBackground(Color.surfaceRaised)
                 }
@@ -125,7 +125,7 @@ struct ImportView: View {
                 Section {
                     ForEach(model.errors.indices, id: \.self) { index in
                         Label(model.errors[index], systemImage: "exclamationmark.triangle")
-                            .font(TTType.rowTitle)
+                            .font(TrackexType.rowTitle)
                             .foregroundStyle(Color.statusError)
                     }
                 }
@@ -133,12 +133,12 @@ struct ImportView: View {
             }
             if let note = model.fileNote {
                 Section {
-                    Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                    Text(note).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
                 }
                 .listRowBackground(Color.surfaceRaised)
             }
             ForEach(model.report) { line in
-                Section { reportRows(line) } header: { TTListSectionHeader(line.title) }
+                Section { reportRows(line) } header: { TrackexListSectionHeader(line.title) }
             }
             if !model.runs.isEmpty || model.undoNote != nil {
                 ImportRunsSection(model: model)
@@ -193,15 +193,15 @@ struct ImportView: View {
         _ text: String, fraction: Fraction?, cancelling: Bool,
         copy: (note: LocalizedStringKey, cancelHint: String), cancel: @escaping () -> Void
     ) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
+            Text(text).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             if let p = fraction {
                 ProgressView(value: Double(p.done), total: Double(p.total))
                     .tint(Color.trackexAccent)
                     .accessibilityLabel("\(text) progress")
                     .accessibilityValue(p.caption)
                 Text(p.caption)
-                    .font(TTType.caption.monospacedDigit())
+                    .font(TrackexType.caption.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
             } else {
@@ -210,11 +210,11 @@ struct ImportView: View {
                     .accessibilityValue("Preparing")
             }
             Text(copy.note)
-                .font(TTType.caption)
+                .font(TrackexType.caption)
                 .foregroundStyle(Color.textSecondary)
-            Button(cancelling ? "Cancelling..." : "Cancel import", action: cancel)
+            Button(cancelling ? "Cancelling" : "Cancel import", action: cancel)
                 .buttonStyle(.borderless)
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(cancelling ? Color.textTertiary : Color.trackexAccent)
                 .disabled(cancelling)
                 .accessibilityLabel(cancelling ? "Cancelling import" : "Cancel import")
@@ -225,16 +225,16 @@ struct ImportView: View {
     fileprivate var zoneGateSection: some View {
         Section {
             if model.zoneState == .restoring {
-                Text("\(ZoneRestoreText.title)...").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text("\(ZoneRestoreText.title)...").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             } else {
                 Text("Your zones are not restored yet, so an import now could add points from inside them. Add your "
                     + "zones first, or start without them.")
-                    .font(TTType.rowTitle)
+                    .font(TrackexType.rowTitle)
                     .foregroundStyle(Color.textPrimary)
                 NavigationLink {
                     FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
                 } label: {
-                    Text(ZoneRestoreText.addZones).font(TTType.rowTitle).foregroundStyle(Color.trackexAccent)
+                    Text(ZoneRestoreText.addZones).font(TrackexType.rowTitle).foregroundStyle(Color.trackexAccent)
                 }
                 accentButton(ZoneRestoreText.startWithoutZones, busy: false) { Task { await model.startWithoutZones() } }
                     .accessibilityHint("Tracking, watch zones and imports go on without zones. Zones that arrive later still apply.")
@@ -242,7 +242,7 @@ struct ImportView: View {
                     .accessibilityHint("You have no zones to bring back. Tracking and imports go on without asking again.")
             }
         } header: {
-            TTListSectionHeader("Zones not restored")
+            TrackexListSectionHeader("Zones not restored")
         }
         .listRowBackground(Color.surfaceRaised)
     }
@@ -252,15 +252,15 @@ struct ImportView: View {
 extension ImportView {
     /// A preview is being read: nothing is written yet, so Cancel leaves nothing behind.
     fileprivate func checkingRow(_ text: String, fraction: Fraction?, cancel: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
+            Text(text).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             if let p = fraction {
                 ProgressView(value: Double(p.done), total: Double(p.total))
                     .tint(Color.trackexAccent)
                     .accessibilityLabel("\(text) progress")
                     .accessibilityValue(p.caption)
                 Text(p.caption)
-                    .font(TTType.caption.monospacedDigit())
+                    .font(TrackexType.caption.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
             } else {
@@ -269,11 +269,11 @@ extension ImportView {
                     .accessibilityValue("Reading")
             }
             Text("Nothing is imported until you confirm.")
-                .font(TTType.caption)
+                .font(TrackexType.caption)
                 .foregroundStyle(Color.textSecondary)
             Button("Cancel", action: cancel)
                 .buttonStyle(.borderless)
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(Color.trackexAccent)
                 .accessibilityHint("Stops reading. Nothing is imported.")
         }
@@ -287,10 +287,10 @@ extension ImportView {
         if let first = p.firstDay, let last = p.lastDay {
             LabeledContent {
                 Text(first == last ? first.description : "\(first.description) to \(last.description)")
-                    .font(TTType.rowTitle.monospacedDigit())
+                    .font(TrackexType.rowTitle.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
             } label: {
-                Text("Dates").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text("Dates").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             }
         }
         row("Would be added", p.receipt.stored)
@@ -303,14 +303,14 @@ extension ImportView {
     func confirmRow(
         title: String = "Import", importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             Button(title, action: confirm)
                 .buttonStyle(CapsuleButtonStyle())
                 .accessibilityHint(importHint)
             Spacer()
             Button("Cancel", action: cancel)
                 .buttonStyle(.borderless)
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(Color.trackexAccent)
                 .accessibilityHint("Nothing is imported.")
         }
@@ -322,15 +322,15 @@ extension ImportView {
         Section {
             HealthOfferContent(model: model)
         } header: {
-            TTListSectionHeader("Apple Health")
+            TrackexListSectionHeader("Apple Health")
         } footer: {
             if model.healthAvailable, model.healthAsked {
                 if model.healthWorked {
-                    Text("New workout routes are added automatically in the background.").font(TTType.footnote)
+                    Text("New workout routes are added automatically in the background.").font(TrackexType.footnote)
                 } else {
                     Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
                         + "Settings > Health > Data Access & Devices > Trackex.")
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                 }
             }
         }
@@ -341,10 +341,10 @@ extension ImportView {
         Section {
             accentButton("Choose GPX files", busy: model.filesBlocked || !model.zonesSettled) { picking = true }
         } header: {
-            TTListSectionHeader("Files")
+            TrackexListSectionHeader("Files")
         } footer: {
             Text("GPX tracks from Files. You see what a file adds before it is imported; importing it twice adds nothing.")
-                .font(TTType.footnote)
+                .font(TrackexType.footnote)
         }
         .listRowBackground(Color.surfaceRaised)
     }
@@ -352,7 +352,7 @@ extension ImportView {
     /// A plain accent text button, dimmed while its import runs.
     private func accentButton(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(TTType.rowTitle)
+            .font(TrackexType.rowTitle)
             .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
             .disabled(busy)
     }
@@ -360,7 +360,7 @@ extension ImportView {
     @ViewBuilder
     private func reportRows(_ line: ImportReportLine) -> some View {
         if let note = line.cancelledNote {
-            Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+            Text(note).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
         }
         row("Read (\(line.readUnit))", line.read)
         row("Kept", line.kept)
@@ -373,10 +373,10 @@ extension ImportView {
     private func row(_ title: String, _ value: Int) -> some View {
         LabeledContent {
             Text(value, format: .number)
-                .font(TTType.rowTitle.monospacedDigit())
+                .font(TrackexType.rowTitle.monospacedDigit())
                 .foregroundStyle(Color.textSecondary)
         } label: {
-            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
         }
         .listRowBackground(Color.surfaceRaised)
     }

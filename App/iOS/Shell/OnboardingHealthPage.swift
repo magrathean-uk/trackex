@@ -161,7 +161,7 @@ struct OnboardingHealthPage: View {
                 }
                 HealthOfferContent(model: importer, compact: true)
                 if let startNote {
-                    Text(startNote).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                    Text(startNote).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
                 }
             }
     }

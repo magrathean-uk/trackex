@@ -102,14 +102,14 @@ struct DayMapScreen: View {
         .overlay(alignment: .top) {
             DayBar(model: model, back: { dismiss() }, step: step)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapChromeTop)
+                .padding(.horizontal, TrackexLayout.mapEdgeInset)
+                .padding(.top, TrackexLayout.mapChromeTop)
         }
         .overlay(alignment: .bottomTrailing) {
             if model.phase == .ready, !model.dayIsGone { detailsButton }
         }
         .overlay(alignment: .bottomLeading) {
-            if DemoMode.isOnNow { SampleDataLabel().padding(TTLayout.mapEdgeInset) }
+            if DemoMode.isOnNow { SampleDataLabel().padding(TrackexLayout.mapEdgeInset) }
         }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
@@ -170,10 +170,10 @@ struct DayMapScreen: View {
     /// The map's fitting insets: below the measured bar and above the safe bottom, with 12 pt clearance.
     private var chromeInsets: UIEdgeInsets {
         UIEdgeInsets(
-            top: safeArea.top + TTLayout.mapChromeTop + barHeight + DayLayout.clearance,
-            left: TTLayout.mapEdgeInset + DayLayout.clearance,
+            top: safeArea.top + TrackexLayout.mapChromeTop + barHeight + DayLayout.clearance,
+            left: TrackexLayout.mapEdgeInset + DayLayout.clearance,
             bottom: safeArea.bottom + DayLayout.clearance,
-            right: TTLayout.mapEdgeInset + DayLayout.clearance)
+            right: TrackexLayout.mapEdgeInset + DayLayout.clearance)
     }
 
     /// Records the sheet's height after it stops changing, so the map is fitted once per detent rather
@@ -194,32 +194,32 @@ struct DayMapScreen: View {
             showDetails = true
         } label: {
             Image(systemName: "chart.xyaxis.line")
-                .font(TTType.bodyText)
+                .font(MagraType.body)
                 .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.floatingButton, height: TTLayout.floatingButton)
-                .ttFloatingSurface(Circle())
+                .frame(width: TrackexLayout.floatingButton, height: TrackexLayout.floatingButton)
+                .trackexFloatingSurface(Circle())
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Day details")
         .accessibilityIdentifier("day.details")
-        .padding(TTLayout.mapEdgeInset)
+        .padding(TrackexLayout.mapEdgeInset)
     }
 
     private var deletedPanel: some View {
-        VStack(spacing: TTSpace.l) {
-            Image(systemName: "trash").font(TTType.heroSymbol).foregroundStyle(Color.textSecondary)
-            Text("Day deleted from this phone").font(TTType.cardTitle)
+        VStack(spacing: MagraSpace.l) {
+            Image(systemName: "trash").font(TrackexType.heroSymbol).foregroundStyle(Color.textSecondary)
+            Text("Day deleted from this phone").font(MagraType.cardTitle)
             if let banner = model.deletionBanner {
                 Text(banner)
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(model.deletion == .confirmed ? Color.statusOK : Color.textSecondary)
                     .multilineTextAlignment(.center)
                     .accessibilityIdentifier("day.deletion.status")
             }
             Button(origin.backTitle) { dismiss() }.buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, TTSpace.l)
+        .padding(.horizontal, MagraSpace.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -248,28 +248,29 @@ struct DayBar: View {
             }
             if model.phase == .ready, !model.dayIsGone {
                 summary
-                    .padding(.top, TTSpace.xs)
-                    .padding(.horizontal, TTSpace.s)
+                    .padding(.top, MagraSpace.xs)
+                    .padding(.horizontal, MagraSpace.s)
                 if model.fromCache {
                     let cause = model.cacheCause ?? .unreachable
                     Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
-                        .font(TTType.caption).foregroundStyle(Color.textSecondary)
+                        .font(TrackexType.caption).foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, TTSpace.xs)
+                        .padding(.top, MagraSpace.xs)
                         .accessibilityIdentifier("day.cached")
                 }
                 if let banner = model.deletionBanner {
                     Text(banner)
-                        .font(TTType.caption).foregroundStyle(Color.statusError)
+                        .font(TrackexType.caption).foregroundStyle(Color.statusError)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, TTSpace.xs)
+                        .padding(.top, MagraSpace.xs)
                 }
             }
         }
-        .padding(.bottom, TTSpace.s)
+        .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity)
-        .ttFloatingSurface(RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+        // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -282,7 +283,7 @@ struct DayBar: View {
             stepButton(1)
             Spacer(minLength: 0)
             // The date is centred on the bar: the same width as Back, at the trailing edge.
-            Color.clear.frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+            Color.clear.frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .accessibilityHidden(true)
         }
     }
@@ -291,11 +292,11 @@ struct DayBar: View {
         VStack(spacing: 0) {
             date
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, TTSpace.m)
-                .padding(.top, TTSpace.s)
+                .padding(.horizontal, MagraSpace.m)
+                .padding(.top, MagraSpace.s)
             HStack(spacing: 0) {
                 backButton
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
                 stepButton(-1)
                 stepButton(1)
             }
@@ -303,8 +304,8 @@ struct DayBar: View {
     }
 
     private var date: some View {
-        Text(TTDateText.dayTitle(model.day))
-            .font(TTType.mapPill)
+        Text(TrackexDateText.dayTitle(model.day))
+            .font(TrackexType.mapPill)
             .foregroundStyle(Color.textPrimary)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
@@ -315,9 +316,9 @@ struct DayBar: View {
     private var backButton: some View {
         Button(action: back) {
             Image(systemName: "arrow.left")
-                .font(TTType.bodyEmphasized)
+                .font(MagraType.bodyEmphasized)
                 .foregroundStyle(Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -331,9 +332,9 @@ struct DayBar: View {
             if let target { step(target) }
         } label: {
             Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(TTType.caption)
+                .font(TrackexType.caption)
                 .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
-                .frame(width: TTLayout.minimumTapTarget, height: TTLayout.minimumTapTarget)
+                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -351,7 +352,7 @@ struct DayBar: View {
                 summaryColumn(figures)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: TTSpace.xs) {
+                    HStack(spacing: MagraSpace.xs) {
                         ForEach(Array(figures.enumerated()), id: \.element.id) { index, figure in
                             if index > 0 {
                                 Text(verbatim: "\u{00B7}").accessibilityHidden(true)
@@ -364,7 +365,7 @@ struct DayBar: View {
                 }
             }
         }
-        .font(TTType.caption)
+        .font(TrackexType.caption)
         .foregroundStyle(Color.textSecondary)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("day.summary")
@@ -386,7 +387,7 @@ struct DayBar: View {
 
 /// Clearance kept between the fitted route and the chrome.
 private enum DayLayout {
-    static let clearance: CGFloat = TTSpace.m
+    static let clearance: CGFloat = MagraSpace.m
     /// The bar's height before it is measured.
     static let estimatedBarHeight: CGFloat = 72
 }

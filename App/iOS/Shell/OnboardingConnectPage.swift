@@ -91,7 +91,7 @@ struct OnboardingConnectPage: View {
                         Text(scanIgnoredOther
                             ? "That is not a Trackex invitation. Keep the camera on the QR code from your hub."
                             : "Hold the QR code inside the frame.")
-                            .font(TTType.footnote)
+                            .font(TrackexType.footnote)
                             .foregroundStyle(Color.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("onboarding.scanHint")
@@ -99,7 +99,7 @@ struct OnboardingConnectPage: View {
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.statusError)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.connect.error")
@@ -132,7 +132,7 @@ struct OnboardingConnectPage: View {
 
     /// Paste and photo have the same standing as each other, and neither needs the camera.
     private var fallbacks: some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             if pasting {
                 OnboardingTextButton("Use camera", identifier: "onboarding.connect.camera") {
                     pasting = false
@@ -143,9 +143,9 @@ struct OnboardingConnectPage: View {
             }
             PhotosPicker(selection: $photo, matching: .images) {
                 Text("Choose photo")
-                    .font(TTType.label)
+                    .font(MagraType.label)
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Choose a photo of the QR code")
@@ -170,7 +170,7 @@ struct OnboardingConnectPage: View {
                 .accessibilityLabel("Camera, looking for the invitation QR code")
             } else {
                 Image(systemName: "qrcode.viewfinder")
-                    .font(TTType.heroSymbol)
+                    .font(TrackexType.heroSymbol)
                     .imageScale(.large)
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
@@ -179,9 +179,9 @@ struct OnboardingConnectPage: View {
         .frame(maxWidth: .infinity)
         .frame(height: scanning ? Self.scanningHeight : Self.restingHeight)
         .background(Color.surfaceRaised)
-        .clipShape(RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5)
         }
         .accessibilityIdentifier("onboarding.connect.finder")
     }
@@ -191,15 +191,16 @@ struct OnboardingConnectPage: View {
 
     private var invitationField: some View {
         TextField("Paste the invitation", text: $text, axis: .vertical)
+            // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
-            .font(TTType.code)
+            .font(MagraType.code)
             .foregroundStyle(Color.textPrimary)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .textFieldStyle(.plain)
-            .padding(TTSpace.cardPadding)
+            .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityLabel("Invitation")
             .accessibilityIdentifier("onboarding.invitation")
     }
@@ -278,7 +279,7 @@ extension OnboardingConnectPage {
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.statusError)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboarding.connect.error")

@@ -15,18 +15,18 @@ struct HealthOfferContent: View {
     var body: some View {
         if compact { liveState } else { offer }
         if let note = model.healthNote {
-            Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+            Text(note).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
         }
     }
 
     @ViewBuilder private var offer: some View {
         if !model.healthAvailable {
             Text(Self.unavailableText)
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(Color.textSecondary)
         } else if !model.healthAsked {
             Text(Self.explanation)
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(Color.textPrimary)
             Button("Allow Health and import") { Task { await model.allowHealthAndImport() } }
                 .buttonStyle(CapsuleButtonStyle())
@@ -34,7 +34,7 @@ struct HealthOfferContent: View {
         } else {
             let busy = model.healthBlocked || !model.zonesSettled
             Button("Import Health routes now") { Task { await model.previewHealth() } }
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(busy ? Color.textTertiary : Color.trackexAccent)
                 .disabled(busy)
         }
@@ -54,7 +54,7 @@ struct HealthOfferContent: View {
         }
         ForEach(model.errors.indices, id: \.self) { index in
             Label(model.errors[index], systemImage: "exclamationmark.triangle")
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(Color.statusError)
         }
     }
@@ -62,8 +62,8 @@ struct HealthOfferContent: View {
     private func progressBlock(
         _ text: String, done: (Int, Int)?, caption: (Int, Int) -> String, cancel: (() -> Void)?
     ) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
-            Text(text).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
+            Text(text).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             if let done, done.1 > 0 {
                 let words = caption(done.0, done.1)
                 ProgressView(value: Double(done.0), total: Double(done.1))
@@ -71,7 +71,7 @@ struct HealthOfferContent: View {
                     .accessibilityLabel("\(text) progress")
                     .accessibilityValue(words)
                 Text(words)
-                    .font(TTType.caption.monospacedDigit())
+                    .font(TrackexType.caption.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
             } else {
@@ -82,7 +82,7 @@ struct HealthOfferContent: View {
             if let cancel {
                 Button("Cancel", action: cancel)
                     .buttonStyle(.borderless)
-                    .font(TTType.rowTitle)
+                    .font(TrackexType.rowTitle)
                     .foregroundStyle(Color.trackexAccent)
                     .accessibilityHint("Stops reading. Nothing is imported.")
             }

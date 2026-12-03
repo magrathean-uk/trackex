@@ -16,7 +16,7 @@ enum MagraConfig {
     static let name = "Trackex"
 
     /// The product accent for actions, links and the current navigation item; the light value takes white ink, the dark value black ink.
-    static let accent: MagraAccent = .custom(light: 0x9F5100, dark: 0xFFA845)
+    static let accent: MagraAccent = .custom(light: 0xAA5A00, dark: 0xFFA845)
 
     /// Top-level destinations, in order. Five at most on iPhone.
     static let sections: [SectionConfig] = [

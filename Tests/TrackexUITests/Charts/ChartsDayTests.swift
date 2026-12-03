@@ -105,7 +105,7 @@ struct ChartsDayStatsTests {
         #expect(lines[0].coordinates.last == lines[1].coordinates.first)
         #expect(lines[1].coordinates.last == lines[2].coordinates.first)
         #expect(lines.map(\.coordinates.count).reduce(0, +) == points.count + 2)
-        #expect(TTRoute.speedColour(speeds[0]) != TTRoute.speedColour(speeds[1]))
+        #expect(TrackexRoute.speedColour(speeds[0]) != TrackexRoute.speedColour(speeds[1]))
     }
 
     @Test("A speed hovering on a colour edge does not cut the route into flickering pieces")

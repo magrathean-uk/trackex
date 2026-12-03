@@ -90,7 +90,7 @@ struct OnboardingLoadingPage: View {
             primary: failure == nil ? backgroundAction : OnboardingAction("Try again") { tryAgain() },
             secondary: failure == nil ? nil : backgroundAction
         ) {
-            VStack(alignment: .leading, spacing: TTSpace.s) {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
                 OnboardingFactGroup {
                     ForEach(runner.readiness.stages) { stage in
                         OnboardingFactRow(symbol: stage.symbol, title: stage.title, detail: stage.detail, tone: stage.tone)
@@ -98,7 +98,7 @@ struct OnboardingLoadingPage: View {
                     }
                 }
                 Text("Elapsed \(OnboardingReadiness.elapsedText(runner.elapsed))")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textSecondary)
                     .accessibilityIdentifier("onboarding.elapsed")
                 if let fraction = runner.readiness.activeStage?.fraction {

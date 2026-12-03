@@ -21,11 +21,11 @@ struct ComponentsScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
                 switch load {
                 case .loading:
-                    Text("Loading components…")
-                        .font(TTType.label)
+                    Text("Loading components")
+                        .font(MagraType.label)
                         .foregroundStyle(Color.textSecondary)
                         .accessibilityIdentifier("licences.loading")
                 case let .unavailable(message):
@@ -39,8 +39,8 @@ struct ComponentsScreen: View {
                     list(ThirdPartyLegalDocuments.filter(components, search: search, family: family))
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.m)
         }
         .background(Color.surfaceBase)
         .navigationTitle("Open-source components")
@@ -59,20 +59,20 @@ struct ComponentsScreen: View {
 
     private var searchField: some View {
         TextField("Find a component", text: $search)
-            .font(TTType.rowTitle)
+            .font(TrackexType.rowTitle)
             .foregroundStyle(Color.textPrimary)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .submitLabel(.search)
-            .padding(.horizontal, TTSpace.m)
-            .frame(minHeight: TTLayout.minimumTapTarget)
+            .padding(.horizontal, MagraSpace.m)
+            .frame(minHeight: MagraLayout.minimumTapTarget)
             .licencesCard()
             .accessibilityIdentifier("licences.search")
     }
 
     private func filters(_ families: [String]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: TTSpace.s) {
+            HStack(spacing: MagraSpace.s) {
                 chip("All", selected: family == nil) { family = nil }
                 ForEach(families, id: \.self) { name in
                     chip(name, selected: family == name) { family = name }
@@ -86,12 +86,12 @@ struct ComponentsScreen: View {
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(TTType.label)
+                .font(MagraType.label)
                 .foregroundStyle(selected ? Color.onFill : Color.textPrimary)
-                .padding(.horizontal, TTSpace.m)
-                .padding(.vertical, TTSpace.xs)
+                .padding(.horizontal, MagraSpace.m)
+                .padding(.vertical, MagraSpace.xs)
                 .background(selected ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
-                .frame(minHeight: TTLayout.minimumTapTarget)
+                .frame(minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -102,10 +102,10 @@ struct ComponentsScreen: View {
     @ViewBuilder private func list(_ components: [ThirdPartySoftwareComponent]) -> some View {
         if components.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                Text("No matching components").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                Text("Try another name or clear the search.").font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                Text("No matching components").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text("Try another name or clear the search.").font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
             }
-            .padding(TTSpace.m)
+            .padding(MagraSpace.m)
             .frame(maxWidth: .infinity, alignment: .leading)
             .licencesCard()
             .accessibilityElement(children: .combine)
@@ -123,26 +123,26 @@ struct ComponentsScreen: View {
 
     private func componentRow(_ component: ThirdPartySoftwareComponent) -> some View {
         NavigationLink(value: SettingsPage.licence(.component(component))) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 Image(systemName: "doc")
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TTLayout.settingsIconColumn)
+                    .frame(width: TrackexLayout.settingsIconColumn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(component.name).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                    Text(LicencesText.versionLine(component)).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                    Text(component.name).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                    Text(LicencesText.versionLine(component)).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -165,35 +165,35 @@ struct ComponentScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: TTSpace.m) {
+            LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                 Text(LicencesText.versionLine(component))
-                    .font(TTType.label)
+                    .font(MagraType.label)
                     .foregroundStyle(Color.textSecondary)
                 if let url = component.sourceURL {
                     repository(url)
                 }
                 Text(LicencesText.licenceHeading(component))
-                    .font(TTType.section)
+                    .font(MagraType.section)
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
-                    .padding(.top, TTSpace.s)
+                    .padding(.top, MagraSpace.s)
                 if paragraphs.isEmpty {
                     Text("This package's licence is in Notices and attribution.")
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textSecondary)
                 }
                 ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
                     let isCopyright = paragraph.hasPrefix("Copyright")
                     Text(verbatim: paragraph)
-                        .font(isCopyright ? TTType.footnote : TTType.rowTitle)
+                        .font(isCopyright ? TrackexType.footnote : TrackexType.rowTitle)
                         .foregroundStyle(isCopyright ? Color.textSecondary : Color.textPrimary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .textSelection(.enabled)
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.m)
         }
         .background(Color.surfaceBase)
         .navigationTitle(component.name)
@@ -203,28 +203,28 @@ struct ComponentScreen: View {
 
     private func repository(_ url: URL) -> some View {
         Button { openURL(url) } label: {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 Image(systemName: "link")
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TTLayout.settingsIconColumn)
+                    .frame(width: TrackexLayout.settingsIconColumn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Repository").font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                    Text("Repository").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
                     Text(component.repositoryName ?? url.absoluteString)
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textSecondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

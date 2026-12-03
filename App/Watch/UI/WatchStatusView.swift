@@ -31,15 +31,15 @@ struct WatchStatusView: View {
         VStack(spacing: 0) {
             state(status)
             caption
-                .padding(.top, TTSpace.s)
+                .padding(.top, MagraSpace.s)
             if fills {
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
             } else {
-                Color.clear.frame(height: TTSpace.s)
+                Color.clear.frame(height: MagraSpace.s)
             }
             control(for: status)
         }
-        .padding(.horizontal, TTSpace.m)
+        .padding(.horizontal, MagraSpace.m)
     }
 
     /// The glyph beside the word, baseline aligned 8 pt apart; the glyph above the word where they do not
@@ -47,18 +47,18 @@ struct WatchStatusView: View {
     /// `DiagnosticsAccess` allows it (never in an App Store install).
     private func state(_ status: WatchStatus) -> some View {
         let glyph = Image(systemName: status.glyph)
-            .font(TTType.watchGlyph)
+            .font(TrackexType.watchGlyph)
             .foregroundStyle(colour(for: status.tone))
             .accessibilityHidden(true)
         let word = Text(status.label)
-            .font(TTType.watchState)
+            .font(TrackexType.watchState)
             .foregroundStyle(stateColour(for: status.tone))
             .fixedSize(horizontal: false, vertical: true)
         let row = ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) { glyph; word.fixedSize() }
-            VStack(spacing: TTSpace.xs) { glyph; word }
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) { glyph; word.fixedSize() }
+            VStack(spacing: MagraSpace.xs) { glyph; word }
         }
-        .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+        .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
         .contentShape(Rectangle())
         return Group {
             if DiagnosticsAccess.isAvailable {
@@ -79,14 +79,14 @@ struct WatchStatusView: View {
             Text(WatchCaption.handover(waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover))
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .font(TTType.watchCaption)
+        .font(TrackexType.watchCaption)
         .foregroundStyle(Color.textSecondary)
         .accessibilityElement(children: .combine)
     }
 
     private func control(for status: WatchStatus) -> some View {
         let filled = !luminanceReduced
-        let shape = RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
         let ink: Color = switch (filled, status.control) {
         case (true, .arm): .onFill
         case (true, .reArm): .onErrorFill
@@ -94,10 +94,10 @@ struct WatchStatusView: View {
         }
         return Button { model.perform() } label: {
             Text(status.controlTitle)
-                .font(TTType.watchControl)
+                .font(TrackexType.watchControl)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, TTSpace.xs)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+                .padding(.vertical, MagraSpace.xs)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
         }
         .buttonStyle(.plain)
         .foregroundStyle(ink)

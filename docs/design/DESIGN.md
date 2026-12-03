@@ -4,12 +4,16 @@ The App Store design builds on the three-tab layout accepted for build 13. First
 
 Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSystem/` (colour sets in `Sources/TrackexUI/Resources/Colors.xcassets/`). Nothing outside that module names a colour or a font; `scripts/lint-design.sh` enforces it. The hex values below are the token values, written once here and once in the colour sets; the mockups read the same values from `docs/design/mockups/tokens.css`.
 
+## magra
+
+Trackex adopts the magra design system's app leg (`magra/app/MagraUI`, recorded in `magra.lock`; the product accent and config in `magra.config.json`, generated into `apple/Sources/MagraConfig.swift`). TrackexUI re-exports MagraUI on iOS and macOS; on watchOS the same token names (`MagraSpace`, `MagraRadius`, `MagraLayout`, `MagraOpacity`, `MagraDuration`, `MagraType`) resolve to the mirror in `WatchDesignTokens.swift`, which the tests check against the kit. Product-only tokens are `Trackex*` (`TrackexType`, `TrackexLayout`, `TrackexOpacity`, `TrackexRadius`, `TrackexRoute`, `TrackexMotion`). The accent pair is #AA5A00 light and #FFA845 dark: the light value is the lightest of Trackex's orange hue and saturation that passes `MagraAccent.contrastProblems`. `scripts/magra-check.sh` runs the kit's checker and fails on any finding in the live app.
+
 ## Decisions
 
 | topic | decision |
 |---|---|
 | Mood | Night instrument: near-black surfaces, neutral greys, one warm amber that is both the route glow and the app accent. Route colour carries speed and visit intensity on the muted map. |
-| Appearance | Dark product presentation on phone and Watch. Native roles also resolve in light system contexts. |
+| Appearance | The iPhone app follows the device appearance (magra, December 2026); the map's cartography and the pairing camera stay dark. The Watch is dark, as watchOS is. |
 | All-time routes | Speed colour is permanent. Use five fixed bands for known segment speeds, amber for unknown speed and the existing glow intensity for visits. |
 | Tab bar | Native bottom Liquid Glass TabView on iPhone. Map, Days, Settings. Remember the selected tab. |
 | Pure map | Full-bleed all-time history under the tab bar. Keep native gestures and attribution. Omit locate-me. |
@@ -53,7 +57,7 @@ Names are the Swift `Color` static names in `ColorPalette.swift` and the colour 
 | `textTertiary` | `TextTertiary` | `#868B93` | hints, disabled, axis labels; never for essential text (5.8:1 on `surfaceBase`, 5.3:1 on `surfaceRaised`, 4.8:1 on `surfaceControl`) |
 | `hairline` | `Hairline` | `#FFFFFF` at 8 % | separators, floating-surface border |
 
-Custom floating surfaces (Day bar, Day details button and Zones controls) use `TTUI.barSurface`, which is `.regularMaterial` in the dark environment with a `hairline` border. With Reduce Transparency on it falls back to `surfaceRaised` at full opacity.
+Custom floating surfaces (Day bar, Day details button and Zones controls) use `Material.regularMaterial`, which is `.regularMaterial` in the dark environment with a `hairline` border. With Reduce Transparency on it falls back to `surfaceRaised` at full opacity.
 
 ### Accent, route and status
 
@@ -68,11 +72,11 @@ Custom floating surfaces (Day bar, Day details button and Zones controls) use `T
 | `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
 | `statusOK` | `StatusOK` | `#5FD49B` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
 
-Zone rings on the Zones screen: stroke `trackexAccent`, fill `trackexAccent` at `TTOpacity.light` (selected or draft: `TTOpacity.medium` fill and the thicker stroke).
+Zone rings on the Zones screen: stroke `trackexAccent`, fill `trackexAccent` at `TrackexOpacity.light` (selected or draft: `MagraOpacity.medium` fill and the thicker stroke).
 
 ### Speed bands
 
-Keep the five existing token names and replace their values together. Both appearances use the same hex because the cartography is always dark. Each stretch uses its mean speed. Classify the unrounded SI value once with `TTRoute.band(for:)`. A boundary belongs to the faster band. Missing, negative or non-finite speed uses `routeGlow`. The mode words describe typical speeds. They make no claim about the activity recorded.
+Keep the five existing token names and replace their values together. Both appearances use the same hex because the cartography is always dark. Each stretch uses its mean speed. Classify the unrounded SI value once with `TrackexRoute.band(for:)`. A boundary belongs to the faster band. Missing, negative or non-finite speed uses `routeGlow`. The mode words describe typical speeds. They make no claim about the activity recorded.
 
 | Typical speed | Token | Light / dark hex | km/h | Contrast on mapBackdrop | on surfaceRaised | on #2B2F36 road |
 |---|---|---|---|---:|---:|---:|
@@ -94,11 +98,11 @@ These are simulated opaque sRGB swatches, using the Machado full-severity matric
 
 ### Retired tokens
 
-The Teslatlas names go: `drivingBlue`, `chargingGreen`, `dcChargeRed`, `chartChargingGreen`, `chartDCChargeRed`, `idleGray`, `cautionAmber`, `errorRed`, `successGreen`. Mapping for the sweep: `cautionAmber` to `statusPending`, `errorRed` to `statusError`, `successGreen` to `statusOK`, `idleGray` to `textTertiary`, `drivingBlue` and `trackexAccent` to the new `trackexAccent`. `TTSeriesRole` keeps only `.motion` (`trackexAccent`) and `.idle` (`textTertiary`); the energy and rate roles are Tesla-only. `BackgroundGradient` becomes a flat `surfaceBase`. `TTUI.groupedBackground`, `cardFill`, `secondaryFill` and `systemBackground` map to `surfaceBase`, `surfaceRaised`, `surfaceControl` and `surfaceBase`.
+The Teslatlas names go: `drivingBlue`, `chargingGreen`, `dcChargeRed`, `chartChargingGreen`, `chartDCChargeRed`, `idleGray`, `cautionAmber`, `errorRed`, `successGreen`. Mapping for the sweep: `cautionAmber` to `statusPending`, `errorRed` to `statusError`, `successGreen` to `statusOK`, `idleGray` to `textTertiary`, `drivingBlue` and `trackexAccent` to the new `trackexAccent`. `TrackexSeriesRole` keeps only `.motion` (`trackexAccent`) and `.idle` (`textTertiary`); the energy and rate roles are Tesla-only. `BackgroundGradient` becomes a flat `surfaceBase`. `Color.surfaceBase`, `cardFill`, `secondaryFill` and `systemBackground` map to `surfaceBase`, `surfaceRaised`, `surfaceControl` and `surfaceBase`.
 
 ## Type tokens
 
-SF Pro (the system font) only, always a text style so Dynamic Type works. Every token that shows numbers adds `.monospacedDigit()`. Names are `TTType` statics in `TeslatlasPremiumUI.swift`.
+SF Pro (the system font) only, always a text style so Dynamic Type works. Every token that shows numbers adds `.monospacedDigit()`. Names are magra's `MagraType` statics where the kit has the style, otherwise `TrackexType` statics in `TrackexTokens.swift`.
 
 | token | style | change |
 |---|---|---|
@@ -133,15 +137,15 @@ Default sizes below are points at the system Large text size. New tokens go in t
 
 | Token | Value | Application |
 |---|---|---|
-| `TTLayout.compactBarHeight` | 36 pt | Minimum *drawn* single-line bar height. Centre its background in a layout row at least 44 pt high. |
-| `TTLayout.dayThumbnail` | 52 pt | New. Square thumbnail in a Days row, with 8 pt clear inset for the route. |
-| `TTLayout.settingsIconSize` | 30 pt | New. Rounded SF Symbol tile in a 34 pt leading column. |
-| `TTLayout.settingsIconColumn` | 34 pt | New. Reserved leading width, including when title and value stack. |
-| `TTLayout.settingsRowMinHeight` | 52 pt | New. Regular Settings rows can grow beyond this height. |
-| `TTOpacity.mapVeil` | 0.50 | Composite the existing neutral `surfaceRaised` (#131518) at 50% over base cartography. |
-| `TTLayout.zonePeekRows` | 3 | Maximum number of full rows in the resting list before it scrolls. |
+| `TrackexLayout.compactBarHeight` | 36 pt | Minimum *drawn* single-line bar height. Centre its background in a layout row at least 44 pt high. |
+| `TrackexLayout.dayThumbnail` | 52 pt | New. Square thumbnail in a Days row, with 8 pt clear inset for the route. |
+| `TrackexLayout.settingsIconSize` | 30 pt | New. Rounded SF Symbol tile in a 34 pt leading column. |
+| `TrackexLayout.settingsIconColumn` | 34 pt | New. Reserved leading width, including when title and value stack. |
+| `TrackexLayout.settingsRowMinHeight` | 52 pt | New. Regular Settings rows can grow beyond this height. |
+| `TrackexOpacity.mapVeil` | 0.50 | Composite the existing neutral `surfaceRaised` (#131518) at 50% over base cartography. |
+| `TrackexLayout.zonePeekRows` | 3 | Maximum number of full rows in the resting list before it scrolls. |
 
-Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 pt either side), `floatingButton` and `minimumTapTarget` (44 pt), `TTRadius.floating` (16 pt) and `TTSpace` (4/8/12/16/20 pt). Day and Zones bars use `TTUI.barSurface` and a 0.5 pt `hairline` border. Single-line bars have capsule ends, multiline surfaces have 16 pt corners. Neighbouring targets occupy distinct layout cells of at least 44 × 44 pt. Allocate the cells before drawing the background. The unused 4 pt above and below a 36 pt bar belong to those cells. All interactive rows, chips, slider, close controls and watch control obey the same minimum. Figures are read-only and can sit closer together.
+Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 pt either side), `floatingButton` and `minimumTapTarget` (44 pt), `TrackexRadius.floating` (16 pt) and `TrackexSpace` (4/8/12/16/20 pt). Day and Zones bars use `Material.regularMaterial` and a 0.5 pt `hairline` border. Single-line bars have capsule ends, multiline surfaces have 16 pt corners. Neighbouring targets occupy distinct layout cells of at least 44 × 44 pt. Allocate the cells before drawing the background. The unused 4 pt above and below a 36 pt bar belong to those cells. All interactive rows, chips, slider, close controls and watch control obey the same minimum. Figures are read-only and can sit closer together.
 
 ### Base cartography
 
@@ -155,9 +159,9 @@ Reference the magra-v1 Apple app leg and design kit at Magrathean source `98c3d5
 |---|---|---|
 | Ground, card, well and label | `surfaceBase`, `surfaceRaised`, `surfaceControl`, `textPrimary`, `textSecondary` | The asset catalogue holds the default light and explicit dark variants. `TabView`, system sheets and alerts use Apple rendering. |
 | Product accent, on-accent, danger | `trackexAccent`, `onFill`, `trackexActionInk`, `statusError`, `onErrorFill` | Amber primary action, readable plain action and a separate filled danger pairing. The map and speed key keep the established geographic palette. |
-| Captions and helper text at 12 pt | `TTType.caption`, `footnote`, `stripLabel`, `bannerBody`, `watchCaption` | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
-| 4 pt grid, 10 pt corner, 44 pt target, 48 pt action | `TTSpace`, `TTRadius.card`, `TTLayout.minimumTapTarget` and `TTLayout.buttonHeight` | Welcome and Watch use the shared app corner. System map offsets, chart strokes and the Map legend's 16 pt floating shape have their own roles. |
-| Acknowledge, swap, value and reduced motion | `TTMotionDuration`, `TTMotion` | Keep the native interaction curves for existing actions and the 120 ms fade for Reduce Motion. |
+| Captions and helper text at 12 pt | `TrackexType.caption`, `footnote`, `stripLabel`, `bannerBody`, `watchCaption` | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
+| 4 pt grid, 10 pt corner, 44 pt target, 48 pt action | `TrackexSpace`, `MagraRadius.card`, `MagraLayout.minimumTapTarget` and `MagraLayout.buttonHeight` | Welcome and Watch use the shared app corner. System map offsets, chart strokes and the Map legend's 16 pt floating shape have their own roles. |
+| Acknowledge, swap, value and reduced motion | `TrackexMotionDuration`, `TrackexMotion` | Keep the native interaction curves for existing actions and the 120 ms fade for Reduce Motion. |
 
 Palette check across the three opaque neutral surfaces in both appearances found at least 4.83:1 for ink, 5.49:1 for error text and 6.31:1 for plain amber action text. Filled amber is 9.81:1. The danger action uses light ink in a light context and dark ink in a dark context. Check translucency, Dynamic Type, the system chrome and each affected interaction in the integrated screenshot run.
 
@@ -191,7 +195,7 @@ At Large the collapsed capsule is about 174 pt wide. “Route speed”, the loca
 
 One vertically scrolling inset list (`days.list`) on `surfaceBase`, title “Days” in the system large-title style. Use 16 pt side insets and 16 pt between groups. Read top to bottom, including the summary in the scroll. Opening a date pushes the existing Day on the current stack. There is no destructive gesture on a list row.
 
-**Summary** (`days.summary`). One `surfaceRaised` card with 16 pt padding and `TTRadius.card`. At Large place “This month” and “This year” side by side, each with total distance (`metricValue`, tabular) and recorded-day count (`caption`). Below a hairline, “Records” groups “Longest day” (greatest day distance), “Fastest” (highest known day top speed), “Most days in a row” (longest series of consecutive recorded local dates). Show value and short date for the first two, count with “day” or “days” for the streak. In a tie show the most recent matching date. The summary is read-only. Use two full-width period blocks then labelled record rows with values and dates below at AX sizes or whenever content would truncate.
+**Summary** (`days.summary`). One `surfaceRaised` card with 16 pt padding and `MagraRadius.card`. At Large place “This month” and “This year” side by side, each with total distance (`metricValue`, tabular) and recorded-day count (`caption`). Below a hairline, “Records” groups “Longest day” (greatest day distance), “Fastest” (highest known day top speed), “Most days in a row” (longest series of consecutive recorded local dates). Show value and short date for the first two, count with “day” or “days” for the streak. In a tie show the most recent matching date. The summary is read-only. Use two full-width period blocks then labelled record rows with values and dates below at AX sizes or whenever content would truncate.
 
 Use the complete, paged, tombstone-filtered `HistoryReading.days(from:to:)` snapshot for rows, totals and records. Group unique `LocalDay` keys by civil month and year. “This” follows today in the device calendar/time zone, using the stored civil date for each entry. For a streak, advance by calendar date across month/year boundaries and daylight-saving changes. Sum unrounded distances, format at display time. An empty period in a valid snapshot has zero days and zero distance. Unknown metrics display a dash and speak “Not available”. Omit unknown speeds from fastest. Never present partial pages as all-time records. Recompute from the same snapshot after uploads, imports and local deletions.
 
@@ -219,11 +223,11 @@ At AX sizes or insufficient width put the wrapped date first, Back/Previous/Next
 
 ### Settings
 
-Follow the Tesatlas dashboard structure with a large navigation title “Settings”, one tracking header card, then inset groups on a single scrolling page (`settings.list`). Use `surfaceBase` behind `surfaceRaised` groups with `TTRadius.card`, a 0.5 pt `hairline` border and separators starting at the text column. Page and row horizontal insets are 16 pt. Leave 16 pt between groups, 8 pt from section heading to group. A row is at least 52 pt high with 8 pt vertical padding, a 30 pt rounded-square symbol tile in a 34 pt column and 12 pt to the text. Use 8 pt (`TTSpace.s`) tile corners. Use an existing label-style SF Symbol in `trackexAccent` on the same tint at `TTOpacity.light`. Reserve status tints for glyphs that report a condition. Destructive navigation rows use a neutral trash glyph until confirmation.
+Follow the Tesatlas dashboard structure with a large navigation title “Settings”, one tracking header card, then inset groups on a single scrolling page (`settings.list`). Use `surfaceBase` behind `surfaceRaised` groups with `MagraRadius.card`, a 0.5 pt `hairline` border and separators starting at the text column. Page and row horizontal insets are 16 pt. Leave 16 pt between groups, 8 pt from section heading to group. A row is at least 52 pt high with 8 pt vertical padding, a 30 pt rounded-square symbol tile in a 34 pt column and 12 pt to the text. Use 8 pt (`MagraSpace.s`) tile corners. Use an existing label-style SF Symbol in `trackexAccent` on the same tint at `TrackexOpacity.light`. Reserve status tints for glyphs that report a condition. Destructive navigation rows use a neutral trash glyph until confirmation.
 
-Use `TTType.rowTitle` for the title, a tabular secondary value and a chevron only for a destination. Read-only rows have a single label/value element. Use `ViewThatFits` for SettingsRow and SettingsReading. Measure the single-line intrinsic title and value with their icon, gap and accessory. When they fit, align title leading and value trailing on the baseline. Otherwise move the entire value below the title, aligned to the same leading text column. Watch and Upload details keep each short status intact. A row with long content grows at large text sizes. Use a single rectangular hit region including tile, value and accessory. At accessibility sizes use a leading icon with wrapped title, value underneath and action on its own 44 pt minimum line. If the icon would squeeze text, place the icon above it. Exclude decorative tiles from VoiceOver. Allow the entire page, including header, sections and actions, to scroll clear of the system bar. No text shrinking or fixed row maximum.
+Use `TrackexType.rowTitle` for the title, a tabular secondary value and a chevron only for a destination. Read-only rows have a single label/value element. Use `ViewThatFits` for SettingsRow and SettingsReading. Measure the single-line intrinsic title and value with their icon, gap and accessory. When they fit, align title leading and value trailing on the baseline. Otherwise move the entire value below the title, aligned to the same leading text column. Watch and Upload details keep each short status intact. A row with long content grows at large text sizes. Use a single rectangular hit region including tile, value and accessory. At accessibility sizes use a leading icon with wrapped title, value underneath and action on its own 44 pt minimum line. If the icon would squeeze text, place the icon above it. Exclude decorative tiles from VoiceOver. Allow the entire page, including header, sections and actions, to scroll clear of the system bar. No text shrinking or fixed row maximum.
 
-**Tracking card** (`settings.header`). Use 16 pt padding with 12 pt between glyph and text. State in `TTType.section`, one line of explanation in `footnote`. Read state and cause together, then the separate Fix control. Fix is a small plain text button (G, 24 Nov 2026: no big Fix button): "Fix" in `TTType.rowTitle` semibold, `trackexAccent`, no fill or capsule, trailing in the card, padded to a 44 pt hit area. At AX5 the symbol sits above the full-width state and cause, and Fix follows as a leading-aligned text button on its own line. Use a current phone engine/permission snapshot, refreshed on state change and foreground, independently of queue and watch status.
+**Tracking card** (`settings.header`). Use 16 pt padding with 12 pt between glyph and text. State in `MagraType.section`, one line of explanation in `footnote`. Read state and cause together, then the separate Fix control. Fix is a small plain text button (G, 24 Nov 2026: no big Fix button): "Fix" in `TrackexType.rowTitle` semibold, `trackexAccent`, no fill or capsule, trailing in the card, padded to a 44 pt hit area. At AX5 the symbol sits above the full-width state and cause, and Fix follows as a leading-aligned text button on its own line. Use a current phone engine/permission snapshot, refreshed on state change and foreground, independently of queue and watch status.
 
 | Evidence | Symbol, copy and action |
 |---|---|
@@ -252,9 +256,9 @@ Upload details keeps Queue (operation and point counts), full Last upload, Histo
 
 #### Licences
 
-Use the Tesatlas document landing page, grouped icon rows, searchable component list and lazy text reader. The intro card shows Trackex, AGPL-3.0-only, the release copyright line and Source code. Below it are three disclosures in order: “Trackex licence”, “Open-source components” and “Notices and attribution”. Load bundled text off the main thread and show selectable paragraphs as they enter the scrolling view. Use system body text for prose and `TTType.code` for identifiers.
+Use the Tesatlas document landing page, grouped icon rows, searchable component list and lazy text reader. The intro card shows Trackex, AGPL-3.0-only, the release copyright line and Source code. Below it are three disclosures in order: “Trackex licence”, “Open-source components” and “Notices and attribution”. Load bundled text off the main thread and show selectable paragraphs as they enter the scrolling view. Use system body text for prose and `MagraType.code` for identifiers.
 
-The inventory contains app dependencies only, sorted by display name. Put “Find a component” above the All chip and one chip per licence family present. Combine case-insensitive search and the selected filter. Show package name, pinned version, SPDX and a chevron. Detail has version, SPDX, repository link and that package’s bundled licence with its own copyright. Back retains query, filter and scroll. Show “Loading components…” during the read, “No matching components” on an empty filter result and “Inventory unavailable” with Try again on read failure. Keep Back available throughout. The release generator supplies the inventory and notices. In the [licence fixture](mockups/licences.html) the copyright line follows the brief’s proposed wording and the source link opens the checkout.
+The inventory contains app dependencies only, sorted by display name. Put “Find a component” above the All chip and one chip per licence family present. Combine case-insensitive search and the selected filter. Show package name, pinned version, SPDX and a chevron. Detail has version, SPDX, repository link and that package’s bundled licence with its own copyright. Back retains query, filter and scroll. Show “Loading components” during the read, “No matching components” on an empty filter result and “Inventory unavailable” with Try again on read failure. Keep Back available throughout. The release generator supplies the inventory and notices. In the [licence fixture](mockups/licences.html) the copyright line follows the brief’s proposed wording and the source link opens the checkout.
 
 ### Removed from the iPhone root
 
@@ -343,5 +347,5 @@ Glyph first: the glyph shapes from the watch table carry the state, so the compl
 ## Accessibility and evidence
 
 - Preserve native tab roles, selection and large-content viewer. Respect system accessibility choices for bar minimisation. App-defined controls have separate 44 × 44 pt minimum targets. Keep full labels, VoiceOver heading order, number/unit grouping and absolute spoken dates through AX5.
-- With Reduce Transparency use the system’s accessible tab appearance and opaque `surfaceRaised` with a hairline wherever the app supplies material. With Reduce Motion use the native accessibility-aware tab transition and instant content updates or `TTMotion.fade`. Avoid animated camera refits, bouncing badges, auto-scroll animations and looping shimmer. Show static loading text.
+- With Reduce Transparency use the system’s accessible tab appearance and opaque `surfaceRaised` with a hairline wherever the app supplies material. With Reduce Motion use the native accessibility-aware tab transition and instant content updates or `TrackexMotion.fade`. Avoid animated camera refits, bouncing badges, auto-scroll animations and looping shimmer. Show static loading text.
 - Capture fixtures at the same viewport for Map healthy and badged. Include attribution and distinct speed colours. Capture Days populated across months, empty, loading, offline with saved rows and unreachable without cache. Capture Settings recording, zone sleep, stopped with a second sync fault, and AX5 stopped with Fix and stacked rows reachable by scrolling. Capture system unit changes and the expanded map key, blocked uploads, Day details/deletion from both entry tabs and the opaque tab bar. Use synthetic geometry and dates throughout. See [tab compositions](mockups/tabs.html), [Day](mockups/day.html) and [Zones](mockups/zones.html).

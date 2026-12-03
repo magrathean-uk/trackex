@@ -14,24 +14,24 @@ struct MapPairCard: View {
 
     var body: some View {
         if let loss = model.router.pairingLoss, Self.isShown(loss: loss, sampleData: DemoMode.isOnNow) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 Image(systemName: "link.badge.plus")
                     .foregroundStyle(Color.statusPending)
                     .accessibilityHidden(true)
                 Text(loss.cardText)
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(Color.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(loss == .notPaired ? "Pair" : "Pair again") { pairing = true }
-                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                     .fixedSize()
                     .accessibilityIdentifier("map.pairCard.pair")
             }
-            .padding(TTSpace.cardPadding)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-            .padding(.horizontal, TTSpace.screenPadding)
-            .padding(.bottom, TTSpace.s)
+            .padding(MagraSpace.cardPadding)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .padding(.horizontal, MagraSpace.screenPadding)
+            .padding(.bottom, MagraSpace.s)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("map.pairCard")
             .pairingSheet(isPresented: $pairing, model: model)

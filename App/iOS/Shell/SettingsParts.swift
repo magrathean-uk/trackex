@@ -20,32 +20,32 @@ struct TrackingCard: View {
     var body: some View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: TTSpace.m) {
+                VStack(alignment: .leading, spacing: MagraSpace.m) {
                     glyph
                     words
                     fixButton
                 }
             } else {
-                HStack(alignment: .center, spacing: TTSpace.m) {
+                HStack(alignment: .center, spacing: MagraSpace.m) {
                     glyph
                     words
-                    Spacer(minLength: TTSpace.s)
+                    Spacer(minLength: MagraSpace.s)
                     fixButton
                 }
             }
         }
-        .padding(TTSpace.l)
+        .padding(MagraSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5))
+            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous).strokeBorder(Color.hairline, lineWidth: 0.5))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.header")
     }
 
     private var glyph: some View {
         Image(systemName: symbol)
-            .font(TTType.section)
+            .font(MagraType.section)
             .foregroundStyle(tint)
             .accessibilityHidden(true)
     }
@@ -53,10 +53,10 @@ struct TrackingCard: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(TTType.section)
+                .font(MagraType.section)
                 .foregroundStyle(Color.textPrimary)
             Text(explanation)
-                .font(TTType.footnote)
+                .font(TrackexType.footnote)
                 .foregroundStyle(Color.textSecondary)
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -69,9 +69,9 @@ struct TrackingCard: View {
         if isStopped {
             Button(action: fix) {
                 Text("Fix")
-                    .font(TTType.rowTitle.weight(.semibold))
+                    .font(TrackexType.rowTitle.weight(.semibold))
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(minWidth: TTLayout.minimumTapTarget, minHeight: TTLayout.minimumTapTarget)
+                    .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -138,13 +138,13 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            TTListSectionHeader(title)
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            TrackexListSectionHeader(title)
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) { content }
-                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
+                    RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
                         .strokeBorder(Color.hairline, lineWidth: 0.5))
         }
     }
@@ -158,13 +158,13 @@ struct SettingsTile: View {
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TTType.bodyText)
+            .font(MagraType.body)
             .foregroundStyle(tint ?? Color.trackexAccent)
-            .frame(width: TTLayout.settingsIconSize, height: TTLayout.settingsIconSize)
+            .frame(width: TrackexLayout.settingsIconSize, height: TrackexLayout.settingsIconSize)
             .background(
-                (tint ?? Color.trackexAccent).opacity(TTOpacity.light),
-                in: RoundedRectangle(cornerRadius: TTSpace.s, style: .continuous))
-            .frame(width: TTLayout.settingsIconColumn)
+                (tint ?? Color.trackexAccent).opacity(TrackexOpacity.light),
+                in: RoundedRectangle(cornerRadius: MagraRadius.settingsTile, style: .continuous))
+            .frame(width: TrackexLayout.settingsIconColumn)
             .accessibilityHidden(true)
     }
 }
@@ -183,17 +183,17 @@ struct SettingsRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 SettingsTile(symbol: symbol, tint: symbolTint)
                 SettingsRowText(title: title) { valueText }
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -203,14 +203,14 @@ struct SettingsRow: View {
 
     @ViewBuilder private var valueText: some View {
         if let value {
-            HStack(spacing: TTSpace.xs) {
+            HStack(spacing: MagraSpace.xs) {
                 if let valueSymbol {
                     Image(systemName: valueSymbol)
-                        .font(TTType.caption)
+                        .font(TrackexType.caption)
                         .foregroundStyle(valueTint ?? Color.textSecondary)
                 }
                 Text(value)
-                    .font(TTType.rowTitle.monospacedDigit())
+                    .font(TrackexType.rowTitle.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
             }
         }
@@ -228,17 +228,17 @@ struct SettingsReading: View {
     let identifier: String
 
     var body: some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             SettingsTile(symbol: symbol)
             SettingsRowText(title: title) {
                 Text(value ?? "-")
-                    .font(TTType.rowTitle.monospacedDigit())
+                    .font(TrackexType.rowTitle.monospacedDigit())
                     .foregroundStyle(tint ?? Color.textSecondary)
             }
         }
-        .padding(.horizontal, TTSpace.m)
-        .padding(.vertical, TTSpace.s)
-        .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
+        .padding(.horizontal, MagraSpace.m)
+        .padding(.vertical, MagraSpace.s)
+        .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(value == nil ? "Not available" : (spoken ?? value ?? ""))
@@ -267,9 +267,11 @@ struct SettingsRowText<Value: View>: View {
 
     /// Both texts at their full one-line width, so this layout fits only when neither would wrap.
     private var inline: some View {
-        HStack(spacing: TTSpace.s) {
+        HStack(spacing: MagraSpace.s) {
+            // magra-allow: truncation a fit probe: fixedSize keeps the full text, ViewThatFits stacks it instead.
             titleText.lineLimit(1).fixedSize()
-            Spacer(minLength: TTSpace.s)
+            Spacer(minLength: MagraSpace.s)
+            // magra-allow: truncation a fit probe: fixedSize keeps the full text, ViewThatFits stacks it instead.
             value.lineLimit(1).fixedSize()
         }
     }
@@ -283,7 +285,7 @@ struct SettingsRowText<Value: View>: View {
     }
 
     private var titleText: Text {
-        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
     }
 }
 
@@ -293,7 +295,7 @@ struct SettingsDivider: View {
         Rectangle()
             .fill(Color.hairline)
             .frame(height: 0.5)
-            .padding(.leading, TTSpace.m + TTLayout.settingsIconColumn + TTSpace.m)
+            .padding(.leading, MagraSpace.m + TrackexLayout.settingsIconColumn + MagraSpace.m)
     }
 }
 
@@ -304,13 +306,13 @@ struct SettingsRowNote: View {
 
     var body: some View {
         Text(text)
-            .font(TTType.footnote)
+            .font(TrackexType.footnote)
             .foregroundStyle(Color.statusPending)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
-            .padding(.trailing, TTSpace.m)
-            .padding(.bottom, TTSpace.m)
+            .padding(.leading, TrackexLayout.settingsIconColumn + MagraSpace.m + MagraSpace.m)
+            .padding(.trailing, MagraSpace.m)
+            .padding(.bottom, MagraSpace.m)
             .accessibilityIdentifier(identifier)
     }
 }

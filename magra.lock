@@ -32,7 +32,7 @@
       "from": "starters/swiftui/Sources/MagraConfig.swift",
       "to": "apple/Sources/MagraConfig.swift",
       "sha256": "759f642d72b07a0eb711327e1e31d9594028f7d210cc11ddcc79abfc5ec498f6",
-      "installed_sha256": "f82a2a83aba02aa44dc199b58573577af390f3f2eaa71a3ea82cafa7079843ac",
+      "installed_sha256": "8751e8c5831684ae15b449a2ff586798096ae0dfc2f117d3e9f892475c479d5a",
       "generated": "magra.config.json"
     },
     {

@@ -19,7 +19,7 @@ struct LicencesScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.l) {
+            VStack(alignment: .leading, spacing: MagraSpace.l) {
                 intro
                 SettingsSection("Licence documents") {
                     LicencesRow(
@@ -35,8 +35,8 @@ struct LicencesScreen: View {
                         page: .notices, identifier: "licences.notices")
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.m)
         }
         .background(Color.surfaceBase)
         .navigationTitle("Licences")
@@ -45,41 +45,41 @@ struct LicencesScreen: View {
     }
 
     private var intro: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
             Image(systemName: "doc")
-                .font(TTType.cardTitle)
+                .font(MagraType.cardTitle)
                 .foregroundStyle(Color.trackexAccent)
                 .frame(width: LicencesLayout.heroTile, height: LicencesLayout.heroTile)
                 .background(
-                    Color.trackexAccent.opacity(TTOpacity.light),
-                    in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                    Color.trackexAccent.opacity(TrackexOpacity.light),
+                    in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Text("Trackex")
-                    .font(TTType.section)
+                    .font(MagraType.section)
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
                 Text(TrackexLegal.licenceTitle)
-                    .font(TTType.rowTitle)
+                    .font(TrackexType.rowTitle)
                     .foregroundStyle(Color.textPrimary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Text(TrackexLegal.spdx)
-                .font(TTType.code)
+                .font(MagraType.code)
                 .foregroundStyle(Color.textSecondary)
                 .textSelection(.enabled)
             Text(TrackexLegal.copyrightLine)
-                .font(TTType.footnote)
+                .font(TrackexType.footnote)
                 .foregroundStyle(Color.textSecondary)
             Button("Source code") { openURL(TrackexLegal.sourceCodeURL) }
-                .font(TTType.label)
+                .font(MagraType.label)
                 .foregroundStyle(Color.trackexAccent)
-                .frame(minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                .frame(minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
                 .contentShape(Rectangle())
                 .accessibilityHint("Writes an email asking for the source code")
                 .accessibilityIdentifier("licences.sourceCode")
         }
-        .padding(TTSpace.l)
+        .padding(MagraSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .licencesCard()
     }
@@ -95,26 +95,26 @@ private struct LicencesRow: View {
 
     var body: some View {
         NavigationLink(value: SettingsPage.licence(page)) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 Image(systemName: symbol)
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TTLayout.settingsIconColumn)
+                    .frame(width: TrackexLayout.settingsIconColumn)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                    Text(subtitle).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                    Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                    Text(subtitle).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.settingsRowMinHeight)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -169,16 +169,16 @@ private struct LegalTextScreen: View {
         Group {
             if let loaded {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: TTSpace.m) {
+                    LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                         ForEach(loaded, id: \.part) { item in section(item) }
                     }
                     .textSelection(.enabled)
-                    .padding(.horizontal, TTSpace.l)
-                    .padding(.vertical, TTSpace.m)
+                    .padding(.horizontal, MagraSpace.l)
+                    .padding(.vertical, MagraSpace.m)
                 }
                 .accessibilityIdentifier("licences.text")
             } else {
-                LicencesStatus(text: "Loading…")
+                LicencesStatus(text: "Loading")
             }
         }
         .background(Color.surfaceBase)
@@ -199,16 +199,16 @@ private struct LegalTextScreen: View {
     @ViewBuilder private func section(_ item: Loaded) -> some View {
         if let heading = item.part.heading {
             Text(heading)
-                .font(TTType.section)
+                .font(MagraType.section)
                 .foregroundStyle(Color.textPrimary)
                 .accessibilityAddTraits(.isHeader)
-                .padding(.top, TTSpace.s)
+                .padding(.top, MagraSpace.s)
         }
         switch item.result {
         case let .content(blocks):
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 Text(verbatim: block)
-                    .font(item.part.style == .prose ? TTType.rowTitle : TTType.code)
+                    .font(item.part.style == .prose ? TrackexType.rowTitle : MagraType.code)
                     .foregroundStyle(Color.textPrimary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -238,7 +238,7 @@ enum LicencesText {
 
 private enum LicencesLayout {
     /// The intro card's document tile.
-    static let heroTile: CGFloat = TTLayout.minimumTapTarget + TTSpace.m
+    static let heroTile: CGFloat = MagraLayout.minimumTapTarget + MagraSpace.m
 }
 
 /// A read in progress, centred, announced as a status.
@@ -247,7 +247,7 @@ private struct LicencesStatus: View {
 
     var body: some View {
         Text(text)
-            .font(TTType.label)
+            .font(MagraType.label)
             .foregroundStyle(Color.textSecondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityIdentifier("licences.loading")
@@ -261,18 +261,18 @@ struct LicencesUnavailable: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            Text(title).font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
-            Text(message).font(TTType.label).foregroundStyle(Color.textSecondary)
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            Text(title).font(MagraType.cardTitle).foregroundStyle(Color.textPrimary)
+            Text(message).font(MagraType.label).foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Try again", action: retry)
-                .font(TTType.label)
+                .font(MagraType.label)
                 .foregroundStyle(Color.trackexAccent)
-                .frame(minHeight: TTLayout.minimumTapTarget, alignment: .leading)
+                .frame(minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("licences.retry")
         }
-        .padding(TTSpace.l)
+        .padding(MagraSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .licencesCard()
         .accessibilityIdentifier("licences.unavailable")
@@ -282,9 +282,9 @@ struct LicencesUnavailable: View {
 extension View {
     /// The raised, hairline-bordered surface of a Settings group, without its heading.
     func licencesCard() -> some View {
-        background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous)
+                RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
                     .strokeBorder(Color.hairline, lineWidth: 0.5))
     }
 }

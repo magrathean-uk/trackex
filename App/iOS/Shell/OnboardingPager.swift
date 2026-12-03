@@ -12,13 +12,13 @@ struct OnboardingHeader: View {
     let busy: Bool
 
     var body: some View {
-        HStack(spacing: TTSpace.m) {
+        HStack(spacing: MagraSpace.m) {
             if let back {
                 Button(action: back) {
                     Image(systemName: "chevron.left")
-                        .font(TTType.cardTitle)
+                        .font(MagraType.cardTitle)
                         .foregroundStyle(Color.trackexAccent)
-                        .ttMinimumTapTarget()
+                        .trackexMinimumTapTarget()
                 }
                 .accessibilityLabel("Back")
                 .accessibilityIdentifier("onboarding.back")
@@ -26,8 +26,8 @@ struct OnboardingHeader: View {
             }
             OnboardingProgressBar(progress: progress)
         }
-        .padding(.horizontal, TTSpace.xl)
-        .frame(minHeight: TTLayout.minimumTapTarget + TTSpace.xs)
+        .padding(.horizontal, MagraSpace.xl)
+        .frame(minHeight: MagraLayout.minimumTapTarget + MagraSpace.xs)
         .background(Color.surfaceBase)
     }
 }
@@ -53,7 +53,7 @@ enum OnboardingPageMotion {
     }
 
     @MainActor static func animation(reduceMotion: Bool) -> Animation? {
-        TTMotion.pageSlide(reduceMotion: reduceMotion)
+        TrackexMotion.pageSlide(reduceMotion: reduceMotion)
     }
 
     /// The edge swipe goes Back once dragged, or flung, past this share of the page width.

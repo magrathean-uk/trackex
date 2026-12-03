@@ -13,16 +13,16 @@ struct ImportRunsSection: View {
     var body: some View {
         Section {
             if let note = model.undoNote {
-                Text(note).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                Text(note).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
             }
             ForEach(model.runs) { run in
                 runRow(run)
             }
         } header: {
-            TTListSectionHeader("Recent imports")
+            TrackexListSectionHeader("Recent imports")
         } footer: {
             Text("Undo removes only the points that import added. Importing the same file again later adds nothing.")
-                .font(TTType.footnote)
+                .font(TrackexType.footnote)
         }
         .listRowBackground(Color.surfaceRaised)
         .confirmationDialog(
@@ -41,21 +41,21 @@ struct ImportRunsSection: View {
     }
 
     private func runRow(_ run: ImportRun) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: TTSpace.m) {
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
-                Text(run.title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+        HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
+                Text(run.title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
                 Text(detail(run))
-                    .font(TTType.caption.monospacedDigit())
+                    .font(TrackexType.caption.monospacedDigit())
                     .foregroundStyle(Color.textSecondary)
                 if let state = undoState(run) {
-                    Text(state.text).font(TTType.caption).foregroundStyle(state.colour)
+                    Text(state.text).font(TrackexType.caption).foregroundStyle(state.colour)
                 }
             }
             Spacer()
             if run.undone == nil {
                 Button("Undo import") { pendingUndo = run }
                     .buttonStyle(.borderless)
-                    .font(TTType.rowTitle)
+                    .font(TrackexType.rowTitle)
                     .foregroundStyle(model.undoBlocked ? Color.textTertiary : Color.trackexAccent)
                     .disabled(model.undoBlocked)
                     .accessibilityHint("Asks first, then removes the points this import added.")

@@ -1,17 +1,101 @@
 import SwiftUI
 
-/// Shared roles for the Watch interface. These do not depend on the iOS-only MagraUI package.
-public enum WatchDesignTokens {
+// magra on every Trackex platform. The MagraUI package (magra/app/MagraUI, the product's adopted copy) supports
+// iOS and macOS, not watchOS. TrackexUI re-exports it where it exists, so iPhone code and the tests use the kit's
+// own `MagraSpace`, `MagraType`, `MagraCard` and the rest. On watchOS the same token names resolve to the
+// watch-safe mirror below, so code shared with the Watch compiles unchanged. The mirror carries only tokens,
+// never components, and `DesignSystemTests` checks every mirrored value against the kit.
+
+#if os(watchOS)
+public typealias MagraSpace = WatchMagraSpace
+public typealias MagraRadius = WatchMagraRadius
+public typealias MagraLayout = WatchMagraLayout
+public typealias MagraOpacity = WatchMagraOpacity
+public typealias MagraDuration = WatchMagraDuration
+public typealias MagraType = WatchMagraType
+#else
+@_exported import MagraUI
+#endif
+
+/// magra space (MagraSpace), mirrored for watchOS.
+public enum WatchMagraSpace {
+    public static let xs: CGFloat = 4
+    public static let s: CGFloat = 8
+    public static let m: CGFloat = 12
+    public static let l: CGFloat = 16
+    public static let xl: CGFloat = 20
+    public static let screenPadding: CGFloat = 16
+    public static let sectionSpacing: CGFloat = 16
+    public static let cardPadding: CGFloat = 16
+    public static let tileGrid: CGFloat = 12
+    public static let sheetBottomPadding: CGFloat = 24
+    public static let stack: CGFloat = 2
+    public static let heroSpacing: CGFloat = 24
+}
+
+/// magra radii (MagraRadius), mirrored for watchOS.
+public enum WatchMagraRadius {
+    public static let card: CGFloat = 10
+    public static let chartBar: CGFloat = 5
+    public static let settingsTile: CGFloat = 7
+}
+
+/// The magra layout tokens Trackex shares with the Watch (MagraLayout).
+public enum WatchMagraLayout {
+    public static let minimumTapTarget: CGFloat = 44
+    public static let buttonHeight: CGFloat = 48
+    public static let rowMinHeight: CGFloat = 44
+    public static let contentMaxWidth: CGFloat = 560
+    public static let hairlineWidth: CGFloat = 0.5
+}
+
+/// The magra opacities Trackex shares with the Watch (MagraOpacity).
+public enum WatchMagraOpacity {
+    public static let tint: Double = 0.10
+    public static let medium: Double = 0.18
+    public static let pressShift: Double = 0.16
+    public static let reducedMotionFill: Double = 0.48
+}
+
+/// The magra motion ladder (MagraDuration): acknowledge, swap, value, plus the Reduce Motion fade and the one
+/// deliberate dwell.
+public enum WatchMagraDuration {
+    public static let acknowledge: Double = 0.20
+    public static let swap: Double = 0.30
+    public static let value: Double = 0.35
+    public static let showcase: Double = 0.60
+    public static let reducedFade: Double = 0.12
+    public static let busyMinimum: Duration = .milliseconds(350)
+    public static let confirmation: Duration = .milliseconds(300)
+}
+
+/// magra type (MagraType), mirrored for watchOS. Text styles only, so Dynamic Type applies.
+public enum WatchMagraType {
+    public static let pageTitle = Font.system(.largeTitle, weight: .bold)
+    public static let sheetTitle = Font.system(.title, weight: .bold)
+    public static let section = Font.system(.title2, weight: .bold)
+    public static let cardTitle = Font.system(.headline, weight: .semibold)
+    public static let body = Font.system(.body, weight: .medium)
+    public static let bodyEmphasized = Font.system(.body, weight: .semibold)
+    public static let subtitle = Font.system(.subheadline, weight: .medium)
+    public static let label = Font.system(.subheadline, weight: .medium)
+    public static let caption = Font.system(.caption, weight: .medium)
+    public static let footnote = Font.system(.footnote, weight: .medium)
+    public static let code = Font.system(.caption, design: .monospaced)
+}
+
+/// Colour roles for the Watch interface, named as magra names them, filled from the Trackex colour sets
+/// (watchOS is always dark, so the dark values apply).
+public enum WatchColorRoles {
     public static let ground = Color.surfaceBase
     public static let card = Color.surfaceRaised
     public static let text = Color.textPrimary
-    public static let secondaryText = Color.textSecondary
+    public static let text2 = Color.textSecondary
+    public static let text3 = Color.textTertiary
+    public static let hairline = Color.hairline
     public static let accent = Color.trackexAccent
-    public static let body = Font.body
-    public static let caption = Font.caption
-    public static let heading = Font.headline
-    public static let acknowledge: Double = 0.2
-    public static let swap: Double = 0.3
-    public static let value: Double = 0.35
-    public static let reduced: Double = 0.12
+    public static let onAccent = Color.onFill
+    public static let warning = Color.statusPending
+    public static let danger = Color.statusError
+    public static let success = Color.statusOK
 }

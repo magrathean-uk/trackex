@@ -105,7 +105,7 @@ struct DayMapView: UIViewRepresentable {
             fittedSheetHeight = height
             if cameraBeforeSheet == nil { cameraBeforeSheet = mapView.camera.copy() as? MKMapCamera }
             var above = insets
-            above.bottom = height + TTSpace.m
+            above.bottom = height + MagraSpace.m
             // Too little map left above the sheet: leave the camera where it is.
             guard mapView.bounds.height - above.top - above.bottom >= Self.minimumRouteRoom else { return }
             fit(on: mapView, insets: above, animated: animated)

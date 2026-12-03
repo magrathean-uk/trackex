@@ -136,23 +136,23 @@ enum RouteTileGeometry {
         return paths
     }
 
-    /// The speed band (`TTRoute.band(for:)`) of a payload v2 speed bin's speed, nil without a speed.
+    /// The speed band (`TrackexRoute.band(for:)`) of a payload v2 speed bin's speed, nil without a speed.
     static func band(ofBin bin: Int?) -> Int? {
         guard let bin, let speed = RouteTilePayload.speed(ofBin: bin) else { return nil }
-        return TTRoute.band(for: speed)?.rawValue
+        return TrackexRoute.band(for: speed)?.rawValue
     }
 
     /// The colour of a speed band: its stop on the speed ramp, or the glow colour without one.
     static func colour(band: Int?) -> CGColor {
-        guard let band, TTRoute.speedStops.indices.contains(band) else { return TTRoute.glow }
-        return TTRoute.speedStops[band]
+        guard let band, TrackexRoute.speedStops.indices.contains(band) else { return TrackexRoute.glow }
+        return TrackexRoute.speedStops[band]
     }
 }
 
 /// One stroke of a route tile draw: a speed band (nil: the glow colour) and the visits that set its alpha
-/// (`TTRoute.coreAlpha`, which stops rising at `maxVisits`).
+/// (`TrackexRoute.coreAlpha`, which stops rising at `maxVisits`).
 struct RouteTileStroke: Hashable {
-    /// `TTRoute.coreAlpha` is 1 from three visits at the all-time base alpha; heavier segments share it.
+    /// `TrackexRoute.coreAlpha` is 1 from three visits at the all-time base alpha; heavier segments share it.
     static let maxVisits = 3
     var band: Int?
     var visits: Int
@@ -198,7 +198,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let content = self.content.withLock { $0 }
         guard content.enabled else { return }
         let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
-        let reach = Double(lineWidth * TTRoute.haloWidthFactor)
+        let reach = Double(lineWidth * TrackexRoute.haloWidthFactor)
         let zoom = RouteTileGeometry.dataZoom(for: zoomScale)
         let wanted = RouteTileGeometry.keys(in: mapRect.insetBy(dx: -reach, dy: -reach), zoom: zoom)
         let tiles = self.tiles
@@ -221,9 +221,10 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 of: tile, within: mapRect.insetBy(dx: -reach, dy: -reach), origin: origin, byBand: true, budget: &budget)
             for (stroke, batches) in paths {
                 let colour = RouteTileGeometry.colour(band: stroke.band)
-                let alpha = TTRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
+                let alpha = TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
                 for path in batches {
-                    self.stroke(path, colour, width: lineWidth * TTRoute.haloWidthFactor, alpha: alpha * TTRoute.haloAlpha, in: context)
+                    self.stroke(path, colour, width: lineWidth * TrackexRoute.haloWidthFactor,
+                                alpha: alpha * TrackexRoute.haloAlpha, in: context)
                     self.stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
                 }
             }

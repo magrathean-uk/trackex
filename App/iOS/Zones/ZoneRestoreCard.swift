@@ -16,31 +16,31 @@ struct ZoneRestoreCard: View {
     @State private var zoneCount = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
             Text(ZoneRestoreText.title)
-                .font(TTType.cardTitle)
+                .font(MagraType.cardTitle)
                 .foregroundStyle(Color.textPrimary)
             Text(ZoneRestoreText.detail)
-                .font(TTType.bannerBody)
+                .font(TrackexType.bannerBody)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button(ZoneRestoreText.addZones, action: addZones)
-                .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
+                .buttonStyle(CapsuleButtonStyle(height: MagraLayout.minimumTapTarget))
                 .accessibilityIdentifier("zones.restoring.add")
             if zoneCount > 0 {
                 Button(ZoneRestoreText.doneAddingZones, action: doneAdding)
-                    .buttonStyle(CapsuleButtonStyle(height: TTLayout.minimumTapTarget))
+                    .buttonStyle(CapsuleButtonStyle(height: MagraLayout.minimumTapTarget))
                     .accessibilityIdentifier("zones.restoring.done")
             }
             Button(ZoneRestoreText.startWithoutZones) { choose(true) }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                 .accessibilityIdentifier("zones.restoring.start")
             Button(ZoneRestoreText.noZonesToRestore) { choose(false) }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                 .accessibilityIdentifier("zones.restoring.none")
         }
-        .padding(TTSpace.cardPadding)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .padding(MagraSpace.cardPadding)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("zones.restoring")
         .task {

@@ -13,7 +13,7 @@ struct StatusUploadDetail: View {
     var body: some View {
         let status = model.outboxStatus
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
                 StatusGroup(notes: [
                     model.hubUnreachable ? SyncText.hubUnreachable : nil,
                     (watchBatchesWaiting ?? 0) > 0 ? SyncText.watchWaitingNote : nil,
@@ -33,8 +33,8 @@ struct StatusUploadDetail: View {
                     heldBack(status)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.m)
         }
         .background(Color.surfaceBase)
         .navigationTitle("Upload details")
@@ -56,10 +56,10 @@ struct StatusUploadDetail: View {
             }
             StatusDivider()
             Button("Send again") { Task { await model.sendHeldBackAgain() } }
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(SyncText.canSendAgain(status) ? Color.trackexAccent : Color.textTertiary)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .padding(.horizontal, TTSpace.m)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
+                .padding(.horizontal, MagraSpace.m)
                 .contentShape(Rectangle())
                 .disabled(!SyncText.canSendAgain(status))
                 .accessibilityLabel(SyncText.sendAgainLabel(status))
@@ -81,7 +81,7 @@ struct StatusHubDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
                 StatusGroup(notes: [pairingError]) {
                     StatusValueRow(title: "Address", value: SettingsText.hubAddress(model.router.pairing), selectable: true)
                     StatusDivider()
@@ -96,10 +96,10 @@ struct StatusHubDetail: View {
                         }
                     } label: {
                         Text(model.router.pairingLoss == .notPaired ? "Pair" : "Pair again")
-                            .font(TTType.rowTitle)
+                            .font(TrackexType.rowTitle)
                             .foregroundStyle(Color.trackexAccent)
-                            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                            .padding(.horizontal, TTSpace.m)
+                            .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
+                            .padding(.horizontal, MagraSpace.m)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -113,8 +113,8 @@ struct StatusHubDetail: View {
                     connectionResult(connectionTest)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.m)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.m)
         }
         .background(Color.surfaceBase)
         .navigationTitle("Hub")
@@ -144,10 +144,10 @@ struct StatusHubDetail: View {
             testRun += 1
         } label: {
             Text("Test connection")
-                .font(TTType.rowTitle)
+                .font(TrackexType.rowTitle)
                 .foregroundStyle(testRunning ? Color.textTertiary : Color.trackexAccent)
-                .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                .padding(.horizontal, TTSpace.m)
+                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
+                .padding(.horizontal, MagraSpace.m)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -193,13 +193,13 @@ struct StatusGroup<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            if let title { TTListSectionHeader(title) }
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            if let title { TrackexListSectionHeader(title) }
             VStack(spacing: 0) { content }
-                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             ForEach(notes.compactMap { $0 }, id: \.self) { note in
                 Text(note)
-                    .font(TTType.footnote)
+                    .font(TrackexType.footnote)
                     .foregroundStyle(Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -216,9 +216,9 @@ struct StatusValueRow: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
                 titleText
-                Spacer(minLength: TTSpace.s)
+                Spacer(minLength: MagraSpace.s)
                 valueText.multilineTextAlignment(.trailing)
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -227,19 +227,19 @@ struct StatusValueRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal, TTSpace.m)
-        .padding(.vertical, TTSpace.s)
-        .frame(minHeight: TTLayout.minimumTapTarget)
+        .padding(.horizontal, MagraSpace.m)
+        .padding(.vertical, MagraSpace.s)
+        .frame(minHeight: MagraLayout.minimumTapTarget)
         .accessibilityElement(children: .combine)
     }
 
     private var titleText: some View {
-        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
+        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var valueText: some View {
         let text = Text(value)
-            .font(TTType.rowTitle.monospacedDigit())
+            .font(TrackexType.rowTitle.monospacedDigit())
             .foregroundStyle(tint ?? Color.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
         if selectable { text.textSelection(.enabled) } else { text }

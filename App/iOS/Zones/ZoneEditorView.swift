@@ -25,7 +25,7 @@ struct ZoneEditorView: View {
     /// The zone list's height as laid out, to turn its scrolling off when every row shows.
     @State var listShownHeight: CGFloat = 0
     /// The "Add zone here" cell's measured height, so its position can be kept under the bar.
-    @State private var addHereHeight: CGFloat = TTLayout.minimumTapTarget
+    @State private var addHereHeight: CGFloat = MagraLayout.minimumTapTarget
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     let start: Coordinate?
@@ -69,15 +69,14 @@ struct ZoneEditorView: View {
                 panel
                     .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { panelHeight = $0 }
                     .frame(maxHeight: panelCap, alignment: .bottom)
-                    .padding(.top, TTSpace.s)
+                    .padding(.top, MagraSpace.s)
             }
         }
         .onGeometryChange(for: ZonesFrame.self) { ZonesFrame($0) } action: { screen = $0 }
         .navigationTitle(model.draft == nil ? "Zones" : "Zone")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(TTUI.barSurface, for: .navigationBar)
+        .toolbarBackground(Material.regularMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
-        .preferredColorScheme(.dark)
         .tint(Color.trackexAccent)
         .task {
             model.start()
@@ -138,7 +137,7 @@ struct ZoneEditorView: View {
         if reduceMotion {
             position = .region(region)
         } else {
-            withAnimation(TTMotion.swapCurve) { position = .region(region) }
+            withAnimation(TrackexMotion.swapCurve) { position = .region(region) }
         }
     }
 
@@ -167,24 +166,24 @@ struct ZoneEditorView: View {
                 guard canAddHere, let point = coordinate(at: crossPoint, proxy) ?? mapCentre ?? start else { return }
                 model.beginNew(at: point)
             } label: {
-                HStack(spacing: TTSpace.xs) {
+                HStack(spacing: MagraSpace.xs) {
                     if canAddHere { Image(systemName: "plus").foregroundStyle(Color.trackexAccent) }
                     Text(canAddHere ? "Add zone here" : "Move the map to the place first")
                         .foregroundStyle(canAddHere ? Color.textPrimary : Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(TTType.bannerTitle)
-                .padding(.horizontal, TTSpace.m)
-                .padding(.vertical, TTSpace.xs)
-                .frame(minHeight: TTLayout.compactBarHeight)
-                .ttFloatingSurface(Capsule())
-                .frame(minHeight: TTLayout.minimumTapTarget)
+                .font(TrackexType.bannerTitle)
+                .padding(.horizontal, MagraSpace.m)
+                .padding(.vertical, MagraSpace.xs)
+                .frame(minHeight: TrackexLayout.compactBarHeight)
+                .trackexFloatingSurface(Capsule())
+                .frame(minHeight: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!canAddHere)
             .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { addHereHeight = $0 }
-            .padding(.horizontal, TTSpace.l)
+            .padding(.horizontal, MagraSpace.l)
             .padding(.bottom, ZonesLayout.addHereBottomPadding(
                 panelHeight: panelHeight, mapHeight: screen.mapSize.height, top: screen.top, bottom: screen.bottom,
                 cellHeight: addHereHeight))
@@ -198,7 +197,7 @@ struct ZoneEditorView: View {
     private var centreMark: some View {
         if model.draft == nil, screen.size.height > 0 {
             Image(systemName: "plus")
-                .font(TTType.bodyEmphasized)
+                .font(MagraType.bodyEmphasized)
                 .foregroundStyle(Color.trackexAccent)
                 .position(crossPoint)
                 .allowsHitTesting(false)
@@ -222,7 +221,7 @@ struct ZoneEditorView: View {
         Map(position: $position, bounds: MapCameraBounds(maximumDistance: Self.maximumCameraDistance)) {
             // The veil first, so it sits under the rings and the user's position.
             MapPolygon(coordinates: MapVeilPolygon.coordinates)
-                .foregroundStyle(Color.surfaceRaised.opacity(TTOpacity.mapVeil))
+                .foregroundStyle(Color.surfaceRaised.opacity(TrackexOpacity.mapVeil))
                 .mapOverlayLevel(level: .aboveRoads)
             UserAnnotation()
             ForEach(model.zones) { zone in
@@ -259,8 +258,8 @@ struct ZoneEditorView: View {
     private func circle(_ zone: Zone, emphasised: Bool) -> some MapContent {
         let centre = CLLocationCoordinate2D(latitude: zone.circle.centre.latitude, longitude: zone.circle.centre.longitude)
         MapCircle(center: centre, radius: zone.circle.radiusMetres)
-            .foregroundStyle(Color.trackexAccent.opacity(emphasised ? TTOpacity.medium : TTOpacity.light))
-            .stroke(Color.trackexAccent, lineWidth: emphasised ? TTLayout.zoneStrokeSelected : TTLayout.zoneStroke)
+            .foregroundStyle(Color.trackexAccent.opacity(emphasised ? MagraOpacity.medium : TrackexOpacity.light))
+            .stroke(Color.trackexAccent, lineWidth: emphasised ? TrackexLayout.zoneStrokeSelected : TrackexLayout.zoneStroke)
     }
 }
 

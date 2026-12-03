@@ -3,7 +3,7 @@ import TrackexCore
 
 /// Dates as the pills show them. The app speaks UK English only, so names and order are fixed
 /// ("Sat 7 Nov 2026", docs/design/mockups/day.html) rather than taken from the device locale.
-public enum TTDateText {
+public enum TrackexDateText {
     /// A local day as weekday, day, month and year: "Sat 7 Nov 2026". Formatted at noon UTC, so the
     /// device's time zone cannot move it to a neighbour.
     public static func dayTitle(_ day: LocalDay) -> String {

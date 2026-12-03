@@ -102,7 +102,7 @@ struct ChooseDayRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: TTSpace.s) {
+            HStack(spacing: MagraSpace.s) {
                 if dynamicTypeSize.isAccessibilitySize {
                     // At accessibility sizes the distance goes under the date rather than squeezing it.
                     VStack(alignment: .leading, spacing: 2) {
@@ -112,17 +112,17 @@ struct ChooseDayRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     date
-                    Spacer(minLength: TTSpace.s)
+                    Spacer(minLength: MagraSpace.s)
                     distance
                 }
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.vertical, TTSpace.s)
-            .frame(minHeight: TTLayout.settingsRowMinHeight)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.vertical, MagraSpace.s)
+            .frame(minHeight: TrackexLayout.settingsRowMinHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -134,16 +134,15 @@ struct ChooseDayRow: View {
 
     private var date: some View {
         Text(DaysText.rowDate(day.date))
-            .font(TTType.rowTitle)
+            .font(TrackexType.rowTitle)
             .foregroundStyle(Color.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
     }
 
     private var distance: some View {
         Text(Self.distance(day))
-            .font(TTType.label.monospacedDigit())
+            .font(MagraType.label.monospacedDigit())
             .foregroundStyle(Color.textSecondary)
-            .lineLimit(1)
     }
 
     /// The trailing figure: the distance, or "Updating" while an area deletion is unconfirmed.

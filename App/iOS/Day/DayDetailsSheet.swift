@@ -16,20 +16,20 @@ struct DayDetailsSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: TTSpace.m) {
+            VStack(alignment: .leading, spacing: MagraSpace.m) {
                 header
                 DayFigureGrid(stats: model.stats)
                 chart
                 actions
                 if let banner = model.deletionBanner {
                     Text(banner)
-                        .font(TTType.caption)
+                        .font(TrackexType.caption)
                         .foregroundStyle(Color.statusError)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.bottom, TTSpace.sheetBottomPadding)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.bottom, MagraSpace.sheetBottomPadding)
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(Color.surfaceBase)
@@ -51,53 +51,54 @@ struct DayDetailsSheet: View {
     private var header: some View {
         HStack {
             Text("Day details")
-                .font(TTType.cardTitle)
+                .font(MagraType.cardTitle)
                 .foregroundStyle(Color.textPrimary)
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: TTSpace.s)
+            Spacer(minLength: MagraSpace.s)
             Button("Done", action: done)
-                .font(TTType.bodyEmphasized)
+                .font(MagraType.bodyEmphasized)
                 .foregroundStyle(Color.trackexAccent)
-                .ttMinimumTapTarget()
+                .trackexMinimumTapTarget()
                 .accessibilityIdentifier("day.detailsDone")
         }
-        .padding(.top, TTSpace.s)
+        .padding(.top, MagraSpace.s)
     }
 
     private var chart: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            Text("Speed over time").font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
-            if let chart = model.chart {
-                ViewThatFits(in: .horizontal) {
-                    HStack {
-                        unitLabel
-                        Spacer()
-                        readout(chart)
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Text("Speed over time").font(MagraType.cardTitle).foregroundStyle(Color.textPrimary)
+                if let chart = model.chart {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            unitLabel
+                            Spacer()
+                            readout(chart)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            unitLabel
+                            readout(chart)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        unitLabel
-                        readout(chart)
-                    }
+                    .font(TrackexType.stripLabel).foregroundStyle(Color.textSecondary)
+                    TrackexSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
+                    // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
+                    SpeedBandScale()
+                    SpeedBandRows()
+                } else {
+                    Text("No speed was recorded for this day.")
+                        .font(MagraType.body).foregroundStyle(Color.textSecondary)
                 }
-                .font(TTType.stripLabel).foregroundStyle(Color.textSecondary)
-                TTSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
-                // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
-                SpeedBandScale()
-                SpeedBandRows()
-            } else {
-                Text("No speed was recorded for this day.")
-                    .font(TTType.bodyText).foregroundStyle(Color.textSecondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(stableFill: true)
     }
 
     private var unitLabel: some View {
         Text(verbatim: "Speed, " + DayFormat.speedUnit(locale: locale))
     }
 
-    private func readout(_ chart: TTSeriesCanvas.Model) -> some View {
+    private func readout(_ chart: TrackexSeriesCanvas.Model) -> some View {
         Text(scrubX.flatMap { chart.readout?($0) } ?? "Drag across the chart to read it")
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
@@ -122,24 +123,24 @@ struct DayDetailsSheet: View {
                 }
                 .accessibilityLabel("Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")
-                Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, TTSpace.m)
+                Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, MagraSpace.m)
             }
             actionRow("Delete this day", systemImage: "trash") { model.askToDelete() }
                 .disabled(!model.canDelete)
                 .accessibilityIdentifier("day.delete")
         }
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
     }
 
     private func actionRow(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label {
-                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
             } icon: {
                 Image(systemName: systemImage).foregroundStyle(Color.textPrimary)
             }
-            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-            .padding(.horizontal, TTSpace.m)
+            .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
+            .padding(.horizontal, MagraSpace.m)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

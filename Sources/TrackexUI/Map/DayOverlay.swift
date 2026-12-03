@@ -50,7 +50,7 @@ public final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
             projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
             clipCircles: content.clipCircles,
             style: GlowStyle(
-                lineWidth: TTRoute.dayLineWidth / zoomScale, baseAlpha: TTRoute.dayBaseAlpha))
+                lineWidth: TrackexRoute.dayLineWidth / zoomScale, baseAlpha: TrackexRoute.dayBaseAlpha))
     }
 }
 #endif

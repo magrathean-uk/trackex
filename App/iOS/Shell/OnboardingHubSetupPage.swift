@@ -76,24 +76,24 @@ struct OnboardingHubSetupPage: View {
 /// "Send setup link": the share sheet with the web guide, for AirDrop, Messages or Mail to the computer.
 private struct SendSetupLinkButton: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
             ShareLink(item: HubSetupCopy.setupLink, subject: Text(HubSetupCopy.shareSubject)) {
                 Label(HubSetupCopy.sendLink, systemImage: "square.and.arrow.up")
-                    .font(TTType.label)
+                    .font(MagraType.label)
                     .foregroundStyle(Color.trackexAccent)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
-                    .padding(.horizontal, TTSpace.m)
+                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
+                    .padding(.horizontal, MagraSpace.m)
                     .background(
-                        Color.trackexAccent.opacity(TTOpacity.medium),
-                        in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                        Color.trackexAccent.opacity(MagraOpacity.medium),
+                        in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("onboarding.hubsetup.sendLink")
             Text(HubSetupCopy.sendLinkNote)
-                .font(TTType.footnote)
+                .font(TrackexType.footnote)
                 .foregroundStyle(Color.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

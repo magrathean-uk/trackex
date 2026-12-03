@@ -50,7 +50,7 @@ struct SettingsRoot: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: TTSpace.l) {
+                VStack(alignment: .leading, spacing: MagraSpace.l) {
                     TrackingCard(state: trackingState, fix: fix)
                         .id(Self.headerID)
                     if model.services.demo.isOn {
@@ -64,8 +64,8 @@ struct SettingsRoot: View {
                     }
                     about
                 }
-                .padding(.horizontal, TTSpace.l)
-                .padding(.bottom, TTSpace.xl)
+                .padding(.horizontal, MagraSpace.l)
+                .padding(.bottom, MagraSpace.xl)
             }
             .onChange(of: headerRequest) { proxy.scrollTo(Self.headerID, anchor: .top) }
         }
@@ -135,8 +135,8 @@ struct SettingsRoot: View {
                 ZoneRestoreCard(
                     zones: model.environment.zones, addZones: { path.append(.zones) },
                     choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
-                    .padding(.horizontal, TTSpace.l)
-                    .padding(.bottom, TTSpace.m)
+                    .padding(.horizontal, MagraSpace.l)
+                    .padding(.bottom, MagraSpace.m)
             }
             // Only while alerts are off or never asked (item 2): the tap asks, or opens the system settings.
             if StopAlertsText.showsRow(model.notificationAnswer) {
@@ -317,10 +317,10 @@ extension SettingsRoot {
             .accessibilityIdentifier("settings.hub")
             if model.router.pairingLoss != nil {
                 Button("Pair") { showPairing = true }
-                    .font(TTType.rowTitle.weight(.semibold))
+                    .font(TrackexType.rowTitle.weight(.semibold))
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget, alignment: .leading)
-                    .padding(.leading, TTLayout.settingsIconColumn + TTSpace.m + TTSpace.m)
+                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
+                    .padding(.leading, TrackexLayout.settingsIconColumn + MagraSpace.m + MagraSpace.m)
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("sync.pair")
             }

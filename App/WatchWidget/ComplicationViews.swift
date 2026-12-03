@@ -118,17 +118,17 @@ struct TrackexComplicationView: View {
     @ViewBuilder private var content: some View {
         switch family {
         case .accessoryRectangular:
-            VStack(alignment: .leading, spacing: TTSpace.xs) {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
                 Label {
                     Text(state.text)
                         .foregroundStyle(Color.textPrimary)
                 } icon: {
                     glyph
                 }
-                .font(TTType.cardTitle)
+                .font(MagraType.cardTitle)
                 if let hint = state.hint {
                     Text(hint)
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textSecondary)
                 }
             }
@@ -146,7 +146,7 @@ struct TrackexComplicationView: View {
             ZStack {
                 AccessoryWidgetBackground()
                 glyph
-                    .font(TTType.section)
+                    .font(MagraType.section)
             }
         }
     }

@@ -31,9 +31,9 @@ struct MapRoot: View {
             GlowMapView(model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue)
                 .ignoresSafeArea()
             MapSpeedLegend()
-                .padding(.horizontal, TTLayout.mapEdgeInset)
-                .padding(.top, TTLayout.mapEdgeInset)
-                .padding(.bottom, TTLayout.mapAttributionClearance + TTSpace.xs)
+                .padding(.horizontal, TrackexLayout.mapEdgeInset)
+                .padding(.top, TrackexLayout.mapEdgeInset)
+                .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
         .overlay(alignment: .topLeading) {
@@ -41,12 +41,12 @@ struct MapRoot: View {
                 SampleDataChip()
             } else if model.recoveryHold != nil {
                 historyNotice
-                    .padding(.horizontal, TTSpace.screenPadding)
-                    .padding(.top, TTSpace.s)
+                    .padding(.horizontal, MagraSpace.screenPadding)
+                    .padding(.top, MagraSpace.s)
             } else if shellStatus.isPaired, shellStatus.pairingLoss == nil {
                 historyNotice
-                    .padding(.horizontal, TTSpace.screenPadding)
-                    .padding(.top, TTSpace.s)
+                    .padding(.horizontal, MagraSpace.screenPadding)
+                    .padding(.top, MagraSpace.s)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -108,22 +108,22 @@ struct MapRoot: View {
     }
 
     private func notice(_ message: String, identifier: String, retry: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: TTSpace.xs) {
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
             Text(message)
-                .font(TTType.bodyText)
+                .font(MagraType.body)
                 .foregroundStyle(Color.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
                 Button("Try again") { Task { await model.reload() } }
-                    .font(TTType.bodyEmphasized)
+                    .font(MagraType.bodyEmphasized)
                     .foregroundStyle(Color.trackexActionInk)
-                    .ttMinimumTapTarget()
+                    .trackexMinimumTapTarget()
                     .accessibilityLabel("Try loading map history again")
                     .accessibilityIdentifier("map.historyRetry")
             }
         }
-        .padding(TTSpace.m)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .padding(MagraSpace.m)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -189,11 +189,12 @@ struct BroadcastingDeletions: DeletionCoordinator {
 struct SampleDataLabel: View {
     var body: some View {
         Text(DemoText.chip)
-            .font(TTType.caption)
+            .font(TrackexType.caption)
             .foregroundStyle(Color.textPrimary)
-            .padding(.vertical, TTSpace.s)
-            .padding(.horizontal, TTSpace.m)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.floating, style: .continuous))
+            .padding(.vertical, MagraSpace.s)
+            .padding(.horizontal, MagraSpace.m)
+            // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
             .accessibilityIdentifier("sampleData.label")
     }
 }
@@ -202,8 +203,8 @@ struct SampleDataLabel: View {
 struct SampleDataChip: View {
     var body: some View {
         SampleDataLabel()
-            .padding(.top, TTLayout.mapChromeTop)
-            .padding(.leading, TTLayout.mapEdgeInset)
+            .padding(.top, TrackexLayout.mapChromeTop)
+            .padding(.leading, TrackexLayout.mapEdgeInset)
             .accessibilityIdentifier("map.sampleChip")
     }
 }

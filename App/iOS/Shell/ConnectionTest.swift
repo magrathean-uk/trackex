@@ -143,7 +143,7 @@ final class ConnectionTest {
     @ObservationIgnored private let today: @Sendable () -> LocalDay
     @ObservationIgnored private var generation = 0
 
-    init(hub: any HubAPI, retry: Retry = Retry(), pace: Duration = TTDwell.confirmation,
+    init(hub: any HubAPI, retry: Retry = Retry(), pace: Duration = MagraDuration.confirmation,
          localNetworkDenied: @escaping LocalNetworkDenial = { await LocalNetworkProbe.isDenied() },
          sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          today: @escaping @Sendable () -> LocalDay = { ConnectionTest.localToday() }) {

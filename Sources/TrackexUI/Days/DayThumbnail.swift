@@ -21,7 +21,7 @@ public struct DayThumbnail: View {
 
     public var body: some View {
         Canvas { context, size in
-            let inset = TTSpace.s
+            let inset = MagraSpace.s
             let all = fragments.flatMap(\.points)
             guard let projection = ThumbnailProjection(all, size: size, inset: inset) else { return }
             for fragment in fragments {
@@ -35,9 +35,9 @@ public struct DayThumbnail: View {
                     style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
             }
         }
-        .frame(width: TTLayout.dayThumbnail, height: TTLayout.dayThumbnail)
-        .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .frame(width: TrackexLayout.dayThumbnail, height: TrackexLayout.dayThumbnail)
+        .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityHidden(true)
     }
 }
@@ -47,7 +47,7 @@ public struct ThumbnailFragment: Sendable, Hashable {
     public let points: [Coordinate]
     let meanSpeed: Double?
 
-    var colour: CGColor { TTRoute.speedColour(meanSpeed) }
+    var colour: CGColor { TrackexRoute.speedColour(meanSpeed) }
 
     static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
         guard let track else { return [] }

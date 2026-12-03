@@ -165,10 +165,10 @@ struct OnboardingView: View {
     /// A thin strip inside the page margin, so it never takes a tap meant for the page.
     private func edgeSwipe(_ back: @escaping @MainActor () -> Void) -> some View {
         Color.clear
-            .frame(width: TTSpace.l)
+            .frame(width: MagraSpace.l)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: TTSpace.s, coordinateSpace: .global)
+                DragGesture(minimumDistance: MagraSpace.s, coordinateSpace: .global)
                     .onChanged { value in
                         guard abs(value.translation.width) > abs(value.translation.height) else { return }
                         dragOffset = max(0, value.translation.width)

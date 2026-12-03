@@ -18,7 +18,7 @@ struct DaysContent: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: TTSpace.l) {
+            LazyVStack(alignment: .leading, spacing: MagraSpace.l) {
                 switch days.phase {
                 case .loading:
                     DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
@@ -31,8 +31,8 @@ struct DaysContent: View {
                     ready
                 }
             }
-            .padding(.horizontal, TTSpace.l)
-            .padding(.bottom, TTSpace.xl)
+            .padding(.horizontal, MagraSpace.l)
+            .padding(.bottom, MagraSpace.xl)
         }
         .background(Color.surfaceBase)
         .refreshable {
@@ -73,15 +73,15 @@ struct DaysContent: View {
         } else {
             if showSummary { DaysSummaryCard(summary: days.summary()) }
             ForEach(days.months) { month in
-                VStack(alignment: .leading, spacing: TTSpace.s) {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
                     Text(DaysText.month(month))
-                        .font(TTType.cardTitle)
+                        .font(MagraType.cardTitle)
                         .foregroundStyle(Color.textPrimary)
                         .accessibilityAddTraits(.isHeader)
                     // Lazy, so a long month builds only the rows on screen; thumbnails come prebuilt.
                     LazyVStack(spacing: 0) {
                         ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
-                            if index > 0 { DaysDivider(inset: textRows ? TTSpace.l : nil) }
+                            if index > 0 { DaysDivider(inset: textRows ? MagraSpace.l : nil) }
                             if textRows {
                                 ChooseDayRow(day: day) { open(day.date) }
                             } else {
@@ -89,7 +89,7 @@ struct DaysContent: View {
                             }
                         }
                     }
-                    .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+                    .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                 }
             }
         }
@@ -106,13 +106,13 @@ struct DayRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: TTSpace.m) {
+            HStack(spacing: MagraSpace.m) {
                 if !dynamicTypeSize.isAccessibilitySize {
                     DayThumbnail(fragments: fragments)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(DaysText.rowDate(day.date))
-                        .font(TTType.cardTitle)
+                        .font(MagraType.cardTitle)
                         .foregroundStyle(Color.textPrimary)
                     if day.figuresPending {
                         reading(DaysText.updating)
@@ -128,13 +128,13 @@ struct DayRow: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(minHeight: TTLayout.minimumTapTarget)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(minHeight: MagraLayout.minimumTapTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -146,7 +146,7 @@ struct DayRow: View {
 
     private func reading(_ text: String) -> some View {
         Text(text)
-            .font(TTType.caption)
+            .font(TrackexType.caption)
             .foregroundStyle(Color.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
@@ -160,13 +160,13 @@ struct DaysSummaryCard: View {
     var body: some View {
         if summary.updating {
             // No figures while an area deletion the hub has not confirmed may still be counted in them.
-            VStack(alignment: .leading, spacing: TTSpace.s) {
-                Text("This month, this year and records").font(TTType.caption).foregroundStyle(Color.textSecondary)
-                Text(DaysText.updating).font(TTType.metricValue).foregroundStyle(Color.textPrimary)
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Text("This month, this year and records").font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+                Text(DaysText.updating).font(TrackexType.metricValue).foregroundStyle(Color.textPrimary)
             }
-            .padding(TTSpace.l)
+            .padding(MagraSpace.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("days.summary")
         } else {
@@ -175,17 +175,17 @@ struct DaysSummaryCard: View {
     }
 
     private var figures: some View {
-        VStack(alignment: .leading, spacing: TTSpace.m) {
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
             if dynamicTypeSize.isAccessibilitySize {
                 period("This month", summary.thisMonth)
                 period("This year", summary.thisYear)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: TTSpace.l) {
+                    HStack(alignment: .top, spacing: MagraSpace.l) {
                         period("This month", summary.thisMonth).frame(maxWidth: .infinity, alignment: .leading)
                         period("This year", summary.thisYear).frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    VStack(alignment: .leading, spacing: TTSpace.m) {
+                    VStack(alignment: .leading, spacing: MagraSpace.m) {
                         period("This month", summary.thisMonth)
                         period("This year", summary.thisYear)
                     }
@@ -193,7 +193,7 @@ struct DaysSummaryCard: View {
             }
             Rectangle().fill(Color.hairline).frame(height: 0.5)
             Text("Records")
-                .font(TTType.cardTitle)
+                .font(MagraType.cardTitle)
                 .foregroundStyle(Color.textPrimary)
                 .accessibilityAddTraits(.isHeader)
             record(
@@ -206,18 +206,18 @@ struct DaysSummaryCard: View {
                 "Most days in a row", value: summary.streak.map { DaysText.dayCount($0.length) },
                 spoken: summary.streak.map { DaysText.dayCount($0.length) }, date: nil)
         }
-        .padding(TTSpace.l)
+        .padding(MagraSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.summary")
     }
 
     private func period(_ title: String, _ period: DaysSummary.Period) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(TTType.caption).foregroundStyle(Color.textSecondary)
-            Text(DaysText.distance(period.metres)).font(TTType.metricValue).foregroundStyle(Color.textPrimary)
-            Text(DaysText.dayCount(period.days)).font(TTType.caption).foregroundStyle(Color.textSecondary)
+            Text(title).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+            Text(DaysText.distance(period.metres)).font(TrackexType.metricValue).foregroundStyle(Color.textPrimary)
+            Text(DaysText.dayCount(period.days)).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .ignore)
@@ -229,18 +229,18 @@ struct DaysSummaryCard: View {
         Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                    Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
                     recordValue(value, date: date)
                 }
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: TTSpace.s) {
-                        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                        Spacer(minLength: TTSpace.s)
+                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
+                        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                        Spacer(minLength: MagraSpace.s)
                         recordValue(value, date: date)
                     }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+                        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
                         recordValue(value, date: date)
                     }
                 }
@@ -252,8 +252,8 @@ struct DaysSummaryCard: View {
     }
 
     @ViewBuilder private func recordValue(_ value: String?, date: LocalDay?) -> some View {
-        let valueText = Text(value ?? "-").font(TTType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
-        let dateText = date.map { Text(DaysText.shortDate($0)).font(TTType.caption).foregroundStyle(Color.textSecondary) }
+        let valueText = Text(value ?? "-").font(TrackexType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
+        let dateText = date.map { Text(DaysText.shortDate($0)).font(TrackexType.caption).foregroundStyle(Color.textSecondary) }
         if dynamicTypeSize.isAccessibilitySize {
             // At accessibility sizes the value and its date take a line each.
             VStack(alignment: .leading, spacing: 2) {
@@ -261,7 +261,7 @@ struct DaysSummaryCard: View {
                 dateText
             }
         } else {
-            HStack(spacing: TTSpace.s) {
+            HStack(spacing: MagraSpace.s) {
                 valueText
                 dateText
             }
@@ -278,27 +278,27 @@ struct DaysMessage: View {
     let retry: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: TTSpace.m) {
+        VStack(spacing: MagraSpace.m) {
             if let symbol {
-                Image(systemName: symbol).font(TTType.heroSymbol).foregroundStyle(Color.textSecondary)
+                Image(systemName: symbol).font(TrackexType.heroSymbol).foregroundStyle(Color.textSecondary)
                     .accessibilityHidden(true)
             } else {
                 ProgressView()
             }
-            Text(title).font(TTType.cardTitle).foregroundStyle(Color.textPrimary)
+            Text(title).font(MagraType.cardTitle).foregroundStyle(Color.textPrimary)
             if let detail {
-                Text(detail).font(TTType.footnote).foregroundStyle(Color.textSecondary)
+                Text(detail).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let retry {
                 Button("Try again", action: retry)
-                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                     .accessibilityIdentifier("days.retry")
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, TTSpace.xl * 2)
+        .padding(.vertical, MagraSpace.xl * 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -313,17 +313,17 @@ struct DaysSavedNotice: View {
     var openHub: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TTSpace.s) {
-            HStack(alignment: .top, spacing: TTSpace.m) {
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            HStack(alignment: .top, spacing: MagraSpace.m) {
                 Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
                     .foregroundStyle(Color.statusPending)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(empty ? "No saved days" : "Showing saved days")
-                        .font(TTType.rowTitle)
+                        .font(TrackexType.rowTitle)
                         .foregroundStyle(Color.textPrimary)
                     Text(causeText)
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -332,14 +332,14 @@ struct DaysSavedNotice: View {
             .accessibilityElement(children: .combine)
             if DaysStateText.needsPairing(cause), let openHub {
                 Button("Open Settings > Hub", action: openHub)
-                    .font(TTType.rowTitle)
+                    .font(TrackexType.rowTitle)
                     .foregroundStyle(Color.trackexAccent)
-                    .frame(minHeight: TTLayout.minimumTapTarget)
+                    .frame(minHeight: MagraLayout.minimumTapTarget)
                     .accessibilityIdentifier("days.openHub")
             }
         }
-        .padding(TTSpace.m)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .padding(MagraSpace.m)
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.saved")
     }
@@ -357,6 +357,6 @@ struct DaysDivider: View {
 
     var body: some View {
         Rectangle().fill(Color.hairline).frame(height: 0.5)
-            .padding(.leading, inset ?? TTSpace.m + TTLayout.dayThumbnail + TTSpace.m)
+            .padding(.leading, inset ?? MagraSpace.m + TrackexLayout.dayThumbnail + MagraSpace.m)
     }
 }

@@ -71,17 +71,17 @@ struct WatchStatusScreen: View {
                     row(WatchPhoneStatus.heardTitle, status.heardText())
                     row(WatchPhoneStatus.batchesTitle, status.batchesText)
                 } header: {
-                    TTListSectionHeader("Watch")
+                    TrackexListSectionHeader("Watch")
                 } footer: {
                     Text(WatchPhoneStatus.batchesNote)
-                        .font(TTType.footnote)
+                        .font(TrackexType.footnote)
                         .foregroundStyle(Color.textTertiary)
                 }
                 if let line = status.staleLine() {
                     Section {
                         Label {
                             Text(line)
-                                .font(TTType.rowTitle)
+                                .font(TrackexType.rowTitle)
                                 .foregroundStyle(Color.textPrimary)
                         } icon: {
                             Image(systemName: "clock.badge.exclamationmark").foregroundStyle(Color.statusPending)
@@ -93,7 +93,7 @@ struct WatchStatusScreen: View {
                     Section {
                         Label {
                             Text(WatchPhoneStatus.needsReArmLine)
-                                .font(TTType.rowTitle)
+                                .font(TrackexType.rowTitle)
                                 .foregroundStyle(Color.textPrimary)
                         } icon: {
                             Image(systemName: status.glyph).foregroundStyle(Color.statusError)
@@ -104,7 +104,7 @@ struct WatchStatusScreen: View {
             } else {
                 Section {
                     Text(WatchPhoneStatus.noContact)
-                        .font(TTType.rowTitle)
+                        .font(TrackexType.rowTitle)
                         .foregroundStyle(Color.textSecondary)
                 }
                 .listRowBackground(Color.surfaceRaised)
@@ -123,10 +123,10 @@ struct WatchStatusScreen: View {
     private func row(_ title: String, _ value: String) -> some View {
         LabeledContent {
             Text(value)
-                .font(TTType.rowTitle.monospacedDigit())
+                .font(TrackexType.rowTitle.monospacedDigit())
                 .foregroundStyle(Color.textSecondary)
         } label: {
-            Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
+            Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
         }
         .listRowBackground(Color.surfaceRaised)
     }

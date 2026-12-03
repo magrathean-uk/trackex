@@ -189,15 +189,15 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
     }
 
     @Test func speedBandsDrawInTheBandColoursOfTheBinsSpeed() {
-        // A bin's band is `TTRoute.band(for:)` of the bin's speed, the band every other route view uses.
+        // A bin's band is `TrackexRoute.band(for:)` of the bin's speed, the band every other route view uses.
         for bin in [0, 20, 39, 60, 80, 101, 120, 200, 254] {
             let speed = RouteTilePayload.speed(ofBin: bin)
-            #expect(RouteTileGeometry.band(ofBin: bin) == TTRoute.band(for: speed)?.rawValue, "bin \(bin)")
+            #expect(RouteTileGeometry.band(ofBin: bin) == TrackexRoute.band(for: speed)?.rawValue, "bin \(bin)")
         }
         #expect(RouteTileGeometry.band(ofBin: nil) == nil)
-        #expect(RouteTileGeometry.colour(band: 0) == TTRoute.speedStops[0])
-        #expect(RouteTileGeometry.colour(band: 4) == TTRoute.speedStops[4])
-        #expect(RouteTileGeometry.colour(band: nil) == TTRoute.glow)
+        #expect(RouteTileGeometry.colour(band: 0) == TrackexRoute.speedStops[0])
+        #expect(RouteTileGeometry.colour(band: 4) == TrackexRoute.speedStops[4])
+        #expect(RouteTileGeometry.colour(band: nil) == TrackexRoute.glow)
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let rect = RouteTileGeometry.mapRect(key)
         // Speed bins 39 and 101 are 1.4 and 20 m/s: walk and drive (bands 0 and 3); 255 is no speed.
@@ -331,7 +331,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         }
         let zone = ZoneCircle(centre: Coordinate(latitude: 32, longitude: 32), radiusMetres: 12)
         GlowRenderCore.clipOut([zone], projection: Flat(), in: context)
-        context.setStrokeColor(TTRoute.glow)
+        context.setStrokeColor(TrackexRoute.glow)
         context.setLineWidth(6)
         context.move(to: CGPoint(x: 0, y: 32))
         context.addLine(to: CGPoint(x: 64, y: 32))

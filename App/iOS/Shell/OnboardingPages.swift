@@ -190,12 +190,12 @@ private struct OnboardingNoteCard: View {
 
     var body: some View {
         Text(text)
-            .font(TTType.label)
+            .font(MagraType.label)
             .foregroundStyle(Color.textPrimary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(TTSpace.m)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .padding(MagraSpace.m)
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
     }
 }
 
@@ -218,9 +218,10 @@ struct WelcomeLogo: View {
             .resizable()
             .interpolation(.high)
             .frame(width: side, height: side)
+            // magra-allow: radius the app icon's own mask, a fraction of its side; not a card.
             .clipShape(RoundedRectangle(cornerRadius: side * Self.corner, style: .continuous))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, TTSpace.l)
+            .padding(.vertical, MagraSpace.l)
             .accessibilityHidden(true)
     }
 }

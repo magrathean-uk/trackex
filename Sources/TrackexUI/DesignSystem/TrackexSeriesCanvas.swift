@@ -3,13 +3,13 @@
 import SwiftUI
 
 /// Draws sampled series on a canvas. The caller supplies contiguous runs in data coordinates.
-public struct TTSeriesCanvas: View {
+public struct TrackexSeriesCanvas: View {
     /// One series, already reduced to plottable points.
     public struct Series: Identifiable, Sendable {
         /// A contiguous run. Optional source data becomes several runs, never one path through
         /// the holes, a line drawn across missing data presents a guess as a measurement.
         public let runs: [[CGPoint]]
-        public let role: TTSeriesRole
+        public let role: TrackexSeriesRole
         public let axis: Axis
         public let lineWidth: CGFloat
         public let dash: [CGFloat]
@@ -21,7 +21,7 @@ public struct TTSeriesCanvas: View {
         public init(
             id: String,
             runs: [[CGPoint]],
-            role: TTSeriesRole,
+            role: TrackexSeriesRole,
             axis: Axis = .primary,
             lineWidth: CGFloat = 2,
             dash: [CGFloat] = [],
@@ -188,7 +188,7 @@ public struct TTSeriesCanvas: View {
             path.move(to: CGPoint(x: plot.minX, y: y))
             path.addLine(to: CGPoint(x: plot.maxX, y: y))
         }
-        context.stroke(path, with: .color(TTChart.gridColor), style: TTChart.gridStroke)
+        context.stroke(path, with: .color(TrackexChart.gridColor), style: TrackexChart.gridStroke)
         drawAxisLabels(context: &context, plot: plot)
     }
 
@@ -210,7 +210,7 @@ public struct TTSeriesCanvas: View {
     }
 
     private func label(_ text: String) -> Text {
-        Text(verbatim: text).font(TTType.axisLabel).foregroundStyle(Color.textSecondary)
+        Text(verbatim: text).font(TrackexType.axisLabel).foregroundStyle(Color.textSecondary)
     }
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {
@@ -260,7 +260,7 @@ public struct TTSeriesCanvas: View {
         path.addLine(to: CGPoint(x: position, y: plot.maxY))
         context.stroke(
             path,
-            with: .color(TTChart.referenceRuleColor),
+            with: .color(TrackexChart.referenceRuleColor),
             style: StrokeStyle(lineWidth: 1)
         )
     }

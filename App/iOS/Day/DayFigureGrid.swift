@@ -48,9 +48,9 @@ struct DayFigureGrid: View {
     }
 
     private func grid(_ items: [DayFigure], columns: Int) -> some View {
-        VStack(spacing: TTSpace.m) {
+        VStack(spacing: MagraSpace.m) {
             ForEach(Array(DayFigureLayout.rows(items, columns: columns).enumerated()), id: \.offset) { _, row in
-                HStack(alignment: .top, spacing: TTSpace.m) {
+                HStack(alignment: .top, spacing: MagraSpace.m) {
                     ForEach(row) { item in
                         figure(item)
                             .fixedSize(horizontal: columns > 1, vertical: true)
@@ -63,8 +63,8 @@ struct DayFigureGrid: View {
 
     private func figure(_ item: DayFigure) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(item.value).font(TTType.metricSecondaryValue).foregroundStyle(Color.textPrimary)
-            Text(item.title).font(TTType.caption).foregroundStyle(Color.textSecondary)
+            Text(item.value).font(TrackexType.metricSecondaryValue).foregroundStyle(Color.textPrimary)
+            Text(item.title).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.title)

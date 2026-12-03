@@ -2,12 +2,10 @@
   "name": "Trackex",
   "surface": "apple",
   "platforms": [
-    "iPhone",
-    "iPad",
-    "Mac"
+    "iPhone"
   ],
   "accent": {
-    "light": "#9F5100",
+    "light": "#AA5A00",
     "dark": "#FFA845"
   },
   "brandMark": "default",

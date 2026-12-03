@@ -54,7 +54,7 @@ struct StatusMetrics: View {
                 }
             }
         }
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("status.metrics")
     }
@@ -88,12 +88,12 @@ struct StatusMetrics: View {
             ForEach(Array(readings.enumerated()), id: \.element.id) { index, reading in
                 if index > 0 { Rectangle().fill(Color.hairline).frame(height: 0.5) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(reading.label).font(TTType.caption).foregroundStyle(Color.textSecondary)
-                    Text(reading.value).font(TTType.metricSecondaryValue).foregroundStyle(reading.colour)
+                    Text(reading.label).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+                    Text(reading.value).font(TrackexType.metricSecondaryValue).foregroundStyle(reading.colour)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(TTSpace.s)
+                .padding(MagraSpace.s)
                 .modifier(ReadingAccessibility(reading: reading))
             }
         }
@@ -101,10 +101,10 @@ struct StatusMetrics: View {
 
     private func cell(_ reading: Reading) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(reading.value).font(TTType.metricSecondaryValue).foregroundStyle(reading.colour)
-            Text(reading.label).font(TTType.caption).foregroundStyle(Color.textSecondary)
+            Text(reading.value).font(TrackexType.metricSecondaryValue).foregroundStyle(reading.colour)
+            Text(reading.label).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
         }
-        .padding(TTSpace.s)
+        .padding(MagraSpace.s)
         .modifier(ReadingAccessibility(reading: reading))
     }
 
@@ -130,29 +130,29 @@ struct StatusLinkRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: TTSpace.s) {
-                Text(title).font(TTType.rowTitle).foregroundStyle(Color.textPrimary)
-                Spacer(minLength: TTSpace.s)
+            HStack(spacing: MagraSpace.s) {
+                Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                Spacer(minLength: MagraSpace.s)
                 if warning {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(TTType.caption)
+                        .font(TrackexType.caption)
                         .foregroundStyle(Color.statusError)
                         .accessibilityHidden(true)
                 }
                 if let summary {
                     Text(summary)
-                        .font(TTType.rowTitle.monospacedDigit())
+                        .font(TrackexType.rowTitle.monospacedDigit())
                         .foregroundStyle(Color.textSecondary)
                         .multilineTextAlignment(.trailing)
                 }
                 Image(systemName: "chevron.right")
-                    .font(TTType.caption)
+                    .font(TrackexType.caption)
                     .foregroundStyle(Color.textTertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, TTSpace.m)
-            .padding(.vertical, TTSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TTLayout.minimumTapTarget)
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -162,7 +162,7 @@ struct StatusLinkRow: View {
 /// A hairline between rows on a raised surface.
 struct StatusDivider: View {
     var body: some View {
-        Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, TTSpace.m)
+        Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, MagraSpace.m)
     }
 }
 

@@ -146,51 +146,51 @@ struct PairingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: TTSpace.l) {
+            VStack(spacing: MagraSpace.l) {
                 OnboardingGlyph(symbol: "link")
-                    .padding(.bottom, TTSpace.m)
+                    .padding(.bottom, MagraSpace.m)
                 Text("Pair with your hub")
-                    .font(TTType.pageTitle)
+                    .font(MagraType.pageTitle)
                     .foregroundStyle(Color.textPrimary)
                     .multilineTextAlignment(.center)
                     .accessibilityAddTraits(.isHeader)
                 if let line = reason?.pairingLine {
                     Text(line)
-                        .font(TTType.bodyText)
+                        .font(MagraType.body)
                         .foregroundStyle(Color.statusPending)
                         .multilineTextAlignment(.center)
                 }
                 Text("Create an invitation on your hub, then scan its QR code with the camera or paste the line it prints.")
-                    .font(TTType.bodyText)
+                    .font(MagraType.body)
                     .foregroundStyle(Color.textSecondary)
                     .multilineTextAlignment(.center)
                 invitationField
-                    .padding(.top, TTSpace.s)
+                    .padding(.top, MagraSpace.s)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: TTSpace.m) { inputButtons }
-                    VStack(spacing: TTSpace.m) { inputButtons }
+                    HStack(spacing: MagraSpace.m) { inputButtons }
+                    VStack(spacing: MagraSpace.m) { inputButtons }
                 }
-                .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
-                        .font(TTType.bodyText)
+                        .font(MagraType.body)
                         .foregroundStyle(Color.statusError)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if retrySave {
                     Button("Retry save") { retry() }
-                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                         .disabled(busy)
                         .accessibilityIdentifier("pairing.retrySave")
                 }
                 if cameraBlocked {
                     Button("Open Settings") { PermissionRequester.openSystemSettings() }
-                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: TTLayout.minimumTapTarget))
+                        .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
                 }
             }
-            .padding(.horizontal, TTSpace.screenPadding * 2)
-            .padding(.top, TTSpace.xl)
-            .frame(maxWidth: TTLayout.contentMaxWidth)
+            .padding(.horizontal, MagraSpace.screenPadding * 2)
+            .padding(.top, MagraSpace.xl)
+            .frame(maxWidth: MagraLayout.contentMaxWidth)
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -198,8 +198,8 @@ struct PairingView: View {
             Button(busy ? "Pairing" : "Pair") { pair() }
                 .buttonStyle(CapsuleButtonStyle())
                 .disabled(busy || text.isEmpty)
-                .padding(.horizontal, TTSpace.screenPadding * 2)
-                .padding(.vertical, TTSpace.s)
+                .padding(.horizontal, MagraSpace.screenPadding * 2)
+                .padding(.vertical, MagraSpace.s)
                 .background(Color.surfaceBase)
         }
         .background(Color.surfaceBase)
@@ -238,6 +238,7 @@ struct PairingView: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { scanning = false } }
                 }
             }
+            // The camera viewfinder stays dark in either appearance: a light bar over a live camera feed glares.
             .preferredColorScheme(.dark)
         }
     }
@@ -247,10 +248,10 @@ struct PairingView: View {
         Text(scanIgnoredOther
             ? "That is not a Trackex invitation. Point the camera at the invitation's QR code on your hub."
             : "Point the camera at the invitation's QR code on your hub.")
-            .font(TTType.bodyText)
+            .font(MagraType.body)
             .foregroundStyle(Color.textPrimary)
             .multilineTextAlignment(.center)
-            .padding(TTSpace.cardPadding)
+            .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity)
             .background(Color.surfaceBase.opacity(0.85))
             .accessibilityIdentifier("pairing.scanHint")
@@ -280,15 +281,16 @@ struct PairingView: View {
     /// visible label is gone; the accessibility label keeps `textFields["Invitation"]` for the UI test.
     private var invitationField: some View {
         TextField("Paste the invitation", text: $text, axis: .vertical)
+            // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
-            .font(TTType.code)
+            .font(MagraType.code)
             .foregroundStyle(Color.textPrimary)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
             .textFieldStyle(.plain)
-            .padding(TTSpace.cardPadding)
+            .padding(MagraSpace.cardPadding)
             .frame(maxWidth: .infinity, minHeight: Self.fieldMinHeight, alignment: .topLeading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TTRadius.card, style: .continuous))
+            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityLabel("Invitation")
             .accessibilityIdentifier("Invitation")
     }
