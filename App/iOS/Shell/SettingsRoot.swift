@@ -50,7 +50,7 @@ struct SettingsRoot: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: MagraSpace.l) {
+                VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                     TrackingCard(state: trackingState, fix: fix)
                         .id(Self.headerID)
                     if model.services.demo.isOn {
@@ -64,12 +64,11 @@ struct SettingsRoot: View {
                     }
                     about
                 }
-                .padding(.horizontal, MagraSpace.l)
-                .padding(.bottom, MagraSpace.xl)
+                .magraTabPage()
             }
             .onChange(of: headerRequest) { proxy.scrollTo(Self.headerID, anchor: .top) }
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .accessibilityIdentifier("settings.list")
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.large)
@@ -135,7 +134,7 @@ struct SettingsRoot: View {
                 ZoneRestoreCard(
                     zones: model.environment.zones, addZones: { path.append(.zones) },
                     choose: { model.chooseWithoutZones(startWithoutZones: $0) }, doneAdding: { model.doneAddingZones() })
-                    .padding(.horizontal, MagraSpace.l)
+                    .padding(.horizontal, MagraSpace.cardPadding)
                     .padding(.bottom, MagraSpace.m)
             }
             // Only while alerts are off or never asked (item 2): the tap asks, or opens the system settings.
@@ -144,7 +143,7 @@ struct SettingsRoot: View {
                 SettingsRow(
                     symbol: model.notificationAnswer == .refused ? "bell.slash" : "bell", title: "Stop alerts",
                     value: StopAlertsText.value(model.notificationAnswer),
-                    symbolTint: model.notificationAnswer == .refused ? .statusPending : nil
+                    symbolTint: model.notificationAnswer == .refused ? MagraColor.warning : nil
                 ) { fixStopAlerts() }
                 .accessibilityIdentifier("settings.stopAlerts")
             }
@@ -165,7 +164,7 @@ struct SettingsRoot: View {
 
     private var zonesValue: String {
         if !model.zonesSettled { return ZoneRestoreText.title }
-        guard let zoneCount else { return "-" }
+        guard let zoneCount else { return "Unavailable" }
         return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 
@@ -293,17 +292,17 @@ extension SettingsRoot {
         return SettingsSection("Sync and hub") {
             SettingsReading(
                 symbol: "arrow.up.circle", title: "Waiting", value: status.map { SyncText.points($0.pendingPoints) },
-                tint: (status?.pendingPoints ?? 0) > 0 ? .statusPending : nil, identifier: "settings.waiting")
+                tint: (status?.pendingPoints ?? 0) > 0 ? MagraColor.warning : nil, identifier: "settings.waiting")
             SettingsDivider()
             SettingsReading(
                 symbol: "exclamationmark.triangle", title: "Held back",
                 value: status.map { SyncText.points($0.quarantinedPoints) },
-                tint: (status?.quarantinedPoints ?? 0) > 0 ? .statusError : nil, identifier: "settings.heldBack")
+                tint: (status?.quarantinedPoints ?? 0) > 0 ? MagraColor.danger : nil, identifier: "settings.heldBack")
             SettingsDivider()
             SettingsReading(
                 symbol: "trash", title: "Deletions",
                 value: status.map { $0.pendingDeletions == 1 ? "1 deletion" : "\($0.pendingDeletions) deletions" },
-                tint: (status?.pendingDeletions ?? 0) > 0 ? .statusPending : nil, identifier: "settings.deletions")
+                tint: (status?.pendingDeletions ?? 0) > 0 ? MagraColor.warning : nil, identifier: "settings.deletions")
             SettingsDivider()
             SettingsReading(
                 symbol: "clock", title: "Last upload", value: status == nil ? nil : SyncText.lastUploadReading(status),
@@ -312,23 +311,22 @@ extension SettingsRoot {
             SettingsRow(
                 symbol: "link", title: "Hub",
                 value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
-                symbolTint: model.router.pairingLoss == nil ? nil : .statusPending
+                symbolTint: model.router.pairingLoss == nil ? nil : MagraColor.warning
             ) { path.append(.hub) }
             .accessibilityIdentifier("settings.hub")
             if model.router.pairingLoss != nil {
                 Button("Pair") { showPairing = true }
-                    .font(TrackexType.rowTitle.weight(.semibold))
-                    .foregroundStyle(Color.trackexAccent)
+                    .buttonStyle(MagraLinkButtonStyle())
+                    .font(MagraType.bodyEmphasized)
                     .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget, alignment: .leading)
-                    .padding(.leading, TrackexLayout.settingsIconColumn + MagraSpace.m + MagraSpace.m)
-                    .contentShape(Rectangle())
+                    .padding(.leading, MagraSpace.cardPadding + MagraLayout.settingsTile + MagraSpace.m)
                     .accessibilityIdentifier("sync.pair")
             }
             SettingsDivider()
             SettingsRow(
                 symbol: "arrow.triangle.2.circlepath", title: "Upload details",
                 value: leading.short, valueSymbol: leading.cause == .ok ? nil : leading.symbol,
-                valueTint: leading.tone == .ok ? nil : leading.colour, spoken: leading.title
+                valueTint: leading.tone == .ok ? nil : leading.tone.magraColor, spoken: leading.title
             ) { path.append(.upload) }
             .accessibilityIdentifier("settings.upload")
             if model.hubUnreachable { SettingsRowNote(text: SyncText.hubUnreachable, identifier: "settings.hubUnreachable") }
@@ -386,7 +384,7 @@ enum StopAlertsText {
         case .granted?, .limited?: "Allowed"
         case .refused?: "Off"
         case .notAsked?: "Not requested"
-        case nil: "-"
+        case nil: "Unavailable"
         }
     }
 }

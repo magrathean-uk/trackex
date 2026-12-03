@@ -24,9 +24,7 @@ struct ComponentsScreen: View {
             VStack(alignment: .leading, spacing: MagraSpace.m) {
                 switch load {
                 case .loading:
-                    Text("Loading components")
-                        .font(MagraType.label)
-                        .foregroundStyle(Color.textSecondary)
+                    MagraLoadingSwap(isLoading: true, height: LicencesLayout.skeletonHeight) { EmptyView() }
                         .accessibilityIdentifier("licences.loading")
                 case let .unavailable(message):
                     LicencesUnavailable(title: "Inventory unavailable", message: message) {
@@ -39,10 +37,9 @@ struct ComponentsScreen: View {
                     list(ThirdPartyLegalDocuments.filter(components, search: search, family: family))
                 }
             }
-            .padding(.horizontal, MagraSpace.l)
-            .padding(.vertical, MagraSpace.m)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle("Open-source components")
         .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("licences.componentsList")
@@ -58,16 +55,17 @@ struct ComponentsScreen: View {
     }
 
     private var searchField: some View {
-        TextField("Find a component", text: $search)
-            .font(TrackexType.rowTitle)
-            .foregroundStyle(Color.textPrimary)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-            .padding(.horizontal, MagraSpace.m)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
-            .licencesCard()
-            .accessibilityIdentifier("licences.search")
+        MagraCard(padding: 0) {
+            TextField("Find a component", text: $search)
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.text)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .padding(.horizontal, MagraSpace.cardPadding)
+                .frame(minHeight: MagraLayout.minimumTapTarget)
+                .accessibilityIdentifier("licences.search")
+        }
     }
 
     private func filters(_ families: [String]) -> some View {
@@ -87,67 +85,62 @@ struct ComponentsScreen: View {
         Button(action: action) {
             Text(title)
                 .font(MagraType.label)
-                .foregroundStyle(selected ? Color.onFill : Color.textPrimary)
+                .foregroundStyle(selected ? MagraColor.text : MagraColor.text2)
                 .padding(.horizontal, MagraSpace.m)
-                .padding(.vertical, MagraSpace.xs)
-                .background(selected ? Color.trackexAccent : Color.surfaceControl, in: Capsule())
                 .frame(minHeight: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LicenceChipStyle(isSelected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("licences.filter.\(title)")
     }
 
     @ViewBuilder private func list(_ components: [ThirdPartySoftwareComponent]) -> some View {
         if components.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("No matching components").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                Text("Try another name or clear the search.").font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
+            MagraCard {
+                VStack(alignment: .leading, spacing: MagraSpace.stack) {
+                    Text("No matching components").font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
+                    Text("Try another name or clear the search.").font(MagraType.caption).foregroundStyle(MagraColor.text2)
+                }
             }
-            .padding(MagraSpace.m)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .licencesCard()
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("licences.noMatch")
         } else {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(components.enumerated()), id: \.element.id) { index, component in
-                    if index > 0 { SettingsDivider() }
-                    componentRow(component)
+            MagraCard(padding: 0) {
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(components.enumerated()), id: \.element.id) { index, component in
+                        if index > 0 { SettingsDivider() }
+                        componentRow(component)
+                    }
                 }
             }
-            .licencesCard()
         }
     }
 
     private func componentRow(_ component: ThirdPartySoftwareComponent) -> some View {
         NavigationLink(value: SettingsPage.licence(.component(component))) {
-            HStack(spacing: MagraSpace.m) {
-                Image(systemName: "doc")
-                    .font(MagraType.body)
-                    .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TrackexLayout.settingsIconColumn)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(component.name).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                    Text(LicencesText.versionLine(component)).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, MagraSpace.m)
-            .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
-            .contentShape(Rectangle())
+            MagraRow(component.name, subtitle: LicencesText.versionLine(component), showsChevron: true)
+                .padding(.horizontal, MagraSpace.cardPadding)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("licences.component.\(component.name)")
+    }
+}
+
+/// A licence-family filter chip: the card fill with a hairline, the accent border when selected; pressed, the
+/// well. Nothing fades.
+private struct LicenceChipStyle: ButtonStyle {
+    let isSelected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
+        let border: AnyShapeStyle = isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(MagraColor.hairline)
+        configuration.label
+            .background(configuration.isPressed ? MagraColor.well : MagraColor.card, in: shape)
+            .overlay {
+                shape.strokeBorder(border, lineWidth: isSelected ? MagraLayout.chipSelectedBorder : MagraLayout.hairlineWidth)
+            }
+            .contentShape(shape)
     }
 }
 
@@ -168,69 +161,56 @@ struct ComponentScreen: View {
             LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                 Text(LicencesText.versionLine(component))
                     .font(MagraType.label)
-                    .foregroundStyle(Color.textSecondary)
+                    .foregroundStyle(MagraColor.text2)
                 if let url = component.sourceURL {
                     repository(url)
                 }
                 Text(LicencesText.licenceHeading(component))
                     .font(MagraType.section)
-                    .foregroundStyle(Color.textPrimary)
+                    .foregroundStyle(MagraColor.text)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, MagraSpace.s)
-                if paragraphs.isEmpty {
-                    Text("This package's licence is in Notices and attribution.")
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.textSecondary)
-                }
-                ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
-                    let isCopyright = paragraph.hasPrefix("Copyright")
-                    Text(verbatim: paragraph)
-                        .font(isCopyright ? TrackexType.footnote : TrackexType.rowTitle)
-                        .foregroundStyle(isCopyright ? Color.textSecondary : Color.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                licenceText
             }
             .textSelection(.enabled)
-            .padding(.horizontal, MagraSpace.l)
-            .padding(.vertical, MagraSpace.m)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .navigationTitle(component.name)
         .navigationBarTitleDisplayMode(.large)
         .accessibilityIdentifier("licences.componentDetail")
     }
 
-    private func repository(_ url: URL) -> some View {
-        Button { openURL(url) } label: {
-            HStack(spacing: MagraSpace.m) {
-                Image(systemName: "link")
-                    .font(MagraType.body)
-                    .foregroundStyle(Color.trackexAccent)
-                    .frame(width: TrackexLayout.settingsIconColumn)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Repository").font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                    Text(component.repositoryName ?? url.absoluteString)
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.textSecondary)
+    @ViewBuilder private var licenceText: some View {
+        if paragraphs.isEmpty {
+            Text("This package's licence is in Notices and attribution.")
+                .font(MagraType.footnote)
+                .foregroundStyle(MagraColor.text2)
+        } else {
+            MagraCard {
+                VStack(alignment: .leading, spacing: MagraSpace.m) {
+                    ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
+                        let isCopyright = paragraph.hasPrefix("Copyright")
+                        Text(verbatim: paragraph)
+                            .font(isCopyright ? MagraType.footnote : MagraType.body)
+                            .foregroundStyle(isCopyright ? MagraColor.text2 : MagraColor.text)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
             }
-            .padding(.horizontal, MagraSpace.m)
-            .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity, minHeight: TrackexLayout.settingsRowMinHeight)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .licencesCard()
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Opens the repository in Safari")
-        .accessibilityIdentifier("licences.repository")
+    }
+
+    private func repository(_ url: URL) -> some View {
+        MagraCard(padding: 0) {
+            Button { openURL(url) } label: {
+                MagraRow("Repository", subtitle: component.repositoryName ?? url.absoluteString, showsChevron: true)
+                    .padding(.horizontal, MagraSpace.cardPadding)
+            }
+            .buttonStyle(MagraPlainButtonStyle())
+            .accessibilityHint("Opens the repository in Safari")
+            .accessibilityIdentifier("licences.repository")
+        }
     }
 }

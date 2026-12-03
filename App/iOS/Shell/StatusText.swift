@@ -139,10 +139,10 @@ struct StatusHeadline: Equatable {
 
     var colour: Color {
         switch tone {
-        case .ok: .statusOK
-        case .pending: .statusPending
-        case .error: .statusError
-        case .neutral: .textSecondary
+        case .ok: MagraColor.success
+        case .pending: MagraColor.warning
+        case .error: MagraColor.danger
+        case .neutral: MagraColor.text2
         }
     }
 }
@@ -154,7 +154,7 @@ enum SyncText {
     }
 
     static func count(_ value: Int?) -> String {
-        value.map { $0.formatted() } ?? "-"
+        value.map { $0.formatted() } ?? "Unavailable"
     }
 
     static func queue(_ status: OutboxStatus?) -> String {
@@ -179,10 +179,10 @@ enum SyncText {
         return "Last upload \(moment(date, now: now, calendar: calendar))"
     }
 
-    /// The Last upload reading: the local time today, a short date earlier, "Never" when known never and a
-    /// dash when unknown.
+    /// The Last upload reading: the local time today, a short date earlier, "Never" when known never and
+    /// "Unavailable" when unknown.
     static func lastUploadReading(_ status: OutboxStatus?, now: Date = .now, calendar: Calendar = .current) -> String {
-        guard let status else { return "-" }
+        guard let status else { return "Unavailable" }
         guard let date = status.lastUploadAt else { return "Never" }
         if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
         return date.formatted(.dateTime.day().month(.abbreviated))
@@ -245,7 +245,7 @@ enum SyncText {
 
     /// "2 operations" for the held-back operations row.
     static func operations(_ count: Int?) -> String {
-        guard let count else { return "-" }
+        guard let count else { return "Unavailable" }
         return count == 1 ? "1 operation" : "\(count.formatted()) operations"
     }
 
@@ -303,12 +303,12 @@ enum SettingsText {
     }
 
     static func lastUpload(_ status: OutboxStatus?) -> String {
-        guard let status else { return "-" }
+        guard let status else { return "Unavailable" }
         return status.lastUploadAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never"
     }
 
     static func queue(_ status: OutboxStatus?) -> String {
-        guard let status else { return "-" }
+        guard let status else { return "Unavailable" }
         let items = status.queuedOperations == 1 ? "1 item" : "\(status.queuedOperations) items"
         return "\(items), \(status.pendingPoints) points"
     }

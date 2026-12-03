@@ -24,22 +24,22 @@ struct StatusMetrics: View {
         return [
             Reading(
                 id: "status.waiting", label: "Waiting", value: SyncText.count(waiting),
-                spoken: waiting.map(SyncText.points) ?? "Unknown", colour: tint(waiting, .statusPending)),
+                spoken: waiting.map(SyncText.points) ?? "Unknown", colour: tint(waiting, MagraColor.warning)),
             Reading(
                 id: "status.heldBack", label: "Held back", value: SyncText.count(held),
-                spoken: held.map(SyncText.points) ?? "Unknown", colour: tint(held, .statusError)),
+                spoken: held.map(SyncText.points) ?? "Unknown", colour: tint(held, MagraColor.danger)),
             Reading(
                 id: "status.deletions", label: "Deletions", value: SyncText.count(deletions),
                 spoken: deletions.map { $0 == 1 ? "1 deletion pending" : "\($0) deletions pending" } ?? "Unknown",
-                colour: tint(deletions, .statusPending)),
+                colour: tint(deletions, MagraColor.warning)),
             Reading(
                 id: "status.lastUpload", label: "Last upload", value: SyncText.lastUploadReading(status),
-                spoken: SyncText.lastUploadSpoken(status), colour: .textPrimary)
+                spoken: SyncText.lastUploadSpoken(status), colour: MagraColor.text)
         ]
     }
 
     private func tint(_ count: Int?, _ colour: Color) -> Color {
-        (count ?? 0) > 0 ? colour : .textPrimary
+        (count ?? 0) > 0 ? colour : MagraColor.text
     }
 
     var body: some View {
@@ -54,7 +54,7 @@ struct StatusMetrics: View {
                 }
             }
         }
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("status.metrics")
     }
@@ -62,7 +62,7 @@ struct StatusMetrics: View {
     private var oneRow: some View {
         HStack(spacing: 0) {
             ForEach(Array(readings.enumerated()), id: \.element.id) { index, reading in
-                if index > 0 { Rectangle().fill(Color.hairline).frame(width: 0.5) }
+                if index > 0 { Rectangle().fill(MagraColor.hairline).frame(width: MagraLayout.hairlineWidth) }
                 cell(reading).fixedSize()
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -73,10 +73,13 @@ struct StatusMetrics: View {
     private var grid: some View {
         Grid(horizontalSpacing: 0, verticalSpacing: 0) {
             ForEach(0..<2, id: \.self) { row in
-                if row > 0 { Rectangle().fill(Color.hairline).frame(height: 0.5).gridCellUnsizedAxes(.horizontal) }
+                if row > 0 {
+                    Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
+                        .gridCellUnsizedAxes(.horizontal)
+                }
                 GridRow {
                     cell(readings[row * 2]).frame(maxWidth: .infinity, alignment: .leading)
-                    Rectangle().fill(Color.hairline).frame(width: 0.5).gridCellUnsizedAxes(.vertical)
+                    Rectangle().fill(MagraColor.hairline).frame(width: MagraLayout.hairlineWidth).gridCellUnsizedAxes(.vertical)
                     cell(readings[row * 2 + 1]).frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
@@ -86,10 +89,10 @@ struct StatusMetrics: View {
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(readings.enumerated()), id: \.element.id) { index, reading in
-                if index > 0 { Rectangle().fill(Color.hairline).frame(height: 0.5) }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(reading.label).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
-                    Text(reading.value).font(TrackexType.metricSecondaryValue).foregroundStyle(reading.colour)
+                if index > 0 { Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth) }
+                VStack(alignment: .leading, spacing: MagraSpace.stack) {
+                    Text(reading.label).font(MagraType.caption).foregroundStyle(MagraColor.text2)
+                    Text(reading.value).font(MagraType.metricSecondaryValue).foregroundStyle(reading.colour)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -100,9 +103,9 @@ struct StatusMetrics: View {
     }
 
     private func cell(_ reading: Reading) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(reading.value).font(TrackexType.metricSecondaryValue).foregroundStyle(reading.colour)
-            Text(reading.label).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+        VStack(alignment: .leading, spacing: MagraSpace.stack) {
+            Text(reading.value).font(MagraType.metricSecondaryValue).foregroundStyle(reading.colour)
+            Text(reading.label).font(MagraType.caption).foregroundStyle(MagraColor.text2)
         }
         .padding(MagraSpace.s)
         .modifier(ReadingAccessibility(reading: reading))
@@ -131,38 +134,38 @@ struct StatusLinkRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: MagraSpace.s) {
-                Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
+                Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
                 Spacer(minLength: MagraSpace.s)
                 if warning {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(TrackexType.caption)
-                        .foregroundStyle(Color.statusError)
+                        .font(MagraType.caption)
+                        .foregroundStyle(MagraColor.danger)
                         .accessibilityHidden(true)
                 }
                 if let summary {
                     Text(summary)
-                        .font(TrackexType.rowTitle.monospacedDigit())
-                        .foregroundStyle(Color.textSecondary)
+                        .font(MagraType.body.monospacedDigit())
+                        .foregroundStyle(MagraColor.text2)
                         .multilineTextAlignment(.trailing)
                 }
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
+                Image(magra: .chevronRight)
+                    .font(MagraType.caption)
+                    .foregroundStyle(MagraColor.text3)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, MagraSpace.m)
+            .padding(.horizontal, MagraSpace.cardPadding)
             .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
+            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle())
     }
 }
 
-/// A hairline between rows on a raised surface.
+/// A full-width hairline between rows in a card.
 struct StatusDivider: View {
     var body: some View {
-        Rectangle().fill(Color.hairline).frame(height: 0.5).padding(.leading, MagraSpace.m)
+        Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
     }
 }
 

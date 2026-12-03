@@ -10,7 +10,7 @@ struct RootView: View {
     var body: some View {
         switch model.router.route {
         case .loading:
-            ProgressView()
+            MagraColor.ground.ignoresSafeArea()
         case .onboarding:
             NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:
@@ -92,8 +92,7 @@ private struct MainTabs: View {
             .accessibilityValue(stopCause == nil ? "" : "Tracking stopped")
             .accessibilityIdentifier("tab.settings")
         }
-        .tint(Color.trackexAccent)
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .magraTabBarBehaviour()
         .onAppear { readLocation() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { readLocation() }

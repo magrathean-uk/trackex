@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexUI
 import TrackexWatchSync
 import UIKit
 
@@ -32,80 +33,150 @@ struct DiagnosticsScreen: View {
     @State private var zoneBackupText = ZoneRestore.diagnosticsText
 
     var body: some View {
-        Form {
-            Section("Build") {
-                LabeledContent("Build", value: model.identity.buildNumber)
-                LabeledContent("Commit", value: model.identity.commit)
+        ScrollView {
+            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
+                buildSection
+                zonesSection
+                watchSection
+                toolsSection
             }
-            Section("Zones") {
-                // Read when the screen opens and after each action here; never a coordinate.
-                Text(zoneBackupText)
-                // An unreadable backup is replaced from the Zones page (item 6).
-                if !model.zonesSettled {
-                    Button(ZoneRestoreText.startWithoutZones) {
-                        model.chooseWithoutZones(startWithoutZones: true)
-                        zoneBackupText = ZoneRestore.diagnosticsText
-                    }
-                    Button(ZoneRestoreText.noZonesToRestore) {
-                        model.chooseWithoutZones(startWithoutZones: false)
-                        zoneBackupText = ZoneRestore.diagnosticsText
-                    }
+            .magraTabPage()
+        }
+        .background(MagraColor.ground)
+        .navigationTitle("Diagnostics")
+        .sheet(item: $export) { items in ActivityView(items: items.urls) }
+    }
+
+    private var buildSection: some View {
+        SettingsSection("Build") {
+            StatusValueRow(title: "Build", value: model.identity.buildNumber)
+            SettingsDivider()
+            StatusValueRow(title: "Commit", value: model.identity.commit)
+        }
+    }
+
+    private var zonesSection: some View {
+        SettingsSection("Zones") {
+            // Read when the screen opens and after each action here; never a coordinate.
+            note(zoneBackupText)
+            // An unreadable backup is replaced from the Zones page (item 6).
+            if !model.zonesSettled {
+                SettingsDivider()
+                action(ZoneRestoreText.startWithoutZones) {
+                    model.chooseWithoutZones(startWithoutZones: true)
+                    zoneBackupText = ZoneRestore.diagnosticsText
                 }
-                Button("Check zone backup now") {
-                    ZoneRestore.backup?.sync()
+                SettingsDivider()
+                action(ZoneRestoreText.noZonesToRestore) {
+                    model.chooseWithoutZones(startWithoutZones: false)
                     zoneBackupText = ZoneRestore.diagnosticsText
                 }
             }
-            Section("Watch") {
-                Stepper(
-                    "Stale after \(model.settings.staleAfterSeconds) s",
-                    value: Binding(
-                        get: { model.settings.staleAfterSeconds },
-                        set: { value in model.update { $0.staleAfterSeconds = value } }),
-                    in: PilotSettings.staleRange, step: 30)
-            }
-            Section("Tools") {
-                if model.exitArmed {
-                    Text("Armed: send the app to the background and it ends itself.")
-                    Button("Disarm") { model.disarmExitInBackground() }
-                } else {
-                    Button("Exit in background") { model.armExitInBackground() }
-                }
-                if confirmStop {
-                    Text("Tracking and its relaunch services stop and the app exits. Open the app to start them again.")
-                    Button("Stop and exit", role: .destructive) { model.stopRelaunchServicesAndExit() }
-                    Button("Cancel") { confirmStop = false }
-                } else {
-                    Button("Stop relaunch services and exit") { confirmStop = true }
-                }
-                Button(exporting ? "Waiting for watch logs" : "Export logs") {
-                    exporting = true
-                    exportError = nil
-                    exportWarning = nil
-                    Task {
-                        defer { exporting = false }
-                        do {
-                            let result = try await model.exportLogs()
-                            exportWarning = result.watchIncomplete ? "Watch logs are missing or partial." : nil
-                            export = ExportItems(urls: result.urls)
-                        } catch {
-                            exportError = error.localizedDescription
-                        }
-                    }
-                }
-                .disabled(exporting)
-                Button("Export zones") {
-                    Task {
-                        do { export = ExportItems(urls: [try await model.exportZones()]); exportError = nil } catch {
-                            exportError = "\(error)"
-                        }
-                    }
-                }
-                if let exportWarning { Text(exportWarning) }
-                if let exportError { Text(exportError) }
+            SettingsDivider()
+            action("Check Zone Backup Now") {
+                ZoneRestore.backup?.sync()
+                zoneBackupText = ZoneRestore.diagnosticsText
             }
         }
-        .navigationTitle("Diagnostics")
-        .sheet(item: $export) { items in ActivityView(items: items.urls) }
+    }
+
+    private var watchSection: some View {
+        SettingsSection("Watch") {
+            Stepper(
+                "Stale after \(model.settings.staleAfterSeconds) s",
+                value: Binding(
+                    get: { model.settings.staleAfterSeconds },
+                    set: { value in model.update { $0.staleAfterSeconds = value } }),
+                in: PilotSettings.staleRange, step: 30)
+                .font(MagraType.bodyEmphasized)
+                .foregroundStyle(MagraColor.text)
+                .padding(.horizontal, MagraSpace.cardPadding)
+                .frame(minHeight: MagraLayout.rowMinHeight)
+        }
+    }
+
+    private var toolsSection: some View {
+        SettingsSection("Tools") {
+            exitRows
+            SettingsDivider()
+            stopRows
+            SettingsDivider()
+            action(exporting ? "Waiting for watch logs" : "Export Logs", enabled: !exporting) { exportLogs() }
+            SettingsDivider()
+            action("Export Zones") { exportZones() }
+            if let exportWarning {
+                SettingsDivider()
+                note(exportWarning)
+            }
+            if let exportError {
+                SettingsDivider()
+                note(exportError)
+            }
+        }
+    }
+
+    @ViewBuilder private var exitRows: some View {
+        if model.exitArmed {
+            note("Armed: send the app to the background and it ends itself.")
+            SettingsDivider()
+            action("Disarm") { model.disarmExitInBackground() }
+        } else {
+            action("Exit in Background") { model.armExitInBackground() }
+        }
+    }
+
+    @ViewBuilder private var stopRows: some View {
+        if confirmStop {
+            note("Tracking and its relaunch services stop and the app exits. Open the app to start them again.")
+            SettingsDivider()
+            Button(role: .destructive) { model.stopRelaunchServicesAndExit() } label: {
+                StatusActionLabel(title: "Stop and Exit", destructive: true)
+            }
+            .buttonStyle(MagraPlainButtonStyle())
+            SettingsDivider()
+            action("Cancel") { confirmStop = false }
+        } else {
+            action("Stop Relaunch Services and Exit") { confirmStop = true }
+        }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(MagraType.body)
+            .foregroundStyle(MagraColor.text2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
+            .padding(.horizontal, MagraSpace.cardPadding)
+            .padding(.vertical, MagraSpace.s)
+    }
+
+    private func action(_ title: String, enabled: Bool = true, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) { StatusActionLabel(title: title, enabled: enabled) }
+            .buttonStyle(MagraPlainButtonStyle())
+            .disabled(!enabled)
+    }
+
+    private func exportLogs() {
+        exporting = true
+        exportError = nil
+        exportWarning = nil
+        Task {
+            defer { exporting = false }
+            do {
+                let result = try await model.exportLogs()
+                exportWarning = result.watchIncomplete ? "Watch logs are missing or partial." : nil
+                export = ExportItems(urls: result.urls)
+            } catch {
+                exportError = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportZones() {
+        Task {
+            do { export = ExportItems(urls: [try await model.exportZones()]); exportError = nil } catch {
+                exportError = "\(error)"
+            }
+        }
     }
 }
