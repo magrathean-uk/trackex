@@ -210,7 +210,7 @@ public struct TrackexSeriesCanvas: View {
     }
 
     private func label(_ text: String) -> Text {
-        Text(verbatim: text).font(TrackexType.axisLabel).foregroundStyle(Color.textSecondary)
+        Text(verbatim: text).font(TrackexType.axisLabel).foregroundStyle(TrackexInk.text2)
     }
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {

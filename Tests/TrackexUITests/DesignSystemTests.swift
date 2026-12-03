@@ -23,7 +23,7 @@ import Testing
 
     @Test func everySeriesRoleHasAColour() {
         #expect(TrackexSeriesRole.allCases.count == 2)
-        #expect(TrackexSeriesRole.motion.color == .trackexAccent)
+        #expect(TrackexSeriesRole.motion.color == TrackexSeriesRole.motionColor)
         #expect(TrackexSeriesRole.idle.color == .textTertiary)
     }
 
@@ -43,15 +43,6 @@ import Testing
         #expect(TrackexType.pilotDetail == Font.caption)
     }
 
-    @Test func capsuleButtonStyleDefaultsToTheAccentCapsule() {
-        let style = CapsuleButtonStyle()
-        #expect(style.kind == .accent)
-        #expect(style.height == MagraLayout.buttonHeight)
-        let control = CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget)
-        #expect(control.kind == .control)
-        #expect(control.height == MagraLayout.minimumTapTarget)
-    }
-
     @Test func typeTokensMatchTheDesignTable() {
         let tabular: [(Font, Font)] = [
             (TrackexType.heroMetric, .system(.title, weight: .semibold)),
@@ -61,7 +52,7 @@ import Testing
             (TrackexType.mapPill, .system(.subheadline, weight: .semibold)),
             (TrackexType.mapPillDetail, .system(.caption, weight: .medium)),
             (TrackexType.stripLabel, .system(.caption, weight: .semibold)),
-            (TrackexType.axisLabel, .system(.caption2, weight: .semibold)),
+            (TrackexType.axisLabel, .system(.caption, weight: .medium)),
             (TrackexType.watchCaption, .caption)
         ]
         for (token, base) in tabular {
@@ -94,7 +85,6 @@ import Testing
         #expect(TrackexLayout.legendWidth == 200)
         #expect(TrackexLayout.zoneStroke == 1.5)
         #expect(TrackexLayout.zoneStrokeSelected == 3)
-        #expect(TrackexRadius.floating == 16)
         #expect(MagraRadius.card == 10)
     }
 

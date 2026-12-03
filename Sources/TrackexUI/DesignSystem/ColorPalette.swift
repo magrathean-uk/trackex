@@ -51,17 +51,28 @@ public extension Color {
 /// so the same quantity is the same colour on every screen. Series are also
 /// distinguished by labels and mark form rather than hue alone.
 public enum TrackexSeriesRole: CaseIterable, Sendable {
-    /// Distance and speed.
+    /// Distance and speed. Marks only (lines, swatches); text beside a series reads in `MagraColor.text2`.
     case motion
     /// The baseline a comparison is drawn against.
     case idle
 
     public var color: Color {
         switch self {
-        case .motion: return .trackexAccent
+        case .motion: return Self.motionColor
         case .idle: return .textTertiary
         }
     }
+
+    #if os(watchOS)
+    static let motionColor = Color.trackexAccent
+    #else
+    /// The product accent pair from magra.config.json (#AA5A00 light, #FFA845 dark; `MagraAdoptionTests` keeps
+    /// them equal). The TrackexAccent asset is #FFA845 in both appearances, about 2:1 on a white card, under the
+    /// 3:1 a chart mark needs in light.
+    /// magra-allow: raw-value mirrors magra.config.json, see MagraAdoptionTests
+    public static let motionAccent = MagraAccent.custom(light: 0xAA5A00, dark: 0xFFA845)
+    static let motionColor = motionAccent.color
+    #endif
 }
 
 // Exclusion is encoded by form, not by another hue: an excluded sample is a

@@ -22,7 +22,7 @@ public enum TrackexChart {
     /// end of the background.
     public static let gridStroke = StrokeStyle(lineWidth: 0.7, dash: [4, 5])
 
-    public static var gridColor: Color { .secondary.opacity(MagraOpacity.medium) }
+    public static var gridColor: Color { TrackexInk.grid }
 
     /// The plot rectangle behind the marks.
     ///

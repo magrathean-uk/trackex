@@ -45,8 +45,7 @@ public struct MapSpeedLegend: View {
         .padding(.bottom, expanded ? MagraSpace.m : MagraSpace.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: maximumWidth, alignment: .leading)
-        // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
-        .trackexFloatingSurface(RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.speedLegend")
     }
@@ -74,7 +73,7 @@ public struct MapSpeedLegend: View {
                 Spacer(minLength: MagraSpace.xs)
                 Image(systemName: "chevron.up")
                     .font(TrackexType.stripLabel)
-                    .foregroundStyle(Color.textSecondary)
+                    .foregroundStyle(TrackexInk.text2)
                     .rotationEffect(.degrees(expanded ? 180 : 0))
                     .accessibilityHidden(true)
             }
@@ -85,20 +84,20 @@ public struct MapSpeedLegend: View {
     }
 
     private var headerTitle: some View {
-        Text("Route speed").font(TrackexType.mapPill).foregroundStyle(Color.textPrimary)
+        Text("Route speed").font(TrackexType.mapPill).foregroundStyle(TrackexInk.text)
     }
 
     private var headerUnit: some View {
-        Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+        Text(verbatim: DayFormat.speedUnit(locale: locale)).font(TrackexType.caption).foregroundStyle(TrackexInk.text2)
     }
 
     private var keyBody: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Rectangle().fill(Color.hairline).frame(height: 1).padding(.top, MagraSpace.xs)
+            Rectangle().fill(TrackexInk.hairline).frame(height: 1).padding(.top, MagraSpace.xs)
             SpeedBandRows()
             Text("Brighter routes have more visits.")
                 .font(TrackexType.footnote)
-                .foregroundStyle(Color.textSecondary)
+                .foregroundStyle(TrackexInk.text2)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, MagraSpace.s)
         }
@@ -144,7 +143,7 @@ public struct SpeedBandScale: View {
             }
             .frame(height: tickRowHeight)
             .font(TrackexType.stripLabel)
-            .foregroundStyle(Color.textSecondary)
+            .foregroundStyle(TrackexInk.text2)
         }
         .accessibilityHidden(true)
     }
@@ -178,7 +177,7 @@ public struct SpeedBandRows: View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Typical speeds")
                 .font(TrackexType.footnote)
-                .foregroundStyle(Color.textSecondary)
+                .foregroundStyle(TrackexInk.text2)
                 .padding(.vertical, MagraSpace.s)
             ForEach(SpeedBand.allCases, id: \.self) { band in
                 row(
@@ -198,14 +197,14 @@ public struct SpeedBandRows: View {
     private func row(glyph: some View, name: String, range: String?) -> some View {
         let lead = HStack(spacing: 10) {
             glyph.frame(width: glyphWidth)
-            Text(name).foregroundStyle(Color.textPrimary)
+            Text(name).foregroundStyle(TrackexInk.text)
         }
         Group {
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: MagraSpace.xs) {
                     lead
                     if let range {
-                        Text(verbatim: range).foregroundStyle(Color.textSecondary).padding(.leading, glyphWidth + 10)
+                        Text(verbatim: range).foregroundStyle(TrackexInk.text2).padding(.leading, glyphWidth + 10)
                     }
                 }
                 .padding(.vertical, MagraSpace.s)
@@ -213,7 +212,7 @@ public struct SpeedBandRows: View {
                 HStack(spacing: MagraSpace.s) {
                     lead
                     Spacer(minLength: MagraSpace.s)
-                    if let range { Text(verbatim: range).foregroundStyle(Color.textSecondary).monospacedDigit() }
+                    if let range { Text(verbatim: range).foregroundStyle(TrackexInk.text2).monospacedDigit() }
                 }
             }
         }

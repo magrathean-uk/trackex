@@ -1,9 +1,17 @@
 import SwiftUI
+#if !os(watchOS)
+import MagraUI
+#endif
 
 public extension View {
-    /// A grouped-list row on `surfaceRaised` at the standard 44 pt height.
+    /// A grouped-list row on the magra card fill at the standard 44 pt height.
     func trackexListRow() -> some View {
-        listRowBackground(Color.surfaceRaised)
+        #if os(watchOS)
+        let fill = Color.surfaceRaised
+        #else
+        let fill = MagraColor.card
+        #endif
+        return listRowBackground(fill)
             .listRowInsets(.vertical, TrackexLayout.listRowVerticalInset)
     }
 

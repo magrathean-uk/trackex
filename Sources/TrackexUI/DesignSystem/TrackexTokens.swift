@@ -7,10 +7,22 @@ import SwiftUI
 // are magra's (`MagraSpace`, `MagraRadius`, `MagraLayout`, `MagraDuration`, `MagraType`; on watchOS the
 // mirror in `WatchDesignTokens.swift`).
 
-public enum TrackexRadius {
-    /// Floating map chrome: the time strip, legend, day strip and banner. magra has one 10 pt card radius;
-    /// the map chrome keeps 16 pt until the wave 2 restyle decides its shape.
-    public static let floating: CGFloat = 16
+/// magra's ink roles where the kit is linked (iOS, macOS); the Watch colour roles where it is not (watchOS),
+/// so shared views name one set of roles.
+enum TrackexInk {
+    #if os(watchOS)
+    static let text = Color.textPrimary
+    static let text2 = Color.textSecondary
+    static let card = Color.surfaceRaised
+    static let hairline = Color.hairline
+    static let grid = Color.secondary.opacity(0.18)
+    #else
+    static let text = MagraColor.text
+    static let text2 = MagraColor.text2
+    static let card = MagraColor.card
+    static let hairline = MagraColor.hairline
+    static let grid = MagraColor.grid
+    #endif
 }
 
 public enum TrackexOpacity {
@@ -121,7 +133,7 @@ public enum TrackexType {
     /// Authored time strip and legend labels, tabular.
     public static let stripLabel = Font.system(.caption, weight: .semibold).monospacedDigit()
     /// Compact tick labels in a measured chart scale.
-    public static let axisLabel = Font.system(.caption2, weight: .semibold).monospacedDigit()
+    public static let axisLabel = Font.system(.caption, weight: .medium).monospacedDigit()
     /// Stop row and Status headline. subheadline semibold.
     public static let bannerTitle = Font.system(.subheadline, weight: .semibold)
     /// Explanation for an authored status or error.

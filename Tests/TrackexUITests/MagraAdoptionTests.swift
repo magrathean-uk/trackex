@@ -53,6 +53,14 @@ import Testing
         #expect(problems.isEmpty, "\(problems)")
     }
 
+    @Test func chartMotionSeriesUsesTheConfiguredAccent() throws {
+        let accent = try Self.configuredAccent()
+        #expect(TrackexSeriesRole.motionAccent == MagraAccent.custom(light: accent.light, dark: accent.dark))
+        // A chart mark needs 3:1 on the card in both appearances.
+        #expect(MagraContrast.ratio(accent.light, MagraContrast.cardLight) >= 3)
+        #expect(MagraContrast.ratio(accent.dark, MagraContrast.cardDark) >= 3)
+    }
+
     @Test func watchMirrorMatchesTheKit() {
         #expect(WatchMagraSpace.xs == MagraSpace.xs)
         #expect(WatchMagraSpace.s == MagraSpace.s)
