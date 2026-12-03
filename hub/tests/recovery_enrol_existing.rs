@@ -140,6 +140,10 @@ fn assert_refused(f: &Fixture, reason: &str) {
     let before = logical_digest(&Connection::open(&f.db).unwrap()).unwrap();
     let error = f.enrol().unwrap_err().to_string();
     assert!(error.contains(reason), "expected {reason:?}, got {error}");
+    assert!(
+        !error.contains("move the witness files"),
+        "unsafe hint: {error}"
+    );
     assert_eq!(
         before,
         logical_digest(&Connection::open(&f.db).unwrap()).unwrap()
@@ -168,7 +172,39 @@ fn refuses_prior_witness_evidence() {
     )
     .unwrap();
     fs::write(f.recovery.deltas.join("records/old-record"), b"evidence").unwrap();
-    assert_refused(&f, "prior witness records");
+    let error = f.enrol().unwrap_err().to_string();
+    assert!(error.contains("prior witness records exist"), "{error}");
+    assert!(
+        error.contains("stage and activate from a witnessed package"),
+        "{error}"
+    );
+    assert!(!error.contains("move the witness files"), "{error}");
+}
+
+#[test]
+fn restored_history_only_gets_settle_hint_for_interrupted_enrolment() {
+    for interrupted in [false, true] {
+        let f = Fixture::new();
+        f.enrol().unwrap();
+        fs::copy(&f.base, &f.db).unwrap();
+        let authority = f.recovery.authority.join("authority.json");
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&fs::read(&authority).unwrap()).unwrap();
+        json["enrolling"] = interrupted.into();
+        fs::write(&authority, serde_json::to_vec(&json).unwrap()).unwrap();
+        let error = f.enrol().unwrap_err().to_string();
+        assert!(error.contains("prior witness evidence exists"), "{error}");
+        assert!(
+            error.contains("stage and activate from a witnessed package"),
+            "{error}"
+        );
+        assert_eq!(error.contains("settle first"), interrupted, "{error}");
+        assert_eq!(
+            error.contains("move the witness files"),
+            interrupted,
+            "{error}"
+        );
+    }
 }
 
 #[test]

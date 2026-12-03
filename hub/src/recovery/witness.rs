@@ -517,6 +517,12 @@ impl Witness {
         self.publish_genesis(tx, digest)
     }
 
+    /// Whether the current authority records an interrupted enrolment.
+    pub fn enrolment_interrupted(&self) -> bool {
+        self.read_authority()
+            .is_ok_and(|authority| authority.enrolling)
+    }
+
     /// Adopt an existing history only when a separate, intact baseline proves its full contents.
     pub fn enrol_existing(
         &mut self,

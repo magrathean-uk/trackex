@@ -110,11 +110,15 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
                 .map_err(recovery_error)?,
         ),
         RecoveryCommand::EnrolExisting(baseline) => {
-            report(
-                witness
-                    .enrol_existing(&mut conn, baseline)
-                    .map_err(|e| recovery_error(format!("{e}. Run trackex-hub recovery settle first; if it holds with no recovery_state row, move the witness files and .authority.json-* / .journal.json-* temps aside and repeat enrol --existing")))?,
-            );
+            let result = witness.enrol_existing(&mut conn, baseline);
+            let head = result.map_err(|error| {
+                if witness.enrolment_interrupted() {
+                    recovery_error(format!("{error}. Run trackex-hub recovery settle first; if it holds with no recovery_state row, move the witness files and .authority.json-* / .journal.json-* temps aside and repeat enrol --existing"))
+                } else {
+                    recovery_error(error)
+                }
+            })?;
+            report(head);
             println!("Take a recovery snapshot before relying on volume rollback.");
         }
         RecoveryCommand::Snapshot(out, name) => {
