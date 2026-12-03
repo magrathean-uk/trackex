@@ -20,9 +20,9 @@ enum DaysText {
         civilCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
     }
 
-    /// "Tuesday 24 November".
+    /// "Tue 24 Nov 2026".
     static func rowDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(civilFormat.weekday(.wide).day().month(.wide)) ?? day.description
+        date(day)?.formatted(civilFormat.weekday(.abbreviated).day().month(.abbreviated).year()) ?? day.description
     }
 
     /// "Tuesday 24 November 2026".

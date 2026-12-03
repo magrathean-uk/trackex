@@ -13,7 +13,8 @@ struct DayRoot: View {
         if let day = openedDay {
             DayScreen(day: day, environment: environment).id(day)
         } else {
-            ContentUnavailableView("No day selected", systemImage: "calendar")
+            MagraEmptyState("No day selected", message: "Choose a day from Days or the map.", icon: .calendar)
+                .padding(MagraSpace.screenPadding)
         }
     }
 }
@@ -76,24 +77,10 @@ struct DayMapScreen: View {
             }
             switch model.phase {
             case .loading:
-                ProgressView()
+                MagraLoadingSwap(isLoading: true, height: 96) { EmptyView() }
+                    .padding(.horizontal, MagraSpace.screenPadding)
             case let .failed(message):
-                ContentUnavailableView {
-                    if model.cacheCause == .recoveryHeld {
-                        Label("History is held", systemImage: "lock.shield")
-                    } else {
-                        Label("No day", systemImage: "calendar.badge.exclamationmark")
-                    }
-                } description: {
-                    Text(message)
-                } actions: {
-                    Button("Try again") { Task { await model.load() } }
-                    // Offline and never cached: the day can still be deleted by its date.
-                    if model.canDelete {
-                        Button("Delete this day", role: .destructive) { model.askToDelete() }
-                            .accessibilityIdentifier("day.delete.unread")
-                    }
-                }
+                failedPanel(message)
             case .ready:
                 if model.dayIsGone { deletedPanel }
             }
@@ -119,7 +106,7 @@ struct DayMapScreen: View {
                 }
                 .presentationDetents([.medium, .large], selection: $detailsDetent)
                 .presentationDragIndicator(.visible)
-                .presentationBackground(Color.surfaceBase)
+                .presentationBackground(MagraColor.ground)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         })
         // A day that could not be read (offline, never cached) has no details sheet: its "Delete this day"
@@ -195,7 +182,7 @@ struct DayMapScreen: View {
         } label: {
             Image(systemName: "chart.xyaxis.line")
                 .font(MagraType.body)
-                .foregroundStyle(Color.textPrimary)
+                .foregroundStyle(MagraColor.text)
                 .frame(width: TrackexLayout.floatingButton, height: TrackexLayout.floatingButton)
                 .trackexFloatingSurface(Circle())
                 .contentShape(Circle())
@@ -206,20 +193,40 @@ struct DayMapScreen: View {
         .padding(TrackexLayout.mapEdgeInset)
     }
 
-    private var deletedPanel: some View {
-        VStack(spacing: MagraSpace.l) {
-            Image(systemName: "trash").font(TrackexType.heroSymbol).foregroundStyle(Color.textSecondary)
-            Text("Day deleted from this phone").font(MagraType.cardTitle)
-            if let banner = model.deletionBanner {
-                Text(banner)
-                    .font(MagraType.body)
-                    .foregroundStyle(model.deletion == .confirmed ? Color.statusOK : Color.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .accessibilityIdentifier("day.deletion.status")
+    /// A day that could not be read: the kit's error card with Try Again, and, offline and never cached, the
+    /// day can still be deleted by its date.
+    private func failedPanel(_ message: String) -> some View {
+        VStack(spacing: MagraSpace.s) {
+            MagraErrorState(
+                model.cacheCause == .recoveryHeld ? "History is held" : "No day", message: message,
+                retry: { Task { await model.load() } })
+            if model.canDelete {
+                Button { model.askToDelete() } label: {
+                    Text("Delete this day").frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
+                }
+                .buttonStyle(MagraSecondaryButtonStyle())
+                .accessibilityIdentifier("day.delete.unread")
             }
-            Button(origin.backTitle) { dismiss() }.buttonStyle(.borderedProminent)
         }
-        .padding(.horizontal, MagraSpace.l)
+        .padding(.horizontal, MagraSpace.screenPadding)
+    }
+
+    private var deletedPanel: some View {
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Label("Day deleted from this phone", magra: .trash2).font(MagraType.cardTitle)
+                if let banner = model.deletionBanner {
+                    Text(banner)
+                        .font(MagraType.body)
+                        .foregroundStyle(model.deletion == .confirmed ? MagraColor.success : MagraColor.text2)
+                        .accessibilityIdentifier("day.deletion.status")
+                }
+                Button(origin.backTitle) { dismiss() }
+                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .padding(.top, MagraSpace.xs)
+            }
+        }
+        .padding(.horizontal, MagraSpace.screenPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -253,14 +260,14 @@ struct DayBar: View {
                 if model.fromCache {
                     let cause = model.cacheCause ?? .unreachable
                     Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
-                        .font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, MagraSpace.xs)
                         .accessibilityIdentifier("day.cached")
                 }
                 if let banner = model.deletionBanner {
                     Text(banner)
-                        .font(TrackexType.caption).foregroundStyle(Color.statusError)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.danger)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.top, MagraSpace.xs)
@@ -269,8 +276,7 @@ struct DayBar: View {
         }
         .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity)
-        // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
-        .trackexFloatingSurface(RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 
@@ -306,7 +312,7 @@ struct DayBar: View {
     private var date: some View {
         Text(TrackexDateText.dayTitle(model.day))
             .font(TrackexType.mapPill)
-            .foregroundStyle(Color.textPrimary)
+            .foregroundStyle(MagraColor.text)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
             .accessibilityAddTraits(.isHeader)
@@ -317,7 +323,7 @@ struct DayBar: View {
         Button(action: back) {
             Image(systemName: "arrow.left")
                 .font(MagraType.bodyEmphasized)
-                .foregroundStyle(Color.textPrimary)
+                .foregroundStyle(MagraColor.text)
                 .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
@@ -333,7 +339,7 @@ struct DayBar: View {
         } label: {
             Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
                 .font(TrackexType.caption)
-                .foregroundStyle(target == nil ? Color.textTertiary : Color.textPrimary)
+                .foregroundStyle(target == nil ? MagraColor.text3 : MagraColor.text)
                 .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                 .contentShape(Rectangle())
         }
@@ -366,7 +372,7 @@ struct DayBar: View {
             }
         }
         .font(TrackexType.caption)
-        .foregroundStyle(Color.textSecondary)
+        .foregroundStyle(MagraColor.text2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("day.summary")
     }

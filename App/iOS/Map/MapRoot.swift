@@ -111,19 +111,18 @@ struct MapRoot: View {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
             Text(message)
                 .font(MagraType.body)
-                .foregroundStyle(Color.textPrimary)
+                .foregroundStyle(MagraColor.text)
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
-                Button("Try again") { Task { await model.reload() } }
-                    .font(MagraType.bodyEmphasized)
-                    .foregroundStyle(Color.trackexActionInk)
-                    .trackexMinimumTapTarget()
+                Button("Try Again") { Task { await model.reload() } }
+                    .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
                     .accessibilityLabel("Try loading map history again")
                     .accessibilityIdentifier("map.historyRetry")
             }
         }
         .padding(MagraSpace.m)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -190,11 +189,10 @@ struct SampleDataLabel: View {
     var body: some View {
         Text(DemoText.chip)
             .font(TrackexType.caption)
-            .foregroundStyle(Color.textPrimary)
+            .foregroundStyle(MagraColor.text)
             .padding(.vertical, MagraSpace.s)
             .padding(.horizontal, MagraSpace.m)
-            // magra-allow: radius floating map chrome keeps TrackexRadius.floating (16 pt) until the wave 2 restyle.
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: TrackexRadius.floating, style: .continuous))
+            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityIdentifier("sampleData.label")
     }
 }

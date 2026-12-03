@@ -18,7 +18,7 @@ struct DaysContent: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: MagraSpace.l) {
+            LazyVStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 switch days.phase {
                 case .loading:
                     DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
@@ -31,10 +31,9 @@ struct DaysContent: View {
                     ready
                 }
             }
-            .padding(.horizontal, MagraSpace.l)
-            .padding(.bottom, MagraSpace.xl)
+            .magraTabPage()
         }
-        .background(Color.surfaceBase)
+        .background(MagraColor.ground)
         .refreshable {
             announceNext = true
             await days.load()
@@ -73,26 +72,41 @@ struct DaysContent: View {
         } else {
             if showSummary { DaysSummaryCard(summary: days.summary()) }
             ForEach(days.months) { month in
-                VStack(alignment: .leading, spacing: MagraSpace.s) {
-                    Text(DaysText.month(month))
-                        .font(MagraType.cardTitle)
-                        .foregroundStyle(Color.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    // Lazy, so a long month builds only the rows on screen; thumbnails come prebuilt.
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
-                            if index > 0 { DaysDivider(inset: textRows ? MagraSpace.l : nil) }
-                            if textRows {
-                                ChooseDayRow(day: day) { open(day.date) }
-                            } else {
-                                DayRow(day: day, fragments: days.thumbnails[day.date] ?? []) { open(day.date) }
-                            }
-                        }
+                MagraSection(DaysText.month(month)) { monthRows(month) }
+            }
+        }
+    }
+
+    /// Lazy, so a long month builds only the rows on screen; thumbnails come prebuilt.
+    private func monthRows(_ month: DaysMonth) -> some View {
+        MagraCard(padding: 0) {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(month.days.enumerated()), id: \.element.date) { index, day in
+                    if index > 0 { DaysDivider() }
+                    if textRows {
+                        ChooseDayRow(day: day) { open(day.date) }
+                    } else {
+                        DayRow(day: day, fragments: days.thumbnails[day.date] ?? []) { open(day.date) }
                     }
-                    .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
                 }
             }
         }
+    }
+}
+
+/// A value and its unit split at the last space ("12.4 km" gives "12.4" and "km"); a text with more than one
+/// space ("1 h 15 min") stays whole.
+enum FigureText {
+    static func split(_ text: String) -> (value: String, unit: String?) {
+        let parts = text.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count == 2 else { return (text, nil) }
+        return (String(parts[0]), String(parts[1]))
+    }
+
+    /// "Unavailable" in place of the dash a missing speed shows.
+    static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {
+        guard let metresPerSecond, metresPerSecond >= 0 else { return "Unavailable" }
+        return DaysText.speed(metresPerSecond, locale: locale)
     }
 }
 
@@ -110,44 +124,57 @@ struct DayRow: View {
                 if !dynamicTypeSize.isAccessibilitySize {
                     DayThumbnail(fragments: fragments)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: MagraSpace.stack) {
                     Text(DaysText.rowDate(day.date))
-                        .font(MagraType.cardTitle)
-                        .foregroundStyle(Color.textPrimary)
-                    if day.figuresPending {
-                        reading(DaysText.updating)
-                    } else if dynamicTypeSize.isAccessibilitySize {
-                        reading("Distance \(DaysText.distance(day.distanceMetres))")
-                        reading("Duration \(DaysText.duration(day.durationSeconds))")
-                        reading("Max \(DaysText.speed(day.maxSpeed))")
-                    } else {
-                        reading(
-                            "\(DaysText.distance(day.distanceMetres)) \u{00B7} \(DaysText.duration(day.durationSeconds))"
-                                + " \u{00B7} Max \(DaysText.speed(day.maxSpeed))")
-                    }
+                        .font(MagraType.bodyEmphasized)
+                        .foregroundStyle(MagraColor.text)
+                    readings
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
+                if !dynamicTypeSize.isAccessibilitySize, !day.figuresPending {
+                    distance
+                }
+                Image(magra: .chevronRight)
+                    .font(MagraType.label)
+                    .foregroundStyle(MagraColor.text3)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, MagraSpace.m)
             .padding(.vertical, MagraSpace.s)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
+            .frame(minHeight: MagraLayout.rowMinHeight)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle(bleed: MagraSpace.cardPadding))
+        .padding(.horizontal, MagraSpace.cardPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(DaysText.rowLabel(day))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("days.row")
     }
 
+    private var distance: some View {
+        let parts = FigureText.split(DaysText.distance(day.distanceMetres))
+        return MagraValueText(value: parts.value, unit: parts.unit, font: MagraType.bodyEmphasized)
+    }
+
+    @ViewBuilder private var readings: some View {
+        let max = FigureText.speed(day.maxSpeed)
+        if day.figuresPending {
+            reading(DaysText.updating)
+        } else if dynamicTypeSize.isAccessibilitySize {
+            reading("Distance \(DaysText.distance(day.distanceMetres))")
+            reading("Duration \(DaysText.duration(day.durationSeconds))")
+            reading(day.maxSpeed == nil || max == "Unavailable" ? "Max speed unavailable" : "Max \(max)")
+        } else {
+            reading(
+                "\(DaysText.duration(day.durationSeconds)) \u{00B7} "
+                    + (max == "Unavailable" ? "Max speed unavailable" : "Max \(max)"))
+        }
+    }
+
     private func reading(_ text: String) -> some View {
         Text(text)
-            .font(TrackexType.caption)
-            .foregroundStyle(Color.textSecondary)
+            .font(MagraType.caption)
+            .foregroundStyle(MagraColor.text2)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -160,13 +187,12 @@ struct DaysSummaryCard: View {
     var body: some View {
         if summary.updating {
             // No figures while an area deletion the hub has not confirmed may still be counted in them.
-            VStack(alignment: .leading, spacing: MagraSpace.s) {
-                Text("This month, this year and records").font(TrackexType.caption).foregroundStyle(Color.textSecondary)
-                Text(DaysText.updating).font(TrackexType.metricValue).foregroundStyle(Color.textPrimary)
+            MagraCard {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
+                    Text("This month, this year and records").font(MagraType.caption).foregroundStyle(MagraColor.text2)
+                    Text(DaysText.updating).font(MagraType.metricValue).foregroundStyle(MagraColor.text)
+                }
             }
-            .padding(MagraSpace.l)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("days.summary")
         } else {
@@ -175,101 +201,55 @@ struct DaysSummaryCard: View {
     }
 
     private var figures: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.m) {
-            if dynamicTypeSize.isAccessibilitySize {
+        VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
+            MagraMetricGrid {
                 period("This month", summary.thisMonth)
                 period("This year", summary.thisYear)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: MagraSpace.l) {
-                        period("This month", summary.thisMonth).frame(maxWidth: .infinity, alignment: .leading)
-                        period("This year", summary.thisYear).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    VStack(alignment: .leading, spacing: MagraSpace.m) {
-                        period("This month", summary.thisMonth)
-                        period("This year", summary.thisYear)
-                    }
-                }
             }
-            Rectangle().fill(Color.hairline).frame(height: 0.5)
-            Text("Records")
-                .font(MagraType.cardTitle)
-                .foregroundStyle(Color.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            record(
-                "Longest day", value: summary.longest.map { DaysText.distance($0.distanceMetres) },
-                spoken: summary.longest.map { DaysText.spokenDistance($0.distanceMetres) }, date: summary.longest?.date)
-            record(
-                "Fastest", value: summary.fastest.map { DaysText.speed($0.maxSpeed) },
-                spoken: summary.fastest.map { DaysText.spokenSpeed($0.maxSpeed) }, date: summary.fastest?.date)
-            record(
-                "Most days in a row", value: summary.streak.map { DaysText.dayCount($0.length) },
-                spoken: summary.streak.map { DaysText.dayCount($0.length) }, date: nil)
+            MagraSection("Records") { records }
         }
-        .padding(MagraSpace.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.summary")
     }
 
-    private func period(_ title: String, _ period: DaysSummary.Period) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
-            Text(DaysText.distance(period.metres)).font(TrackexType.metricValue).foregroundStyle(Color.textPrimary)
-            Text(DaysText.dayCount(period.days)).font(TrackexType.caption).foregroundStyle(Color.textSecondary)
+    private var records: some View {
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) {
+                record(
+                    "Longest day", value: summary.longest.map { DaysText.distance($0.distanceMetres) },
+                    spoken: summary.longest.map { DaysText.spokenDistance($0.distanceMetres) }, date: summary.longest?.date)
+                DaysDivider()
+                record(
+                    "Fastest", value: summary.fastest.map { DaysText.speed($0.maxSpeed) },
+                    spoken: summary.fastest.map { DaysText.spokenSpeed($0.maxSpeed) }, date: summary.fastest?.date)
+                DaysDivider()
+                record(
+                    "Most days in a row", value: summary.streak.map { DaysText.dayCount($0.length) },
+                    spoken: summary.streak.map { DaysText.dayCount($0.length) }, date: nil)
+            }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue("\(DaysText.spokenDistance(period.metres)), \(DaysText.dayCount(period.days))")
+    }
+
+    private func period(_ title: String, _ period: DaysSummary.Period) -> some View {
+        let parts = FigureText.split(DaysText.distance(period.metres))
+        return MagraMetricTile(
+            title, icon: .calendar, value: parts.value, unit: parts.unit, note: DaysText.dayCount(period.days))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue("\(DaysText.spokenDistance(period.metres)), \(DaysText.dayCount(period.days))")
     }
 
     private func record(_ title: String, value: String?, spoken: String?, date: LocalDay?) -> some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                    recordValue(value, date: date)
-                }
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
-                        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                        Spacer(minLength: MagraSpace.s)
-                        recordValue(value, date: date)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(TrackexType.rowTitle).foregroundStyle(Color.textPrimary)
-                        recordValue(value, date: date)
-                    }
-                }
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(title)
-        .accessibilityValue([spoken ?? "Not available", date.map(DaysText.fullDate)].compactMap { $0 }.joined(separator: ", "))
-    }
-
-    @ViewBuilder private func recordValue(_ value: String?, date: LocalDay?) -> some View {
-        let valueText = Text(value ?? "-").font(TrackexType.rowTitle.monospacedDigit()).foregroundStyle(Color.textPrimary)
-        let dateText = date.map { Text(DaysText.shortDate($0)).font(TrackexType.caption).foregroundStyle(Color.textSecondary) }
-        if dynamicTypeSize.isAccessibilitySize {
-            // At accessibility sizes the value and its date take a line each.
-            VStack(alignment: .leading, spacing: 2) {
-                valueText
-                dateText
-            }
-        } else {
-            HStack(spacing: MagraSpace.s) {
-                valueText
-                dateText
-            }
-        }
+        MagraRow(
+            title, subtitle: date.map { DaysText.shortDate($0) }, value: value ?? "Unavailable")
+            .padding(.horizontal, MagraSpace.cardPadding)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue([spoken ?? "Not available", date.map(DaysText.fullDate)].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
-/// Loading, empty or unavailable: symbol, title, explanation and, when it helps, Try again.
+/// Loading, empty or unavailable: the kit's skeleton, empty card or error card, keeping the identifiers.
 struct DaysMessage: View {
     let identifier: String
     let symbol: String?
@@ -278,27 +258,15 @@ struct DaysMessage: View {
     let retry: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: MagraSpace.m) {
-            if let symbol {
-                Image(systemName: symbol).font(TrackexType.heroSymbol).foregroundStyle(Color.textSecondary)
-                    .accessibilityHidden(true)
+        Group {
+            if symbol == nil {
+                MagraLoadingSwap(isLoading: true, height: 96) { EmptyView() }
+            } else if let retry {
+                MagraErrorState(title, message: detail ?? "Days could not be loaded.", retry: retry)
             } else {
-                ProgressView()
-            }
-            Text(title).font(MagraType.cardTitle).foregroundStyle(Color.textPrimary)
-            if let detail {
-                Text(detail).font(TrackexType.footnote).foregroundStyle(Color.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let retry {
-                Button("Try again", action: retry)
-                    .buttonStyle(CapsuleButtonStyle(kind: .control, height: MagraLayout.minimumTapTarget))
-                    .accessibilityIdentifier("days.retry")
+                MagraEmptyState(title, message: detail ?? "", icon: .calendar)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, MagraSpace.xl * 2)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -313,33 +281,31 @@ struct DaysSavedNotice: View {
     var openHub: (() -> Void)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.s) {
-            HStack(alignment: .top, spacing: MagraSpace.m) {
-                Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
-                    .foregroundStyle(Color.statusPending)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(empty ? "No saved days" : "Showing saved days")
-                        .font(TrackexType.rowTitle)
-                        .foregroundStyle(Color.textPrimary)
-                    Text(causeText)
-                        .font(TrackexType.footnote)
-                        .foregroundStyle(Color.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+        MagraCard {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                HStack(alignment: .top, spacing: MagraSpace.m) {
+                    Image(systemName: DaysStateText.savedSymbol(cause, offline: offline))
+                        .foregroundStyle(MagraColor.warning)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: MagraSpace.stack) {
+                        Text(empty ? "No saved days" : "Showing saved days")
+                            .font(MagraType.bodyEmphasized)
+                            .foregroundStyle(MagraColor.text)
+                        Text(causeText)
+                            .font(MagraType.caption)
+                            .foregroundStyle(MagraColor.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            if DaysStateText.needsPairing(cause), let openHub {
-                Button("Open Settings > Hub", action: openHub)
-                    .font(TrackexType.rowTitle)
-                    .foregroundStyle(Color.trackexAccent)
-                    .frame(minHeight: MagraLayout.minimumTapTarget)
-                    .accessibilityIdentifier("days.openHub")
+                .accessibilityElement(children: .combine)
+                if DaysStateText.needsPairing(cause), let openHub {
+                    Button("Open Settings > Hub", action: openHub)
+                        .buttonStyle(MagraSecondaryButtonStyle())
+                        .accessibilityIdentifier("days.openHub")
+                }
             }
         }
-        .padding(MagraSpace.m)
-        .background(Color.surfaceRaised, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.saved")
     }
@@ -351,12 +317,9 @@ struct DaysSavedNotice: View {
     }
 }
 
+/// A full-width hairline between rows inside a card.
 struct DaysDivider: View {
-    /// The leading inset; nil lines up with the text after a Days row's thumbnail.
-    var inset: CGFloat?
-
     var body: some View {
-        Rectangle().fill(Color.hairline).frame(height: 0.5)
-            .padding(.leading, inset ?? MagraSpace.m + TrackexLayout.dayThumbnail + MagraSpace.m)
+        Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
     }
 }

@@ -98,51 +98,17 @@ struct ChooseDayScreen: View {
 struct ChooseDayRow: View {
     let day: DaySummary
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MagraSpace.s) {
-                if dynamicTypeSize.isAccessibilitySize {
-                    // At accessibility sizes the distance goes under the date rather than squeezing it.
-                    VStack(alignment: .leading, spacing: 2) {
-                        date
-                        distance
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    date
-                    Spacer(minLength: MagraSpace.s)
-                    distance
-                }
-                Image(systemName: "chevron.right")
-                    .font(TrackexType.caption)
-                    .foregroundStyle(Color.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, MagraSpace.l)
-            .padding(.vertical, MagraSpace.s)
-            .frame(minHeight: TrackexLayout.settingsRowMinHeight)
-            .contentShape(Rectangle())
+            MagraRow(DaysText.rowDate(day.date), value: Self.distance(day), showsChevron: true)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MagraPlainButtonStyle(bleed: MagraSpace.cardPadding))
+        .padding(.horizontal, MagraSpace.cardPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.label(day))
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("days.row")
-    }
-
-    private var date: some View {
-        Text(DaysText.rowDate(day.date))
-            .font(TrackexType.rowTitle)
-            .foregroundStyle(Color.textPrimary)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var distance: some View {
-        Text(Self.distance(day))
-            .font(MagraType.label.monospacedDigit())
-            .foregroundStyle(Color.textSecondary)
     }
 
     /// The trailing figure: the distance, or "Updating" while an area deletion is unconfirmed.
