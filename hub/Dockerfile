@@ -4,7 +4,7 @@
 # on amd64 and arm64 hosts.
 
 FROM rust:1.100-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache cmake make musl-dev
 WORKDIR /src
 # The declared example is copied because cargo needs it to load the manifest.
 COPY Cargo.toml Cargo.lock ./

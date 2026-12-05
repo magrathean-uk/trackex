@@ -2,6 +2,8 @@
 
 The Trackex hub: one Rust binary with a SQLite database that receives the phone's and watch's points, builds routes and map tiles, and serves them back over HTTPS with a pinned self-signed certificate. The API is in [docs/api/hub-v1.md](../docs/api/hub-v1.md). Installing and running it: [docs/hub/](../docs/hub/README.md).
 
+The hub serves TLS 1.3, preferring X25519MLKEM768 with X25519 fallback; existing certificate pins stay unchanged.
+
 ## Layout
 
 | Path | What |
