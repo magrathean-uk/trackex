@@ -105,6 +105,74 @@
       "version": "1.1.2"
     },
     {
+      "bom-ref": "pkg:cargo/aws-lc-rs@1.19.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/aws/aws-lc-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC AND (Apache-2.0 OR ISC)"
+          }
+        }
+      ],
+      "name": "aws-lc-rs",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+        }
+      ],
+      "purl": "pkg:cargo/aws-lc-rs@1.19.0",
+      "type": "library",
+      "version": "1.19.0"
+    },
+    {
+      "bom-ref": "pkg:cargo/aws-lc-sys@0.47.0",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/aws/aws-lc-rs"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+          }
+        }
+      ],
+      "name": "aws-lc-sys",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+        }
+      ],
+      "purl": "pkg:cargo/aws-lc-sys@0.47.0",
+      "type": "library",
+      "version": "0.47.0"
+    },
+    {
       "bom-ref": "pkg:cargo/axum@0.8.9",
       "externalReferences": [
         {
@@ -3864,7 +3932,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "3bf0f7226604429b6a312e0afd1959855af9bb29697d038551a3611f403991e6"
+        "value": "69c42f578deb90b3c3fbe6874827c0e064930b6874c19e0571cceed5edfd86e7"
       },
       {
         "name": "trackex:generator",
