@@ -261,9 +261,8 @@ public enum TrackexLegal {
     public static let copyrightLine = "\u{00A9} 2026 Magrathean UK Ltd"
     public static let privacyURL = url("https://magrathean.uk/solutions/trackex/app/privacy/")
     public static let supportURL = url("https://magrathean.uk/solutions/trackex/app/support/")
-    /// NOTICE, "Source code": until a public repository holds the app's source, it is offered on request from
-    /// the support address. Point this at the public repository once it exists.
-    public static let sourceCodeURL = url("mailto:contact+trackex@magrathean.uk?subject=Trackex%20source%20code")
+    /// NOTICE, "Source code": the public repository that holds the app's source.
+    public static let sourceCodeURL = url("https://github.com/magrathean-uk/trackex")
 
     private static func url(_ string: String) -> URL {
         guard let url = URL(string: string) else { preconditionFailure("not a URL: \(string)") }

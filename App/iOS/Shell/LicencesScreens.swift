@@ -73,7 +73,7 @@ struct LicencesScreen: View {
                     .foregroundStyle(MagraColor.text2)
                 Button("Source Code") { openURL(TrackexLegal.sourceCodeURL) }
                     .buttonStyle(MagraSecondaryButtonStyle())
-                    .accessibilityHint("Writes an email asking for the source code")
+                    .accessibilityHint("Opens the source code repository in Safari")
                     .accessibilityIdentifier("licences.sourceCode")
             }
         }
