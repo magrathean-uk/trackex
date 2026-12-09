@@ -27,6 +27,18 @@ enum AppTab: String, Hashable, Sendable {
     static let storageKey = "shell.selectedTab"
 }
 
+/// The badge on the Settings tab: one while tracking is stopped or recording is held for unsettled zones.
+enum SettingsBadge {
+    static func count(stopCause: MapStopCause?, recordingHeld: Bool) -> Int {
+        stopCause != nil || recordingHeld ? 1 : 0
+    }
+
+    static func accessibilityValue(stopCause: MapStopCause?, recordingHeld: Bool) -> String {
+        if stopCause != nil { return "Tracking stopped" }
+        return recordingHeld ? "Recording on hold" : ""
+    }
+}
+
 /// One native Liquid Glass `TabView` with a `NavigationStack` per tab, so each keeps its camera, scroll and
 /// pushed screens while the others are chosen. A confirmed stop puts one red badge on Settings; choosing the
 /// badged tab from another one lands on the tracking card with Fix in view.
@@ -46,6 +58,12 @@ private struct MainTabs: View {
         return MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
     }
 
+    /// Recording is held for unsettled zones (a fresh install that skipped onboarding's zone page with "Set Up
+    /// Later", DEC-062). Never in sample data, where nothing records.
+    private var recordingHeld: Bool {
+        !model.services.demo.isOn && !model.zonesSettled
+    }
+
     private var selection: Binding<AppTab> {
         Binding(
             get: { AppTab(rawValue: storedTab) ?? .map },
@@ -53,7 +71,9 @@ private struct MainTabs: View {
                 let previous = AppTab(rawValue: storedTab) ?? .map
                 storedTab = next.rawValue
                 // Badged Settings chosen from another tab: back to its root, scrolled to the tracking card.
-                if next == .settings, previous != .settings, stopCause != nil { showTrackingCard() }
+                if next == .settings, previous != .settings, SettingsBadge.count(stopCause: stopCause, recordingHeld: recordingHeld) > 0 {
+                    showTrackingCard()
+                }
             })
     }
 
@@ -88,8 +108,8 @@ private struct MainTabs: View {
                         headerRequest: headerRequest)
                 }
             }
-            .badge(stopCause == nil ? 0 : 1)
-            .accessibilityValue(stopCause == nil ? "" : "Tracking stopped")
+            .badge(SettingsBadge.count(stopCause: stopCause, recordingHeld: recordingHeld))
+            .accessibilityValue(SettingsBadge.accessibilityValue(stopCause: stopCause, recordingHeld: recordingHeld))
             .accessibilityIdentifier("tab.settings")
         }
         .magraTabBarBehaviour()

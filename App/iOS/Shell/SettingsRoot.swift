@@ -360,14 +360,15 @@ extension SettingsRoot {
         return .recording
     }
 
-    /// A permission cause opens the system settings; a confirmed runtime stop re-arms tracking.
+    /// A confirmed runtime stop re-arms tracking; Location never asked is requested; any other permission cause
+    /// opens the system settings.
     var fix: () -> Void {
-        let model = model, rearms = stopCause?.fixRearms == true
+        let model = model, action = stopCause?.fixAction
         return {
-            if rearms {
-                Task { await model.rearmTracking() }
-            } else {
-                PermissionRequester.openSystemSettings()
+            switch action {
+            case .rearm?: Task { await model.rearmTracking() }
+            case .requestLocation?: Task { await model.requestLocationAndStart() }
+            case .openSystemSettings?, nil: PermissionRequester.openSystemSettings()
             }
         }
     }
