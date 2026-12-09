@@ -5,9 +5,9 @@ import TrackexCore
 /// the tiles in memory alone, so a large history needs no loaded tracks to open a day.
 ///
 /// The tiles are those the map draws for the tap's zoom (`RouteTileGeometry.drawable`): the tile at the
-/// zoom whose pixels match the screen, its z12 ancestor when that tile is saturated, or a cached ancestor
-/// up to two zooms up or all four cached children while it loads. Rules as `MapHitTest`: nothing inside a clip circle, the nearest
-/// segment within the tolerance, and of days equally near (within the tie slack) the newest.
+/// zoom whose pixels match the screen, its z12 ancestor when that tile is saturated, or while it loads its
+/// cached children and a cached ancestor up to two zooms up (`plan`). Rules as `MapHitTest`: nothing inside a
+/// clip circle, the nearest segment within the tolerance, and of days equally near (within the tie slack) the newest.
 public enum RouteTileHitTest {
     /// The tap tolerance in screen points (`GlowMapView.tapTolerancePoints`), which also gives the zoom:
     /// the map draws tiles at about one tile pixel per screen point.
@@ -82,35 +82,71 @@ public enum RouteTileHitTest {
         return drawable(wanted, from: cache)
     }
 
-    /// Each wanted tile, its saturated fallback, or the cached placeholder used by the renderer.
+    /// The tiles the renderer draws for `wanted` (`plan`), each once.
     static func drawable(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTile] {
-        var seen = Set<RouteTileKey>()
-        var result: [RouteTile] = []
-        func add(_ tile: RouteTile) { if seen.insert(tile.key).inserted { result.append(tile) } }
+        plan(wanted, from: cache).map(\.tile)
+    }
+
+    /// What to draw for `wanted`, each tile once (M2, after Tesatlas). A tile in memory is drawn (it stays
+    /// there, the last good drawing, while the store revalidates it), or its z12 ancestor when it is saturated.
+    /// A missing tile is drawn from its finer children in memory (the last drawing after a zoom out), and the
+    /// quadrants no child covers from the nearest ancestor in memory up to `placeholderLevels` zooms up,
+    /// clipped to those quadrants so its ink does not double a child's. Nothing is drawn where none is cached.
+    static func plan(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTileDrawItem] {
+        var order: [RouteTileKey] = []
+        var clips: [RouteTileKey: [RouteTileKey]?] = [:]
+        func add(_ tile: RouteTile, clip: RouteTileKey?, _ tiles: inout [RouteTileKey: RouteTile]) {
+            if tiles[tile.key] == nil {
+                tiles[tile.key] = tile
+                order.append(tile.key)
+                clips[tile.key] = clip.map { [$0] }
+                return
+            }
+            // Unclipped anywhere wins; otherwise the clips add up.
+            guard let existing = clips[tile.key], var list = existing else { return }
+            guard let clip else { return clips[tile.key] = .some(nil) }
+            list.append(clip)
+            clips[tile.key] = .some(list)
+        }
+        var tiles: [RouteTileKey: RouteTile] = [:]
         for key in wanted {
-            if let tile = cache(key) {
-                if tile.isSaturated, key.z > saturatedFallbackZoom,
-                   let coarse = key.ancestor(levels: key.z - saturatedFallbackZoom), let coarseTile = cache(coarse) {
-                    add(coarseTile)
-                } else {
-                    add(tile)
-                }
+            if let tile = exact(key, cache) {
+                add(tile, clip: nil, &tiles)
                 continue
             }
-            var placed = false
-            for level in 1...placeholderLevels {
-                if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) {
-                    add(tile)
-                    placed = true
-                    break
-                }
+            var uncovered: [RouteTileKey] = []
+            for child in key.children {
+                if let tile = exact(child, cache) { add(tile, clip: nil, &tiles) } else { uncovered.append(child) }
             }
-            if !placed {
-                let children = key.children.compactMap(cache)
-                if children.count == 4 { children.forEach(add) }
+            // At the finest zoom a tile has no children: the ancestor stands in for all of it.
+            let children = key.children
+            guard uncovered.count > 0 || children.isEmpty, let ancestor = cachedAncestor(of: key, cache) else { continue }
+            if uncovered.count == children.count {
+                add(ancestor, clip: key, &tiles)
+            } else {
+                for child in uncovered { add(ancestor, clip: child, &tiles) }
             }
         }
-        return result
+        return order.compactMap { key in
+            tiles[key].map { RouteTileDrawItem(tile: $0, clips: clips[key] ?? nil) }
+        }
+    }
+
+    /// `key` in memory, or its z12 ancestor when `key` is saturated and that ancestor is in memory.
+    private static func exact(_ key: RouteTileKey, _ cache: (RouteTileKey) -> RouteTile?) -> RouteTile? {
+        guard let tile = cache(key) else { return nil }
+        if tile.isSaturated, key.z > saturatedFallbackZoom,
+           let coarse = key.ancestor(levels: key.z - saturatedFallbackZoom), let coarseTile = cache(coarse) {
+            return coarseTile
+        }
+        return tile
+    }
+
+    private static func cachedAncestor(of key: RouteTileKey, _ cache: (RouteTileKey) -> RouteTile?) -> RouteTile? {
+        for level in 1...placeholderLevels {
+            if let ancestor = key.ancestor(levels: level), let tile = cache(ancestor) { return tile }
+        }
+        return nil
     }
 
     private static func distance(
@@ -122,4 +158,11 @@ public enum RouteTileHitTest {
         let x = a.x + t * dx - p.x, y = a.y + t * dy - p.y
         return (x * x + y * y).squareRoot()
     }
+}
+
+/// One tile to draw: unclipped (`clips` nil), or only inside the areas of `clips` (an ancestor standing in
+/// for tiles that are not loaded yet).
+struct RouteTileDrawItem: Equatable {
+    var tile: RouteTile
+    var clips: [RouteTileKey]?
 }
