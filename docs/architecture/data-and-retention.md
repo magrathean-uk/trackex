@@ -1,0 +1,89 @@
+# Data and retention
+
+This page lists every place Trackex keeps data, how long it stays there, and how to delete it. Nothing expires on its own: your history stays until you delete it. Magrathean UK Ltd, which publishes Trackex, receives none of it. The [privacy notice](../../PRIVACY.md) covers what the app reads.
+
+## What is stored where
+
+### On the iPhone
+
+| Data | Where | How long |
+| --- | --- | --- |
+| Recorded points (phone and Watch), imported points | The app's local database, under iOS data protection | Until you delete the day, the area or the import, or delete the app |
+| The outbox (points and deletions not yet confirmed by the hub) | The same database | Until the hub confirms each batch or deletion |
+| History read back from the hub (days, routes, tiles) | A cache in the app's storage | Replaced as the hub's history changes; removed with the app |
+| Deletion records (which day, area or import you deleted) | The same database | Kept, so that a late upload or a cached reply never brings deleted points back |
+| The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked or the phone pairs again |
+| Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app |
+| Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded |
+
+Points inside a zone are dropped as they are recorded, so they are never stored.
+
+### On the Apple Watch
+
+| Data | How long |
+| --- | --- |
+| Points recorded while the iPhone was absent | Until the iPhone acknowledges the batch they were sent in |
+| Zones, received from the iPhone | Replaced each time the iPhone sends them |
+
+The Watch never uploads to the hub.
+
+### On the hub
+
+All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlite` for the Debian package; see [Configuration](../hub/configuration.md) for the others) and the files beside it.
+
+| Data | How long |
+| --- | --- |
+| Every uploaded point: time, coordinates, altitude, accuracy, speed, direction, source and an install identifier | Until you delete it |
+| Day routes, day summaries and map tiles built from the points | Rebuilt whenever a day changes; they hold nothing the points do not |
+| Deleted keys: install identifier, time and source of each deleted point, no coordinates | Kept, so the same point uploaded again is dropped |
+| Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
+| Unused invitations, hashed | Until used or expired |
+| A random secret used when rotating bearers | For the life of the database |
+| The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
+| Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |
+| Backups you make with `trackex-hub backup --out <dir>` | Wherever you put them, until you delete them |
+
+The database is not encrypted at rest. See the [security model](security-model.md).
+
+The hub's log has one line per request: the route, the status and the first 8 characters of a device id. No coordinates, bodies, tokens or codes. Where the log goes and how long it is kept depends on the install: the systemd journal, the Mac app or Docker's log driver.
+
+## Deleting data
+
+Every deletion is applied on the iPhone at once, queued in the outbox, and applied on the hub in order with the uploads ahead of it. If the hub cannot be reached, the deletion waits and is sent later; the deleted points stay hidden in the app meanwhile.
+
+### Delete one day
+
+1. Open the day from the Days tab.
+2. In the day's details, tap **Delete This Day**.
+3. Confirm with **Delete**.
+
+You can also use Settings > **Delete a day** and pick the date. The day then shows "Deleted on the hub" once the hub confirms it.
+
+### Delete the points inside an area
+
+1. Add a zone around the area (Settings > **Zones**).
+2. When Trackex asks "Remove points inside this zone?", tap **Remove**. **Keep** leaves the points stored but hidden while the zone exists.
+
+The app first reports how many points it removed on the phone and that it is waiting for the hub, then how many the hub removed. The zone also stops new points being recorded there.
+
+### Undo an import
+
+Each GPX file or Health run that stored points is listed under "Recent imports" on the import screen, with **Undo Import**. Undo removes only the points that import added, on the phone and on the hub. See [Import and export](../guides/import-and-export.md).
+
+### Delete everything
+
+1. On the hub computer, remove the hub with its data. The command depends on how you installed it; the "Delete everything" column in [Maintenance](../hub/maintenance.md#uninstall) lists each one. For a pipx install:
+
+   ```sh
+   trackex-hub setup --uninstall --delete-data
+   pipx uninstall trackex-hub
+   ```
+
+2. Delete any backups and snapshots you made with `trackex-hub backup`.
+3. Delete the Trackex app from the iPhone, and from the Apple Watch if it is still listed there.
+
+Deleting the app removes its database and cache. The Keychain copy of your zones is kept outside the app on purpose, so zones come back after a reinstall.
+
+Deleting the hub's data cannot be undone. Take a backup first if you might want the history later.
+
+If something does not work, see [Troubleshooting](../guides/troubleshooting.md).
