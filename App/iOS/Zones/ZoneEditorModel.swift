@@ -39,7 +39,11 @@ struct PurgeOffer: Equatable, Identifiable {
 @Observable
 final class ZoneEditorModel {
     static let defaultRadiusMetres: Double = 150
-    static let radiusRange = Contract.circleRadiusRange
+    /// The editor starts at 25 m (A12): a smaller circle is under phone GPS accuracy and would let points
+    /// through its edge. Zones saved earlier at 10 to 20 m stay valid (`Contract.circleRadiusRange`).
+    static let radiusRange: ClosedRange<Double> = 25...Contract.circleRadiusRange.upperBound
+    /// Slider step: 5 m keeps 25 m on the grid.
+    static let radiusStep: Double = 5
     static let polarMessage = "A zone cannot be centred beyond 84 degrees latitude, near where the map ends."
 
     private(set) var zones: [Zone] = []

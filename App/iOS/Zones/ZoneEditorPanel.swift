@@ -122,7 +122,7 @@ extension ZoneEditorView {
                     set: { model.setRadius($0) }
                 ),
                 in: ZoneEditorModel.radiusRange,
-                step: 10
+                step: ZoneEditorModel.radiusStep
             )
             .disabled(model.editsLocked)
             .frame(minHeight: MagraLayout.minimumTapTarget)
@@ -145,12 +145,22 @@ extension ZoneEditorView {
         return model.zones.first { $0.id == id }
     }
 
-    /// Cancel, Delete (an existing zone only) and Save with equal minimum targets, across where they fit,
-    /// stacked in the same order where they do not.
+    /// Cancel and Save with equal minimum targets, across where they fit, stacked in the same order where they do
+    /// not; then, apart and in the danger tint, Delete Zone for a saved zone only (N4).
     private var actions: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: MagraSpace.s) { actionButtons }
-            VStack(spacing: MagraSpace.s) { actionButtons }
+        VStack(spacing: MagraSpace.l) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: MagraSpace.s) { actionButtons }
+                VStack(spacing: MagraSpace.s) { actionButtons }
+            }
+            if let zone = existingZone {
+                Button(role: .destructive) { model.askDelete(zone) } label: {
+                    Label("Delete Zone", magra: .trash2).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
+                .disabled(model.editsLocked)
+                .accessibilityIdentifier("zones.delete")
+            }
         }
     }
 
@@ -160,13 +170,6 @@ extension ZoneEditorView {
         }
         .buttonStyle(MagraSecondaryButtonStyle())
         .accessibilityIdentifier("zones.cancel")
-        if let zone = existingZone {
-            Button { model.askDelete(zone) } label: {
-                Label("Delete", magra: .trash2).frame(maxWidth: .infinity)
-            }
-            .buttonStyle(MagraSecondaryButtonStyle())
-            .accessibilityIdentifier("zones.delete")
-        }
         Button { Task { await model.saveDraft() } } label: {
             Text("Save")
         }

@@ -195,7 +195,7 @@ struct ZoneEditorView: View {
                 } label: {
                     HStack(spacing: MagraSpace.xs) {
                         Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true)
-                        Text("Add zone here")
+                        Text("Add Zone Here")
                             .foregroundStyle(MagraColor.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }
