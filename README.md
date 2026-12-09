@@ -27,7 +27,7 @@
 
 Trackex records where you go and how fast you move, and draws all of it on one all-time map coloured by speed.
 
-- **Map**: every day you have recorded on one map, with a period filter. Zoom from a whole country down to one street.
+- **Map**: every day you have recorded on one map, coloured by speed. Zoom from a whole country down to one street.
 - **Days**: totals for the month and the year, your records, and a list of days. Open a day for its route, distance, time and a speed chart.
 - **Apple Watch**: leave the iPhone behind and the Watch keeps recording, then hands its points to the iPhone.
 - **Zones**: mark places such as home and work. Points inside a zone are removed on the device before anything is uploaded.
