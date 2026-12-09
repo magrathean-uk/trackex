@@ -223,15 +223,15 @@ struct SettingsRoot: View {
                 .accessibilityIdentifier("settings.licences")
             SettingsDivider()
             // The published pages (docs/legal/app-store-urls.md) and the NOTICE source offer.
-            SettingsRow(symbol: AboutSymbols.privacy, title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
+            SettingsRow(symbol: AboutSymbols.privacy, title: "Privacy", value: nil, external: true) { openURL(TrackexLegal.privacyURL) }
                 .accessibilityHint("Opens the privacy notice in Safari")
                 .accessibilityIdentifier("settings.privacy")
             SettingsDivider()
-            SettingsRow(symbol: AboutSymbols.support, title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
+            SettingsRow(symbol: AboutSymbols.support, title: "Support", value: nil, external: true) { openURL(TrackexLegal.supportURL) }
                 .accessibilityHint("Opens the support page in Safari")
                 .accessibilityIdentifier("settings.support")
             SettingsDivider()
-            SettingsRow(symbol: AboutSymbols.sourceCode, title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
+            SettingsRow(symbol: AboutSymbols.sourceCode, title: "Source code", value: nil, external: true) { openURL(TrackexLegal.sourceCodeURL) }
                 .accessibilityHint("Opens the source code repository in Safari")
                 .accessibilityIdentifier("settings.sourceCode")
         }
