@@ -183,7 +183,7 @@ if [ "$mode" = --live-host ]; then
   trap cleanup_host EXIT
   want_url="https://127\.0\.0\.1:$host_port"
   want_lan='"lan":false'
-  want_bind="bind = \"127.0.0.1:$host_port\""
+  want_bind="bind = \"127\\.0\\.0\\.1:$host_port\""
 else
   docker info >/dev/null 2>&1 || { echo "not ok - docker is not running (start colima)" >&2; exit 1; }
   # The container's architecture follows the package. systemd does not boot under emulation on
@@ -218,7 +218,8 @@ else
   docker cp "$deb" "$name:$pkgfile"
   want_url='https://(10|172|192)\.[0-9.]+:8443'
   want_lan='"lan":true'
-  want_bind='bind = "0.0.0.0:8443"'
+  # init binds the detected LAN address itself, not every interface.
+  want_bind='bind = "(10|172|192)\.[0-9.]+:8443"'
 
   # A: no network, so init cannot find a LAN address: the install still succeeds, nothing starts.
   network="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$name")"
@@ -246,7 +247,7 @@ wait_running || fail "hub not listening after install"
 status="$(cx trackex-hub status)"
 [[ "$status" == *"$want_lan"* ]] || fail "status lan flag: $status"
 [[ "$status" =~ \"hub_url\":\"$want_url\" ]] || fail "unexpected hub_url: $status"
-cx grep -qxF "$want_bind" /etc/trackex-hub/config.toml || fail "config does not bind $want_bind"
+cx grep -qxE "$want_bind" /etc/trackex-hub/config.toml || fail "config does not bind $want_bind"
 grep -q '"hub_url"' < <(cx trackex-hub invite) || fail "invite printed no invitation"
 grep -q '^trackex-hub [0-9]' < <(cx trackex-hub --version) || fail "--version failed"
 owners="$(cx sh -c 'find /var/lib/trackex-hub ! -user trackex-hub' )"

@@ -1,8 +1,9 @@
 # trackex hub for a public Debian install (LAN shape), installed by the trackex-hub package.
 # G's VPS keeps hub/packaging/trackex-hub.service (WireGuard address only); this unit is separate.
 # The config (/etc/trackex-hub/config.toml, written by `trackex-hub init` on first install) binds
-# 0.0.0.0 with `lan = true`, so the hub refuses every peer that is not loopback, private (RFC 1918,
-# 100.64/10), IPv6 ULA or link-local before the TLS handshake. The database, certificate, key and
+# the detected LAN address (all interfaces only for a host name given to init) with `lan = true`,
+# so the hub refuses every peer that is not loopback, private (RFC 1918, 100.64/10), IPv6 ULA or
+# link-local before the TLS handshake. The database, certificate, key and
 # pre-upgrade snapshots live in the state directory. Without a config the unit is skipped.
 [Unit]
 Description=trackex hub (LAN)
