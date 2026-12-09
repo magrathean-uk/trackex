@@ -5,9 +5,9 @@
 # publishing on a private host address is what keeps it off the internet. IPv4 (RFC 1918,
 # 100.64/10, 127/8) and IPv6 (unique local fc00::/7, ::1) are accepted, an IPv6 address with or
 # without brackets. On the first start it writes a LAN config into the volume (`init`),
-# advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address; for an IPv6
-# address the container does not hold, `init` listens on [::], which on Linux also takes the IPv4
-# connections Docker forwards. Every other command (invite, status, backup...) is passed through.
+# advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address, and listening on
+# all interfaces whatever that address is: 0.0.0.0, or [::] for an IPv6 one, which on Linux also
+# takes the IPv4 connections Docker forwards. Every other command (invite, status, backup...) is passed through.
 set -eu
 
 bin="${TRACKEX_HUB_BIN:-/usr/bin/trackex-hub}"
@@ -95,6 +95,16 @@ if [ "$1" = serve ]; then
   if [ ! -e "$config" ]; then
     "$bin" --config "$config" init --port "$port" \
       --advertise-host "${TRACKEX_ADVERTISE_HOST:-$host}"
+    # Docker forwards the published port to the container's network address, never to its
+    # loopback, so the hub always listens on all interfaces (of the family init chose). init
+    # cannot tell: a loopback advertised host is the container's own loopback to it, and it
+    # would bind only that.
+    case "$(sed -n 's/^bind = "\(.*\)"$/\1/p' "$config")" in
+      \[*) any="[::]:$port" ;;
+      *) any="0.0.0.0:$port" ;;
+    esac
+    sed "s/^bind = .*/bind = \"$any\"/" "$config" > "$config.new"
+    mv "$config.new" "$config"
   fi
 fi
 
