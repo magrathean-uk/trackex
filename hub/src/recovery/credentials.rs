@@ -10,11 +10,11 @@
 //! below the record has lost a revocation or a redemption, and admission holds. The record holds
 //! no secret, token or token hash.
 //!
-//! The record is raised under the witness lock at every admission and after every managed
-//! credential request, and is rewritten for a new identity or generation. Not covered: bearer
-//! rotation (a rollback revives the replaced bearer) and a change whose record raise did not
-//! happen before the rollback (an offline `revoke` with the hub stopped is raised at its next
-//! start).
+//! The record is raised under the witness lock at every admission, after every managed
+//! pairing or credential request and after a managed `revoke` command, and is rewritten for a new
+//! identity or generation. Not covered: bearer rotation (a rollback revives the replaced bearer),
+//! a rollback inside the moment between a credential commit and its record raise, and an
+//! authority root restored together with the database.
 
 use super::TrustedHead;
 use rusqlite::Connection;

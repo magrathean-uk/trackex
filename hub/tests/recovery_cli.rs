@@ -55,6 +55,12 @@ fn managed_revocation_works_while_the_hub_serves() {
     drop(lock);
     fixture.run(&["devices"]).unwrap();
     fixture.run(&["revoke", "phone"]).unwrap();
+    // HUB-03: the revocation raised the independent credential record outside the volume.
+    let record: serde_json::Value = serde_json::from_slice(
+        &fs::read(authority.join(hub::recovery::credentials::FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["retired"], 1);
 }
 
 #[test]

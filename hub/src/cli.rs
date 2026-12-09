@@ -452,7 +452,13 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
                 )?),
             };
             match &invocation.command {
-                Command::Revoke { device_id } => revoke(&config, device_id),
+                Command::Revoke { device_id } => {
+                    revoke(&config, device_id)?;
+                    if let (Some(recovery), Some(lock)) = (&config.recovery, &_lock) {
+                        raise_credentials(&config, recovery, lock);
+                    }
+                    Ok(())
+                }
                 _ => devices(&config),
             }
         }
@@ -1592,6 +1598,37 @@ fn lock_grants(
                 )));
             }
         }
+    }
+}
+
+/// Raises a managed hub's independent credential record after a revocation, under the lock the
+/// revocation took ([`crate::recovery::credentials`]). A failure only warns: the revocation stands
+/// and the hub raises the record when it next admits a request.
+fn raise_credentials(config: &Config, recovery: &crate::config::RecoveryConfig, lock: &GrantLock) {
+    let result = (|| -> Result<(), String> {
+        let mut conn = open_existing(&config.database).map_err(|e| e.0)?;
+        let owned;
+        let witness = match lock {
+            GrantLock::Witness { _held } => _held,
+            _ => {
+                owned = crate::recovery::witness::Witness::lock(
+                    &recovery.authority,
+                    &recovery.journal,
+                    &conn,
+                )
+                .and_then(|witness| witness.with_records(&recovery.deltas))
+                .map_err(|e| e.to_string())?;
+                &owned
+            }
+        };
+        let head = witness.read(&mut conn).map_err(|e| e.to_string())?;
+        crate::recovery::credentials::check(&recovery.authority, &conn, &head)
+    })();
+    if let Err(error) = result {
+        eprintln!(
+            "trackex-hub: credential record not raised ({error}); the hub raises it when it next \
+             admits a request"
+        );
     }
 }
 
