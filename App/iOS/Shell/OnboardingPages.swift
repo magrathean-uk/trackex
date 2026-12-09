@@ -237,8 +237,10 @@ struct OnboardingFeatureList: View {
                         .foregroundStyle(MagraColor.text)
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
+                    // One column width for every glyph, so the three lines start at the same edge.
                     Image(systemName: fact.symbol)
                         .foregroundStyle(MagraColor.text2)
+                        .frame(minWidth: MagraSpace.xl)
                         .accessibilityHidden(true)
                 }
             }
