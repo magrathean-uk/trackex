@@ -5,8 +5,8 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -146,16 +146,14 @@ fn failing() -> Result<(), String> {
     Err("injected credential record failure".into())
 }
 
-static PAUSE: Mutex<()> = Mutex::new(());
 static PAUSED: AtomicBool = AtomicBool::new(false);
+static RELEASED: AtomicBool = AtomicBool::new(false);
 
 fn paused() -> Result<(), String> {
     PAUSED.store(true, Ordering::SeqCst);
-    drop(
-        PAUSE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    );
+    while !RELEASED.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(())
 }
 
@@ -202,7 +200,6 @@ async fn credential_record_failures_and_cancellation() {
 
     // A revocation cancelled while its record write is pending keeps the witness lock until
     // that write ends, so no other writer runs beside it.
-    let pause = PAUSE.lock().unwrap();
     set_hook(Some(paused));
     let request = tokio::spawn({
         let hub = hub.clone();
@@ -226,7 +223,7 @@ async fn credential_record_failures_and_cancellation() {
         .is_err(),
         "the witness lock was released before the credential record was written"
     );
-    drop(pause);
+    RELEASED.store(true, Ordering::SeqCst);
     let deadline = Instant::now() + Duration::from_secs(20);
     let witness = loop {
         if let Ok(witness) = Witness::lock(

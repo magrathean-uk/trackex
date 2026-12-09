@@ -25,9 +25,13 @@ use std::sync::{Mutex, PoisonError};
 /// File name in the authority root.
 pub const FILE: &str = "credentials.json";
 
-/// Test hook run just before the record is written; an error stands for a failed write.
+/// A test hook run just before the record is written; an error stands for a failed write.
 #[doc(hidden)]
-pub static BEFORE_WRITE: Mutex<Option<fn() -> Result<(), String>>> = Mutex::new(None);
+pub type WriteHook = fn() -> Result<(), String>;
+
+/// The installed [`WriteHook`], if any.
+#[doc(hidden)]
+pub static BEFORE_WRITE: Mutex<Option<WriteHook>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
