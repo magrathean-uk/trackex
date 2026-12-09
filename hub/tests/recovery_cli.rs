@@ -53,6 +53,22 @@ fn managed_devices_and_revocation_take_the_database_lock() {
     fixture.run(&["revoke", "phone"]).unwrap();
 }
 
+#[test]
+fn serve_and_migrate_require_recovery_config_for_an_enrolled_database() {
+    let fixture = ManagedConfig::new();
+    fixture.write_unmanaged_config();
+    // The invalid identity gives the old serving path an immediate, unrelated startup error.
+    let (certificate, _) = hub::tls::paths_for(&fixture.database);
+    fs::write(&certificate, "invalid identity").unwrap();
+    let results = ["migrate", "serve"].map(|command| fixture.run(&[command]));
+    assert!(
+        results.iter().all(|result| result
+            .as_ref()
+            .is_err_and(|error| error.0.contains("requires a [recovery] section"))),
+        "{results:?}"
+    );
+}
+
 struct ManagedConfig {
     _temp: Scratch,
     config: PathBuf,
@@ -83,6 +99,15 @@ impl ManagedConfig {
             config,
             database,
         }
+    }
+
+    fn write_unmanaged_config(&self) {
+        let database = &self.database;
+        fs::write(
+            &self.config,
+            format!("bind = '127.0.0.1:0'\ndatabase = {database:?}\n"),
+        )
+        .unwrap();
     }
 
     fn run(&self, command: &[&str]) -> Result<(), cli::CliError> {

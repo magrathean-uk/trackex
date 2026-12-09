@@ -706,6 +706,38 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
     Ok(conn)
 }
 
+/// Under the database lock, check an existing file without creating or migrating it.
+fn require_unenrolled_database(database: &Path) -> Result<(), CliError> {
+    match std::fs::metadata(database) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+                        WHERE type = 'table' AND name = 'recovery_state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_table
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.recovery_state)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(CliError(
+            "enrolled database requires a [recovery] section in the hub config".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
 /// migrates, so a hub never changes the schema under another hub (an advisory `flock`, released
 /// when the process exits however it ends). Two files are locked, the outer one first:
@@ -1463,6 +1495,7 @@ pub const PRE_UPGRADE_KEPT: usize = 3;
 fn migrate(config: &Config) -> Result<(), CliError> {
     check_private_state(&config.database)?;
     let _lock = lock_database(&config.database)?;
+    require_unenrolled_database(&config.database)?;
     let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
@@ -1990,6 +2023,9 @@ fn serve(config: &Config) -> Result<(), CliError> {
         eprintln!("trackex-hub: {warning}");
     }
     let _lock = lock_database(&config.database)?;
+    if config.recovery.is_none() {
+        require_unenrolled_database(&config.database)?;
+    }
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
