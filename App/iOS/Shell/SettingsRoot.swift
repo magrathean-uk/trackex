@@ -231,7 +231,9 @@ struct SettingsRoot: View {
                 .accessibilityHint("Opens the support page in Safari")
                 .accessibilityIdentifier("settings.support")
             SettingsDivider()
-            SettingsRow(symbol: AboutSymbols.sourceCode, title: "Source code", value: nil, external: true) { openURL(TrackexLegal.sourceCodeURL) }
+            SettingsRow(symbol: AboutSymbols.sourceCode, title: "Source code", value: nil, external: true) {
+                openURL(TrackexLegal.sourceCodeURL)
+            }
                 .accessibilityHint("Opens the source code repository in Safari")
                 .accessibilityIdentifier("settings.sourceCode")
         }
