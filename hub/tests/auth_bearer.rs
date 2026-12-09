@@ -390,6 +390,55 @@ async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successo
 }
 
 #[tokio::test]
+async fn rotation_upgrades_a_legacy_grace_pair_without_repairing() {
+    let hub = Hub::start("rotate-upgrade").await;
+    let (id, original) = hub.pair().await;
+    let secret = [42_u8; 32];
+    let original_hash = token::sha256(original.as_bytes());
+    let mut legacy_input = format!("trackex-hub rotate v1\0{id}\0").into_bytes();
+    legacy_input.extend_from_slice(&original_hash);
+    let legacy = token::base64url(&token::hmac_sha256(&secret, &legacy_input));
+    let conn = hub.db();
+    conn.execute(
+        "INSERT INTO hub_secret (id, secret) VALUES (1, ?1)",
+        [&secret[..]],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE devices SET bearer_hash = ?1, previous_bearer_hash = ?2,
+            previous_valid_until_ms = ?3 WHERE device_id = ?4",
+        rusqlite::params![
+            &token::sha256(legacy.as_bytes())[..],
+            &original_hash[..],
+            T0 + DAY,
+            id
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    assert_eq!(hub.probe(&legacy).await, 404);
+    let legacy_retry = hub.rotate(&original).await;
+    assert_eq!(legacy_retry.status, 200);
+    assert!(
+        legacy_retry.field("token") == legacy,
+        "the issued successor changed"
+    );
+
+    let rotated = hub.rotate(&legacy).await;
+    assert_eq!(rotated.status, 200);
+    let raw_input = format!("trackex-hub rotate v2\0{id}\0{legacy}");
+    let expected = token::base64url(&token::hmac_sha256(&secret, raw_input.as_bytes()));
+    assert!(
+        rotated.field("token") == expected,
+        "rotation did not use the raw bearer"
+    );
+    assert_eq!(hub.probe(&expected).await, 404);
+    assert!(hub.rotate(&legacy).await.field("token") == expected);
+    assert_eq!(hub.probe(&original).await, 401);
+}
+
+#[tokio::test]
 async fn auth_grace_never_outlives_the_pairing_deadline() {
     let hub = Hub::start("grace-cap").await;
     let (_, previous) = hub.pair().await;

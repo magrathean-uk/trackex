@@ -347,12 +347,6 @@ fn parse_pair(bytes: &[u8]) -> Result<PairRequest, ApiError> {
     Ok(request)
 }
 
-fn derive_successor(secret: &[u8], device_id: &str, replaced_hash: &[u8]) -> (String, [u8; 32]) {
-    let successor = token::rotation_successor(secret, device_id, replaced_hash);
-    let hash = token::sha256(successor.as_bytes());
-    (successor, hash)
-}
-
 /// `POST /v1/device/rotate`: issues the successor bearer (see `store::auth::rotate_bearer`).
 pub async fn rotate(
     State(state): State<ApiState>,
@@ -363,7 +357,7 @@ pub async fn rotate(
     if !body_is_empty(&headers, body).await {
         return Err(ApiError::invalid_body("rotate takes no body"));
     }
-    let hash = token::sha256(device.token.as_bytes());
+    let bearer = device.token.clone();
     let before = match device.kind {
         BearerKind::Current { expires_ms } => Some(expires_ms),
         BearerKind::Grace => None,
@@ -372,14 +366,7 @@ pub async fn rotate(
     let fresh = token::random_bytes::<32>();
     let rotation = state
         .with_store(move |store| {
-            store_auth::rotate_bearer(
-                store.conn_mut(),
-                &hash,
-                before,
-                &*clock,
-                &fresh,
-                &derive_successor,
-            )
+            store_auth::rotate_bearer(store.conn_mut(), &bearer, before, &*clock, &fresh)
         })
         .await?;
     let credential = match rotation {

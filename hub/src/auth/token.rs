@@ -6,9 +6,6 @@ use sha2::{Digest, Sha256};
 /// Bytes of randomness in a bearer or invitation code (43 base64url characters).
 const SECRET_BYTES: usize = 32;
 
-/// Domain separation for rotation successors.
-const ROTATION_LABEL: &[u8] = b"trackex-hub rotate v1";
-
 /// Fills `buf` from the operating system's secure random generator (through rustls' ring
 /// provider, which the TLS listener uses anyway).
 ///
@@ -103,17 +100,31 @@ pub fn new_uuid() -> String {
     )
 }
 
-/// The bearer that replaces the bearer hashing to `replaced_hash` on `device_id`.
+/// The bearer that replaces the presented bearer on `device_id`.
 ///
 /// Deterministic, so a rotation retried with the replaced bearer returns the same successor
-/// although the hub stores only hashes; unpredictable without the hub secret.
-pub fn rotation_successor(secret: &[u8], device_id: &str, replaced_hash: &[u8]) -> String {
-    let mut message = Vec::with_capacity(ROTATION_LABEL.len() + device_id.len() + 34);
-    message.extend_from_slice(ROTATION_LABEL);
+/// although a database copy contains neither the replaced bearer nor its successor.
+pub fn rotation_successor(secret: &[u8], device_id: &str, replaced: &str) -> String {
+    successor(
+        b"trackex-hub rotate v2",
+        secret,
+        device_id,
+        replaced.as_bytes(),
+    )
+}
+
+/// Reproduce a successor issued by an older hub, for a grace retry only.
+pub(crate) fn legacy_rotation_successor(secret: &[u8], device_id: &str, hash: &[u8]) -> String {
+    successor(b"trackex-hub rotate v1", secret, device_id, hash)
+}
+
+fn successor(label: &[u8], secret: &[u8], device_id: &str, replaced: &[u8]) -> String {
+    let mut message = Vec::with_capacity(label.len() + device_id.len() + replaced.len() + 2);
+    message.extend_from_slice(label);
     message.push(0);
     message.extend_from_slice(device_id.as_bytes());
     message.push(0);
-    message.extend_from_slice(replaced_hash);
+    message.extend_from_slice(replaced);
     base64url(&hmac_sha256(secret, &message))
 }
 
@@ -189,10 +200,10 @@ mod tests {
 
     #[test]
     fn successor_is_deterministic_and_keyed() {
-        let a = rotation_successor(b"k1", "dev", b"hash");
-        assert_eq!(a, rotation_successor(b"k1", "dev", b"hash"));
-        assert_ne!(a, rotation_successor(b"k2", "dev", b"hash"));
-        assert_ne!(a, rotation_successor(b"k1", "dev", b"other"));
+        let a = rotation_successor(b"k1", "dev", "bearer");
+        assert_eq!(a, rotation_successor(b"k1", "dev", "bearer"));
+        assert_ne!(a, rotation_successor(b"k2", "dev", "bearer"));
+        assert_ne!(a, rotation_successor(b"k1", "dev", "other"));
         assert!(is_bearer_shaped(&a));
     }
 
