@@ -80,6 +80,9 @@ public struct TrackingPipeline: Sendable {
     public static let stayRadiusMetres: Double = Contract.visitRadiusMetres
     /// The smallest step between two output timestamps (the wire carries milliseconds).
     static let timestampStep: TimeInterval = 0.001
+    /// A fix stamped this much before the previous fix, and before the last output, means the system clock
+    /// was set back (Core Location delivers fixes in order; a late one is only seconds behind).
+    static let clockRollbackSeconds: TimeInterval = 10
 
     public private(set) var spacing: PointSpacing
     public private(set) var isStationary = false
@@ -92,6 +95,8 @@ public struct TrackingPipeline: Sendable {
     private var references = SpeedReferences()
     /// The timestamp of the previous fix of any accuracy, for the `gap` wake.
     private var previousFixTime: Date?
+    /// The timestamp of the previous sample handled, in arrival order, to spot a clock set back.
+    private var previousSampleTime: Date?
     /// The timestamp of the last emitted point or marker.
     private var lastOutput: Date?
     /// The time and speed of the last emitted fix point (not a marker), the plausibility reference for
@@ -191,8 +196,13 @@ public struct TrackingPipeline: Sendable {
     }
 
     private mutating func handleSample(_ sample: LocationSample, zones: ZoneSet) -> TrackingStep {
-        var step = TrackingStep(diagnostics: fixDiagnostics(sample))
+        var step = TrackingStep()
         let usable = Self.isUsable(sample)
+        if clockWasSetBack(by: sample) {
+            step.points = rebaseAfterClockRollback(at: sample, diagnostics: &step.diagnostics)
+        }
+        step.diagnostics += fixDiagnostics(sample)
+        previousSampleTime = sample.timestamp
         var point = Self.point(from: sample)
         let inside = usable && zones.contains(point)
         if let open = stay,
@@ -204,6 +214,8 @@ public struct TrackingPipeline: Sendable {
         point.speed = speed ?? 0
 
         if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside) }
+        let carried = step.points
+        step.points = []
         if inside {
             step.points = enterZone(point)
             step.sleepZones = zones.circles.filter { ZoneSet(circles: [$0]).contains(point) }
@@ -216,7 +228,34 @@ public struct TrackingPipeline: Sendable {
                   spacing.accept(point), emit(point) {
             step.points = [point]
         }
+        step.points = carried + step.points
         return step
+    }
+
+    /// The fix is stamped well before the previous fix and before the last output: the clock went back.
+    private func clockWasSetBack(by sample: LocationSample) -> Bool {
+        guard let previous = previousSampleTime, let last = lastOutput else { return false }
+        return sample.timestamp < previous.addingTimeInterval(-Self.clockRollbackSeconds) && sample.timestamp < last
+    }
+
+    /// Starts a new segment on the new timeline: an open stay ends at its last sighting on the old one, and
+    /// every time reference (output order, spacing, speed, gap) is dropped, so the fixes that follow are
+    /// ordered among themselves instead of being compared with times that have not come round again.
+    private mutating func rebaseAfterClockRollback(
+        at sample: LocationSample, diagnostics: inout [DiagnosticsEvent]
+    ) -> [Point] {
+        var points: [Point] = []
+        if let open = stay {
+            points.append(closeStay(at: max(open.arrivedAt, stayLastSeen ?? open.arrivedAt)))
+            if isStationary { pendingArrival = sample.timestamp }
+        }
+        lastOutput = nil
+        lastPointSpeed = nil
+        previousFixTime = nil
+        references = SpeedReferences()
+        spacing = PointSpacing()
+        diagnostics.append(Self.session("clock_set_back", at: sample.timestamp))
+        return points
     }
 
     /// The `running` and `gap` lines a fix causes.
@@ -330,47 +369,5 @@ public struct TrackingPipeline: Sendable {
     /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
     private func speed(of sample: LocationSample) -> Double? {
         sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample, previous: lastPointSpeed)
-    }
-
-    static func isUsable(_ sample: LocationSample) -> Bool {
-        sample.horizontalAccuracy >= 0 && sample.horizontalAccuracy <= PointSpacing.maximumAccuracyMetres
-    }
-
-    static func point(from sample: LocationSample) -> Point {
-        Point(
-            timestamp: sample.timestamp, utcOffsetMinutes: sample.utcOffsetMinutes,
-            latitude: sample.latitude, longitude: sample.longitude, altitude: sample.altitude,
-            horizontalAccuracy: sample.horizontalAccuracy, speed: sample.speed, course: sample.course,
-            source: .phone)
-    }
-
-    static func session(_ state: String, at time: Date) -> DiagnosticsEvent {
-        DiagnosticsEvent(time: time, kind: .session, fields: ["state": .string(state)])
-    }
-
-    static func wake(_ trigger: WakeTrigger, at time: Date) -> DiagnosticsEvent {
-        DiagnosticsEvent(time: time, kind: .wake, fields: wakeFields(trigger))
-    }
-
-    static func wakeFields(_ trigger: WakeTrigger) -> [String: DiagnosticsValue] {
-        ["trigger": .string(trigger.rawValue)]
-    }
-
-    static func name(of block: LocationBlock) -> String {
-        switch block {
-        case .denied: "denied"
-        case .reducedAccuracy: "reduced_accuracy"
-        case .unavailable: "unavailable"
-        }
-    }
-
-    static func name(of authorization: LocationAuthorization) -> String {
-        switch authorization {
-        case .notDetermined: "not_determined"
-        case .denied: "denied"
-        case .whenInUse: "when_in_use"
-        case .always: "always"
-        case .reducedAccuracy: "reduced_accuracy"
-        }
     }
 }

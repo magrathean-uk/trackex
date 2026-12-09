@@ -248,10 +248,12 @@ extension PhoneStore {
                   AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = p.id)
                 """, arguments: [position.identity, Int64(position.generation), Int64(position.revision), batch, cutoffMs])
             if db.changesCount > 0 {
-                // Older rows form their own held batch; they must not prevent eligible input from sending.
+                // Older rows form their own held batch; they must not prevent eligible input from sending. A row an area
+                // delete holds back stays put: unbatched it would never be formed into a batch again.
                 try db.execute(sql: """
                     UPDATE pending_upload SET batch_id = NULL WHERE batch_id = ?
                     AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = pending_upload.point_id)
+                    AND \(PhoneStore.notHeld)
                     """, arguments: [batch])
             }
         }
