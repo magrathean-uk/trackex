@@ -2,7 +2,7 @@
 
 The hub answers only private addresses, so your phone reaches it from outside your home through a VPN that puts the phone on your home network. Trackex has no relay of its own. The two good ways are Tailscale (easiest) and WireGuard (no third party).
 
-Without a VPN nothing is lost: the phone keeps its points and uploads them the next time it is home.
+Without a VPN nothing is lost: the phone keeps its points and uploads them the next time it is home. Trackex says **Cannot reach your hub. Check your VPN.** when points have waited ten minutes.
 
 ## Never put a proxy in front of the hub
 
@@ -37,3 +37,7 @@ Run a WireGuard server at home: many routers have one built in (OpenWrt, UniFi, 
 The hub sees the phone's tunnel address or your router's LAN address, both private, so no hub change is needed for a pipx, Debian or Docker hub. A Mac hub's `.local` name does not resolve through WireGuard: give the Mac a fixed LAN address (a DHCP reservation), set `advertise_host` to it as in the Tailscale steps above, and pair again.
 
 Only open WireGuard's own UDP port on your router. Never the hub's.
+
+## If it does not work
+
+With the VPN on, the phone must reach the hub's address exactly as it paired. Check from the phone with **Settings > Hub > Test Connection**, then see [troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub).

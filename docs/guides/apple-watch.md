@@ -1,0 +1,75 @@
+# Apple Watch
+
+The Watch app keeps recording when you leave your iPhone behind. It hands what it recorded to your iPhone, and the iPhone uploads it to your hub. You need the iPhone app first; the Watch app comes with it and needs the paired iPhone.
+
+## What it does
+
+- **Armed.** You turn tracking on once on the Watch. From then on it is armed: it holds a background location session, and records nothing while your phone is with you.
+- **Takeover.** If your phone has been silent for a few minutes (the default is five) and the Watch is moving, the Watch asks the phone whether it is near. If the phone answers that it is far away, or does not answer within 30 seconds while the Watch is still moving, the Watch starts recording by itself. You press nothing. Inside a zone it waits instead, and takes over when you leave.
+- **Handover.** The Watch keeps its points until the iPhone confirms it has saved them, then the iPhone uploads them like its own. When the phone is back in touch, the Watch passes them over.
+- **No double counting.** If the phone and the Watch both recorded the same stretch, the hub hides a Watch point that lies within 120 seconds of a phone point, so a walk you made with both is counted once.
+- **Zones.** Inside a [zone](zones-and-privacy.md) the Watch sleeps and records nothing.
+
+Armed, the Watch app holds a location session so that it can take over. While that session runs, watchOS shows the Trackex icon at the top of the watch face. That is the system's own indicator that an app is using your location in the background. **Stop** on the Watch ends the session and the icon goes.
+
+## Turn tracking on
+
+1. Open Trackex on the Watch.
+2. Choose **Turn On Tracking**.
+3. The first time, allow location, and allow notifications so that Trackex can tell you if tracking stops. Choose Always for location and keep Precise Location on, as on the phone.
+
+The screen now shows **Armed**. Tapping the complication does the same as the button.
+
+If the Watch cannot record, the first caption line says what to fix: **Allow location in Settings**, **Choose Always for background tracking** or **Turn on Precise Location**.
+
+## The screen
+
+One state word, a glyph, two caption lines and one button.
+
+| Word | Meaning | Button |
+| --- | --- | --- |
+| **Not armed** | Tracking is off | **Turn On Tracking** |
+| **Armed** | Waiting. The phone is with you, or silent while you are still | **Stop** |
+| **Tracking** | The Watch is recording | **Stop** |
+| **In a zone** | Inside a zone: resting | **Stop** |
+| **Stopped** | You pressed Stop | **Turn On Tracking** |
+| **Re-arm** | The Watch restarted and is not tracking | **Re-arm** |
+| **Location off**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
+
+The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **No word from phone** (the Watch is not recording, and the phone may be in the next room). It can also say **Notifications off**.
+
+The second line is the handover: **312 waiting · last 10:42**, **All handed over · 10:42** or **Never handed over**.
+
+## After the Watch restarts
+
+After a restart the Watch is not tracking until you re-arm it, and re-arming needs the app opened once.
+
+1. After a restart, open Trackex on the Watch once.
+2. The screen shows **Re-arm**. Choose **Re-arm**. The state goes back to **Armed**.
+
+Trackex sends a notification after a restart that says so (the iPhone app's Watch page says: *The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm.*). Tapping it, or the complication, also re-arms. Until then the complication reads **Re-arm** and **Tap to restore tracking**.
+
+## Stopping
+
+Choose **Stop** on the Watch. The Watch stops recording and the icon at the top of the watch face goes. Choose **Turn On Tracking** when you want it again. Sample data ([sample-data.md](sample-data.md)) needs the Watch stopped first.
+
+## The complication
+
+Add the Trackex complication to your watch face to see the state at a glance and to tap into the app. It shows the glyph, and the state word or the number of waiting points. It comes in circular, corner, rectangular and inline shapes.
+
+## On the iPhone
+
+**Settings > Watch** shows:
+
+| Row | Meaning |
+| --- | --- |
+| **State** | What the Watch last reported, marked **last known** if a tracking Watch has been silent for long |
+| **Last report** | When it reported |
+| **Last heard from watch** | When the phone last heard from it |
+| **Sent, not yet saved** | How many batches the Watch has sent that the phone has not saved. Recent points may still be on the Watch |
+
+A line in amber says **No word from the watch for N hours. It may not be tracking.** if a Watch that was recording has been silent for a long time. **Settings** also shows the Watch's state in the **Tracking** group.
+
+## If it does not work
+
+See [troubleshooting.md](troubleshooting.md#the-apple-watch).
