@@ -455,6 +455,8 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
 pub(crate) struct DeleteEffects {
     pub removed: Vec<crate::recovery::PointKey>,
     pub suppressed: Vec<crate::recovery::PointKey>,
+    /// Area purges only: the `purged_run` rows this purge added.
+    pub purged_runs: Vec<crate::recovery::PurgedRun>,
     flags: BTreeMap<crate::recovery::PointKey, crate::recovery::UndoFlag>,
 }
 
@@ -504,7 +506,13 @@ fn apply_tx(
              ON CONFLICT DO NOTHING",
         )?;
         for (device, from, to) in &plan.purged {
-            run.execute(params![device, from, to])?;
+            if run.execute(params![device, from, to])? == 1 {
+                effects.purged_runs.push(crate::recovery::PurgedRun {
+                    device_id: device.clone(),
+                    from_ms: *from,
+                    to_ms: *to,
+                });
+            }
         }
     }
     if let Target::Area(c) = target {

@@ -141,6 +141,7 @@ fn replay_is_atomic_and_preserves_later_input() {
                     new_break: true,
                     new_keep: true,
                 }],
+                purged_runs: Vec::new(),
             },
         },
         Revision {
@@ -404,4 +405,116 @@ fn witnessed_replay_consumes_writer_receipts_and_private_deltas() {
         )
         .is_err()
     );
+}
+
+/// Issue #270 under managed recovery: an area purge records the time span of each removed run
+/// (`purged_run`), and replay applies receipts rather than the purge, so the area receipt carries
+/// those runs. A hub restored from a snapshot taken before the purge must still break an edge
+/// between two late Watch fixes that lie outside the circle but inside the purged run (the
+/// tombstones lie outside the pair, so only the run can break it).
+#[test]
+fn witnessed_replay_keeps_purged_runs_of_an_area_receipt() {
+    use hub::{
+        api::delete::Circle,
+        geo::day::{cached_lines, rebuild_day},
+    };
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-purged-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    fs::create_dir(&root.0).unwrap();
+    let root_path = fs::canonicalize(&root.0).unwrap();
+    let (authority, journal_dir, out, deltas) = (
+        root_path.join("authority"),
+        root_path.join("journal"),
+        root_path.join("out"),
+        root_path.join("deltas"),
+    );
+    for dir in [&authority, &journal_dir, &out, &deltas] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    const T0: i64 = 1_781_479_800_000;
+    // Metres east of (50, 10) along the parallel; the circle is centred on x = 0.
+    let lon = |x: f64| 10.0 + (x / (6_371_008.8 * 50f64.to_radians().cos())).to_degrees();
+    let watch = |ts_ms: i64, x: f64| NewPoint {
+        device_id: "watch-a".into(),
+        ts_ms,
+        lat: 50.0,
+        lon: lon(x),
+        horizontal_accuracy: 5.,
+        speed: 3.,
+        course: -1.,
+        source: Source::Watch,
+        import_run: None,
+        ..point(0)
+    };
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate(&mut db).unwrap();
+    let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
+    witness.enrol_fresh(&mut db, true).unwrap();
+    witness
+        .accept_input(
+            &mut db,
+            &deltas,
+            "input-1",
+            &[
+                watch(T0, -300.),
+                watch(T0 + 10_000, -20.),
+                watch(T0 + 12_000, 20.),
+                watch(T0 + 20_000, 300.),
+            ],
+        )
+        .unwrap();
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
+    let circle = Circle {
+        lat: 50.0,
+        lon: 10.0,
+        radius_m: 100.,
+    };
+    let receipt = witness.delete_area(&mut db, "area-1", &circle).unwrap();
+    assert_eq!(receipt.removed.len(), 2);
+    let runs = |conn: &Connection| -> Vec<(String, i64, i64)> {
+        conn.prepare("SELECT device_id, from_ms, to_ms FROM purged_run ORDER BY 1, 2, 3")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let expected = vec![("watch-a".to_owned(), T0 + 10_000, T0 + 12_000)];
+    assert_eq!(runs(&db), expected);
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good").unwrap();
+    let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+    assert_eq!(runs(&copy), expected);
+    drop(copy);
+
+    let ticket = witness
+        .prepare_activation(&mut db, &staged.join("staged.sqlite"))
+        .unwrap();
+    db = witness.publish_activation(db, ticket).unwrap();
+    assert_eq!(runs(&db), expected);
+    witness
+        .accept_input(
+            &mut db,
+            &deltas,
+            "input-2",
+            &[watch(T0 + 11_000, -150.), watch(T0 + 11_500, 150.)],
+        )
+        .unwrap();
+    let day = hub::store::points::day_key(T0, 0);
+    rebuild_day(&db, &day).unwrap();
+    for level in 0..4u8 {
+        let (lines, _) = cached_lines(&db, &day, level).unwrap();
+        for line in lines {
+            for edge in line.coordinates.windows(2) {
+                assert!(
+                    (edge[0][0] - 10.0).signum() == (edge[1][0] - 10.0).signum(),
+                    "level {level}: an edge crosses the purged circle: {edge:?}"
+                );
+            }
+        }
+    }
 }
