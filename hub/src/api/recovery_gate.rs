@@ -110,13 +110,10 @@ impl RecoveryGate {
     /// The caller holds both guards for the database step, and releases them before building.
     pub(super) async fn admit_warmer(&self) -> Result<(Witness, OwnedMutexGuard<()>), ApiError> {
         let serial = Arc::clone(&self.inner.serial).lock_owned().await;
-        let (_, witness) = self.verify(false).await.map_err(|_| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "history_unavailable",
-                "history recovery proof is unavailable",
-            )
-        })?;
+        let (_, witness) = self
+            .verify(false)
+            .await
+            .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
         Ok((witness, serial))
     }
 
@@ -476,16 +473,16 @@ pub(crate) fn is_history_mutation(method: &Method, path: &str) -> bool {
                 .is_some_and(|tail| !tail.is_empty() && !tail.contains('/')))
 }
 
-fn held(message: &'static str) -> Response {
-    let mut response = (
+fn history_unavailable(message: &'static str) -> ApiError {
+    ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        axum::Json(serde_json::json!({"error":{"code":"history_unavailable","message":message}})),
+        "history_unavailable",
+        message,
     )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+}
+
+fn held(message: &'static str) -> Response {
+    history_unavailable(message).into_response()
 }
 
 fn changed() -> Response {
@@ -608,8 +605,8 @@ pub(crate) async fn admit_request(
     if is_pair || is_mutation || credential_action.is_some() {
         // Refuse an unrecognised bearer before buffering its body. Check again after acquiring
         // the serial lock because the grant or the authority may change during the read.
-        if let Err(response) = pre_admit(&gate, &api, request.headers(), is_pair).await {
-            return response;
+        if let Err(error) = pre_admit(&gate, &api, request.headers(), is_pair).await {
+            return error.into_response();
         }
         if is_pair {
             let (parts, body) = request.into_parts();
@@ -637,7 +634,7 @@ pub(crate) async fn admit_request(
     let _serial = gate.inner.serial.lock().await;
     let database = match pre_admit(&gate, &api, request.headers(), is_pair).await {
         Ok(database) => database,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
     if let Some(bytes) = pair_bytes {
         // Refuse an unknown, used or expired invitation before a cold proof can run.
@@ -746,22 +743,23 @@ async fn pre_admit(
     api: &ApiState,
     headers: &HeaderMap,
     is_pair: bool,
-) -> Result<PathBuf, Response> {
+) -> Result<PathBuf, ApiError> {
     // Only a recognised bearer can ask the gate to settle an interrupted revision.
     let database = gate
         .preflight(!is_pair)
         .await
-        .map_err(|_| held("history recovery proof is unavailable"))?;
+        .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
     if value(headers, RECOVERY_OPT_IN) != Some("1") {
-        return Err(held("client has not opted in to recovery-aware history"));
+        return Err(history_unavailable(
+            "client has not opted in to recovery-aware history",
+        ));
     }
     if !is_pair {
-        let bearer = crate::auth::bearer_from(headers)
-            .ok_or_else(|| ApiError::unauthorized().into_response())?;
+        let bearer = crate::auth::bearer_from(headers).ok_or_else(ApiError::unauthorized)?;
         match gate.recognises(database.clone(), bearer, api.clock()).await {
             Some(true) => {}
-            Some(false) => return Err(ApiError::unauthorized().into_response()),
-            None => return Err(held("history recovery proof is unavailable")),
+            Some(false) => return Err(ApiError::unauthorized()),
+            None => return Err(history_unavailable("history recovery proof is unavailable")),
         }
     }
     Ok(database)
