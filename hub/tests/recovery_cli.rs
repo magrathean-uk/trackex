@@ -27,6 +27,75 @@ fn recovery(config: &Path, command: &[&Path]) -> Result<(), cli::CliError> {
 }
 
 #[test]
+fn managed_devices_and_revocation_take_the_database_lock() {
+    let fixture = ManagedConfig::new();
+    let conn = Connection::open(&fixture.database).unwrap();
+    let bearer = hub::auth::token::sha256(b"synthetic bearer");
+    conn.execute(
+        "INSERT INTO devices (device_id, name, bearer_hash, created_ms, expires_ms, max_expires_ms)
+         VALUES ('phone', 'Synthetic phone', ?1, 0, 100, 200)",
+        [&bearer[..]],
+    )
+    .unwrap();
+    let lock = cli::lock_database(&fixture.database).unwrap();
+    for command in [&["devices"][..], &["revoke", "phone"][..]] {
+        let error = fixture.run(command).unwrap_err().0;
+        assert!(
+            error.contains("in use by another trackex-hub process"),
+            "{error}"
+        );
+    }
+    assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    drop(lock);
+    fixture.run(&["devices"]).unwrap();
+    fixture.run(&["revoke", "phone"]).unwrap();
+    assert!(!hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    fixture.run(&["revoke", "phone"]).unwrap();
+}
+
+struct ManagedConfig {
+    _temp: Scratch,
+    config: PathBuf,
+    database: PathBuf,
+}
+
+impl ManagedConfig {
+    fn new() -> Self {
+        let temp = Scratch(std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "trackex-recovery-config-{}",
+            hub::auth::token::new_uuid()
+        )));
+        let root = &temp.0;
+        let authority = root.join("authority");
+        let journal = root.join("journal");
+        let deltas = root.join("deltas");
+        for path in [root, &authority, &journal, &deltas] {
+            fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+        }
+        let config = root.join("config.toml");
+        let database = journal.join("db.sqlite");
+        fs::write(&config, format!(
+            "bind = '127.0.0.1:0'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
+        )).unwrap();
+        recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
+        Self {
+            _temp: temp,
+            config,
+            database,
+        }
+    }
+
+    fn run(&self, command: &[&str]) -> Result<(), cli::CliError> {
+        let mut args = vec![
+            OsString::from("--config"),
+            self.config.as_os_str().to_owned(),
+        ];
+        args.extend(command.iter().map(OsString::from));
+        cli::run(&cli::parse(args).unwrap())
+    }
+}
+
+#[test]
 fn offline_commands_recover_a_stale_working_copy_without_changing_the_backup() {
     let temp = Scratch(std::env::temp_dir().join(format!(
         "trackex-restore-cli-{}",

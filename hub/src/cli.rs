@@ -417,7 +417,12 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     if config.recovery.is_some()
         && !matches!(
             &invocation.command,
-            Command::Serve | Command::Invite { .. } | Command::Migrate | Command::Recovery(_)
+            Command::Serve
+                | Command::Invite { .. }
+                | Command::Devices
+                | Command::Revoke { .. }
+                | Command::Migrate
+                | Command::Recovery(_)
         )
     {
         return Err(CliError(
@@ -436,8 +441,17 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
-        Command::Devices => devices(&config),
-        Command::Revoke { device_id } => revoke(&config, device_id),
+        Command::Devices | Command::Revoke { .. } => {
+            let _lock = config
+                .recovery
+                .as_ref()
+                .map(|_| lock_database(&config.database))
+                .transpose()?;
+            match &invocation.command {
+                Command::Revoke { device_id } => revoke(&config, device_id),
+                _ => devices(&config),
+            }
+        }
         Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
         Command::Backup { out } => {
