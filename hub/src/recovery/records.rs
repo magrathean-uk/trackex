@@ -113,6 +113,7 @@ fn read_record(dir: &Path, hash: &str) -> Result<Record> {
 /// before this returns.
 pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
     let dir = records_dir(deltas, true)?.ok_or("replay record store missing")?;
+    let mut added = false;
     for record in records {
         let hash = record_hash(record);
         let bytes = record_bytes(record)?;
@@ -155,6 +156,10 @@ pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
         })();
         let _ = fs::remove_file(&temp);
         result?;
+        added = true;
+    }
+    if added {
+        renew_stamp(&dir)?;
     }
     File::open(&dir).and_then(|d| d.sync_all()).map_err(err)
 }
@@ -250,16 +255,47 @@ pub(crate) fn chain_to_head(
     Ok((journal, bytes))
 }
 
-/// The records directory's device, inode and modification time, or `None` when it is absent.
-pub(crate) type Stamp = (u64, u64, i64, i64);
+/// The store's content stamp: a random value [`publish`] rewrites after every record it adds.
+/// It never depends on a clock, so a backward clock step or a coarse timestamp cannot make a
+/// changed store look unchanged, and a store restored in place brings back the stamp of the
+/// records it restores. `None` when the store or its stamp is absent (a store written before the
+/// stamp existed), which a serving cache never reuses.
+pub(crate) type Stamp = String;
+
+/// Name of the stamp file in the records directory (dot files are not records).
+const STAMP: &str = ".stamp";
 
 pub(crate) fn store_stamp(deltas: &Path) -> Result<Option<Stamp>> {
-    use std::os::unix::fs::MetadataExt;
     let Some(dir) = records_dir(deltas, false)? else {
         return Ok(None);
     };
-    let m = fs::symlink_metadata(&dir).map_err(err)?;
-    Ok(Some((m.dev(), m.ino(), m.mtime(), m.mtime_nsec())))
+    match read_file(&dir.join(STAMP)) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
+
+/// Replace the stamp with a fresh random value, written and fsynced before it is renamed in.
+fn renew_stamp(dir: &Path) -> Result<()> {
+    let value = crate::auth::token::new_uuid();
+    let temp = dir.join(format!("{STAMP}-{value}"));
+    let result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&temp)
+            .map_err(err)?;
+        file.write_all(value.as_bytes()).map_err(err)?;
+        file.sync_all().map_err(err)?;
+        fs::rename(&temp, dir.join(STAMP)).map_err(err)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    result
 }
 
 /// [`check_store`] for a serving cache: reads only the names not yet in `covered` (each must hash

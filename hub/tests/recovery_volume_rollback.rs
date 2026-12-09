@@ -641,3 +641,62 @@ fn a_checkpoint_older_than_the_record_store_holds_serving() {
     let fresh = serve(&Arc::new(ProofCache::default())).unwrap_err();
     assert!(fresh.contains("beyond"), "{fresh}");
 }
+
+/// HUB-10 (check 1209-3b): the serving proof cache reused a directory mtime as the record store's
+/// stamp. On a coarse-time filesystem or after a backward clock step a new record can leave that
+/// mtime unchanged, as can an in-place restore that preserves it; the warm proof then admitted a
+/// rolled-back head while newer evidence survived. The stamp must change with every new record.
+#[test]
+fn a_record_store_with_a_reused_directory_time_still_holds_a_rollback() {
+    use hub::recovery::witness::ProofCache;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
+
+    let (f, volume) = base();
+    let saved = |from: &Path, name: &str| {
+        let to = volume.join(name);
+        copy_private(from, &to);
+        to
+    };
+    let saved_db = saved(&f.database, "db.sqlite");
+    let saved_journal = saved(&f.journal.join("journal.json"), "journal.json");
+    let saved_authority = saved(&f.authority.join("authority.json"), "authority.json");
+    let records = f.deltas.join("records");
+    let stamp = SystemTime::now() - Duration::from_secs(100);
+    let set_time = || {
+        fs::File::open(&records)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+    };
+    set_time();
+
+    let cache = Arc::new(ProofCache::default());
+    let serve = |cache: &Arc<ProofCache>| {
+        let mut conn = Connection::open(&f.database).unwrap();
+        let witness = Witness::lock_cached(&f.authority, &f.journal, &conn, Arc::clone(cache))
+            .unwrap()
+            .with_records(&f.deltas)
+            .unwrap();
+        witness.read(&mut conn).map_err(|e| e.to_string())
+    };
+    serve(&cache).unwrap();
+
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)])
+        .unwrap();
+    witness
+        .delete_day(&mut conn, "delete-day-1", "1970-01-01")
+        .unwrap();
+    drop(witness);
+    drop(conn);
+
+    // Everything but the store goes back, and the store directory keeps its earlier time.
+    copy_private(&saved_db, &f.database);
+    copy_private(&saved_journal, &f.journal.join("journal.json"));
+    copy_private(&saved_authority, &f.authority.join("authority.json"));
+    set_time();
+    let error = serve(&cache).unwrap_err();
+    assert!(error.contains("beyond"), "{error}");
+}

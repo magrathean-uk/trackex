@@ -192,8 +192,9 @@ struct VerifiedJournal {
 }
 
 /// What the serving cache knows about the replay record store: the verified chain it was checked
-/// against with that chain's record hashes, the names already read and covered, and the store
-/// directory stamp after which nothing needs reading again (`None` until the stamp has settled).
+/// against with that chain's record hashes, the names already read and covered, and the store's
+/// content stamp read before that listing, after which nothing needs reading again (`None` when
+/// the store has no stamp).
 struct StoreMemo {
     journal: Arc<VerifiedJournal>,
     chain: HashSet<String>,
@@ -494,7 +495,7 @@ impl Witness {
     /// database volume restored together with its authority to an earlier checkpoint agrees
     /// with itself, but the surviving store still holds the later records. Uncached, every
     /// replica is checked; through the serving cache only new names are read, and nothing at
-    /// all while the chain and the store directory are unchanged.
+    /// all while the chain and the store's content stamp are unchanged.
     fn check_records(
         &self,
         head: &TrustedHead,
@@ -535,12 +536,8 @@ impl Witness {
             outcome: Ok(()),
         });
         let outcome = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
-        // A stamp from the last moments may share its timestamp tick with a record published
-        // right after the listing, so it is reused only once it is older than any such tick.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-        memo.stamp = stamp.filter(|s| now.saturating_sub(s.2) >= 2);
+        // The stamp was read before the listing, so a record published since changes it.
+        memo.stamp = stamp;
         memo.outcome = outcome.clone();
         *guard = Some(memo);
         outcome
