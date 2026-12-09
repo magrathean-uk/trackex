@@ -100,6 +100,10 @@ struct MapRoot: View {
                    identifier: "map.historyUnavailable", retry: true)
         case .ready where model.isStale:
             notice(model.staleCause?.mapCaption ?? "Showing saved history", identifier: "map.historySaved")
+        case .ready where model.routesHeldForTiles:
+            // M1: above the local budget the history is drawn from tiles only; while they are held back (a
+            // deletion the hub has not confirmed) the map says so instead of stroking every line itself.
+            notice("Your routes come back once the hub confirms the latest change.", identifier: "map.routesHeld")
         case .ready where model.recordedDayCount == 0:
             notice("Your first recorded day will appear here.", identifier: "map.historyEmpty")
         case .ready:

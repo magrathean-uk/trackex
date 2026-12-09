@@ -212,7 +212,7 @@ struct MapTileZoomTests {
 
     @Test func aSmallSummaryDrawsLocallyFromTheWholeHistory() async {
         let (history, _) = historyEndingToday()
-        let answer = RouteTileRefresh(tilesAllowed: true, pending: [], summary: summary(vertices: 24_999))
+        let answer = RouteTileRefresh(tilesAllowed: true, pending: [], summary: summary(vertices: MapTileMode.minimumVertices - 1))
         let rig = await spyModel(levels: [3: history], answer: answer)
         #expect(!rig.model.drawsFromTiles)
         #expect(await rig.spy.trackCalls.map(\.period) == [.all])
@@ -220,9 +220,10 @@ struct MapTileZoomTests {
         #expect(rig.model.tileSummaryBounds == nil)
     }
 
-    @Test func tilesTurningOffWithTheSummaryReadTheWholeHistoryAtTheCoarsestLevelOnly() async {
-        // Blocker 7 (review of d436696): tiles off for a large history (a deletion the hub has not confirmed) read
-        // the zoom's level of the whole history, every level-0 page of a 20M-point hub.
+    @Test func tilesHeldBackAboveTheLocalBudgetNeverDrawTheHistoryLocally() async {
+        // M1: tiles off for a large history (a deletion the hub has not confirmed) used to read and stroke the
+        // whole history at the coarsest level. Above the local budget only today and the pending points are
+        // drawn, and the map says the routes are held.
         let (history, today) = historyEndingToday()
         let large = summary(vertices: 1_000_000)
         let rig = await spyModel(
@@ -232,30 +233,40 @@ struct MapTileZoomTests {
         rig.tiles.answer.withLock { $0 = .init(tilesAllowed: false, pending: [], summary: large) }
         await model.reload()
         #expect(!model.drawsFromTiles)
+        #expect(model.routesHeldForTiles)
         #expect(model.displayedLevel == MapSimplification.coarsest)
-        #expect(model.allDays.count == history.count)
+        #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
         for metresPerPoint in zoomsCoarseToFine { await model.zoomChanged(metresPerPoint: metresPerPoint) }
         // On again: today alone is read and shown at the coarsest level.
         rig.tiles.answer.withLock { $0 = .init(tilesAllowed: true, pending: [], summary: large) }
         await model.reload()
         #expect(model.drawsFromTiles)
+        #expect(!model.routesHeldForTiles)
         #expect(model.allDays.map(\.date) == [today])
         let calls = await rig.spy.trackCalls
-        #expect(calls.map(\.period) == [.day(today), .all, .day(today)])
-        #expect(calls.map(\.level) == [3, 3, 3])
+        #expect(!calls.contains { $0.period == .all })
+        #expect(calls.map(\.level).allSatisfy { $0 == MapSimplification.coarsest })
     }
 
-    @Test func tilesOffForAHistoryPastTheLocalCapReadTheCurrentYearOnly() async {
+    @Test func theLocalBudgetSwitchesAtTwelveThousandVertices() async {
+        // M1: below the budget the phone strokes the whole history itself; from it on, tiles alone, held or not.
+        #expect(MapTileMode.minimumVertices == 12_000)
         let (history, today) = historyEndingToday()
-        for large in [summary(vertices: 2_000_000), summary(vertices: 0, points: 20_000_000)] {
-            let rig = await spyModel(
-                levels: [3: history, 0: history], answer: .init(tilesAllowed: false, pending: [], summary: large))
-            await rig.model.zoomChanged(metresPerPoint: 1)
-            await rig.model.reload()
-            let calls = await rig.spy.trackCalls
-            #expect(!calls.contains { $0.period == .all })
-            #expect(calls.allSatisfy { $0.period == .year(today.year) && $0.level == MapSimplification.coarsest })
+        for (vertices, points, tiles) in [(11_999, 0, false), (12_000, 0, true), (0, 168_000, true), (0, 167_999, false)] {
+            let answer = summary(vertices: vertices, points: points)
+            for allowed in [true, false] {
+                let rig = await spyModel(levels: [3: history, 0: history], answer: .init(tilesAllowed: allowed, pending: [], summary: answer))
+                let calls = await rig.spy.trackCalls
+                #expect(rig.model.drawsFromTiles == (tiles && allowed), "\(vertices) vertices, \(points) points")
+                #expect(rig.model.routesHeldForTiles == (tiles && !allowed))
+                // Above the budget the whole history is never read to be drawn locally.
+                #expect(calls.contains { $0.period == .all } == !tiles)
+                if tiles { #expect(rig.model.locallyDrawnDays(today: today).allSatisfy { $0.date == today }) }
+            }
         }
+        // Without the summary the coarsest level decides, at the same budget.
+        #expect(!MapTileMode.isLarge(bigHistory(days: 11, vertices: 1_000)))
+        #expect(MapTileMode.isLarge(bigHistory(days: 12, vertices: 1_000)))
     }
 
     @Test func aColdSummaryOfALargeHistoryStillDrawsFromTiles() async {
