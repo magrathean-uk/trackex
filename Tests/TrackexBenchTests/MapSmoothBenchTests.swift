@@ -36,7 +36,8 @@ struct MapSmoothBenchTests {
         report["tiles"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
         #expect(model.drawsFromTiles)
 
-        // Phase 2: tiles held back; the coarsest whole history is drawn locally.
+        // Phase 2: tiles held back. Before M1 the coarsest whole history was drawn locally; above the local budget
+        // only today and the pending points are now (the routes come back with the tiles).
         sim.resetCounts()
         tiles.allowed.withLock { $0 = false }
         MapPerf.startRecording()
@@ -48,6 +49,9 @@ struct MapSmoothBenchTests {
         await sim.refreshAndSettle()
         report["local"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
         #expect(!model.drawsFromTiles)
+        #expect(model.routesHeldForTiles)
+
+        try await sweep(world: world, history: history, into: &report)
 
         let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
         let line = String(bytes: data, encoding: .utf8) ?? ""
@@ -59,6 +63,26 @@ struct MapSmoothBenchTests {
             try handle.seekToEnd()
             try handle.write(contentsOf: Data((line + "\n").utf8))
             try handle.close()
+        }
+    }
+
+    /// M5 sweep: the tile phase again on fresh tiles for each most-segments-per-path value
+    /// (TRACKEX_MAP_SMOOTH_BATCHES, e.g. "8,64,512,0"; 0 is one path per stroke).
+    private func sweep(world: SyntheticWorld, history: SyntheticHistory, into report: inout [String: Any]) async throws {
+        let batches = (ProcessInfo.processInfo.environment["TRACKEX_MAP_SMOOTH_BATCHES"] ?? "")
+            .split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        for batch in batches {
+            RouteTileGeometry.segmentsPerPath.store(batch == 0 ? Int.max : batch, ordering: .relaxed)
+            defer { RouteTileGeometry.segmentsPerPath.store(RouteTileGeometry.defaultSegmentsPerPath, ordering: .relaxed) }
+            let tiles = SyntheticTiles(world: world)
+            let model = MapModel(history: history, zones: nil, tiles: tiles)
+            let sim = MapSim(driver: MapOverlayDriver(model: model, renderer: GlowRenderCore()), model: model, centre: world.home)
+            MapPerf.startRecording()
+            let started = Date()
+            await model.load()
+            await sim.refreshAndSettle()
+            try await sim.script(pending: { await tiles.addPending(world); await model.refreshAfterImport() })
+            report["tiles_batch_\(batch)"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
         }
     }
 
@@ -74,7 +98,8 @@ struct MapSmoothBenchTests {
             "main_prep": count(.mainPrep), "main_prep_ms": ms(.mainPrep),
             "loads": count(.tileLoad), "tile_keys_loaded": sim.loadedKeys(),
             "invalidate_full": result.invalidations.full, "invalidate_rects": result.invalidations.rects,
-            "blank_tile_draws": sim.blankTileDraws, "wall_s": (wall * 100).rounded() / 100
+            "blank_tile_draws": sim.blankTileDraws, "wall_s": (wall * 100).rounded() / 100,
+            "strokes": MapPerf.strokeCount
         ]
     }
 }

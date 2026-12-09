@@ -1,26 +1,24 @@
 import Foundation
 import TrackexCore
 
-/// When the all-time map draws from hub route tiles instead of stroking every loaded line.
+/// When the all-time map draws from hub route tiles instead of stroking every loaded line (M1).
 ///
-/// The v1.1 benchmark (docs/perf/v11-bench.md) found the renderer, not the data, breaks first: a 5 km
-/// city view draws in about 0.1 s at 100k points (7k vertices at level 3) but 0.6 s at 500k (35k)
-/// and over a second at 1M, because every line of the history is walked. Tiles take over from 25,000
-/// vertices at the coarsest level (level 3), about 350k points of history, before a view costs half a
-/// second. The decision is made on the coarsest level whatever the zoom (`MapModel.historyIsLarge`), so
-/// zooming never swaps the renderer: level 0 holds about eight times the vertices of level 3. With the hub's
-/// tile summary the same threshold is applied to its level-3 vertex count, so no whole-history read is needed.
+/// Tiles are the only all-time path above a small local budget: 12,000 vertices at the coarsest level (level 3),
+/// about 170,000 points of history, the order of the raw-line budget the reference map keeps (12,000 points).
+/// The v1.1 benchmark (docs/perf/v11-bench.md) found the local path walks every line for every MapKit tile:
+/// 0.1 s a city view at 7k vertices, 0.6 s at 35k, over a second at 1M points. Below the budget the phone strokes
+/// the lines itself (no hub round trip, finer levels as the zoom asks); above it the routes come from tiles alone,
+/// and when tiles are held back (a deletion the hub has not confirmed) or cannot be fetched, the map draws the
+/// tiles it has (fallback tiles, `RouteTileHitTest.plan`) or nothing, with a quiet notice, never the local path.
+/// The decision is made on the coarsest level whatever the zoom (`MapModel.historyIsLarge`), so zooming never
+/// swaps the renderer. With the hub's tile summary the budget is applied to its level-3 vertex count.
 public enum MapTileMode {
-    /// Vertices of the coarsest level's days from which tiles are drawn.
-    public static let minimumVertices = 25_000
-    /// Hub points from which tiles are drawn whatever the summary's vertices say (about 25,000 level-3
-    /// vertices' worth): a history the hub is still warming (just migrated) counts few vertices but is large.
-    public static let minimumPoints = 350_000
-    /// The most level-3 vertices of whole history the map reads to draw locally while tiles are off for a large
-    /// history (a deletion the hub has not confirmed): about 16 MiB on the wire. Past it only the current year
-    /// is read until tiles return. Estimated from the summary as the larger of its vertices and its points / 14
-    /// (level 3 keeps about one vertex in 14 points).
-    public static let maxLocalVertices = 1_000_000
+    /// The local budget: vertices of the coarsest level's days from which tiles are drawn.
+    public static let minimumVertices = 12_000
+    /// Hub points from which tiles are drawn whatever the summary's vertices say (12,000 level-3 vertices'
+    /// worth, level 3 keeping about one vertex in 14 points): a history the hub is still warming (just migrated)
+    /// counts few vertices but is large.
+    public static let minimumPoints = 168_000
 
     /// True when `days` (the coarsest level's) hold at least `minimumVertices` vertices.
     public static func isLarge(_ days: [DayTrack]) -> Bool {
@@ -52,18 +50,19 @@ extension MapModel {
         withoutLocalDeletions(tileRefresh.pending, readAt: tileRefresh.deletionSequence)
     }
 
-    /// True when the routes are drawn from hub tiles: a tile source that allows them (paired, no
-    /// unconfirmed day deletion or undo), the hub's answer on screen or, while the hub cannot be reached,
-    /// tiles in the cache (dropped whenever the deletions change, so they hold no deleted day; with
-    /// nothing cached the saved copy is drawn locally), and a history large enough to need it (decided on
-    /// the coarsest level, so the same at every zoom). An area deletion the hub has not confirmed holds
-    /// tiles back as a day deletion does (tiles carry no times, so `PurgedArea.clip` cannot be applied to
-    /// them); once confirmed, the cache is dropped and the hub's tiles no longer hold the purged points.
-    /// Speed colour and tap-to-day come from the tiles (payload v2; a v1 tile from an older hub draws in the
-    /// glow colour and its taps fall back to the loaded tracks). A hub without tiles (404) or without
-    /// payload v2 (400) makes the tile source refuse tiles, so the map draws locally.
+    /// True when the routes are drawn from hub tiles: a tile source that allows them (paired, no unconfirmed day
+    /// deletion or undo) and a history above the local budget (decided on the coarsest level, so the same at every
+    /// zoom). While the hub cannot be reached the tiles in memory and on disk are drawn (fallback tiles; the cache
+    /// is dropped whenever the deletions change, so it holds no deleted day), never the local path (M1). An area
+    /// deletion the hub has not confirmed holds tiles back as a day deletion does (tiles carry no times, so
+    /// `PurgedArea.clip` cannot be applied to them); once confirmed, the cache is dropped and the hub's tiles no
+    /// longer hold the purged points. Speed colour and tap-to-day come from the tiles (payload v2; a v1 tile from
+    /// an older hub draws in the glow colour and its taps fall back to the loaded tracks). A hub without tiles
+    /// (404) or without payload v2 (400) sends no tile summary and makes the source refuse tiles, so the map draws
+    /// locally: there is nothing else to draw.
     public var drawsFromTiles: Bool {
-        guard routeTiles != nil, tileRefresh.tilesAllowed, !isStale || tileRefresh.hasCache else { return false }
+        guard routeTiles != nil, tileRefresh.tilesAllowed else { return false }
+        guard !isStale || tileRefresh.hasCache || tileRefresh.summary != nil else { return false }
         return historyIsLarge
     }
 
@@ -76,30 +75,25 @@ extension MapModel {
         return coarsestIsLarge
     }
 
-    /// True while a hub with tiles and the summary has a large history but tiles are off (a deletion the hub has
-    /// not confirmed): the map then draws locally from the coarsest level only, never a finer whole-history
-    /// level, and only the current year when the whole history is past `MapTileMode.maxLocalVertices`.
-    var boundsLocalHistory: Bool {
+    /// True while a hub with tiles and the summary has a history above the local budget but tiles are held back
+    /// (a deletion the hub has not confirmed): the routes of the history are not drawn at all until tiles return,
+    /// only today's and the pending points (M1: never the local path above the budget), and the map says so
+    /// quietly (`MapRoot`).
+    public var routesHeldForTiles: Bool {
         guard routeTiles != nil, tileRefresh.summary != nil, !drawsFromTiles else { return false }
         return historyIsLarge
     }
 
-    /// The level to draw from: the coarsest while tiles draw the routes (a finer whole-history level
-    /// would cost memory and main-actor time for nothing) or are off for a large history (`boundsLocalHistory`),
-    /// otherwise the level the zoom asks for. Read
+    /// The level to draw from: the coarsest while tiles draw the routes or are held back (a finer whole-history
+    /// level would cost memory and main-actor time for nothing), otherwise the level the zoom asks for. Read
     /// again after every await that follows its use, because the tile answer can change meanwhile.
-    var wantedLevel: Int { drawsFromTiles || boundsLocalHistory ? MapSimplification.coarsest : requestedLevel }
+    var wantedLevel: Int { drawsFromTiles || routesHeldForTiles ? MapSimplification.coarsest : requestedLevel }
 
-    /// The period to read at `wantedLevel`: only today while tiles draw the routes and the tile summary is
-    /// known (it gives the decision and the fit, and tiles give the rest); the current year while tiles are off
-    /// for a history past `MapTileMode.maxLocalVertices`; otherwise the whole history.
+    /// The period to read at `wantedLevel`: only today while tiles draw the routes or are held back and the tile
+    /// summary is known (it gives the decision and the fit, and tiles give the rest); otherwise the whole history.
     var wantedPeriod: TrackPeriod {
-        if boundsLocalHistory, let summary = tileRefresh.summary,
-           max(summary.vertices, summary.points / 14) > MapTileMode.maxLocalVertices,
-           let today = MapTileMode.today(now: now()) {
-            return .year(today.year)
-        }
-        guard drawsFromTiles, tileRefresh.summary != nil, let today = MapTileMode.today(now: now()) else { return .all }
+        guard drawsFromTiles || routesHeldForTiles, tileRefresh.summary != nil,
+              let today = MapTileMode.today(now: now()) else { return .all }
         return .day(today)
     }
 
@@ -129,10 +123,10 @@ extension MapModel {
     }
 
     /// The days the glow overlay strokes itself: every loaded day plus what is pending upload, or with
-    /// tiles on, only `today` and what is pending, drawn on top of the tiles so nothing recorded is
+    /// tiles on or held back above the local budget, only `today` and what is pending, drawn on top of the tiles so nothing recorded is
     /// missing before its upload or before the tiles are revalidated.
     public func locallyDrawnDays(today: LocalDay?) -> [DayTrack] {
-        guard drawsFromTiles else { return allDays + visiblePending }
+        guard drawsFromTiles || routesHeldForTiles else { return allDays + visiblePending }
         return displayedDays(on: today) + visiblePending
     }
 

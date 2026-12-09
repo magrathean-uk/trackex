@@ -9,6 +9,7 @@
 # watch: builds the Watch app, creates a dedicated Apple Watch Ultra simulator (422x514) and runs
 #   tools/e2e/watch-shots.sh on it (watchOS refuses a status bar override, so the watch shows the real time); the status screen goes to <out>/originals/watch/appstore-watch-01-status.png
 #   and the complication renders (not a store size) to <out>/complications/.
+# TRACKEX_APPSTORE_DARK=1 also captures appstore-review-map-dark and appstore-review-day-dark (review pictures, not for the store) after the scenes.
 # Both add entries to <out>/receipts.json (tools/appstore/receipts.py): path, size, SHA-256, build, commit, simulator.
 #
 # Each simulator is created by this run and deleted when the run ends, so every capture starts on a fresh
@@ -122,7 +123,7 @@ capture_iphone() {
   clean_status_bar "$udid"
 
   log="$work/test.log"
-  (cd "$ROOT" && env TEST_RUNNER_TRACKEX_APPSTORE_SHOTS=1 xcodebuild test-without-building -project Trackex.xcodeproj \
+  (cd "$ROOT" && env TEST_RUNNER_TRACKEX_APPSTORE_SHOTS=1 TEST_RUNNER_TRACKEX_APPSTORE_DARK="${TRACKEX_APPSTORE_DARK:-0}" xcodebuild test-without-building -project Trackex.xcodeproj \
     -scheme Trackex -destination "id=$udid" -derivedDataPath "$BUILD/xcode" \
     -only-testing:TrackexAppUITests/TrackexAppStoreScreenshotTests -resultBundlePath "$work/run.xcresult" \
     -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900) >"$log" 2>&1 \

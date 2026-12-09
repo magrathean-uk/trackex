@@ -16,6 +16,8 @@ public struct GlowMapView: UIViewRepresentable {
     let revision: Int
     /// What VoiceOver reads after "map.view": loading, failed, empty, saved history or the day count.
     let spokenState: String?
+    /// The model's `framingRequest`, read here so SwiftUI updates the view when "Show My Routes" is tapped.
+    let framingRequest: Int
 
     /// Finger-sized hit radius, in points.
     static let tapTolerancePoints = CGFloat(RouteTileHitTest.tolerancePoints)
@@ -25,6 +27,7 @@ public struct GlowMapView: UIViewRepresentable {
         self.renderer = renderer
         self.spokenState = spokenState
         revision = model.contentRevision
+        framingRequest = model.framingRequest
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -44,6 +47,7 @@ public struct GlowMapView: UIViewRepresentable {
         context.coordinator.spokenState = spokenState
         context.coordinator.updateAccessibilityValue(on: mapView)
         context.coordinator.refresh(mapView)
+        context.coordinator.frameRoutesIfAsked(framingRequest, on: mapView)
     }
 
     public static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
@@ -75,6 +79,8 @@ public struct GlowMapView: UIViewRepresentable {
         private let driver: MapOverlayDriver
         private var didFitRoutes = false
         private var routeBounds = MKMapRect.null
+        /// The `framingRequest` last framed for.
+        private var framedRequest = 0
         /// What VoiceOver reads; a UI-test launch adds the camera scale after it (`updateAccessibilityValue`).
         var spokenState: String?
         /// Launch argument the UI tests already pass (`LocationSetting.uiTestArgument`); it only exists in
@@ -103,6 +109,7 @@ public struct GlowMapView: UIViewRepresentable {
                 guard let self, let mapView else { return }
                 self.takeFitBounds()
                 self.fitRoutesOnce(on: mapView)
+                self.updateRoutesInView(mapView)
             }
             MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             if driver.tileRenderer != nil { mapView.addOverlay(driver.tileOverlay, level: .aboveRoads) }
@@ -129,6 +136,30 @@ public struct GlowMapView: UIViewRepresentable {
             driver.refresh(model, wantsBounds: !didFitRoutes)
             takeFitBounds()
             fitRoutesOnce(on: mapView)
+            updateRoutesInView(mapView)
+        }
+
+        /// "Show My Routes" (A2) was tapped: frames every route the map draws, animated.
+        func frameRoutesIfAsked(_ request: Int, on mapView: MKMapView) {
+            guard request != framedRequest else { return }
+            framedRequest = request
+            let bounds = driver.routeBounds(model)
+            guard !bounds.isNull, mapView.bounds.width > 0 else { return }
+            fit(bounds, on: mapView, animated: !UIAccessibility.isReduceMotionEnabled)
+        }
+
+        /// Tells the model whether any route is in view (A2), after the camera moved or the content changed.
+        func updateRoutesInView(_ mapView: MKMapView) {
+            guard mapView.bounds.width > 0, mapView.visibleMapRect.width > 0 else { return }
+            let rect = mapView.visibleMapRect
+            let zoomScale = MKZoomScale(Double(mapView.bounds.width) / rect.width)
+            let shows = MapRoutesReturn.shows(
+                visible: rect, routeBounds: driver.routeBounds(model),
+                drawnInView: driver.routesDrawn(in: rect, zoomScale: zoomScale, model: model))
+            // Set after the current view update, which may be the one that called this.
+            guard model.routesOutOfView != shows else { return }
+            let model = model
+            Task { @MainActor in model.routesOutOfView = shows }
         }
 
         private func takeFitBounds() {
@@ -196,6 +227,7 @@ public struct GlowMapView: UIViewRepresentable {
             if mapView.bounds.width > 0, mapView.visibleMapRect.width > 0 {
                 driver.cameraMoved(zoomScale: MKZoomScale(Double(mapView.bounds.width) / mapView.visibleMapRect.width))
             }
+            updateRoutesInView(mapView)
             let metresPerPoint = metresPerPoint(mapView)
             let model = model
             Task { await model.zoomChanged(metresPerPoint: metresPerPoint) }

@@ -46,11 +46,17 @@ public struct MapSpeedLegend: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: maximumWidth, alignment: .leading)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // B7: the key follows Dynamic Type up to `typeSizeCap`; past it a key covering the map helps nobody, and the
+        // expanded body scrolls within the space it is given rather than clip.
+        .dynamicTypeSize(...Self.typeSizeCap)
         // The band colours are drawn for the always-dark map, so the key stays dark in light appearance too.
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("map.speedLegend")
     }
+
+    /// The largest text size the key grows to (B7).
+    public static let typeSizeCap = DynamicTypeSize.accessibility3
 
     /// The key's width: fixed at standard sizes (less where the screen is narrower), all of it at AX sizes.
     private var maximumWidth: CGFloat {
@@ -152,15 +158,21 @@ public struct SpeedBandScale: View {
             }
             .frame(height: 7)
             .clipShape(Capsule())
-            GeometryReader { proxy in
-                let labels = Self.edgeLabels(locale: locale)
-                ForEach(labels.indices, id: \.self) { index in
-                    Text(verbatim: labels[index])
-                        .fixedSize()
-                        .position(x: proxy.size.width * Self.edgeLocation(index), y: proxy.size.height / 2)
+            // B7: the row is as tall as one label at the current text size (a hidden sample sets it), so the
+            // labels grow with Dynamic Type and are never cut by a fixed height.
+            Text(verbatim: "90")
+                .hidden()
+                .frame(maxWidth: .infinity, minHeight: tickRowHeight)
+                .overlay {
+                    GeometryReader { proxy in
+                        let labels = Self.edgeLabels(locale: locale)
+                        ForEach(labels.indices, id: \.self) { index in
+                            Text(verbatim: labels[index])
+                                .fixedSize()
+                                .position(x: proxy.size.width * Self.edgeLocation(index), y: proxy.size.height / 2)
+                        }
+                    }
                 }
-            }
-            .frame(height: tickRowHeight)
             .font(TrackexType.stripLabel)
             .foregroundStyle(TrackexInk.text2)
         }

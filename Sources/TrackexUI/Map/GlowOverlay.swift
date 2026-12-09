@@ -13,7 +13,7 @@ public final class GlowOverlay: NSObject, MKOverlay {
 /// the colour mode. Built on the main actor whenever the map's selection changes; read by MapKit's
 /// tile drawing on any thread.
 public struct GlowOverlayContent: Sendable {
-    /// Width of a line's core on screen, in points; the halo is three times as wide.
+    /// Width of a line's core on screen at city zoom, in points (`TrackexRoute.allTimeStroke` has the tiers).
     public static let lineWidthPoints: CGFloat = TrackexRoute.allTimeLineWidth
     /// Alpha of one visit; brightness adds up with visits and overlapping routes.
     public static let baseAlpha: CGFloat = TrackexRoute.allTimeBaseAlpha
@@ -184,7 +184,7 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
         let scale = lastZoomScale.withLock { $0 }
         let area = rect.map { rect in
             guard scale > 0 else { return rect }
-            let reach = Double(GlowOverlayContent.lineWidthPoints) * 3 / scale
+            let reach = Double(TrackexRoute.allTimeMaximumReach) / scale
             return rect.insetBy(dx: -reach, dy: -reach)
         }
         MapPerf.noteInvalidation(full: area == nil)
@@ -212,15 +212,21 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     private func drawLines(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
         lastZoomScale.withLock { $0 = Double(zoomScale) }
-        let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
-        let margin = Double(lineWidth * 3)
+        // M7: the width tier of this zoom, constant on screen within it; no halo at overview.
+        let tier = TrackexRoute.allTimeStroke(zoomScale: zoomScale)
+        let lineWidth = tier.coreWidth / zoomScale
+        let haloWidth = tier.haloWidth / zoomScale
+        let margin = Double(max(lineWidth, haloWidth))
         let tracks = content.tracks(intersecting: mapRect.insetBy(dx: -margin, dy: -margin))
         guard !tracks.isEmpty else { return }
-        renderer.draw(
-            tracks, in: context,
-            projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
-            clipCircles: content.clipCircles,
-            style: GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha))
+        let projection = MapPointProjection(origin: overlay.boundingMapRect.origin)
+        let style = GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha)
+        if renderer is GlowRenderCore {
+            GlowRenderCore(haloWidth: haloWidth)
+                .draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
+        } else {
+            renderer.draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
+        }
     }
 }
 

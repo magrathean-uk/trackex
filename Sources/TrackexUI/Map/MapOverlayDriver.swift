@@ -33,6 +33,8 @@ public final class MapOverlayDriver {
     private var base: Base?
     /// What the glow renderer shows now.
     private var content = GlowOverlayContent.empty
+    /// What the glow renderer shows now, for the "Show My Routes" rule (`MapRoutesReturn`).
+    var currentContent: GlowOverlayContent { content }
     /// The revision last asked for; a preparation for an older one is dropped.
     private var requested = -1
     private var preparation: Task<Void, Never>?

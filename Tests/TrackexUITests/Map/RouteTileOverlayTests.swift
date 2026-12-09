@@ -52,18 +52,19 @@ import TrackexCore
         let drive = RouteTilePayload.speedBin(metresPerSecond: 20)!
         let tile = detailTile(key, [
             [10, 10, 20, 20, 0, walk, 1], [30, 30, 40, 40, 0, walk, 2], [50, 50, 60, 60, 0, drive, 200],
-            [70, 70, 80, 80, 0, 255, 3]
+            [70, 70, 80, 80, 0, 255, 3], [90, 90, 95, 95, 0, walk, 3], [96, 96, 99, 99, 0, walk, 5]
         ])
         let (split, _) = paths(tile)
+        // M5: visits are quantised to the buckets 1, 2-3, 4-9 and 10+.
         #expect(Set(split.keys) == [
-            RouteTileStroke(band: 0, visits: 1), RouteTileStroke(band: 0, visits: 2),
-            RouteTileStroke(band: 3, visits: RouteTileStroke.maxVisits), RouteTileStroke(band: nil, visits: 3)
+            RouteTileStroke(band: 0, bucket: 0), RouteTileStroke(band: 0, bucket: 1), RouteTileStroke(band: 0, bucket: 2),
+            RouteTileStroke(band: 3, bucket: 3), RouteTileStroke(band: nil, bucket: 1)
         ])
-        #expect(TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 2)
-            > TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: 1))
+        #expect(split[RouteTileStroke(band: 0, bucket: 1)]?.count == 1, "weights 2 and 3 share a stroke")
+        #expect(RouteTileStroke(band: 0, bucket: 1).alpha > RouteTileStroke(band: 0, bucket: 0).alpha)
         // Without the split, and for a v1 tile, one glow stroke at one visit.
-        #expect(Array(paths(tile, byBand: false).0.keys) == [RouteTileStroke(band: nil, visits: 1)])
-        #expect(Array(paths(plainTile(key, [[10, 10, 20, 20]])).0.keys) == [RouteTileStroke(band: nil, visits: 1)])
+        #expect(Array(paths(tile, byBand: false).0.keys) == [RouteTileStroke(band: nil, bucket: 0)])
+        #expect(Array(paths(plainTile(key, [[10, 10, 20, 20]])).0.keys) == [RouteTileStroke(band: nil, bucket: 0)])
     }
 
     @Test func everySegmentIsItsOwnSubpath() {
@@ -130,7 +131,7 @@ import TrackexCore
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let count = RouteTileGeometry.maxSegmentsPerPath * 2 + 1
         let tile = plainTile(key, (0..<count).map { i in [Int16(i % 500), 3, Int16(i % 500 + 1), 3] })
-        let batches = paths(tile).0[RouteTileStroke(band: nil, visits: 1)] ?? []
+        let batches = paths(tile).0[RouteTileStroke(band: nil, bucket: 0)] ?? []
         #expect(batches.count == 3)
         #expect(batches.map { elements($0).count / 2 } == [RouteTileGeometry.maxSegmentsPerPath, RouteTileGeometry.maxSegmentsPerPath, 1])
     }

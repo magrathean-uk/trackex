@@ -31,6 +31,9 @@ public final class MapModel {
     public internal(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.
     public internal(set) var contentRevision = 0
+    /// A2: no route in view (`MapRoutesReturn`); a raised `framingRequest` frames the history (`showMyRoutes`).
+    public var routesOutOfView = false
+    public internal(set) var framingRequest = 0
     /// Bumped with `contentRevision` on every change that can alter what the hub tiles or the whole history
     /// show (deletions, zones, deleted areas, the tile answer, a recovery boundary, a new whole-history read),
     /// but not for a change of the pending points or of today's read alone: the map then repaints only the
