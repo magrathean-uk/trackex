@@ -90,6 +90,9 @@ struct ZoneEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Material.regularMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        // The bar floats on the always-dark map like the panel, so it is dark in both appearances (B5, B7: the
+        // title failed contrast as light chrome on the night map).
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
             await moveToFallbackStart()
@@ -182,7 +185,8 @@ struct ZoneEditorView: View {
                         .font(TrackexType.caption)
                         .foregroundStyle(MagraColor.text)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        // The height cap: the caption stops growing at the first accessibility size (B2).
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(.horizontal, MagraSpace.m)
                         .padding(.vertical, MagraSpace.xs)
@@ -195,7 +199,7 @@ struct ZoneEditorView: View {
                 } label: {
                     HStack(spacing: MagraSpace.xs) {
                         Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true)
-                        Text("Add zone here")
+                        Text("Add Zone Here")
                             .foregroundStyle(MagraColor.text)
                             .fixedSize(horizontal: false, vertical: true)
                     }

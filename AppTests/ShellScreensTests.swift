@@ -28,12 +28,12 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 
     @Test func heldBackPointsUsePlainWords() {
         let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
-        #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(held.title == "3 points not sent" && held.tone == .error)
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was not sent")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
-        #expect(note.contains("Send again"))
-        #expect(note.hasSuffix("Held back deletions are not sent again."))
+        #expect(note.contains("Send Again"))
+        #expect(note.hasSuffix("Deletions the hub did not accept are not sent again."))
     }
 
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
@@ -41,8 +41,8 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.hasHeldBack(held) && !SyncText.hasHeldBack(OutboxStatus()) && !SyncText.hasHeldBack(nil))
         #expect(SyncText.heldBackReason(held) == "invalid_body, payload_too_large")
         #expect(SyncText.heldBackReason(OutboxStatus(quarantinedOperations: 1)) == nil)
-        #expect(SyncText.sendAgainLabel(held) == "Send 3 points held back again")
-        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send held back uploads again")
+        #expect(SyncText.sendAgainLabel(held) == "Send 3 points again")
+        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send the unsent uploads again")
     }
 
     @Test func theQueueCountsItemsNotOperations() {

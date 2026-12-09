@@ -43,12 +43,12 @@ struct StatusUploadDetail: View {
     }
 
     private func heldBack(_ status: OutboxStatus?) -> some View {
-        StatusGroup(title: "Held back", notes: [SyncText.uploadNote(status)]) {
+        StatusGroup(title: "Not sent", notes: [SyncText.uploadNote(status)]) {
             StatusValueRow(
-                title: "Held back points", value: SyncText.count(status?.quarantinedPoints),
+                title: "Points not sent", value: SyncText.count(status?.quarantinedPoints),
                 tint: (status?.quarantinedPoints ?? 0) > 0 ? MagraColor.danger : nil)
             StatusDivider()
-            StatusValueRow(title: "Held back operations", value: SyncText.operations(status?.quarantinedOperations))
+            StatusValueRow(title: "Operations not sent", value: SyncText.operations(status?.quarantinedOperations))
             if let reason = SyncText.heldBackReason(status) {
                 StatusDivider()
                 StatusValueRow(title: "Hub reason", value: reason, selectable: true)
@@ -65,12 +65,14 @@ struct StatusUploadDetail: View {
     }
 }
 
-/// Settings > Hub (`settings.hubDetail`): the address, the pairing and its expiry, and Pair or Pair again, which
-/// asks first before forgetting a valid pairing.
+/// Settings > Hub (`settings.hubDetail`): the address with Copy, the pairing and when it renews, Pair or Pair again,
+/// which asks first before forgetting a valid pairing, and Unpair, which asks first and only forgets.
 struct StatusHubDetail: View {
     let model: AppModel
     @State private var showPairing = false
     @State private var confirmPairAgain = false
+    @State private var confirmUnpair = false
+    @State private var copied = false
     @State private var pairingError: String?
     /// "Test connection": the run in progress or finished, and a counter that starts the next one.
     @State private var connectionTest: ConnectionTest?
@@ -79,8 +81,8 @@ struct StatusHubDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                StatusGroup(notes: [pairingError]) {
-                    StatusValueRow(title: "Address", value: SettingsText.hubAddress(model.router.pairing), selectable: true)
+                StatusGroup(notes: [SettingsText.pairingNote(model.router.pairing), pairingError]) {
+                    addressRow
                     StatusDivider()
                     StatusValueRow(title: "Pairing", value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
                     StatusDivider()
@@ -101,6 +103,13 @@ struct StatusHubDetail: View {
                         testConnectionButton
                     }
                 }
+                if model.router.isPaired {
+                    StatusGroup {
+                        Button { confirmUnpair = true } label: { StatusActionLabel(title: "Unpair", destructive: true) }
+                            .buttonStyle(MagraPlainButtonStyle())
+                            .accessibilityIdentifier("settings.unpair")
+                    }
+                }
                 if let connectionTest {
                     connectionResult(connectionTest)
                 }
@@ -118,6 +127,12 @@ struct StatusHubDetail: View {
             Text("This removes the pairing from this iPhone only. Your history on the hub is not touched. "
                 + "You need a new invitation from the hub.")
         }
+        .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            Button("Unpair", role: .destructive) { Task { pairingError = await model.forgetPairing() } }
+        } message: {
+            Text("This iPhone stops sending to your hub and keeps new points until you pair again. "
+                + "Your history on the hub is not touched. Pairing again needs a new invitation from the hub.")
+        }
         .pairingSheet(isPresented: $showPairing, model: model)
         .task { await model.router.refresh() }
         // The same three checks as first run, started by the row and cancelled when this page goes away.
@@ -128,6 +143,36 @@ struct StatusHubDetail: View {
     }
 
     private var testRunning: Bool { connectionTest?.phase == .running }
+
+    /// The address (A6): wraps only after its dots, colons and slashes, never inside a number, and copies with
+    /// one tap on the trailing control while paired.
+    private var addressRow: some View {
+        let address = SettingsText.hubAddress(model.router.pairing)
+        return HStack(alignment: .center, spacing: MagraSpace.s) {
+            StatusValueRow(title: "Address", value: SettingsText.wrappableAddress(address), selectable: true)
+            if model.router.isPaired {
+                Button {
+                    UIPasteboard.general.string = address
+                    copied = true
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(MagraType.bodyEmphasized)
+                        .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(MagraPlainButtonStyle())
+                .foregroundStyle(.tint)
+                .padding(.trailing, MagraSpace.s)
+                .accessibilityLabel(copied ? "Address copied" : "Copy address")
+                .accessibilityIdentifier("settings.copyAddress")
+            }
+        }
+        .task(id: copied) {
+            guard copied else { return }
+            try? await Task.sleep(for: .seconds(2))
+            copied = false
+        }
+    }
 
     private var testConnectionButton: some View {
         Button {
@@ -212,6 +257,9 @@ struct StatusActionLabel: View {
         Text(title)
             .font(MagraType.bodyEmphasized)
             .foregroundStyle(ink)
+            // Wraps at the largest text sizes instead of being cut (B7: Hub and Diagnostics clipped).
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, MagraSpace.s)
             .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
             .padding(.horizontal, MagraSpace.cardPadding)
             .contentShape(Rectangle())
@@ -231,24 +279,36 @@ struct StatusValueRow: View {
     var tint: Color?
     var tone: MagraStatus.Tone?
     var selectable = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
-                titleText
-                Spacer(minLength: MagraSpace.s)
-                valueText.multilineTextAlignment(.trailing)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
+                        titleText
+                        Spacer(minLength: MagraSpace.s)
+                        valueText.multilineTextAlignment(.trailing)
+                    }
+                    stacked
+                }
             }
-            VStack(alignment: .leading, spacing: MagraSpace.stack) {
-                titleText
-                valueText
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, MagraSpace.cardPadding)
         .padding(.vertical, MagraSpace.s)
         .frame(minHeight: MagraLayout.rowMinHeight)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The value under the title, both wrapping: always at the accessibility sizes, so nothing is clipped.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.stack) {
+            titleText
+            valueText
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var titleText: some View {

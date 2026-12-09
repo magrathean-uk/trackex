@@ -36,10 +36,15 @@ struct OnboardingAction {
     let title: String
     let identifier: String?
     let perform: @MainActor () async -> Void
+    /// False shows the action in its disabled style, for example Continue with nothing entered (N5).
+    var isEnabled = true
 
-    init(_ title: String, identifier: String? = nil, perform: @escaping @MainActor () async -> Void) {
+    init(
+        _ title: String, identifier: String? = nil, isEnabled: Bool = true, perform: @escaping @MainActor () async -> Void
+    ) {
         self.title = title
         self.identifier = identifier
+        self.isEnabled = isEnabled
         self.perform = perform
     }
 }
@@ -151,7 +156,8 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                             .padding(.horizontal, MagraSpace.l)
                             .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .buttonStyle(TrackexPrimaryButtonStyle())
+                    .disabled(!primary.isEnabled)
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {

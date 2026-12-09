@@ -1,18 +1,27 @@
 import XCTest
 
+/// 44 pt less layout rounding: a cell placed at a fractional offset measures 43.99999 pt.
+let minimumTargetSide: CGFloat = 44 - 0.01
+
+/// The system Back of a pushed Day (N1): the navigation bar's leading button.
+func dayBack(_ app: XCUIApplication) -> XCUIElement {
+    app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+}
+
 /// The day bar, Day details and Zones at the largest accessibility text size.
 extension TrackexAppUITests {
-    /// The day bar wraps the date in full, keeps Back and the day steps in 44 pt cells, and lists the three
+    /// The day bar wraps the date in full, keeps the day steps in 44 pt cells, and lists the three
     /// readings; Day details opens large and reaches all four readings, Export GPX and Delete this day.
     func checkDayBarAtLargestTextSize(_ app: XCUIApplication, title: String) {
         let date = app.staticTexts["day.pill"]
         XCTAssertTrue(date.waitForExistence(timeout: 15), "tapping the route opens its day")
         XCTAssertEqual(date.label, title, "the day bar shows the date")
-        for identifier in ["day.back", "day.previous", "day.next"] {
+        XCTAssertTrue(dayBack(app).exists, "the system Back shows")
+        for identifier in ["day.previous", "day.next"] {
             let button = app.buttons[identifier]
             XCTAssertTrue(button.exists, "\(identifier) shows")
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(identifier) is at least 44 pt tall")
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44, "\(identifier) is at least 44 pt wide")
+            XCTAssertGreaterThanOrEqual(button.frame.height, minimumTargetSide, "\(identifier) is at least 44 pt tall")
+            XCTAssertGreaterThanOrEqual(button.frame.width, minimumTargetSide, "\(identifier) is at least 44 pt wide")
         }
         let screen = app.windows.firstMatch.frame
         for reading in ["Distance", "Duration", "Max speed"] {
@@ -40,7 +49,7 @@ extension TrackexAppUITests {
         }
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is reachable at the largest text size")
         XCTAssertTrue(app.buttons["day.exportGPX"].exists, "Export GPX is reachable at the largest text size")
-        XCTAssertGreaterThanOrEqual(delete.frame.height, 44, "Delete this day is a 44 pt row")
+        XCTAssertGreaterThanOrEqual(delete.frame.height, minimumTargetSide, "Delete this day is a 44 pt row")
         designShot(app, "design-day-details-large-text-actions")
         app.buttons["day.detailsDone"].tap()
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch

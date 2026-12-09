@@ -51,7 +51,7 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertTrue(app.buttons["day.delete"].waitForExistence(timeout: 5), "Day details offers Delete this day")
         designShot(app, "design-day-details-from-map")
         app.buttons["day.detailsDone"].tap()
-        app.buttons["day.back"].tap()
+        dayBack(app).tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back closes the day")
         XCTAssertTrue(map.waitForExistence(timeout: 10), "Back returns to the map")
 
@@ -167,7 +167,7 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-days-large-text-rows")
         row.tap()
         checkDayBarAtLargestTextSize(app, title: "Sun 15 Jun 2025")
-        app.buttons["day.back"].tap()
+        dayBack(app).tap()
         // Scrolling down minimised the tab bar: scroll back up until the Settings tab shows again.
         var back = 0
         while !waitForTab(app, "tab.settings", "Settings", timeout: 2), back < 12 {
@@ -235,7 +235,7 @@ final class TrackexAppUITests: XCTestCase {
         let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 15)
         XCTAssertEqual(result, .completed, "the card names \(cause) (saw \(label.label))")
         XCTAssertEqual(app.buttons.matching(identifier: "settings.fix").count, 1, "one Fix button")
-        XCTAssertGreaterThanOrEqual(app.buttons["settings.fix"].frame.height, 44, "Fix has a 44 pt hit area")
+        XCTAssertGreaterThanOrEqual(app.buttons["settings.fix"].frame.height, minimumTargetSide, "Fix has a 44 pt hit area")
     }
 
     /// Fix brings iOS Settings to the foreground; the test takes no step inside Settings and returns.

@@ -164,13 +164,17 @@ struct PairingView: View {
                     .font(MagraType.insight)
                     .foregroundStyle(MagraColor.text2)
                     .multilineTextAlignment(.center)
-                invitationField
+                // N5: the camera leads, as the headline says; the field shows what was scanned or pasted, and paste
+                // and a picture are the fallbacks under it.
+                scanButton
                     .padding(.top, MagraSpace.s)
+                invitationField
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: MagraSpace.m) { inputButtons }
-                    VStack(spacing: MagraSpace.m) { inputButtons }
+                    HStack(spacing: MagraSpace.m) { fallbackButtons }
+                    VStack(spacing: MagraSpace.xs) { fallbackButtons }
                 }
-                .buttonStyle(MagraSecondaryButtonStyle())
+                .buttonStyle(MagraLinkButtonStyle())
+                .font(MagraType.bodyEmphasized)
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(MagraType.body)
@@ -195,8 +199,8 @@ struct PairingView: View {
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             Button(busy ? "Pairing" : "Pair") { pair() }
-                .buttonStyle(MagraPrimaryButtonStyle())
-                .disabled(busy || text.isEmpty)
+                .buttonStyle(TrackexPrimaryButtonStyle())
+                .disabled(busy || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 .padding(.horizontal, MagraSpace.xl)
                 .padding(.top, MagraSpace.s)
                 .padding(.bottom, MagraSpace.sheetBottomPadding)
@@ -258,23 +262,36 @@ struct PairingView: View {
             .accessibilityIdentifier("pairing.scanHint")
     }
 
-    /// Paste, the camera where the device has a scanner, and the photo picker as the fallback.
-    @ViewBuilder private var inputButtons: some View {
-        Button("Paste") {
+    /// The camera where the device has a scanner, otherwise a picture of the QR code.
+    @ViewBuilder private var scanButton: some View {
+        if DataScannerViewController.isSupported {
+            Button { startCameraScan() } label: {
+                Label("Scan QR Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(MagraSecondaryButtonStyle())
+            .accessibilityLabel("Scan the QR code with the camera")
+            .accessibilityIdentifier("pairing.scan")
+        } else {
+            PhotosPicker(selection: $photo, matching: .images) {
+                Label("Scan a Picture", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(MagraSecondaryButtonStyle())
+            .accessibilityLabel("Scan a QR code picture")
+        }
+    }
+
+    /// Paste, and a picture of the QR code where the camera leads.
+    @ViewBuilder private var fallbackButtons: some View {
+        Button("Paste Invitation") {
             _ = inputTurn.next()
             text = UIPasteboard.general.string ?? ""
         }
+        .frame(minHeight: MagraLayout.minimumTapTarget)
+        .accessibilityIdentifier("pairing.paste")
         if DataScannerViewController.isSupported {
-            Button("Scan") { startCameraScan() }
-                .accessibilityLabel("Scan the QR code with the camera")
-                .accessibilityIdentifier("pairing.scan")
-            PhotosPicker(selection: $photo, matching: .images) {
-                Text("Picture").accessibilityLabel("Pick a picture of the QR code")
-            }
-        } else {
-            PhotosPicker(selection: $photo, matching: .images) {
-                Text("Scan").accessibilityLabel("Scan a QR code picture")
-            }
+            PhotosPicker(selection: $photo, matching: .images) { Text("Choose Photo") }
+                .frame(minHeight: MagraLayout.minimumTapTarget)
+                .accessibilityLabel("Pick a picture of the QR code")
         }
     }
 

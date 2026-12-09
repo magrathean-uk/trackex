@@ -87,7 +87,7 @@ struct DayMapScreen: View {
         }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
         .overlay(alignment: .top) {
-            DayBar(model: model, back: { dismiss() }, step: step)
+            DayBar(model: model, step: step)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
                 .padding(.horizontal, TrackexLayout.mapEdgeInset)
                 .padding(.top, TrackexLayout.mapChromeTop)
@@ -96,7 +96,11 @@ struct DayMapScreen: View {
             if model.phase == .ready, !model.dayIsGone { detailsButton }
         }
         .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: barHeight) } }
-        .toolbar(.hidden, for: .navigationBar)
+        // N1: Back is the system's glass back control, as on every other pushed screen; the bar keeps the date
+        // and the day steps. The bar is transparent so the map runs under it.
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             DayDetailsSheet(model: model, gpx: gpx, done: { showDetails = false })
                 .onGeometryChange(for: CGFloat.self) { $0.size.height + $0.safeAreaInsets.bottom } action: {
@@ -221,7 +225,7 @@ struct DayMapScreen: View {
                         .accessibilityIdentifier("day.deletion.status")
                 }
                 Button(origin.backTitle) { dismiss() }
-                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .buttonStyle(TrackexPrimaryButtonStyle())
                     .padding(.top, MagraSpace.xs)
             }
         }
@@ -230,17 +234,15 @@ struct DayMapScreen: View {
     }
 }
 
-/// The day's one top surface (docs/design/DESIGN.md, "Day view"): Back, Previous day, the centred date and
-/// Next day in a 44 pt row, then the three readings in one centred caption line (`day.summary`), and the
-/// saved-copy cause under them. At accessibility sizes, or where it does not fit, the date comes first, the
-/// three buttons share the next row and the readings wrap between whole readings.
+/// The day's one top surface (docs/design/DESIGN.md, "Day view"), under the system navigation bar and its Back:
+/// Previous day, the centred date and Next day in a 44 pt row, then the three readings in one centred caption
+/// line (`day.summary`), and the saved-copy cause under them. At accessibility sizes, or where it does not fit,
+/// the date comes first, the two steps share the next row and the readings wrap between whole readings.
 struct DayBar: View {
     let model: DayModel
-    let back: () -> Void
     let step: (LocalDay) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.locale) private var locale
-    @Environment(\.dayOrigin) private var origin
 
     var body: some View {
         VStack(spacing: 0) {
@@ -282,15 +284,11 @@ struct DayBar: View {
 
     private var oneRowNavigation: some View {
         HStack(spacing: 0) {
-            backButton
             Spacer(minLength: 0)
             stepButton(-1)
             date.fixedSize()
             stepButton(1)
             Spacer(minLength: 0)
-            // The date is centred on the bar: the same width as Back, at the trailing edge.
-            Color.clear.frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
-                .accessibilityHidden(true)
         }
     }
 
@@ -300,9 +298,7 @@ struct DayBar: View {
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, MagraSpace.m)
                 .padding(.top, MagraSpace.s)
-            HStack(spacing: 0) {
-                backButton
-                Spacer(minLength: MagraSpace.s)
+            HStack(spacing: MagraSpace.l) {
                 stepButton(-1)
                 stepButton(1)
             }
@@ -317,19 +313,6 @@ struct DayBar: View {
             .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("day.pill")
-    }
-
-    private var backButton: some View {
-        Button(action: back) {
-            Image(systemName: "arrow.left")
-                .font(MagraType.bodyEmphasized)
-                .foregroundStyle(MagraColor.text)
-                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(origin.backTitle)  // Map, Days or the Settings date chooser
-        .accessibilityIdentifier("day.back")
     }
 
     private func stepButton(_ direction: Int) -> some View {

@@ -33,11 +33,8 @@ struct WelcomePage: View {
                 OnboardingCopy.Welcome.trySample, identifier: "onboarding.sample", perform: trySample),
             hero: { Hero() },
             content: {
-                OnboardingFactGroup {
-                    ForEach(OnboardingCopy.Welcome.facts) { fact in
-                        OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
-                    }
-                }
+                // A7: what Trackex does, as plain lines on the ground, not raised rows that look like they open.
+                OnboardingFeatureList(facts: OnboardingCopy.Welcome.facts)
                 if sampleRefused {
                     OnboardingNoteCard(text: model.services.demo.refusal == .watchArmed
                         ? OnboardingCopy.Welcome.sampleRefusedWatch : OnboardingCopy.Welcome.sampleRefused)
@@ -223,5 +220,32 @@ struct WelcomeLogo: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, MagraSpace.l)
             .accessibilityHidden(true)
+    }
+}
+
+/// Welcome's three lines about the app (A7): glyph and words on the ground, no card, hairline or row height that
+/// would read as a list to tap. VoiceOver reads each line as plain text.
+struct OnboardingFeatureList: View {
+    let facts: [OnboardingFactCopy]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
+            ForEach(facts) { fact in
+                Label {
+                    Text(fact.title)
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    // One column width for every glyph, so the three lines start at the same edge.
+                    Image(systemName: fact.symbol)
+                        .foregroundStyle(MagraColor.text2)
+                        .frame(minWidth: MagraSpace.xl)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, MagraSpace.s)
     }
 }

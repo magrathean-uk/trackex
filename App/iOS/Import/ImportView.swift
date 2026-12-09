@@ -277,7 +277,7 @@ extension ImportView {
         MagraRows(lines) { MagraRow($0.title, value: $0.value) }
     }
 
-    /// Import (or `title`) and Cancel: the action is secondary, the screen's one primary stays Choose GPX Files.
+    /// Import (or `title`) and Cancel: secondary like the screen's other actions; the screen has no filled primary (N8).
     func confirmRow(
         title: String = "Import", importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void
     ) -> some View {
@@ -323,11 +323,22 @@ extension ImportView {
     }
 
     private var filesSection: some View {
+        // N8: Files has the same shape and action style as Apple Health above it (an explanation, then one
+        // secondary action), so the screen reads top to bottom with no competing primary.
         MagraSection("Files") {
-            Button("Choose GPX files") { picking = true }
-                .buttonStyle(MagraPrimaryButtonStyle())
-                .disabled(model.filesBlocked || !model.zonesSettled)
-            footnote("GPX tracks from Files. You see what a file adds before it is imported; importing it twice adds nothing.")
+            MagraCard {
+                VStack(alignment: .leading, spacing: MagraSpace.m) {
+                    Text("Trackex can add GPX tracks from Files. You see what a file adds before it is imported; "
+                        + "importing it twice adds nothing.")
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Choose GPX Files") { picking = true }
+                        .buttonStyle(MagraSecondaryButtonStyle())
+                        .disabled(model.filesBlocked || !model.zonesSettled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 

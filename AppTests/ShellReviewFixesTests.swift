@@ -58,7 +58,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: nil).tone == .ok, "no watch, or unknown")
         // The phone's own waiting, held-back and saved-history states keep their wording.
         #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, watchBatchesWaiting: 2).title == "4 points waiting")
-        #expect(StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh, watchBatchesWaiting: 2).short == "Held back")
+        #expect(StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh, watchBatchesWaiting: 2).short == "Not sent")
         #expect(StatusHeadline(quiet, history: savedCopy, watchBatchesWaiting: 2).title == "Hub unreachable")
         #expect(StatusHeadline(StatusInputs(outbox: quiet, history: hubFresh, location: nil, watchBatchesWaiting: 2)).cause == .waiting)
     }
@@ -69,7 +69,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
             (StatusHeadline(OutboxStatus(), history: hubFresh), "Up to date"),
             (StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh), "Waiting"),
             (StatusHeadline(OutboxStatus(pendingDeletions: 1), history: hubFresh), "Waiting"),
-            (StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh), "Held back"),
+            (StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh), "Not sent"),
             (StatusHeadline(OutboxStatus(), history: savedCopy), "Offline"),
             (StatusHeadline(OutboxStatus(), history: HistoryFreshness(
                 origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), cause: .slow)), "Catching up"),
@@ -93,8 +93,28 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
         #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
         #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "Unavailable")
-        #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Held back")
+        #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Not sent")
         #expect(SyncText.uploadSummary(OutboxStatus(), history: savedCopy) == "Saved copy")
+    }
+
+    /// N7: the Upload details row carries the count it is about, and only when that count is not zero.
+    @Test func theUploadRowCarriesItsCount() {
+        func value(_ status: OutboxStatus) -> String {
+            SyncText.uploadRowValue(status, headline: StatusHeadline(status, history: hubFresh))
+        }
+        #expect(value(OutboxStatus()) == "Up to date")
+        #expect(value(OutboxStatus(pendingPoints: 1_204)) == "\(1_204.formatted()) waiting")
+        #expect(value(OutboxStatus(pendingDeletions: 1)) == "1 deletion waiting")
+        #expect(value(OutboxStatus(quarantinedPoints: 3)) == "3 not sent")
+        #expect(value(OutboxStatus(quarantinedOperations: 1)) == "Not sent")
+        #expect(SyncText.uploadRowValue(nil, headline: StatusHeadline(nil, history: nil)) == "Checking")
+    }
+
+    /// A6: the address breaks only after a separator, never inside a number.
+    @Test func theHubAddressWrapsAtSeparators() {
+        let wrapped = SettingsText.wrappableAddress("https://10.66.0.1:8443")
+        #expect(wrapped.replacingOccurrences(of: "\u{200B}", with: "") == "https://10.66.0.1:8443")
+        #expect(wrapped.contains("10.\u{200B}66") && !wrapped.contains("1\u{200B}0"))
     }
 }
 
