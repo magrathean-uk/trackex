@@ -200,7 +200,9 @@ extension OnboardingPage where Hero == OnboardingHeroTile, Content == EmptyView 
     }
 }
 
-/// The eight segments; `index` of them filled. One accessibility element: "Step N of 8".
+/// The eight segments; `index` of them filled. The empty track is magra's meter track (text 2 at 18%): the well
+/// colour it used is the page ground in light appearance, which hid it (design review 9 Dec B3).
+/// One accessibility element: "Step N of 8".
 struct OnboardingProgressBar: View {
     let progress: OnboardingProgress
 
@@ -212,7 +214,7 @@ struct OnboardingProgressBar: View {
         HStack(spacing: MagraSpace.xs) {
             ForEach(1...max(1, progress.count), id: \.self) { segment in
                 Capsule()
-                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.well)
+                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.track)
                     .frame(height: Self.height)
             }
         }
