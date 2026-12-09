@@ -97,6 +97,13 @@ public enum TrackexRoute {
     /// The all-time glow colour (`routeGlow`, `#FF9E33`); also the fallback for an unknown speed.
     public static let glow = CGColor(srgbRed: 1.0, green: 0x9E / 255, blue: 0x33 / 255, alpha: 1)
 
+    /// A8: the Day map's trip start and end marks (an open ring and a filled square: shape, not colour, tells
+    /// them apart), near-white with a dark edge so they read on any band colour and on the dark map.
+    public static let tripMark = CGColor(srgbRed: 0xF2 / 255, green: 0xF4 / 255, blue: 0xF7 / 255, alpha: 1)
+    public static let tripMarkEdge = CGColor(srgbRed: 0x0B / 255, green: 0x0D / 255, blue: 0x10 / 255, alpha: 1)
+    /// The marks' half size on screen, in points.
+    public static let tripMarkRadius: CGFloat = 4.5
+
     /// The base-map veil: `surfaceRaised` (`#131518`) at `TrackexOpacity.mapVeil`, composited over the muted
     /// cartography so each sRGB component lands halfway between the land colour and the surface.
     public static let mapVeil = CGColor(

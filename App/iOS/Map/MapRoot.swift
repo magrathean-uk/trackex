@@ -18,6 +18,7 @@ struct MapRoot: View {
     @Environment(\.mapShellStatus) private var shellStatus
     @Environment(\.reportHistoryFreshness) private var reportFreshness
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -35,18 +36,31 @@ struct MapRoot: View {
                 .padding(.top, TrackexLayout.mapEdgeInset)
                 .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            if showsRoutesReturn {
+                ShowMyRoutesButton { model.showMyRoutes() }
+                    .padding(.horizontal, TrackexLayout.mapEdgeInset)
+                    .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity)
+            }
         }
+        .animation(TrackexMotion.contentSwap(reduceMotion: reduceMotion), value: showsRoutesReturn)
         .overlay(alignment: .topLeading) {
             if DemoMode.isOnNow {
                 SampleDataChip()
-            } else if model.recoveryHold != nil {
-                historyNotice
-                    .padding(.horizontal, MagraSpace.screenPadding)
-                    .padding(.top, MagraSpace.s)
-            } else if shellStatus.isPaired, shellStatus.pairingLoss == nil {
-                historyNotice
-                    .padding(.horizontal, MagraSpace.screenPadding)
-                    .padding(.top, MagraSpace.s)
+            } else {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
+                    if model.recoveryHold != nil || (shellStatus.isPaired && shellStatus.pairingLoss == nil) {
+                        historyNotice
+                    }
+                    if shellStatus.recordingHeld {
+                        // U-F6: recording waits for the zones; Settings carries the badge and the way to settle them.
+                        notice("Recording is on hold until your zones are set up. Settings has the details.",
+                               identifier: "map.recordingHeld")
+                    }
+                }
+                .padding(.horizontal, MagraSpace.screenPadding)
+                .padding(.top, MagraSpace.s)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -87,6 +101,13 @@ struct MapRoot: View {
             Task { await model.refreshAfterImport() }
         }
         .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
+    }
+
+    /// A2: no route in view of a history that has some, while nothing more pressing is shown.
+    private var showsRoutesReturn: Bool {
+        guard model.routesOutOfView, model.recoveryHold == nil, model.recordedDayCount > 0 else { return false }
+        if case .ready = model.phase { return true }
+        return false
     }
 
     @ViewBuilder private var historyNotice: some View {
@@ -235,5 +256,27 @@ struct SampleDataDayChip: View {
             .padding(.top, TrackexLayout.mapChromeTop + barHeight + MagraSpace.s)
             .padding(.leading, TrackexLayout.mapEdgeInset)
             .accessibilityIdentifier("day.sampleChip")
+    }
+}
+
+/// A2's way back to the routes (`map.showRoutes`): a small floating capsule at bottom trailing, level with the
+/// speed key, that frames the whole history. It is not a locate-me control: it never shows the owner's position.
+struct ShowMyRoutesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Show My Routes", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                .font(TrackexType.mapPill)
+                .foregroundStyle(MagraColor.text)
+                .padding(.horizontal, MagraSpace.m)
+                .frame(minHeight: MagraLayout.minimumTapTarget)
+                .trackexFloatingSurface(Capsule())
+        }
+        .buttonStyle(.plain)
+        // The map is always dark, so the control floating on it is too.
+        .environment(\.colorScheme, .dark)
+        .accessibilityHint("Shows all of your routes on the map")
+        .accessibilityIdentifier("map.showRoutes")
     }
 }
