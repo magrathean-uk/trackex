@@ -480,3 +480,34 @@ async fn delete_day_removes_only_that_local_day() {
         .assert_error(401, "unauthorized");
     assert_eq!(detail(&hub, "2026-06-13").await.len(), 5);
 }
+
+/// S1: a deletion leaves no frame of the deleted point in the write-ahead log, even while the hub
+/// (and a reader) keep the database open, and none in the database file.
+#[tokio::test]
+async fn delete_area_leaves_no_deleted_coordinates_in_the_wal() {
+    let hub = Hub::start("delete-wal").await;
+    let p = phone_point(T0, 50.123_456_789, 10.0);
+    hub.ingest(&[feature(&p, "phone-1")]).await;
+    let reader = hub.db();
+    let lat: f64 = reader
+        .query_row("SELECT lat FROM points", [], |r| r.get(0))
+        .unwrap();
+    let needle = lat.to_be_bytes();
+    let carvable = |suffix: &str| {
+        let bytes = std::fs::read(hub.dir.join(format!("hub.sqlite{suffix}"))).unwrap_or_default();
+        bytes.windows(needle.len()).any(|w| w == needle)
+    };
+    assert!(
+        carvable("-wal") || carvable(""),
+        "fixture must hold the point"
+    );
+    let c = Circle {
+        lat,
+        lon: 10.0,
+        radius_m: 10.0,
+    };
+    assert_eq!(delete_area(&hub, &c).await, 1);
+    assert!(!carvable("-wal"), "the deleted point is still in the WAL");
+    assert!(!carvable(""), "the deleted point is still in the database");
+    drop(reader);
+}

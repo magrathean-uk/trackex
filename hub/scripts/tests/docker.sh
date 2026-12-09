@@ -83,7 +83,7 @@ for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.
   [ "$code" = 0 ] || { fail "publish address $allowed refused (exit $code)"; continue; }
   # init gets the address without brackets (the hub takes a bare IPv6 literal).
   host="${allowed#[}"; host="${host%]}"
-  want="$(printf -- '--config %s init --port 8443 --advertise-host %s\n--config %s serve' \
+  want="$(printf -- '--config %s.init init --port 8443 --advertise-host %s\n--config %s serve' \
     "$tmp/config.toml" "$host" "$tmp/config.toml")"
   [ "$(cat "$tmp/log")" = "$want" ] || fail "publish $allowed: unexpected calls: $(cat "$tmp/log")"
   # The published port reaches the container's network address, so it listens on all of them.
@@ -94,13 +94,32 @@ for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.
 done
 rm -f "$tmp/config.toml"
 code="$(ADVERTISE=hub.lan PORT=9443 run_entry 192.168.1.20)"
-[ "$code" = 0 ] && [ "$(head -n 1 "$tmp/log")" = "--config $tmp/config.toml init --port 9443 --advertise-host hub.lan" ] \
+[ "$code" = 0 ] && [ "$(head -n 1 "$tmp/log")" = "--config $tmp/config.toml.init init --port 9443 --advertise-host hub.lan" ] \
   || fail "advertise host or port not passed to init: $(cat "$tmp/log")"
 [ "$(tail -n 1 "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "no arguments did not mean serve"
 code="$(run_entry 192.168.1.20 serve)"
 [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "init ran over an existing config"
 code="$(PORT=84x3 run_entry 192.168.1.20 serve)"
 [ "$code" = 64 ] || fail "bad TRACKEX_PORT accepted"
+# HUB-01: a volume whose config binds loopback (an older image, or an interrupted first start
+# under one) is rewritten to all interfaces on its own port, without init; another bind is kept.
+for pair in '127.0.0.1:8443 0.0.0.0:8443' '[::1]:9443 [::]:9443' '0.0.0.0:8443 0.0.0.0:8443'; do
+  read -r from to <<< "$pair"
+  printf 'bind = "%s"\nlan = true\nadvertise_host = "127.0.0.1"\n' "$from" > "$tmp/config.toml"
+  chmod 600 "$tmp/config.toml"
+  code="$(run_entry 127.0.0.1 serve)"
+  [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] \
+    || fail "existing config $from: unexpected calls: $(cat "$tmp/log")"
+  grep -qxF "bind = \"$to\"" "$tmp/config.toml" || fail "existing bind $from not rewritten to $to"
+  [ "$(stat -c %a "$tmp/config.toml" 2>/dev/null || stat -f %Lp "$tmp/config.toml")" = 600 ] \
+    || fail "existing config $from lost its mode"
+done
+# An interrupted first start leaves only the staged config; the next start runs init again.
+rm -f "$tmp/config.toml"
+printf 'bind = "127.0.0.1:8443"\n' > "$tmp/config.toml.init"
+code="$(run_entry 127.0.0.1 serve)"
+[ "$code" = 0 ] && grep -qxF 'bind = "0.0.0.0:8443"' "$tmp/config.toml" && [ ! -e "$tmp/config.toml.init" ] \
+  || fail "interrupted first start: $(cat "$tmp/log")"
 code="$(run_entry "" invite --qr)"
 [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml invite --qr" ] || fail "invite not passed through"
 pass "entrypoint refuses public publish addresses (IPv4 and IPv6), inits once, passes commands through"

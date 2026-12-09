@@ -167,6 +167,46 @@ impl ApiState {
         self.inner.warmer.as_ref()
     }
 
+    /// Runs the one-off rewrite that clears what an older hub deleted without secure delete
+    /// ([`crate::store::scrub_once`]) in the background, through the store lock (and on a managed
+    /// hub its warmer admission), so readiness never waits for it. The outcome is logged; a
+    /// rewrite that fails or cannot be admitted is retried at the next start.
+    pub fn scrub_in_background(&self) {
+        let worker = match &self.warmer_access {
+            WarmerAccess::Managed(gate) => Self {
+                inner: Arc::clone(&self.inner),
+                warmer_access: WarmerAccess::Worker(gate.clone()),
+            },
+            _ => self.clone(),
+        };
+        let database = self.inner.database.clone();
+        tokio::spawn(async move {
+            // A cheap look first: a hub that has rewritten (or created) its file takes no lock.
+            let pending = tokio::task::spawn_blocking(move || {
+                open_reader(&database)
+                    .and_then(|conn| Ok(crate::store::scrub_pending(&conn)?))
+                    .unwrap_or(true)
+            })
+            .await
+            .unwrap_or(true);
+            if !pending {
+                return;
+            }
+            let done = worker
+                .with_store(|store| {
+                    crate::store::scrub_logged(store.conn());
+                    Ok(())
+                })
+                .await;
+            if done.is_err() {
+                eprintln!(
+                    "trackex-hub: could not rewrite the database to clear deleted history \
+                     (store not admitted); retrying at the next start"
+                );
+            }
+        });
+    }
+
     /// Asks the background warmer (started on first use, on the current Tokio runtime) for a pass
     /// over the days without geometry, rebuilding the `unreadable` ones first; nothing without a
     /// warmer.
@@ -672,6 +712,7 @@ pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) ->
     state.warmer_access = WarmerAccess::Managed(gate.clone());
     if tokio::runtime::Handle::try_current().is_ok() {
         state.nudge_warmer(Vec::new());
+        state.scrub_in_background();
     }
     let gate = recovery_gate::GateState {
         gate,

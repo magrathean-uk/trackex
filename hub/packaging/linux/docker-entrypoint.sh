@@ -7,7 +7,8 @@
 # without brackets. On the first start it writes a LAN config into the volume (`init`),
 # advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address, and listening on
 # all interfaces whatever that address is: 0.0.0.0, or [::] for an IPv6 one, which on Linux also
-# takes the IPv4 connections Docker forwards. Every other command (invite, status, backup...) is passed through.
+# takes the IPv4 connections Docker forwards; an existing config that binds loopback is rewritten
+# the same way. Every other command (invite, status, backup...) is passed through.
 set -eu
 
 bin="${TRACKEX_HUB_BIN:-/usr/bin/trackex-hub}"
@@ -73,6 +74,27 @@ is_private() {
   esac
 }
 
+# The bind address in the config file $1.
+bind_of() {
+  sed -n 's/^bind = "\(.*\)"$/\1/p' "$1"
+}
+
+# Rewrites the bind of the config file $1 to all interfaces of its family on the same port: Docker
+# forwards the published port to the container's network address, never to its loopback, so the
+# hub always listens on all interfaces (0.0.0.0, or [::] for IPv6). init cannot tell: a loopback
+# advertised host is the container's own loopback to it, and it would bind only that. The file is
+# replaced in one rename and keeps its mode.
+listen_all() {
+  bind="$(bind_of "$1")"
+  case "$bind" in
+    \[*) any="[::]:${bind##*:}" ;;
+    *) any="0.0.0.0:${bind##*:}" ;;
+  esac
+  cp -p "$1" "$1.new"
+  sed "s/^bind = .*/bind = \"$any\"/" "$1" > "$1.new"
+  mv "$1.new" "$1"
+}
+
 if [ "$#" -eq 0 ]; then
   set -- serve
 fi
@@ -93,18 +115,19 @@ if [ "$1" = serve ]; then
     '' | *[!0-9]*) echo "trackex-hub: TRACKEX_PORT must be a port number" >&2; exit 64 ;;
   esac
   if [ ! -e "$config" ]; then
-    "$bin" --config "$config" init --port "$port" \
+    # init writes beside the config and the bind is rewritten there, so an interrupted first
+    # start leaves no config and the next one starts again from init.
+    rm -f "$config.init"
+    "$bin" --config "$config.init" init --port "$port" \
       --advertise-host "${TRACKEX_ADVERTISE_HOST:-$host}"
-    # Docker forwards the published port to the container's network address, never to its
-    # loopback, so the hub always listens on all interfaces (of the family init chose). init
-    # cannot tell: a loopback advertised host is the container's own loopback to it, and it
-    # would bind only that.
-    case "$(sed -n 's/^bind = "\(.*\)"$/\1/p' "$config")" in
-      \[*) any="[::]:$port" ;;
-      *) any="0.0.0.0:$port" ;;
+    listen_all "$config.init"
+    mv "$config.init" "$config"
+  else
+    # A config an older image wrote (or init bound to a loopback advertised host) can bind only
+    # the container's loopback, which the published port never reaches.
+    case "$(bind_of "$config")" in
+      127.* | \[::1\]:* | \[0:0:0:0:0:0:0:1\]:*) listen_all "$config" ;;
     esac
-    sed "s/^bind = .*/bind = \"$any\"/" "$config" > "$config.new"
-    mv "$config.new" "$config"
   fi
 fi
 

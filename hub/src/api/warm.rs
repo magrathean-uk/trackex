@@ -64,10 +64,31 @@ pub(super) fn nudge(state: &ApiState, warmer: &Warmer, unreadable: Vec<String>) 
     warmer.wake.notify_one();
 }
 
+/// Whether the warmer has logged that it is paused: once per hold (a managed hub holding its
+/// history refuses every store step, retried every [`ERROR_PAUSE`]), then once when it resumes.
+#[derive(Default)]
+struct PauseLog {
+    paused: bool,
+}
+
+impl PauseLog {
+    /// The line to log for a refused store step, if any.
+    fn refused(&mut self, message: &str) -> Option<String> {
+        (!std::mem::replace(&mut self.paused, true))
+            .then(|| format!("trackex-hub: day warmer paused: {message}"))
+    }
+
+    /// The line to log for a store step that went through, if any.
+    fn admitted(&mut self) -> Option<&'static str> {
+        std::mem::take(&mut self.paused).then_some("trackex-hub: day warmer resumed")
+    }
+}
+
 async fn run(state: ApiState) {
     let Some(warmer) = state.warmer() else {
         return;
     };
+    let mut pause = PauseLog::default();
     loop {
         warmer.wake.notified().await;
         let mut before: Option<String> = None;
@@ -77,12 +98,19 @@ async fn run(state: ApiState) {
             let next = state
                 .with_store(move |store| next_cold(store.conn(), hint.as_deref(), after.as_deref()))
                 .await;
+            if next.is_ok()
+                && let Some(line) = pause.admitted()
+            {
+                log_stderr(line);
+            }
             let next = match next {
                 Ok(Some(next)) => next,
                 Ok(None) if warmer.has_hints() => continue,
                 Ok(None) => break,
                 Err(e) => {
-                    log_stderr(&format!("trackex-hub: day warmer paused: {}", e.message));
+                    if let Some(line) = pause.refused(&e.message) {
+                        log_stderr(&line);
+                    }
                     tokio::time::sleep(ERROR_PAUSE).await;
                     continue;
                 }
@@ -108,5 +136,24 @@ async fn run(state: ApiState) {
             }
             tokio::time::sleep(STEP_PAUSE).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PauseLog;
+
+    /// A held history logs the pause once, not every retry, and the resumption once.
+    #[test]
+    fn warmer_logs_a_pause_once_per_hold() {
+        let mut pause = PauseLog::default();
+        assert_eq!(pause.admitted(), None);
+        assert!(pause.refused("history held").is_some());
+        for _ in 0..3 {
+            assert_eq!(pause.refused("history held"), None);
+        }
+        assert_eq!(pause.admitted(), Some("trackex-hub: day warmer resumed"));
+        assert_eq!(pause.admitted(), None);
+        assert!(pause.refused("history held").is_some());
     }
 }

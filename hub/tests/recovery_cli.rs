@@ -27,7 +27,7 @@ fn recovery(config: &Path, command: &[&Path]) -> Result<(), cli::CliError> {
 }
 
 #[test]
-fn managed_devices_and_revocation_take_the_database_lock() {
+fn managed_revocation_works_while_the_hub_serves() {
     let fixture = ManagedConfig::new();
     let conn = Connection::open(&fixture.database).unwrap();
     let bearer = hub::auth::token::sha256(b"synthetic bearer");
@@ -37,19 +37,23 @@ fn managed_devices_and_revocation_take_the_database_lock() {
         [&bearer[..]],
     )
     .unwrap();
+    // A serving hub holds the database lock, and its witness lock while a request runs.
     let lock = cli::lock_database(&fixture.database).unwrap();
-    for command in [&["devices"][..], &["revoke", "phone"][..]] {
-        let error = fixture.run(command).unwrap_err().0;
-        assert!(
-            error.contains("in use by another trackex-hub process"),
-            "{error}"
-        );
-    }
+    let journal = fixture.database.parent().unwrap().to_owned();
+    let authority = journal.parent().unwrap().join("authority");
+    let request = Witness::lock(&authority, &journal, &conn).unwrap();
+    let finish = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(request);
+    });
+    fixture.run(&["devices"]).unwrap();
     assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    // The revocation waits out the request in flight, then lands between two requests.
+    fixture.run(&["revoke", "phone"]).unwrap();
+    finish.join().unwrap();
+    assert!(!hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
     drop(lock);
     fixture.run(&["devices"]).unwrap();
-    fixture.run(&["revoke", "phone"]).unwrap();
-    assert!(!hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
     fixture.run(&["revoke", "phone"]).unwrap();
 }
 

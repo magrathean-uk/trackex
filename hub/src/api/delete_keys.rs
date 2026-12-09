@@ -97,6 +97,7 @@ pub async fn keys(
                     .import_undo(store.conn_mut(), &operation_id, &set)
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                crate::store::truncate_wal(store.conn());
                 Ok(receipt)
             })
             .await?;
@@ -111,7 +112,11 @@ pub async fn keys(
         )
     } else {
         let (deleted, kept) = state
-            .with_store(move |store| delete_keys(store.conn_mut(), &set))
+            .with_store(move |store| {
+                let counts = delete_keys(store.conn_mut(), &set)?;
+                crate::store::truncate_wal(store.conn());
+                Ok(counts)
+            })
             .await?;
         (deleted, kept, None)
     };

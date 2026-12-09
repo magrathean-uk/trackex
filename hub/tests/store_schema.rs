@@ -800,7 +800,7 @@ fn store_deleted_points_leave_no_coordinates_in_the_file() {
 }
 
 #[test]
-fn store_open_scrubs_residue_left_by_an_older_hub_once() {
+fn store_scrub_clears_residue_left_by_an_older_hub_once() {
     let db = TempDb::new("scrub");
     {
         // An older hub: migrated, then a point deleted without secure delete.
@@ -813,12 +813,16 @@ fn store_open_scrubs_residue_left_by_an_older_hub_once() {
     }
     assert!(carvable(&db.0), "fixture must start with residue");
     let store = Store::open(&db.0).unwrap();
+    // Opening never runs the rewrite, so readiness does not wait for it on a large database.
+    assert!(store::scrub_pending(store.conn()).unwrap());
+    assert!(store::scrub_once(store.conn()).unwrap());
     let auto_vacuum: i64 = store
         .conn()
         .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
         .unwrap();
     // 2 is INCREMENTAL: the persisted mark that the one-off scrub has run.
     assert_eq!(auto_vacuum, 2);
+    assert!(!store::scrub_once(store.conn()).unwrap());
     drop(store);
     assert!(
         !carvable(&db.0),
@@ -898,4 +902,49 @@ fn store_watch_gap_breaks_a_day_whose_successor_is_in_another_day() {
     .unwrap();
     assert!(breaks("2026-06-14").iter().all(|&(_, b)| !b));
     assert!(breaks("2026-06-15").iter().all(|&(_, b)| !b));
+}
+
+/// HUB-08: lines an older hub built across a Watch privacy gap are dropped once on upgrade, with
+/// every stored tile, and rebuild under the current rule; a day without Watch points keeps its own.
+#[test]
+fn store_upgrade_drops_watch_geometry_built_before_the_gap_rule() {
+    let db = TempDb::new("watch-gap-upgrade");
+    let gap = 1_781_476_200_000;
+    {
+        let store = Store::open(&db.0).unwrap();
+        let conn = store.conn();
+        assert!(insert_point(conn, &watch_point(gap - 60_000, 60)).unwrap());
+        assert!(insert_point(conn, &watch_point(gap + 90_000, 60)).unwrap());
+        assert!(insert_point(conn, &point(gap - 3 * 86_400_000)).unwrap());
+        conn.execute(
+            "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
+            [gap],
+        )
+        .unwrap();
+        for day in ["2026-06-14", "2026-06-11"] {
+            geometry::put(conn, day, 0, "{}", 0).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO tiles (z, x, y, etag, payload) VALUES (3, 4, 2, 'e', x'00')",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 13).unwrap();
+    }
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert!(!geometry::has(conn, "2026-06-14", 0).unwrap());
+    assert!(geometry::has(conn, "2026-06-11", 0).unwrap());
+    let tiles: i64 = conn
+        .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tiles, 0);
+}
+
+/// S1: a database this hub creates needs no one-off rewrite at a later start.
+#[test]
+fn store_new_database_needs_no_scrub() {
+    let db = TempDb::new("scrub-new");
+    let store = Store::open(&db.0).unwrap();
+    assert!(!store::scrub_pending(store.conn()).unwrap());
 }

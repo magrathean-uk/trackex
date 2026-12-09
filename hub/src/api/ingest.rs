@@ -322,9 +322,11 @@ pub(crate) fn store_batch_tx(
             params![gap.device_id, gap.after_ms],
         )? != 0 {
             delta.watch_privacy_gaps.push(gap.clone());
-            if let Some(day) = watch_successor_day(conn, &gap.device_id, gap.after_ms)? {
-                changed_gap_days.insert(day);
-            }
+            changed_gap_days.extend(geometry::watch_gap_days(
+                conn,
+                &gap.device_id,
+                gap.after_ms,
+            )?);
         }
     }
     for day in changed_gap_days {
@@ -729,5 +731,40 @@ mod tests {
             ingest_line("0123abcd", batch.len(), counts),
             "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
         );
+    }
+
+    /// HUB-08: a late privacy gap drops the built geometry of every day whose derived Watch
+    /// breaks it changes, not only the day of its first later Watch point.
+    #[test]
+    fn late_watch_gap_clears_every_day_it_breaks() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        // 2026-06-14T22:30:00Z, half an hour before local midnight at +01:00.
+        let gap = 1_781_476_200_000;
+        let watch = |ts_ms, utc_offset_min| NewPoint {
+            source: Source::Watch,
+            utc_offset_min,
+            ..point(ts_ms)
+        };
+        let batch = [
+            watch(gap - 60_000, 60),
+            watch(gap + 30_000, 120),
+            watch(gap + 90_000, 60),
+        ];
+        store_batch(&mut conn, &batch).unwrap();
+        for day in ["2026-06-14", "2026-06-15"] {
+            geometry::put(&conn, day, 0, "{}", 0).unwrap();
+        }
+        let gaps = [WatchPrivacyGap {
+            device_id: "dev".into(),
+            after_ms: gap,
+        }];
+        store_batch_with_gaps(&mut conn, &[], &gaps).unwrap();
+        for day in ["2026-06-14", "2026-06-15"] {
+            assert!(
+                !geometry::has(&conn, day, 0).unwrap(),
+                "{day} kept its lines"
+            );
+        }
     }
 }

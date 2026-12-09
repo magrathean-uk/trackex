@@ -442,11 +442,14 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
         Command::Devices | Command::Revoke { .. } => {
-            let _lock = config
-                .recovery
-                .as_ref()
-                .map(|_| lock_database(&config.database))
-                .transpose()?;
+            let _lock = match &config.recovery {
+                None => None,
+                Some(recovery) => Some(lock_grants(
+                    &config,
+                    recovery,
+                    matches!(invocation.command, Command::Revoke { .. }),
+                )?),
+            };
             match &invocation.command {
                 Command::Revoke { device_id } => revoke(&config, device_id),
                 _ => devices(&config),
@@ -1504,6 +1507,7 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     };
     backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
+    crate::store::scrub_logged(store.conn());
     let after = migrations::version(store.conn())?;
     println!(
         "applied {} migration(s); schema version {after}",
@@ -1540,6 +1544,54 @@ fn devices(config: &Config) -> Result<(), CliError> {
         );
     }
     Ok(())
+}
+
+/// What a managed `devices` or `revoke` holds while it runs.
+enum GrantLock {
+    /// The hub is stopped: the database lock, as every offline command takes.
+    Database { _held: DatabaseLock },
+    /// The hub is serving: the witness lock each of its requests takes, so the revocation lands
+    /// between two requests and the next one rechecks its bearer against it.
+    Witness {
+        _held: crate::recovery::witness::Witness,
+    },
+    /// The hub is serving and the command only reads.
+    None,
+}
+
+/// How long a managed `revoke` waits for the serving hub's request in flight.
+const WITNESS_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock a managed `devices` or `revoke` (`writes`) takes: the database lock when no hub runs,
+/// else the serving hub's witness lock (for a revocation), waiting out a request in flight.
+fn lock_grants(
+    config: &Config,
+    recovery: &crate::config::RecoveryConfig,
+    writes: bool,
+) -> Result<GrantLock, CliError> {
+    match try_lock_database(&config.database)? {
+        LockAttempt::Locked(lock) => return Ok(GrantLock::Database { _held: lock }),
+        LockAttempt::Busy(_) if !writes => return Ok(GrantLock::None),
+        LockAttempt::Busy(_) => {}
+    }
+    let conn = open_existing(&config.database)?;
+    let deadline = std::time::Instant::now() + WITNESS_WAIT;
+    loop {
+        match crate::recovery::witness::Witness::lock(&recovery.authority, &recovery.journal, &conn)
+        {
+            Ok(witness) => return Ok(GrantLock::Witness { _held: witness }),
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(CliError(format!(
+                    "{} is in use by another trackex-hub process and its witness lock stayed \
+                     held ({error}); try again",
+                    config.database.display()
+                )));
+            }
+        }
+    }
 }
 
 fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
@@ -2125,6 +2177,7 @@ fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryG
     let state = ApiState::new(database.clone());
     if recovery.is_none() {
         state.nudge_warmer(Vec::new());
+        state.scrub_in_background();
     }
     app_configured(state, database, recovery)
 }

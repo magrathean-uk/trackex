@@ -308,6 +308,7 @@ fn settle_blocking(
     .map_err(|e| e.to_string())?;
     conn.pragma_update(None, "synchronous", "FULL")
         .map_err(|e| e.to_string())?;
+    crate::store::scrub_deletes(&conn).map_err(|e| e.to_string())?;
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(|e| e.to_string())?;
