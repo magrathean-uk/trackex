@@ -21,6 +21,8 @@ import TrackexCore
 
         let receipt = try await h.transfer(batch)
         #expect(receipt.stored == 0 && receipt.ackedSeq == 1)
+        // The signal is posted on the main thread (core F1), so it arrives just after the transfer returns.
+        for _ in 0..<200 where signals.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(signals.withLock { $0 } == 1)
     }
 }

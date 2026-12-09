@@ -327,15 +327,14 @@ private struct NoDeletions: DeletionCoordinator {
     }
 }
 
-/// Item 6: Diagnostics stays for debug, development, ad hoc and TestFlight installs, and only an App Store
-/// production install (no provisioning profile, a receipt named "receipt") hides it.
+/// Item 6 and 9 Dec review F3: Diagnostics (Stop and exit, Exit in Background, exports) is for debug builds and
+/// installs with a provisioning profile (Xcode, development, ad hoc). TestFlight and App Store installs, App
+/// Review's included, never show it, whatever their receipt is called.
 @Suite struct DiagnosticsAccessTests {
-    @Test func onlyAnAppStoreInstallHidesDiagnostics() {
-        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "receipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "sandboxReceipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true, receiptName: "receipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: nil))
-        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false, receiptName: "receipt"))
+    @Test func onlyDebugAndProvisionedInstallsShowDiagnostics() {
+        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true))
+        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false))
         // The test host is a debug simulator build.
         #expect(DiagnosticsAccess.isAvailable)
     }

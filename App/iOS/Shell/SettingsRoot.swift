@@ -219,19 +219,19 @@ struct SettingsRoot: View {
                 build
             }
             SettingsDivider()
-            SettingsRow(symbol: "doc.text", title: "Licences", value: nil) { path.append(.licences) }
+            SettingsRow(symbol: AboutSymbols.licences, title: "Licences", value: nil) { path.append(.licences) }
                 .accessibilityIdentifier("settings.licences")
             SettingsDivider()
             // The published pages (docs/legal/app-store-urls.md) and the NOTICE source offer.
-            SettingsRow(symbol: "lock", title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
+            SettingsRow(symbol: AboutSymbols.privacy, title: "Privacy", value: nil) { openURL(TrackexLegal.privacyURL) }
                 .accessibilityHint("Opens the privacy notice in Safari")
                 .accessibilityIdentifier("settings.privacy")
             SettingsDivider()
-            SettingsRow(symbol: "link", title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
+            SettingsRow(symbol: AboutSymbols.support, title: "Support", value: nil) { openURL(TrackexLegal.supportURL) }
                 .accessibilityHint("Opens the support page in Safari")
                 .accessibilityIdentifier("settings.support")
             SettingsDivider()
-            SettingsRow(symbol: "doc", title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
+            SettingsRow(symbol: AboutSymbols.sourceCode, title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
                 .accessibilityHint("Opens the source code repository in Safari")
                 .accessibilityIdentifier("settings.sourceCode")
         }
@@ -239,8 +239,8 @@ struct SettingsRoot: View {
 
     private var build: some View {
         SettingsReading(
-            symbol: "number", title: "Build", value: model.identity.buildNumber,
-            spoken: "Build \(model.identity.buildNumber)", identifier: "settings.build")
+            symbol: AboutSymbols.version, title: "Version", value: BuildInfo.versionText,
+            spoken: "Version \(BuildInfo.versionText)", identifier: "settings.build")
     }
 
     // MARK: Destinations
@@ -360,14 +360,15 @@ extension SettingsRoot {
         return .recording
     }
 
-    /// A permission cause opens the system settings; a confirmed runtime stop re-arms tracking.
+    /// A confirmed runtime stop re-arms tracking; Location never asked is requested; any other permission cause
+    /// opens the system settings.
     var fix: () -> Void {
-        let model = model, rearms = stopCause?.fixRearms == true
+        let model = model, action = stopCause?.fixAction
         return {
-            if rearms {
-                Task { await model.rearmTracking() }
-            } else {
-                PermissionRequester.openSystemSettings()
+            switch action {
+            case .rearm?: Task { await model.rearmTracking() }
+            case .requestLocation?: Task { await model.requestLocationAndStart() }
+            case .openSystemSettings?, nil: PermissionRequester.openSystemSettings()
             }
         }
     }

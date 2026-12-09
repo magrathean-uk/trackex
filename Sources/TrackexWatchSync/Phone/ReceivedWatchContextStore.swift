@@ -85,7 +85,7 @@ public struct ReceivedWatchContextStore: @unchecked Sendable {
             merged.lastWatchInboundAt = times.max() ?? ReceivedWatchContext.unheard
             return write(merged)
         }
-        if written { NotificationCenter.default.post(name: Self.didChange, object: nil) }
+        if written { Self.postOnMain(Self.didChange) }
     }
 
     /// Records word from the watch in a received WatchConnectivity dictionary at the time the watch sent it: a
@@ -114,7 +114,26 @@ public struct ReceivedWatchContextStore: @unchecked Sendable {
             context.lastWatchInboundAt = date
             return write(context)
         }
-        if written { NotificationCenter.default.post(name: Self.didChange, object: nil) }
+        if written { Self.postOnMain(Self.didChange) }
+    }
+
+    /// Posts on the main thread: observers (Settings, the Watch screen) write SwiftUI state, and the callers run on
+    /// the WatchConnectivity delegate queue or the receiver actor. On the main thread already, it posts at once.
+    static func postOnMain(_ name: Notification.Name) {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: name, object: nil)
+        } else {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: name, object: nil) }
+        }
+    }
+
+    /// `postOnMain` with a sender (the receiver actor).
+    static func postOnMain(_ name: Notification.Name, object: some AnyObject & Sendable) {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: name, object: object)
+        } else {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: name, object: object) }
+        }
     }
 
     private func write(_ context: ReceivedWatchContext) -> Bool {

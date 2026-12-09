@@ -135,6 +135,13 @@ final class AppModel {
         services.engine.start(launch: .user)
     }
 
+    /// Settings' Fix on "Location is not set up": shows the Location prompts, then starts recording if they
+    /// allowed it. A refusal leaves the cause as "Location is off", whose Fix opens the system settings.
+    func requestLocationAndStart() async {
+        _ = await permissions.requestLocation()
+        startTrackingIfAllowed()
+    }
+
     /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
     func reviveTracking(_ event: UnheardLocationEvent) {
         checkLocationAccess(trigger: "location_event")

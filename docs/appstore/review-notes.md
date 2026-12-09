@@ -20,9 +20,11 @@ To see the real setup and its permission requests, tap "Get Started" instead of 
 - Camera: used only to scan the QR code the user's hub shows when pairing. No image is kept.
 - Local network: the app talks to the user's own hub, which is often on the home network.
 - Health (optional, offered after pairing): the app reads workout routes to add past workouts to the map. It never writes to Health.
+- Notifications: both apps ask once, to tell the user when recording has stopped or the watch needs attention. Nothing else is sent.
+- Motion (Apple Watch only): the watch reads motion data to tell when the user is moving.
 Completing setup needs a running hub; the steps stop at the hub setup page without one.
 
-Apple Watch: the watch app records when the iPhone is left behind and passes its points to the iPhone. It needs the paired iPhone app.
+Apple Watch: the watch app records when the iPhone is left behind and passes its points to the iPhone. It needs the paired iPhone app. While tracking is armed, the watch keeps a low-accuracy background location session open (100 m accuracy, no workout session) so that it notices when the iPhone is left behind and can take over recording at once; it records full-accuracy points only then. watchOS therefore shows its location icon while tracking is armed, and the session ends when tracking is stopped. This is the app's core purpose (guideline 2.5.4), not a hidden use of location.
 
 Encryption: the app uses only HTTPS through Apple's networking (ITSAppUsesNonExemptEncryption is false).
 Privacy: no data is collected by the developer; location and Health data go only to the user's own hub. Privacy policy: https://magrathean.uk/solutions/trackex/app/privacy/
@@ -33,13 +35,13 @@ Privacy: no data is collected by the developer; location and Health data go only
 | Guideline | Point | Where in the notes |
 |---|---|---|
 | 2.1 App completeness | Fully reviewable without a server | Sample data path |
-| 2.5.4 Background modes | Background location is the core purpose | Location bullet |
+| 2.5.4 Background modes | Background location is the core purpose, on the iPhone and on the watch | Location bullet, Apple Watch paragraph |
 | 4.2 Minimum functionality | The map, days and speed history are visible in sample data | Step 3 |
-| 5.1.1 Data collection and storage | No accounts, purpose of each permission | Permission bullets |
+| 5.1.1 Data collection and storage | No accounts, purpose of each permission (Location, Camera, Local network, Health, Notifications, Motion) | Permission bullets |
 | 5.1.3 Health | Read only, workout routes, not shared with anyone but the user's hub | Health bullet, privacy policy |
 
 ## Before submitting
 
 - The Privacy Policy and Support pages (docs/legal/app-store-urls.md) are live.
-- The submitted build is a Release build in which Diagnostics is hidden (App Store receipt check).
+- The submitted build is a Release build in which Diagnostics is hidden: it shows only in Debug builds and installs with a provisioning profile, so a TestFlight or App Store build never shows it (`App/iOS/Shell/DiagnosticsAccess.swift`).
 - Re-read step 3 against the build: wording of the "Sample data" label and the "Connect your own hub" row comes from `App/iOS/Shell/DemoMode.swift` (`DemoText`) and `App/iOS/Shell/OnboardingCopy.swift`.
