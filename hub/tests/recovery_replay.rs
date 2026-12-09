@@ -92,7 +92,8 @@ fn replay_is_atomic_and_preserves_later_input() {
     .unwrap();
     let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
     let before = fs::read(package.join("snapshot.sqlite")).unwrap();
-    assert_eq!(migrations::migrate(&mut db).unwrap(), 2);
+    let applied = usize::try_from(migrations::LATEST - 11).unwrap();
+    assert_eq!(migrations::migrate(&mut db).unwrap(), applied);
     witness
         .issue(&mut db, |tx| {
             tx.execute("DELETE FROM points WHERE ts_ms=1", [])?;

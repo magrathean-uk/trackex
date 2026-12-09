@@ -761,7 +761,10 @@ mod tests {
         }];
         store_batch_with_gaps(&mut conn, &[], &gaps).unwrap();
         for day in ["2026-06-14", "2026-06-15"] {
-            assert!(!geometry::has(&conn, day, 0).unwrap(), "{day} kept its lines");
+            assert!(
+                !geometry::has(&conn, day, 0).unwrap(),
+                "{day} kept its lines"
+            );
         }
     }
 }
