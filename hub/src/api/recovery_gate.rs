@@ -323,9 +323,14 @@ fn settle_blocking(
     let mut witness = Witness::lock_cached(&authority, &journal, &conn, Arc::clone(proofs))
         .and_then(|witness| witness.with_records(&deltas))
         .map_err(witness_message)?;
-    witness
+    let settled = witness
         .settle_interrupted(&mut conn, &deltas)
-        .map_err(witness_message)
+        .map_err(witness_message)?;
+    if settled.is_some() {
+        // A settled delete's removed rows may still sit in WAL frames (issue 271).
+        crate::store::truncate_wal(&conn);
+    }
+    Ok(settled)
 }
 
 fn checked_roots(
