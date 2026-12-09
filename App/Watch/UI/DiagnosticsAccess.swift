@@ -4,10 +4,11 @@ import Foundation
 /// accessibility action and route on the iPhone, and the long press on the watch. Compiled into both apps
 /// (App/iOS/Shell/DiagnosticsAccess.swift is a link to this file).
 ///
-/// Device installs and TestFlight archives are Release builds too, so `DEBUG` alone would take the tool away
-/// from the pilot. Only an App Store production install hides it: it carries no provisioning profile (Xcode,
-/// development and ad hoc installs do) and its receipt is named "receipt" (TestFlight's is "sandboxReceipt").
-/// The receipt name is a heuristic, to be confirmed on a TestFlight and an App Store install.
+/// Device installs are Release builds too, so `DEBUG` alone would take the tool away from a development or ad
+/// hoc install. Only a Debug build or an install that carries a provisioning profile (Xcode, development and
+/// ad hoc installs do) shows it. TestFlight and App Store installs carry none, so App Review never meets
+/// "Stop and exit" or "Exit in Background" (review 9 Dec, F3). The receipt file's name is not read: it was an
+/// unconfirmed heuristic, and a missing receipt (the watch) passed it.
 enum DiagnosticsAccess {
     static let isAvailable: Bool = {
         #if DEBUG
@@ -15,23 +16,13 @@ enum DiagnosticsAccess {
         #else
             let debug = false
         #endif
-        let bundle = Bundle.main
         return isAvailable(
             debug: debug,
-            hasProvisioningProfile: bundle.url(forResource: "embedded", withExtension: "mobileprovision") != nil,
-            receiptName: (bundle as any ReceiptLocating).appStoreReceiptURL?.lastPathComponent)
+            hasProvisioningProfile: Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") != nil)
     }()
 
     /// The rule, apart from the bundle it reads.
-    static func isAvailable(debug: Bool, hasProvisioningProfile: Bool, receiptName: String?) -> Bool {
-        debug || hasProvisioningProfile || receiptName != "receipt"
+    static func isAvailable(debug: Bool, hasProvisioningProfile: Bool) -> Bool {
+        debug || hasProvisioningProfile
     }
 }
-
-/// Reads the receipt location through a protocol, so the deprecation of `appStoreReceiptURL` (its successor,
-/// `AppTransaction`, is asynchronous) does not warn at every build. Only the file name is read.
-private protocol ReceiptLocating {
-    var appStoreReceiptURL: URL? { get }
-}
-
-extension Bundle: ReceiptLocating {}
