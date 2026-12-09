@@ -3,13 +3,46 @@
 use crate::store::points::NewPoint;
 
 use super::{
-    EARTH_RADIUS_M, MAX_CHORD_M, MAX_CIRCLE_RADIUS_M, haversine_m, point_segment_distance,
-    unwrapped,
+    EARTH_RADIUS_M, MAX_CHORD_M, MAX_CIRCLE_RADIUS_M, TOLERANCES_M, haversine_m,
+    point_segment_distance, unwrapped,
 };
 
 /// Forced vertex spacing in points (index within the segment a multiple of it): a dense day of
 /// poor splits then costs at most this many distances per point instead of the day's length.
 pub const MAX_STRETCH_POINTS: usize = 256;
+
+/// Longest chord of levels 0 to 3, metres (M6): a longer chord splits at its stretch's middle
+/// point, so a coarse level keeps a vertex along a long gentle curve that each chord would
+/// otherwise flatten. Level 0 and level 3 keep [`MAX_CHORD_M`].
+pub const MAX_HOP_M: [f64; 4] = [MAX_CHORD_M, 1_000.0, 2_000.0, MAX_CHORD_M];
+
+/// Sharpest turn, degrees, a level drops at the point of greatest distance from a chord (M6): the
+/// coarse levels keep a sharper corner although it lies within their tolerance, so they never cut
+/// across a junction or a hairpin. Level 0 guards nothing (its tolerance is 2 m).
+pub const MAX_DROPPED_TURN_DEG: [f64; 4] = [180.0, 60.0, 60.0, 60.0];
+
+/// The curve guard only looks at a point at least this fraction of the tolerance off its chord,
+/// so GPS jitter, which turns sharply but stays close, does not keep vertices.
+pub const CURVE_GUARD_FLOOR: f64 = 0.5;
+
+/// The guards one simplification applies beside its tolerance.
+#[derive(Clone, Copy, Debug)]
+struct Guards {
+    max_hop_m: f64,
+    max_turn_rad: f64,
+}
+
+/// [`simplify`] at day geometry `level` (0 to 3): its tolerance from [`TOLERANCES_M`], with that
+/// level's hop and curve guards. Every point dropped still lies within the tolerance of its chord;
+/// the guards only keep more vertices.
+pub fn simplify_level(points: &[NewPoint], seg: &[usize], level: u8) -> Vec<usize> {
+    let l = usize::from(level.min(3));
+    let guards = Guards {
+        max_hop_m: MAX_HOP_M[l],
+        max_turn_rad: MAX_DROPPED_TURN_DEG[l].to_radians(),
+    };
+    simplify_guarded(points, seg, TOLERANCES_M[l], guards).0
+}
 
 /// Simplifies one segment (indices into `points`) at `tolerance_m` and returns the kept indices
 /// in order. Both endpoints, every `keep` point, every [`MAX_STRETCH_POINTS`]-th point and both
@@ -28,6 +61,31 @@ pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usi
 
 /// As [`simplify`], with the number of point-to-chord distances it measured.
 fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Vec<usize>, u64) {
+    let guards = Guards {
+        max_hop_m: MAX_CHORD_M,
+        max_turn_rad: std::f64::consts::PI,
+    };
+    simplify_guarded(points, seg, tolerance_m, guards)
+}
+
+/// The turn, radians, of the path `a`-`p`-`b` at `p`; zero when a leg has no length.
+fn turn_at(a: (f64, f64), p: (f64, f64), b: (f64, f64)) -> f64 {
+    let (u, v) = ((p.0 - a.0, p.1 - a.1), (b.0 - p.0, b.1 - p.1));
+    let (lu, lv) = (u.0.hypot(u.1), v.0.hypot(v.1));
+    if lu == 0.0 || lv == 0.0 {
+        return 0.0;
+    }
+    ((u.0 * v.0 + u.1 * v.1) / (lu * lv))
+        .clamp(-1.0, 1.0)
+        .acos()
+}
+
+fn simplify_guarded(
+    points: &[NewPoint],
+    seg: &[usize],
+    tolerance_m: f64,
+    guards: Guards,
+) -> (Vec<usize>, u64) {
     let n = seg.len();
     if n <= 2 {
         return (seg.to_vec(), 0);
@@ -69,13 +127,19 @@ fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Ve
             }
         }
         let (first, last) = (&points[window[0]], &points[window[window.len() - 1]]);
+        let chord = haversine_m(first.lat, first.lon, last.lat, last.lon);
         let split = match best_k {
             Some(k) if best > tolerance_m => Some(k),
-            // A chord the tiles would not draw splits at the stretch's middle point, so a
-            // continuous route never turns into one.
-            _ if haversine_m(first.lat, first.lon, last.lat, last.lon) > MAX_CHORD_M => {
-                Some((lo + hi) / 2)
+            // A sharp corner within the tolerance stays (the coarse levels' curve guard).
+            Some(k)
+                if best > tolerance_m * CURVE_GUARD_FLOOR
+                    && turn_at(a, xy[k - lo], b) > guards.max_turn_rad =>
+            {
+                Some(k)
             }
+            // A chord the tiles would not draw, or longer than the level's hop, splits at the
+            // stretch's middle point, so a continuous route never turns into one.
+            _ if chord > MAX_CHORD_M || chord > guards.max_hop_m => Some((lo + hi) / 2),
             _ => None,
         };
         if let Some(k) = split {
@@ -281,6 +345,78 @@ mod tests {
             for &p in &xy[1..xy.len() - 1] {
                 assert!(point_segment_distance(p, xy[0], xy[xy.len() - 1]) <= 2.0);
             }
+        }
+    }
+
+    /// Every point of `seg` within `tolerance` (plus rounding) of the simplified line `kept`, both
+    /// measured around the segment's first point.
+    fn within(pts: &[NewPoint], kept: &[[f64; 2]], tolerance: f64) -> bool {
+        let o = &pts[0];
+        let xy = |lat: f64, lon: f64| project(o.lat, o.lon, lat, lon);
+        pts.iter().all(|p| {
+            let q = xy(p.lat, p.lon);
+            kept.windows(2).any(|w| {
+                let (a, b) = (xy(w[0][1], w[0][0]), xy(w[1][1], w[1][0]));
+                point_segment_distance(q, a, b) <= tolerance * 1.01
+            })
+        })
+    }
+
+    fn lines_at(pts: &[NewPoint], level: u8) -> Vec<[f64; 2]> {
+        let lines =
+            crate::geo::day::day_lines(pts, &crate::geo::gaps::DeletedGaps::default(), level);
+        assert_eq!(lines.len(), 1, "level {level}");
+        lines[0].coordinates.clone()
+    }
+
+    /// M6: a coarse level does not cut a sharp corner whose apex lies just inside its tolerance:
+    /// 80 m east, then 80 m north, a fix every 10 m. The apex is 56.6 m off the chord, under the
+    /// 60 m of level 3, yet the line turns a right angle there. Every level keeps it, and the
+    /// line stays within the level's tolerance of every fix.
+    #[test]
+    fn history_simplify_coarse_levels_keep_a_sharp_corner() {
+        let mut pts: Vec<NewPoint> = (0..=8)
+            .map(|k| at(f64::from(k) * 10.0, 0.0, false))
+            .collect();
+        pts.extend((1..=8).map(|k| at(80.0, f64::from(k) * 10.0, false)));
+        for (k, p) in pts.iter_mut().enumerate() {
+            p.ts_ms = k as i64 * 5_000;
+        }
+        let apex = [pts[8].lon, pts[8].lat];
+        for level in 0..4u8 {
+            let line = lines_at(&pts, level);
+            assert!(
+                line.contains(&apex),
+                "level {level} cut the corner: {line:?}"
+            );
+            assert!(
+                within(&pts, &line, TOLERANCES_M[usize::from(level)]),
+                "level {level}"
+            );
+        }
+    }
+
+    /// M6: a coarse level's hops stay short: a straight 12 km drive, a fix every 100 m, keeps a
+    /// vertex at least every 1 km at level 1, 2 km at level 2 and 4 km at level 3, and the line
+    /// stays within the level's tolerance of every fix.
+    #[test]
+    fn history_simplify_coarse_levels_cap_the_hop() {
+        let mut pts: Vec<NewPoint> = (0..=120)
+            .map(|k| at(f64::from(k) * 100.0, 0.0, false))
+            .collect();
+        for (k, p) in pts.iter_mut().enumerate() {
+            p.ts_ms = k as i64 * 5_000;
+        }
+        for (level, hop) in [(1u8, 1_000.0), (2, 2_000.0), (3, 4_000.0)] {
+            let line = lines_at(&pts, level);
+            for w in line.windows(2) {
+                let d = haversine_m(w[0][1], w[0][0], w[1][1], w[1][0]);
+                assert!(d <= hop + 1e-6, "level {level}: hop of {d} m");
+            }
+            assert!(
+                within(&pts, &line, TOLERANCES_M[usize::from(level)]),
+                "level {level}"
+            );
         }
     }
 

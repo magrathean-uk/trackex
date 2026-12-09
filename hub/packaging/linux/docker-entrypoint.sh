@@ -74,9 +74,51 @@ is_private() {
   esac
 }
 
+# Reads the TOML config file $2 for its top-level `bind` key and, with $1 `get`, prints its value
+# when the file holds exactly one; with $1 `set`, prints the file with that value replaced by $3.
+# A hand-edited file is parsed, not matched line for line: spacing round the key and `=`, a bare,
+# basic or literal key, a basic or literal string and a trailing comment are all read, while
+# comment lines and keys under a table header (where `bind` would mean something else) are never
+# taken. Every other line is printed unchanged.
+toml_bind() {
+  awk -v mode="$1" -v new="${3:-}" '
+    function ltrim(s) { sub(/^[ \t]+/, "", s); return s }
+    BEGIN { top = 1; found = 0; sq = sprintf("%c", 39) }
+    {
+      line = $0
+      s = ltrim(line)
+      if (s ~ /^\[/) {
+        top = 0
+      } else if (top) {
+        rest = ""
+        if (s ~ /^bind[ \t]*=/) rest = substr(s, 5)
+        else if (s ~ /^"bind"[ \t]*=/ || index(s, sq "bind" sq) == 1) rest = substr(s, 7)
+        rest = ltrim(rest)
+        if (substr(rest, 1, 1) == "=") {
+          rest = ltrim(substr(rest, 2))
+          q = substr(rest, 1, 1)
+          body = substr(rest, 2)
+          end = index(body, q)
+          if ((q == "\"" || q == sq) && end > 0) {
+            value = substr(body, 1, end - 1)
+            tail = ltrim(substr(body, end + 1))
+            if ((tail == "" || substr(tail, 1, 1) == "#") && (q == sq || index(value, "\\") == 0)) {
+              found++
+              if (tail != "") tail = " " tail
+              line = "bind = \"" new "\"" tail
+            }
+          }
+        }
+      }
+      if (mode == "set") print line
+    }
+    END { if (mode == "get" && found == 1) print value }
+  ' "$2"
+}
+
 # The bind address in the config file $1.
 bind_of() {
-  sed -n 's/^bind = "\(.*\)"$/\1/p' "$1"
+  toml_bind get "$1"
 }
 
 # Rewrites the bind of the config file $1 to all interfaces of its family on the same port: Docker
@@ -91,7 +133,7 @@ listen_all() {
     *) any="0.0.0.0:${bind##*:}" ;;
   esac
   cp -p "$1" "$1.new"
-  sed "s/^bind = .*/bind = \"$any\"/" "$1" > "$1.new"
+  toml_bind set "$1" "$any" > "$1.new"
   mv "$1.new" "$1"
 }
 

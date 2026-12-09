@@ -13,10 +13,10 @@ use crate::store::geometry;
 use crate::store::points::NewPoint;
 
 use super::gaps::DeletedGaps;
+use super::json_number;
 use super::segments::{displayed, mean_speed, segments};
-use super::simplify::simplify;
+use super::simplify::simplify_level;
 use super::tiles::{box_meets_tile, line_box};
-use super::{TOLERANCES_M, json_number};
 
 /// One drawn line of a day: a segment simplified at one level.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,7 +30,6 @@ pub struct Line {
 /// The lines of one day at `level`, one per segment of two or more displayed points; `gaps` holds
 /// the tombstoned keys between them.
 pub fn day_lines(points: &[NewPoint], gaps: &DeletedGaps, level: u8) -> Vec<Line> {
-    let tolerance = TOLERANCES_M[usize::from(level)];
     let shown = displayed(points);
     segments(points, &shown, gaps)
         .into_iter()
@@ -38,7 +37,7 @@ pub fn day_lines(points: &[NewPoint], gaps: &DeletedGaps, level: u8) -> Vec<Line
         .map(|seg| Line {
             source: points[seg[0]].source.as_str().to_owned(),
             mean_speed_mps: mean_speed(points, &seg),
-            coordinates: simplify(points, &seg, tolerance)
+            coordinates: simplify_level(points, &seg, level)
                 .into_iter()
                 .map(|i| [points[i].lon, points[i].lat])
                 .collect(),

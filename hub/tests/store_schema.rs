@@ -931,8 +931,10 @@ fn store_upgrade_drops_watch_geometry_built_before_the_gap_rule() {
         .unwrap();
         conn.pragma_update(None, "user_version", 13).unwrap();
     }
-    let store = Store::open(&db.0).unwrap();
-    let conn = store.conn();
+    // Up to migration 15: 16 drops every built line (the coarse-level guards).
+    let mut upgraded = Connection::open(&db.0).unwrap();
+    migrations::migrate_to(&mut upgraded, 15).unwrap();
+    let conn = &upgraded;
     assert!(!geometry::has(conn, "2026-06-14", 0).unwrap());
     assert!(geometry::has(conn, "2026-06-11", 0).unwrap());
     let tiles: i64 = conn

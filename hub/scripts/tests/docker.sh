@@ -114,6 +114,30 @@ for pair in '127.0.0.1:8443 0.0.0.0:8443' '[::1]:9443 [::]:9443' '0.0.0.0:8443 0
   [ "$(stat -c %a "$tmp/config.toml" 2>/dev/null || stat -f %Lp "$tmp/config.toml")" = 600 ] \
     || fail "existing config $from lost its mode"
 done
+# Issue #271: a hand-edited config is read as TOML, not as the line init writes: spacing, a
+# quoted key, a literal string and comments still find the top-level bind, a commented-out bind
+# or one inside a table is never taken, and the rest of the file is kept.
+hand_edited() { # <case>
+  case "$1" in
+    spaced) printf '# edited by hand\nlan = true\n  bind\t=\t"127.0.0.1:8443"   # loopback\n[extra]\nbind = "127.0.0.1:1"\n' ;;
+    literal) printf "'bind' = '[::1]:9443'\nlan = true\n" ;;
+    quoted) printf '"bind"="127.0.0.2:8443"#x\nlan = true\n' ;;
+    commented) printf '# bind = "127.0.0.1:8443"\nbind = "0.0.0.0:8443"\nlan = true\n' ;;
+  esac
+}
+for pair in 'spaced 0.0.0.0:8443' 'literal [::]:9443' 'quoted 0.0.0.0:8443' 'commented 0.0.0.0:8443'; do
+  read -r case to <<< "$pair"
+  hand_edited "$case" > "$tmp/config.toml"
+  code="$(run_entry 127.0.0.1 serve)"
+  [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] \
+    || fail "hand-edited config ($case): unexpected calls: $(cat "$tmp/log")"
+  [ "$(sed -n 's/^bind = "\([^"]*\)"\( *#.*\)\{0,1\}$/\1/p' "$tmp/config.toml" | head -n 1)" = "$to" ] \
+    || fail "hand-edited config ($case): bind not rewritten to $to: $(cat "$tmp/config.toml")"
+  hand_edited "$case" | grep -vE '^ *[\"'"'"']?bind' | diff - <(grep -vE '^ *[\"'"'"']?bind' "$tmp/config.toml") >/dev/null \
+    || fail "hand-edited config ($case): other lines changed: $(cat "$tmp/config.toml")"
+done
+grep -qxF 'bind = "127.0.0.1:1"' <(hand_edited spaced) && { hand_edited spaced > "$tmp/config.toml"; run_entry 127.0.0.1 serve >/dev/null; } \
+  && grep -qxF 'bind = "127.0.0.1:1"' "$tmp/config.toml" || fail "hand-edited config: a table's bind was rewritten"
 # An interrupted first start leaves only the staged config; the next start runs init again.
 rm -f "$tmp/config.toml"
 printf 'bind = "127.0.0.1:8443"\n' > "$tmp/config.toml.init"

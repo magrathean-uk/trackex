@@ -20,6 +20,8 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0012_watch_privacy_gaps.sql"),
     include_str!("../../migrations/0013_history_changes.sql"),
     include_str!("../../migrations/0014_watch_gap_geometry.sql"),
+    include_str!("../../migrations/0015_purged_runs.sql"),
+    include_str!("../../migrations/0016_coarse_level_guards.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -75,6 +77,13 @@ pub fn version(conn: &Connection) -> Result<u32, StoreError> {
 /// transaction, so two processes starting together apply each migration exactly once: the second
 /// waits for the lock (the connection's busy timeout) and then sees the version already bumped.
 pub fn migrate(conn: &mut Connection) -> Result<usize, StoreError> {
+    migrate_to(conn, LATEST)
+}
+
+/// [`migrate`] up to `target` (at most [`LATEST`]) only: an upgrade test stops before the later
+/// migrations that drop the caches it checks.
+pub fn migrate_to(conn: &mut Connection, target: u32) -> Result<usize, StoreError> {
+    let target = target.min(LATEST);
     let mut applied = 0;
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -85,7 +94,7 @@ pub fn migrate(conn: &mut Connection) -> Result<usize, StoreError> {
                 supported: LATEST,
             });
         }
-        if found == LATEST {
+        if found >= target {
             tx.commit()?;
             return Ok(applied);
         }

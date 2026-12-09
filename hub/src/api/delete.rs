@@ -427,6 +427,9 @@ struct Plan {
     boxes: BTreeMap<String, [f64; 4]>,
     /// Rows the scan read.
     scanned: usize,
+    /// Delete-area only: per install, the time span of each run of removed points in its source
+    /// sequence (issue #270), ended by a remaining point of the install or the end of the source.
+    purged: BTreeSet<(String, i64, i64)>,
 }
 
 impl Plan {
@@ -495,6 +498,13 @@ fn apply_tx(
         }
         for id in &plan.set_keep {
             capture_flag(tx, *id, false, &mut effects)?;
+        }
+        let mut run = tx.prepare(
+            "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO NOTHING",
+        )?;
+        for (device, from, to) in &plan.purged {
+            run.execute(params![device, from, to])?;
         }
     }
     if let Target::Area(c) = target {
@@ -626,6 +636,8 @@ struct Scan<'a> {
     source: Option<String>,
     pending: Option<Pending>,
     removed_before: bool,
+    /// The open purged run of each install in the current source: `(from, to)`.
+    runs: BTreeMap<String, (i64, i64)>,
 }
 
 impl<'a> Scan<'a> {
@@ -637,6 +649,14 @@ impl<'a> Scan<'a> {
             source: None,
             pending: None,
             removed_before: false,
+            runs: BTreeMap::new(),
+        }
+    }
+
+    /// Ends every open run (at the end of a source).
+    fn close_runs(&mut self) {
+        for (device, (from, to)) in std::mem::take(&mut self.runs) {
+            self.plan.purged.insert((device, from, to));
         }
     }
 
@@ -662,13 +682,18 @@ impl<'a> Scan<'a> {
     }
 
     fn into_plan(self) -> Plan {
-        let mut plan = self.plan;
-        plan.finish(self.pending);
+        let mut this = self;
+        this.close_runs();
+        let mut plan = this.plan;
+        plan.finish(this.pending);
         plan
     }
 
     fn feed(&mut self, row: Row) {
         self.plan.scanned += 1;
+        if self.source.as_deref() != Some(row.source.as_str()) {
+            self.close_runs();
+        }
         let plan = &mut self.plan;
         if self.source.as_deref() != Some(row.source.as_str()) {
             plan.finish(self.pending.take());
@@ -681,11 +706,21 @@ impl<'a> Scan<'a> {
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
         } && !Self::is_protected(self.protected, &row);
         if removed {
+            if matches!(self.target, Target::Area(_)) {
+                let run = self
+                    .runs
+                    .entry(row.device_id.clone())
+                    .or_insert((row.ts_ms, row.ts_ms));
+                run.1 = row.ts_ms;
+            }
             plan.days.insert(row.day);
             plan.deleted
                 .push((row.id, row.device_id, row.ts_ms, row.source));
             self.removed_before = true;
             return;
+        }
+        if let Some((from, to)) = self.runs.remove(&row.device_id) {
+            plan.purged.insert((row.device_id.clone(), from, to));
         }
         let mut brk = self.removed_before;
         let mut near = false;
@@ -802,6 +837,7 @@ fn guard_drawn_edges(
         if b.break_before
             || b.ts_ms - a.ts_ms > SEGMENT_GAP_MS
             || gaps.between(b.source, a.ts_ms, b.ts_ms)
+            || gaps.purged_between(a, b)
         {
             continue;
         }
@@ -991,6 +1027,64 @@ mod tests {
         let late = fix(Source::Watch, T0 + 15_000, 0, at_m(-300.0, 10.0));
         insert_point(t.store.conn(), &late).unwrap();
         t.assert_clear(&c, "after a late fix");
+    }
+
+    /// Issue #270: two late fixes that both lie outside the purged circle must not be joined
+    /// across it. The hub keeps no circle, only the time span of each removed run per install, and
+    /// breaks every edge of that install whose end times touch or span one, whenever the fixes
+    /// arrive: here Watch fixes inside a purged Watch run (the tombstones lie outside the pair),
+    /// and Watch fixes either side of a purged phone run of the same install (another source's
+    /// tombstones never break a Watch edge).
+    #[test]
+    fn delete_area_breaks_late_fixes_outside_the_circle_across_a_purged_run() {
+        for (case, purged, at) in [
+            ("inside-run", Source::Watch, [11_000, 11_500]),
+            ("other-source", Source::Phone, [5_000, 15_000]),
+        ] {
+            let mut t = TempStore::new(&format!("purged-run-{case}"));
+            let c = circle_m(0.0, 0.0, 100.0);
+            for p in [
+                fix(purged, T0, 0, at_m(-300.0, 0.0)),
+                fix(purged, T0 + 10_000, 0, at_m(-20.0, 0.0)),
+                fix(purged, T0 + 12_000, 0, at_m(20.0, 0.0)),
+                fix(purged, T0 + 20_000, 0, at_m(300.0, 0.0)),
+            ] {
+                insert_point(t.store.conn(), &p).unwrap();
+            }
+            t.warm();
+            assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2, "{case}");
+            t.assert_clear(&c, &format!("{case}: after the purge"));
+            let late = [
+                fix(Source::Watch, T0 + at[0], 0, at_m(-150.0, 0.0)),
+                fix(Source::Watch, T0 + at[1], 0, at_m(150.0, 0.0)),
+            ];
+            assert_eq!(
+                crate::api::ingest::store_batch(t.store.conn_mut(), &late).unwrap(),
+                2
+            );
+            t.assert_clear(&c, &format!("{case}: after two late fixes"));
+            // The runs hold times only, and split no other install's edge over the same times.
+            let other = |p: &NewPoint| NewPoint {
+                device_id: "other".into(),
+                ..p.clone()
+            };
+            let gaps = DeletedGaps::for_points(t.store.conn(), &late).unwrap();
+            assert!(gaps.purged_between(&late[0], &late[1]), "{case}");
+            assert!(
+                !gaps.purged_between(&other(&late[0]), &other(&late[1])),
+                "{case}"
+            );
+            let runs: Vec<(String, i64, i64)> = t
+                .store
+                .conn()
+                .prepare("SELECT * FROM purged_run")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(runs, [("d".to_owned(), T0 + 10_000, T0 + 12_000)], "{case}");
+        }
     }
 
     /// Issue #115: deleting one populated day read every stored point under the store lock. The

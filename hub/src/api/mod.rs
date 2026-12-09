@@ -32,6 +32,8 @@ use crate::store::{Store, StoreError};
 
 /// Time allowed to receive the complete body of a mutation.
 const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often an idle hub retries a WAL truncate a reader held back (issue #271).
+const WAL_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 pub(crate) async fn read_body(
     body: Body,
@@ -168,9 +170,13 @@ impl ApiState {
     }
 
     /// Runs the one-off rewrite that clears what an older hub deleted without secure delete
-    /// ([`crate::store::scrub_once`]) in the background, through the store lock (and on a managed
-    /// hub its warmer admission), so readiness never waits for it. The outcome is logged; a
-    /// rewrite that fails or cannot be admitted is retried at the next start.
+    /// ([`crate::store::scrub_once`]) in the background on a connection of its own, holding
+    /// neither the store lock nor (on a managed hub) an admission, so readiness and requests never
+    /// wait for it: reads go on from the WAL, and a write meanwhile waits on SQLite's busy timeout
+    /// like any other. The store is opened (and migrated) first, so its own open never meets the
+    /// rewrite. The outcome is logged; a rewrite that fails is retried at the next start. Also
+    /// starts the timer that retries an owed WAL truncate on an idle hub
+    /// ([`crate::store::retry_owed_truncate`]).
     pub fn scrub_in_background(&self) {
         let worker = match &self.warmer_access {
             WarmerAccess::Managed(gate) => Self {
@@ -189,21 +195,36 @@ impl ApiState {
             })
             .await
             .unwrap_or(true);
+            let timer = worker.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(WAL_RETRY_INTERVAL).await;
+                    if crate::store::any_truncate_owed() {
+                        let _ = timer.with_store(|_| Ok(())).await;
+                    }
+                }
+            });
             if !pending {
                 return;
             }
-            let done = worker
-                .with_store(|store| {
-                    crate::store::scrub_logged(store.conn());
-                    Ok(())
-                })
-                .await;
-            if done.is_err() {
-                eprintln!(
+            if worker.with_store(|_| Ok(())).await.is_err() {
+                log_stderr(
                     "trackex-hub: could not rewrite the database to clear deleted history \
-                     (store not admitted); retrying at the next start"
+                     (store not opened); retrying at the next start",
                 );
+                return;
             }
+            let database = worker.inner.database.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                match crate::store::open_for_scrub(&database) {
+                    Ok(conn) => crate::store::scrub_logged(&conn),
+                    Err(e) => log_stderr(&format!(
+                        "trackex-hub: could not rewrite the database to clear deleted history \
+                         ({e}); retrying at the next start"
+                    )),
+                }
+            })
+            .await;
         });
     }
 
@@ -269,7 +290,9 @@ impl ApiState {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
             }
             let store = guard.as_mut().expect("store opened above");
-            f(store).map_err(ApiError::internal)
+            let result = f(store).map_err(ApiError::internal);
+            crate::store::retry_owed_truncate(store.conn());
+            result
         })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
@@ -299,7 +322,9 @@ impl ApiState {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
             }
             let store = guard.as_mut().expect("store opened above");
-            admission.with_witness(|witness, head| f(store, witness, head))
+            let result = admission.with_witness(|witness, head| f(store, witness, head));
+            crate::store::retry_owed_truncate(store.conn());
+            result
         })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
@@ -729,6 +754,48 @@ pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #271: the one-off rewrite runs on its own connection, so a store request does not
+    /// wait for it, here while another writer holds the rewrite back; once that writer lets go
+    /// the rewrite completes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scrub_in_background_holds_no_store_lock() {
+        let dir = std::env::temp_dir().join(format!("trackex-scrub-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.sqlite");
+        {
+            // An older hub's file: WAL, migrated, never rewritten.
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            crate::store::migrations::migrate(&mut conn).unwrap();
+        }
+        let state = ApiState::with_clock(path.clone(), Arc::new(|| 0));
+        state.with_store(|_| Ok(())).await.unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        state.scrub_in_background();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = std::time::Instant::now();
+        state.with_store(|_| Ok(())).await.unwrap();
+        let waited = started.elapsed();
+        writer.execute_batch("COMMIT").unwrap();
+        assert!(
+            waited < Duration::from_secs(2),
+            "a request waited {waited:?}"
+        );
+        let mut done = false;
+        for _ in 0..100 {
+            // A fresh connection each look: one reads the vacuum mode once, when it first opens.
+            if !crate::store::scrub_pending(&open_reader(&path).unwrap()).unwrap() {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(done, "the rewrite never completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn route_templates_hide_path_values() {

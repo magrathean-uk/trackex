@@ -31,7 +31,8 @@ pub fn displayed(points: &[NewPoint]) -> Vec<usize> {
 
 /// Splits displayed points (indices into `points`) into route segments: a segment ends before a
 /// `break_before` point, at a visit point, at a gap over 600 s, at a source switch and where a
-/// tombstoned key of the source lies between two of its points (`gaps`, DEC-060).
+/// tombstoned key of the source lies between two of its points (`gaps`, DEC-060) or where the
+/// two points' times touch or span a purged run of their install (issue #270).
 ///
 /// A visit point (`arrived` or `left`) is a stop marker, never a vertex: it carries iOS's estimate
 /// of the place, which can lie hundreds of metres from where the phone was, so joining it to the
@@ -54,6 +55,7 @@ pub fn segments(points: &[NewPoint], shown: &[usize], gaps: &DeletedGaps) -> Vec
                 || p.ts_ms - prev.ts_ms > SEGMENT_GAP_MS
                 || p.source != prev.source
                 || gaps.between(p.source, prev.ts_ms, p.ts_ms)
+                || gaps.purged_between(prev, p)
             {
                 out.push(std::mem::take(&mut current));
             }
