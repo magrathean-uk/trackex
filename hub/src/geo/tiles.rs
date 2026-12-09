@@ -16,10 +16,11 @@
 //! first, then `u32` segment count and per segment 12 bytes: four `i16` (x1, y1, x2, y2) as in v1,
 //! `u16` index into the day list ([`NO_DAY`] when unknown), `u8` speed bin ([`speed_bin`],
 //! [`NO_SPEED`] when unknown) and `u8` weight (the draws of that segment, 1 to 255, saturating).
-//! The segments are v1's, in the same order; a segment drawn by several days carries the newest
-//! day that drew it and that day's speed bin. The speed bin is a fine log-speed bin, not a colour
-//! band: the phone maps it to its own scale, so a change of band edges or colours never touches
-//! the hub.
+//! The segments are v1's, in the same order; a segment drawn by several days, or walked both
+//! ways, is listed once and carries the newest day that drew it and that day's speed bin. A
+//! segment keeps the direction it was first drawn in. The speed bin is a fine log-speed bin, not a
+//! colour band: the phone maps it to its own scale, so a change of band edges or colours never
+//! touches the hub.
 //!
 //! Payload v1 (little-endian): `u32` format version (1), `u32` tile count (0 or 1), then per tile
 //! `u32` z, `u32` x, `u32` y, `u32` blob length and the blob: segments of four `i16` (x1, y1, x2,
@@ -121,6 +122,22 @@ pub struct SegmentKey {
     pub y2: i16,
 }
 
+impl SegmentKey {
+    /// The key with its lower endpoint (by x, then y) first: the same for both directions.
+    pub fn undirected(self) -> Self {
+        if (self.x2, self.y2) < (self.x1, self.y1) {
+            Self {
+                x1: self.x2,
+                y1: self.y2,
+                x2: self.x1,
+                y2: self.y1,
+            }
+        } else {
+            self
+        }
+    }
+}
+
 /// Segment weights of one tile: how many times each segment was drawn.
 pub type SegmentWeights = BTreeMap<SegmentKey, u32>;
 
@@ -135,6 +152,8 @@ pub struct SegmentMeta {
 
 #[derive(Clone, Copy, Debug)]
 struct Entry {
+    /// The segment as first drawn: the payload's key.
+    key: SegmentKey,
     weight: u32,
     day: u16,
     speed: u8,
@@ -144,6 +163,7 @@ struct Entry {
 /// list and each segment's newest day and speed bin for payload v2.
 #[derive(Debug)]
 pub struct TileSegments {
+    /// By [`SegmentKey::undirected`], so a segment walked both ways is one entry (M5).
     entries: HashMap<SegmentKey, Entry>,
     days: Vec<String>,
     /// The day the next lines belong to, and its index once one of its segments was drawn.
@@ -230,7 +250,7 @@ impl TileSegments {
 
     /// The distinct segments and their weights, sorted.
     pub fn weights(&self) -> SegmentWeights {
-        self.entries.iter().map(|(k, e)| (*k, e.weight)).collect()
+        self.entries.values().map(|e| (e.key, e.weight)).collect()
     }
 
     /// Distinct segments held.
@@ -264,8 +284,9 @@ impl TileSegments {
     }
 
     /// Records one draw of `key` by the current day and line.
-    fn draw(&mut self, key: SegmentKey) {
+    fn draw(&mut self, drawn: SegmentKey) {
         self.drawn += 1;
+        let key = drawn.undirected();
         let speed = self.current_speed;
         if let Some(entry) = self.entries.get(&key) {
             let entry = *entry;
@@ -296,6 +317,7 @@ impl TileSegments {
         self.entries.insert(
             key,
             Entry {
+                key: drawn,
                 weight: 1,
                 day,
                 speed,
@@ -306,7 +328,7 @@ impl TileSegments {
     /// Every segment with its payload meta (days re-indexed newest first), sorted by key, and the
     /// day list; not thinned.
     fn payload_parts_unthinned(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
-        let picked: Vec<(SegmentKey, Entry)> = self.entries.iter().map(|(k, e)| (*k, *e)).collect();
+        let picked: Vec<(SegmentKey, Entry)> = self.entries.values().map(|e| (e.key, *e)).collect();
         self.reindex(picked)
     }
 
@@ -315,7 +337,7 @@ impl TileSegments {
     /// out. The heaviest remaining segments fill any spare slots, with ties broken by a fixed hash.
     fn payload_parts(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
         let mut picked: Vec<(SegmentKey, Entry)> =
-            self.entries.iter().map(|(k, e)| (*k, *e)).collect();
+            self.entries.values().map(|e| (e.key, *e)).collect();
         if picked.len() > MAX_SEGMENTS_PER_TILE {
             let order = |a: &(SegmentKey, Entry), b: &(SegmentKey, Entry)| {
                 b.1.weight
@@ -1227,7 +1249,9 @@ mod tests {
                 "z{z}"
             );
             if z == 7 {
-                assert_eq!(bounded.days().len(), 385);
+                // 385 before a segment walked both ways was merged (M5): four days now draw only
+                // segments a newer day also drew, the other way, and are not listed.
+                assert_eq!(bounded.days().len(), 381);
             }
             most_work = most_work.max(bounded.work());
         }
@@ -1306,7 +1330,7 @@ mod tests {
             .max_by_key(|&i| {
                 let mut one = TileSegments::new();
                 draw_unit(&mut one, i);
-                key_hash(*one.entries.keys().next().unwrap())
+                key_hash(one.entries.values().next().unwrap().key)
             })
             .unwrap();
         // The lone segment of the older day is a new key whose hash is above every other.
@@ -1314,10 +1338,10 @@ mod tests {
         let lone = loop {
             let mut one = TileSegments::new();
             draw_unit(&mut one, probe);
-            let k = *one.entries.keys().next().unwrap();
+            let k = one.entries.values().next().unwrap().key;
             let mut top = TileSegments::new();
             draw_unit(&mut top, last);
-            if key_hash(k) > key_hash(*top.entries.keys().next().unwrap()) {
+            if key_hash(k) > key_hash(top.entries.values().next().unwrap().key) {
                 break probe;
             }
             probe += 1;
@@ -1513,6 +1537,29 @@ mod tests {
         // Each bin is under 4.5 percent wide.
         let ratio = speed_of_bin(101).unwrap() / speed_of_bin(100).unwrap();
         assert!(ratio > 1.04 && ratio < 1.045, "{ratio}");
+    }
+
+    #[test]
+    fn tiles_merge_a_segment_walked_both_ways_into_one_with_its_weight() {
+        let there = Line {
+            source: "phone".into(),
+            mean_speed_mps: Some(1.4),
+            coordinates: vec![[10.0, 50.0], [10.0014, 50.0], [10.0028, 50.0005]],
+        };
+        let back = Line {
+            coordinates: there.coordinates.iter().rev().copied().collect(),
+            ..there.clone()
+        };
+        let z = 14;
+        let (x, y) = tile_of(50.0, 10.0014, z);
+        let mut w = TileSegments::new();
+        w.begin_day("2026-06-14");
+        add_lines(&mut w, &[there, back], z, x, y);
+        let decoded = decode_v2(&encode_v2(z, x, y, &w)).unwrap();
+        let weights: Vec<u8> = decoded.segments.iter().map(|(_, m)| m.weight).collect();
+        assert_eq!(weights, [2, 2], "{:?}", decoded.segments);
+        // v1 lists each once too, still decodable as before.
+        assert_eq!(decode(&encode(z, x, y, w.weights())).unwrap().len(), 2);
     }
 
     #[test]
