@@ -6,8 +6,8 @@ import TrackexCore
 ///
 /// Every clip circle is cut out of the context before anything is drawn, so no pixel inside a zone
 /// or deleted area is lit at any simplification level. Each line is stroked on its own path and
-/// two lines are never joined. Lines blend additively, so brightness grows with `visits` and with
-/// overlapping routes.
+/// two lines are never joined. Halos blend additively under a ceiling; cores blend normally in band order,
+/// so overlapping routes keep their hue and brightness grows with `visits` up to the band's colour.
 ///
 /// A tile costs what it shows, not what the history holds (after Tesatlas's route tiles): only the
 /// stretches of a line that reach the tile (its clip, widened by the halo) are added to the path,
@@ -25,21 +25,42 @@ public struct GlowRenderCore: GlowRendering {
         clipCircles: [ZoneCircle],
         style: GlowStyle
     ) {
+        draw(
+            tracks, in: context, projection: projection, clipCircles: clipCircles, style: style,
+            haloWidth: style.lineWidth * TrackexRoute.haloWidthFactor)
+    }
+
+    /// As `draw(_:in:projection:clipCircles:style:)` with the halo's width given (0: no halo, the all-time
+    /// overview tier of `TrackexRoute.allTimeStroke`).
+    ///
+    /// Blending (B4, M8): the halos are summed (`plusLighter`) in a layer of their own laid on the map at
+    /// `TrackexRoute.haloCeiling`, so a pile of halos never turns white; the cores are drawn over it with
+    /// normal blending in `TrackexRoute.drawRank` order (unknown speed, then slow to fast, the faster band on
+    /// top), so where routes overlap the top route keeps its hue and repeated lines of one band brighten
+    /// only up to that band's colour.
+    public func draw(
+        _ tracks: [DayTrack],
+        in context: CGContext,
+        projection: some GlowProjection,
+        clipCircles: [ZoneCircle],
+        style: GlowStyle,
+        haloWidth: CGFloat
+    ) {
         context.saveGState()
         defer { context.restoreGState() }
 
         let bounds = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
         Self.clipOut(clipCircles, projection: projection, in: context)
 
-        context.setBlendMode(.plusLighter)
         context.setLineCap(.round)
         context.setLineJoin(.round)
 
         let device = context.convertToUserSpace(CGSize(width: 1, height: 1))
         let minimumStep = Self.minimumStepPixels * min(abs(device.width), abs(device.height))
-        let haloReach = style.lineWidth * TrackexRoute.haloWidthFactor / 2 + minimumStep
-        let visible = bounds.insetBy(dx: -haloReach, dy: -haloReach)
+        let reach = max(haloWidth, style.lineWidth) / 2 + minimumStep
+        let visible = bounds.insetBy(dx: -reach, dy: -reach)
 
+        var strokes: [Stroke] = []
         for track in tracks {
             for line in track.lines where line.coordinates.count >= 2 {
                 // An edge across the antimeridian is not drawn: projected straight it would cross the world.
@@ -48,15 +69,55 @@ public struct GlowRenderCore: GlowRendering {
                     path.addPath(Self.path(of: piece.map(projection.point(for:)), within: visible, minimumStep: minimumStep))
                 }
                 guard !path.isEmpty else { continue }
-                let colour = Self.colour(for: line)
-                let alpha = TrackexRoute.coreAlpha(base: style.baseAlpha, visits: line.visits)
-                // A wide faint halo under a narrow core gives the glow.
-                stroke(
-                    path, width: style.lineWidth * TrackexRoute.haloWidthFactor, colour: colour,
-                    alpha: alpha * TrackexRoute.haloAlpha, in: context)
-                stroke(path, width: style.lineWidth, colour: colour, alpha: alpha, in: context)
+                let band = TrackexRoute.band(for: line.meanSpeed)
+                strokes.append(Stroke(
+                    path: path, colour: TrackexRoute.colour(of: band),
+                    alpha: TrackexRoute.coreAlpha(base: style.baseAlpha, visits: line.visits),
+                    rank: TrackexRoute.drawRank(band: band), order: strokes.count))
             }
         }
+        guard !strokes.isEmpty else { return }
+        if haloWidth > 0 {
+            Self.haloLayer(in: context) {
+                for item in strokes {
+                    stroke(item.path, width: haloWidth, colour: item.colour,
+                           alpha: TrackexRoute.haloLayerAlpha(core: item.alpha), in: context)
+                }
+            }
+        }
+        context.setBlendMode(.normal)
+        for item in strokes.sorted(by: Stroke.drawsBefore) {
+            stroke(item.path, width: style.lineWidth, colour: item.colour, alpha: item.alpha, in: context)
+        }
+    }
+
+    /// One line's core as drawn: its path, colour, alpha and place in the draw order.
+    private struct Stroke {
+        var path: CGPath
+        var colour: CGColor
+        var alpha: CGFloat
+        var rank: Int
+        var order: Int
+
+        static func drawsBefore(_ a: Stroke, _ b: Stroke) -> Bool {
+            if a.rank != b.rank { return a.rank < b.rank }
+            if a.alpha != b.alpha { return a.alpha < b.alpha }
+            return a.order < b.order
+        }
+    }
+
+    /// Runs `body` (halo strokes) in a transparency layer that sums what it draws and is laid on the context
+    /// at `TrackexRoute.haloCeiling` with normal blending: the glow and the route tiles both use it.
+    public static func haloLayer(in context: CGContext, _ body: () -> Void) {
+        context.saveGState()
+        context.setBlendMode(.normal)
+        context.setAlpha(TrackexRoute.haloCeiling)
+        context.beginTransparencyLayer(auxiliaryInfo: nil)
+        context.setAlpha(1)
+        context.setBlendMode(.plusLighter)
+        body()
+        context.endTransparencyLayer()
+        context.restoreGState()
     }
 
     /// Cuts every circle out of the context's clip, so nothing drawn after it lights a pixel inside a

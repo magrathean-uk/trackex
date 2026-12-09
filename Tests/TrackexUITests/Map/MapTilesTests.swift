@@ -216,10 +216,10 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
             return RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &budget)
         }
         #expect(Set(strokes(detail, byBand: true).keys.map(\.band)) == [0, 3, nil])
-        #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, visits: 1)])
+        #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, bucket: 0)])
         // A v1 tile has no bands: one glow path even on the speed map.
         let plain = tile(key, [[10, 10, 20, 20]])
-        #expect(Array(strokes(plain, byBand: true).keys) == [RouteTileStroke(band: nil, visits: 1)])
+        #expect(Array(strokes(plain, byBand: true).keys) == [RouteTileStroke(band: nil, bucket: 0)])
     }
 
     @Test func aDeletionTurnsTilesOffBeforeTheReloadWaitsOnTheHub() async {

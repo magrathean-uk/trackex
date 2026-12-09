@@ -281,13 +281,16 @@ import Testing
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
     }
 
-    /// The colour at the centre of a line as drawn: the halo, then the core, each added to what is
-    /// beneath (`GlowRenderCore` draws with `plusLighter`), so the core opacity and halo count.
+    /// The colour at the centre of a single line as drawn (B4, M8): the halo layer laid on the map at the
+    /// ceiling (one halo shows at core times `haloAlpha`), then the core over it with normal blending.
     static func drawn(_ stop: CGColor, over backdrop: [Double], base: CGFloat, visits: Int) -> [Double] {
         let colour = (stop.components ?? [0, 0, 0]).prefix(3).map(Double.init)
         let core = Double(TrackexRoute.coreAlpha(base: base, visits: visits))
-        let halo = core * Double(TrackexRoute.haloAlpha)
-        return (0..<3).map { min(1, min(1, backdrop[$0] + colour[$0] * halo) + colour[$0] * core) }
+        let halo = Double(TrackexRoute.haloLayerAlpha(core: CGFloat(core)) * TrackexRoute.haloCeiling)
+        return (0..<3).map { index in
+            let under = backdrop[index] * (1 - halo) + colour[index] * halo
+            return under * (1 - core) + colour[index] * core
+        }
     }
 
     /// A single visit in every band colour, composited as drawn, stays 3:1 against the map. The
@@ -320,7 +323,7 @@ import Testing
     @Test func theAllTimeBaseStillStartsBelowTheMinimum() {
         // The floor, not the base, decides a single visit; repeated visits still brighten up to opaque.
         #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 1) == TrackexRoute.minimumCoreAlpha)
-        #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 3) == 1)
+        #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 10) == 1)
     }
 
     @Test(arguments: [ColorScheme.light, .dark])

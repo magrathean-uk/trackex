@@ -68,7 +68,7 @@ Custom floating surfaces (Day bar, Day details button and Zones controls) use `M
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on the filled amber action |
 | `trackexActionInk` | `TrackexActionInk` | `#804400` / `#FFC681` (light / dark) | plain action labels on neutral surfaces |
 | `onErrorFill` | `OnErrorFill` | `#FFFFFF` / `#17100A` (light / dark) | text and glyphs on a filled error action |
-| `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` with the `screen` blend (additive, soft ceiling) |
+| `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` like every band: core in normal blending, halo summed under the halo ceiling ("Route blending and width") |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
 | `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
 | `statusOK` | `StatusOK` | `#5FD49B` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
@@ -87,7 +87,7 @@ Keep the five existing token names and replace their values together. Both appea
 | Drive | `speedRamp3` | `#AEDEFF` | 35 to <90 | 5.38 | 5.28 | 4.43 |
 | Fast | `speedRamp4` | `#D8F47B` | 90 and over | 6.11 | 5.98 | 4.99 |
 
-Contrast ratios use 60% core colour composited in sRGB over each background, then linearised for relative luminance. This conservative calculation uses the core alone. Keep the design system’s 0.6 minimum core alpha, visit-weighted brightness, halo and screen blend. Faster bands increase in luminance. Use the named glyph and numerical range as additional cues, particularly at bright crossings. Amber remains exclusive to unknown speed on the route. The icon keeps its original gradient as a brand mark.
+Contrast ratios use 60% core colour composited in sRGB over each background, then linearised for relative luminance. This conservative calculation uses the core alone. Keep the design system’s 0.6 minimum core alpha, visit-weighted brightness and halo; how they combine is in "Route blending and width" below. Faster bands increase in luminance. Use the named glyph and numerical range as additional cues, particularly at bright crossings. Amber remains exclusive to unknown speed on the route. The icon keeps its original gradient as a brand mark.
 
 | Full-severity simulation | Walk | Run | Cycle | Drive | Fast | Unknown | Accent |
 |---|---|---|---|---|---|---|---|
@@ -95,7 +95,18 @@ Contrast ratios use 60% core colour composited in sRGB over each background, the
 | Deuteranopia | 78A4FD | BABABD | C0B897 | C5D4FE | FDE882 | D3BD34 | D9C347 |
 | Tritanopia | 6DB5C4 | FF98A8 | 00D4C4 | 94E6E9 | E2E9D8 | FF8889 | FF9493 |
 
-These are simulated opaque sRGB swatches, using the Machado full-severity matrices in linear RGB. Pink and amber are closest under tritanopia. The expanded key pairs amber with a plain line and “No speed recorded”. Compare the mixed route in each simulation, a single visit, repeated visits and an overzoomed crossing in the [colour study](mockups/speed-study.html). Compared with build 13, retain the halo at overview zoom and the brighter core on repeated visits, including in tiles. At overzoom use butt caps on adjoining tile spans so internal endpoints do not accumulate bright dots. Tile, vector, thumbnail, Day route and chart all resolve the same band before drawing.
+These are simulated opaque sRGB swatches, using the Machado full-severity matrices in linear RGB. Pink and amber are closest under tritanopia. The expanded key pairs amber with a plain line and “No speed recorded”. Compare the mixed route in each simulation, a single visit, repeated visits and an overzoomed crossing in the [colour study](mockups/speed-study.html). Compared with build 13, keep the brighter core on repeated visits, including in tiles; the halo is dropped at overview zoom (M7, below). At overzoom use butt caps on adjoining tile spans so internal endpoints do not accumulate bright dots. Tile, vector, thumbnail, Day route and chart all resolve the same band before drawing.
+
+### Route blending and width
+
+Rules for the all-time map, local lines and hub tiles alike (B4, M8; 9 Dec 2026). One colour means one thing, so overlap never invents a colour:
+
+- **Cores blend normally, in a fixed order.** Unknown speed first, then the bands slow to fast, so the faster band is on top where routes cross; within a band the dimmer visit bucket first. The order holds across tile edges (every drawn tile's cores are drawn band by band).
+- **Visits set brightness within a band.** Visits fall into four buckets, 1, 2 to 3, 4 to 9 and 10 or more, with core alpha 0.6, 0.75, 0.9 and 1 (`TrackexRoute.visitBucketAlphas`). Lines of one band stacked any number of times reach that band's colour and never pass it. Tiles take visits from the segment weight; local lines from `visits`, and repeated local lines also compound towards the band colour.
+- **Only the halo is additive, under a ceiling.** Halos are summed (`plusLighter`) in a layer of their own laid on the map at `TrackexRoute.haloCeiling` (0.5). A single halo keeps its alpha (core x 0.4); a pile of them never goes past half white, and the cores on top keep their hue. Before this the sample city centre turned into a white knot.
+- **Constant on-screen width by zoom tier** (M7, A3; `TrackexRoute.allTimeStroke`, MapKit zoom): overview below 11, 1.5 pt core and no halo; region 11 to below 13, 2 pt core with a 2.5x halo; city 13 and up, 2.5 pt core with a 3x halo. Below zoom 11 a phone shows about 25 km or more across, labels are town and road names, and a 5 to 7.5 pt halo merges neighbouring routes into a band that covers their glyphs; the thin core alone keeps names readable. The Day route keeps its 2.5 pt core and 3x halo.
+
+The [colour study](mockups/speed-study.html) shows the crossing at one visit, at 10 or more, overzoomed and at overview.
 
 ### Retired tokens
 
