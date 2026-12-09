@@ -825,3 +825,77 @@ fn store_open_scrubs_residue_left_by_an_older_hub_once() {
         "upgrade left a deleted point's latitude in the database file"
     );
 }
+
+fn watch_point(ts_ms: i64, utc_offset_min: i32) -> NewPoint {
+    NewPoint {
+        device_id: "watch-a".to_owned(),
+        utc_offset_min,
+        source: Source::Watch,
+        ..point(ts_ms)
+    }
+}
+
+/// HUB-08: a Watch privacy gap whose first successor lies in another local day still breaks the
+/// edge between the two points of a day that straddle it.
+#[test]
+fn store_watch_gap_breaks_a_day_whose_successor_is_in_another_day() {
+    let db = TempDb::new("watch-gap-day");
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    // 2026-06-14T22:30:00Z, half an hour before local midnight at +01:00.
+    let gap = 1_781_476_200_000;
+    let before = watch_point(gap - 60_000, 60);
+    let successor = watch_point(gap + 30_000, 120);
+    let after = watch_point(gap + 90_000, 60);
+    let later = watch_point(gap + 150_000, 60);
+    for p in [&before, &successor, &after, &later] {
+        assert!(insert_point(conn, p).unwrap());
+    }
+    assert_eq!(day_key(before.ts_ms, 60), "2026-06-14");
+    assert_eq!(day_key(successor.ts_ms, 120), "2026-06-15");
+    conn.execute(
+        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
+        [gap],
+    )
+    .unwrap();
+
+    let breaks = |day: &str| -> Vec<(i64, bool)> {
+        geometry::day_points(conn, day)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.ts_ms, p.break_before))
+            .collect()
+    };
+    assert_eq!(
+        breaks("2026-06-14"),
+        vec![
+            (before.ts_ms, false),
+            (after.ts_ms, true),
+            (later.ts_ms, false)
+        ]
+    );
+    assert_eq!(breaks("2026-06-15"), vec![(successor.ts_ms, true)]);
+    // Both days' cached geometry goes when the gap arrives after their points.
+    assert_eq!(
+        geometry::watch_gap_days(conn, "watch-a", gap)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["2026-06-14", "2026-06-15"]
+    );
+    let plan = plan(conn, &geometry::day_points_sql(), ("2026-06-14", 5001, 0));
+    assert!(
+        !plan.contains("SCAN points") && !plan.contains("SCAN prev"),
+        "{plan}"
+    );
+
+    // Another install's gap at the same instant breaks nothing of this one.
+    conn.execute("DELETE FROM watch_privacy_gap", []).unwrap();
+    conn.execute(
+        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-b', ?1)",
+        [gap],
+    )
+    .unwrap();
+    assert!(breaks("2026-06-14").iter().all(|&(_, b)| !b));
+    assert!(breaks("2026-06-15").iter().all(|&(_, b)| !b));
+}
