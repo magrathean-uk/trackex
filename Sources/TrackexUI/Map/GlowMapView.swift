@@ -156,7 +156,10 @@ public struct GlowMapView: UIViewRepresentable {
             let shows = MapRoutesReturn.shows(
                 visible: rect, routeBounds: driver.routeBounds(model),
                 drawnInView: driver.routesDrawn(in: rect, zoomScale: zoomScale, model: model))
-            if model.routesOutOfView != shows { model.routesOutOfView = shows }
+            // Set after the current view update, which may be the one that called this.
+            guard model.routesOutOfView != shows else { return }
+            let model = model
+            Task { @MainActor in model.routesOutOfView = shows }
         }
 
         private func takeFitBounds() {
