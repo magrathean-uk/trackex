@@ -29,6 +29,7 @@ final class WatchStatusModel {
     var status: WatchStatus {
         #if DEBUG
         if Self.capturesLocationFailure { return WatchStatus(state: .dormant, blocked: .locationOff) }
+        if Self.capturesTracking { return WatchStatus(state: .full) }
         #endif
         let access = tracker.locationAccess
         return WatchStatus(
@@ -51,6 +52,11 @@ final class WatchStatusModel {
     var phoneLine: String {
         #if DEBUG
         if Self.capturesLocationFailure { return WatchStatus.Blocked.locationOff.fix }
+        if Self.capturesTracking {
+            return WatchCaption.firstLine(
+                status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false,
+                notificationsOff: false)
+        }
         #endif
         if status.control == .arm {
             if tracker.locationAccess.isDenied { return "Allow location in Settings before recording." }
@@ -70,6 +76,11 @@ final class WatchStatusModel {
     #if DEBUG
     private static var capturesLocationFailure: Bool {
         ProcessInfo.processInfo.arguments.contains("-trackex-design-watch-location-off")
+    }
+
+    /// The store picture: the status screen while tracking, which a simulator cannot reach by itself.
+    private static var capturesTracking: Bool {
+        ProcessInfo.processInfo.arguments.contains("-trackex-design-watch-tracking")
     }
     #endif
 

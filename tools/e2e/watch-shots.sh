@@ -6,6 +6,7 @@
 #   design-watch.png                    the watch status screen (`simctl io screenshot`), launched with the
 #                                       debug-only -trackex-skip-permission-prompts so no prompt covers it
 #   design-watch-location-off.png       a synthetic blocked-location status for the design review
+#   design-watch-tracking.png           a synthetic tracking status (the App Store picture)
 #   design-complication-<family>.png    the complication views (circular, corner, rectangular, inline), rendered
 #                                       by the app itself (-trackex-render-complications) and copied out
 # into the output directory (created if missing).
@@ -230,6 +231,14 @@ pause 10
 xcrun simctl io "$udid" screenshot "$OUT/design-watch-location-off.png" >/dev/null \
   || fail "could not take the Watch location failure screen"
 [ -s "$OUT/design-watch-location-off.png" ] || fail "design-watch-location-off.png is empty"
+xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
+xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-design-watch-tracking >/dev/null \
+  || fail "could not launch $WATCH_ID to render the tracking status"
+pause 10
+xcrun simctl io "$udid" screenshot "$OUT/design-watch-tracking.png" >/dev/null \
+  || fail "could not take the Watch tracking screen"
+[ -s "$OUT/design-watch-tracking.png" ] || fail "design-watch-tracking.png is empty"
+echo "watch-shots: wrote $OUT/design-watch-tracking.png"
 xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-render-complications >/dev/null \
   || fail "could not launch $WATCH_ID to render the complications"

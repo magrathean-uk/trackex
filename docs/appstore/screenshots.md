@@ -15,7 +15,7 @@ Order is the storefront order; the map comes first.
 | 5 | `appstore-05-day-details` | Day details: readings and speed chart | The day in numbers / Distance, time and a speed chart |
 | 6 | `appstore-06-settings` | Settings while sample data is on | No account / Your history goes to your own hub |
 | 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Try it with sample data / Look around before you set up a hub |
-| W1 | `appstore-watch-01-status` | Watch status screen | none (unframed) |
+| W1 | `appstore-watch-01-status` | Watch status screen while tracking (debug-only launch flag `-trackex-design-watch-tracking`) | none (unframed) |
 
 Captions live in `tools/appstore/copy.json`; change them there.
 
