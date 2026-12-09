@@ -117,7 +117,9 @@ struct OnboardingConnectPage: View {
     /// camera) paste takes its place. While the paste field is open the primary reviews what was pasted.
     private var scanPrimary: OnboardingAction {
         if pasting {
-            return OnboardingAction("Continue") { review(text) }
+            return OnboardingAction("Continue", isEnabled: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                review(text)
+            }
         }
         if scanning {
             return OnboardingAction("Stop Scanning") { scanning = false }
