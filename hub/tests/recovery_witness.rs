@@ -171,6 +171,75 @@ fn interrupted_restore_finishes_only_the_reserved_published_image() {
     );
 }
 
+/// HUB-06 (review 1209): an activation interrupted after its reservation, with the working
+/// journal lost, must resume from the replay record store; and when the predecessor chain cannot
+/// be rebuilt, resume must hold before it replaces the active database.
+#[test]
+fn interrupted_activation_resumes_without_a_working_journal() {
+    let mut f = Fixture::new();
+    let deltas = f.root.join("deltas");
+    fs::create_dir(&deltas).unwrap();
+    fs::set_permissions(&deltas, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut witness = f.lock().with_records(&deltas).unwrap();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    witness
+        .issue(&mut f.db, |tx| {
+            tx.execute(
+                "INSERT INTO deleted_keys VALUES ('synthetic',11,'phone')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let staged = staged_copy(&f);
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    drop(old_db);
+    drop(witness);
+    let live = f.journal.join("db.sqlite");
+    let journal = f.journal.join("journal.json");
+    let saved_journal = fs::read(&journal).unwrap();
+    fs::remove_file(&journal).unwrap();
+
+    // First the predecessor chain is unrecoverable too: resume holds and leaves the active
+    // database and the reserved candidate alone.
+    let records = deltas.join("records");
+    let parked = f.root.join("records-parked");
+    fs::rename(&records, &parked).unwrap();
+    let before = fs::read(&live).unwrap();
+    let reopened = Connection::open(&live).unwrap();
+    let mut resumed = Witness::lock(&f.authority, &f.journal, &reopened)
+        .unwrap()
+        .with_records(&deltas)
+        .unwrap();
+    assert!(resumed.resume_activation(reopened).is_err());
+    drop(resumed);
+    assert_eq!(
+        fs::read(&live).unwrap(),
+        before,
+        "the active database was replaced"
+    );
+    assert!(!journal.exists());
+
+    // With the record store back, resume rebuilds the journal and settles the activation.
+    fs::rename(&parked, &records).unwrap();
+    let reopened = Connection::open(&live).unwrap();
+    let mut resumed = Witness::lock(&f.authority, &f.journal, &reopened)
+        .unwrap()
+        .with_records(&deltas)
+        .unwrap();
+    f.db = resumed.resume_activation(reopened).unwrap();
+    let head = resumed.read(&mut f.db).unwrap();
+    assert_eq!(head.generation, 1);
+    assert_eq!(head.revision, 2);
+    let rebuilt: Journal = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let saved: Journal = serde_json::from_slice(&saved_journal).unwrap();
+    assert_eq!(rebuilt.records.len(), saved.records.len() + 1);
+    for (a, b) in saved.records.iter().zip(&rebuilt.records) {
+        assert_eq!(record_hash(a), record_hash(b));
+    }
+}
+
 #[test]
 fn unsafe_enrolment_and_missing_or_bad_proof_hold() {
     let mut f = Fixture::new();

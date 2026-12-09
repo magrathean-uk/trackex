@@ -1265,6 +1265,13 @@ impl Witness {
             if pending_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
                 return Err(err("reserved staged publication is missing or changed"));
             }
+            // The journal must hold the reserved prepare before the active image is replaced:
+            // a chain that cannot be rebuilt holds here, with the old database still in place.
+            let prepare = self
+                .read_authority()?
+                .pending
+                .ok_or_else(|| err("activation prepare missing"))?;
+            self.activation_journal(&activation, &prepare)?;
             close_database(conn)?;
             ensure_no_sqlite_sidecars(&self.db_path)?;
             fs::rename(&candidate_path, &self.db_path).map_err(err)?;
@@ -1303,23 +1310,7 @@ impl Witness {
         {
             return Err(err("invalid activation reservation"));
         }
-        let mut journal = self.read_journal()?;
-        let prepare_hash = record_hash(&prepare);
-        let mut prepare_index = journal
-            .records
-            .iter()
-            .position(|record| record_hash(record) == prepare_hash);
-        if prepare_index.is_none() {
-            // Interrupted before the journal prepare: the predecessor chain may need the store.
-            journal = self
-                .chain_to(&activation.previous, false)
-                .map_err(|e| err(format!("activation journal held: {e}")))?
-                .0;
-            journal.records.push(prepare.clone());
-            self.write_journal(&journal)?;
-            prepare_index = Some(journal.records.len() - 1);
-        }
-        let prepare_index = prepare_index.ok_or_else(|| err("activation prepare missing"))?;
+        let (mut journal, prepare_index) = self.activation_journal(&activation, &prepare)?;
         let prefix = Journal {
             version: journal.version,
             records: journal.records[..prepare_index].to_vec(),
@@ -1354,6 +1345,40 @@ impl Witness {
         authority.pending = None;
         authority.activation = None;
         self.write_authority(&authority)
+    }
+
+    /// The working journal holding the reserved activation `prepare`, and its index. Interrupted
+    /// before the journal prepare, or with the working journal lost, the predecessor chain is
+    /// rebuilt (from the replay record store where needed) and the prepare appended and
+    /// published. A journal that is present but unreadable holds.
+    fn activation_journal(
+        &self,
+        activation: &Activation,
+        prepare: &Record,
+    ) -> Result<(Journal, usize)> {
+        let path = self.journal.join("journal.json");
+        let local = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(self.read_journal()?),
+        };
+        let prepare_hash = record_hash(prepare);
+        if let Some(index) = local.as_ref().and_then(|journal| {
+            journal
+                .records
+                .iter()
+                .position(|record| record_hash(record) == prepare_hash)
+        }) {
+            return Ok((local.expect("matched above"), index));
+        }
+        // Interrupted before the journal prepare: the predecessor chain may need the store.
+        let mut journal = self
+            .chain_to(&activation.previous, false)
+            .map_err(|e| err(format!("activation journal held: {e}")))?
+            .0;
+        journal.records.push(prepare.clone());
+        self.write_journal(&journal)?;
+        let index = journal.records.len() - 1;
+        Ok((journal, index))
     }
 
     /// Apply caller-authorised changes in one SQLite transaction. The caller must not perform
