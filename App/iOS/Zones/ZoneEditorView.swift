@@ -90,6 +90,9 @@ struct ZoneEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Material.regularMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        // The bar floats on the always-dark map like the panel, so it is dark in both appearances (B5, B7: the
+        // title failed contrast as light chrome on the night map).
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
             await moveToFallbackStart()
