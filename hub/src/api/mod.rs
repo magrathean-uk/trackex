@@ -15,8 +15,9 @@ pub mod warm;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -28,6 +29,48 @@ use serde::Serialize;
 use crate::auth;
 use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
+
+/// Time allowed to receive the complete body of a mutation.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(crate) async fn read_body(
+    body: Body,
+    limit: usize,
+    read_failed: impl FnOnce() -> ApiError,
+) -> Result<Bytes, ApiError> {
+    tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, limit))
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body did not arrive in time",
+            )
+        })?
+        .map_err(|_| read_failed())
+}
+
+async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Response, ApiError> {
+    let request = if recovery_gate::is_history_mutation(request.method(), request.uri().path()) {
+        buffer_history_body(request).await?
+    } else {
+        request
+    };
+    Ok(next.run(request).await)
+}
+
+pub(crate) async fn buffer_history_body(request: Request) -> Result<Request, ApiError> {
+    let (parts, body) = request.into_parts();
+    let bytes = read_body(body, ingest::BODY_LIMIT, || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("body above {} bytes", ingest::BODY_LIMIT),
+        )
+    })
+    .await?;
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
 
 /// Writes one line to stderr, ignoring a failed write: `eprintln!` panics when stderr is closed,
 /// which would drop the connection without a reply.
@@ -493,8 +536,13 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
     } else {
         routes
     };
+    let routes = routes.fallback(not_found);
+    let routes = if include_recovery_status {
+        routes
+    } else {
+        routes.layer(middleware::from_fn(limit_legacy_mutation_body))
+    };
     routes
-        .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_bearer,

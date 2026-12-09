@@ -291,16 +291,15 @@ pub(crate) fn pair_peer(request: &Request) -> Option<IpAddr> {
 }
 
 /// The pairing body, at most [`PAIR_BODY_LIMIT`] bytes.
-pub(crate) async fn pair_body(body: axum::body::Body) -> Result<axum::body::Bytes, ApiError> {
-    axum::body::to_bytes(body, PAIR_BODY_LIMIT)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
-            )
-        })
+pub(crate) async fn pair_body(body: Body) -> Result<Bytes, ApiError> {
+    crate::api::read_body(body, PAIR_BODY_LIMIT, || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
+        )
+    })
+    .await
 }
 
 /// The hash of a well-formed pairing request's code, for a read-only invitation check that
@@ -354,9 +353,7 @@ pub async fn rotate(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    if !body_is_empty(&headers, body).await {
-        return Err(ApiError::invalid_body("rotate takes no body"));
-    }
+    require_empty_body(&headers, body, "rotate").await?;
     let bearer = device.token.clone();
     let before = match device.kind {
         BearerKind::Current { expires_ms } => Some(expires_ms),
@@ -395,9 +392,7 @@ pub async fn revoke(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    if !body_is_empty(&headers, body).await {
-        return Err(ApiError::invalid_body("revoke takes no body"));
-    }
+    require_empty_body(&headers, body, "revoke").await?;
     let now = state.now_ms();
     let id = device.device_id;
     let revoked = state
@@ -410,16 +405,24 @@ pub async fn revoke(
     }
 }
 
-async fn body_is_empty(headers: &HeaderMap, body: Body) -> bool {
+pub(crate) async fn require_empty_body(
+    headers: &HeaderMap,
+    body: Body,
+    action: &str,
+) -> Result<(), ApiError> {
+    let invalid = || ApiError::invalid_body(format!("{action} takes no body"));
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    declared.unwrap_or(0) == 0
-        && axum::body::to_bytes(body, PAIR_BODY_LIMIT)
-            .await
-            .as_ref()
-            .is_ok_and(Bytes::is_empty)
+    if declared.unwrap_or(0) != 0 {
+        return Err(invalid());
+    }
+    let bytes = crate::api::read_body(body, PAIR_BODY_LIMIT, invalid).await?;
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, or with `.mmm` when the milliseconds are not zero, for UTC `ms`.
