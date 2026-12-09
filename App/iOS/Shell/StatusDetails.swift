@@ -257,6 +257,9 @@ struct StatusActionLabel: View {
         Text(title)
             .font(MagraType.bodyEmphasized)
             .foregroundStyle(ink)
+            // Wraps at the largest text sizes instead of being cut (B7: Hub and Diagnostics clipped).
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, MagraSpace.s)
             .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
             .padding(.horizontal, MagraSpace.cardPadding)
             .contentShape(Rectangle())
@@ -276,24 +279,36 @@ struct StatusValueRow: View {
     var tint: Color?
     var tone: MagraStatus.Tone?
     var selectable = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
-                titleText
-                Spacer(minLength: MagraSpace.s)
-                valueText.multilineTextAlignment(.trailing)
+        Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                stacked
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
+                        titleText
+                        Spacer(minLength: MagraSpace.s)
+                        valueText.multilineTextAlignment(.trailing)
+                    }
+                    stacked
+                }
             }
-            VStack(alignment: .leading, spacing: MagraSpace.stack) {
-                titleText
-                valueText
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, MagraSpace.cardPadding)
         .padding(.vertical, MagraSpace.s)
         .frame(minHeight: MagraLayout.rowMinHeight)
         .accessibilityElement(children: .combine)
+    }
+
+    /// The value under the title, both wrapping: always at the accessibility sizes, so nothing is clipped.
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.stack) {
+            titleText
+            valueText
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var titleText: some View {
