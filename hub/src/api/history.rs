@@ -53,9 +53,25 @@ pub async fn days(
             return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
-        state
-            .with_store(move |store| days_page(store.conn(), &from, &to, after.as_deref()))
-            .await
+        // Stale days are summed in one snapshot on the read connection, off the store lock, so
+        // a cold page never holds up uploads or bearer checks; the sums are written back in one
+        // short step that skips any day whose generation has moved since.
+        let (body, computed) = state
+            .with_reader(move |conn| days_page(conn, &from, &to, after.as_deref()))
+            .await?;
+        // The stored summaries are only a cache: the page is already computed, so a failed write
+        // is logged and the next read sums those days again.
+        if !computed.is_empty()
+            && let Err(e) = state
+                .with_store(move |store| store_summaries(store.conn(), &computed))
+                .await
+        {
+            log_stderr(&format!(
+                "trackex-hub: day summary cache write failed: {}",
+                e.message
+            ));
+        }
+        Ok(body)
     }
     .await;
     respond(reply, &headers)
@@ -241,12 +257,12 @@ fn days_page(
     from: &str,
     to: &str,
     after: Option<&str>,
-) -> Result<String, StoreError> {
+) -> Result<(String, Vec<(String, i64, StoredSummary)>), StoreError> {
     let mut days = geometry::day_rows(conn, from, to, after, DAYS_PER_PAGE as i64 + 1)?;
     let more = days.len() > DAYS_PER_PAGE;
     days.truncate(DAYS_PER_PAGE);
-    // Days whose stored summary is missing or stale are summed from their points and stored in
-    // one transaction, so a cold read costs one commit, not one per day.
+    // Days whose stored summary is missing or stale are summed from their points; the caller
+    // stores them in one transaction, so a cold read costs one commit, not one per day.
     let mut computed = Vec::new();
     let mut s = String::from(r#"{"days":["#);
     for (i, row) in days.iter().enumerate() {
@@ -261,7 +277,7 @@ fn days_page(
                     max_speed_mps: sum.max_speed_mps,
                     point_count: i64::try_from(sum.point_count).unwrap_or(i64::MAX),
                 };
-                computed.push((row.day.as_str(), row.generation, stored));
+                computed.push((row.day.clone(), row.generation, stored));
                 stored
             }
         };
@@ -277,13 +293,6 @@ fn days_page(
             sum.point_count,
         ));
     }
-    // The stored summaries are only a cache: the page is already computed, so a failed write is
-    // logged and the next read sums those days again.
-    if !computed.is_empty()
-        && let Err(e) = store_summaries(conn, &computed)
-    {
-        log_stderr(&format!("trackex-hub: day summary cache write failed: {e}"));
-    }
     s.push_str("],\"cursor\":");
     let key = format!("days|{from}|{to}");
     push_cursor(
@@ -292,16 +301,24 @@ fn days_page(
         more.then(|| days.last().map(|r| r.day.clone())).flatten(),
     );
     s.push('}');
-    Ok(s)
+    Ok((s, computed))
 }
 
+/// Stores the summaries a days page summed, each only while its day is still at the generation
+/// it was summed at (an upload or deletion since then makes it stale).
 fn store_summaries(
     conn: &Connection,
-    computed: &[(&str, i64, StoredSummary)],
+    computed: &[(String, i64, StoredSummary)],
 ) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
     for (day, generation, stored) in computed {
-        geometry::put_summary(&tx, day, *generation, stored)?;
+        let current: Option<i64> = tx
+            .prepare_cached("SELECT generation FROM day_index WHERE day = ?1")?
+            .query_row([day], |r| r.get(0))
+            .optional()?;
+        if current == Some(*generation) {
+            geometry::put_summary(&tx, day, *generation, stored)?;
+        }
     }
     tx.commit()?;
     Ok(())

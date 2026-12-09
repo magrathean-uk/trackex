@@ -168,3 +168,32 @@ async fn a_warm_day_page_reads_the_visit_index_outside_the_store_lock() {
         "an ingest waited {worst:?} of a {elapsed:?} warm one-day read"
     );
 }
+
+/// H1 (review 1209): `GET /v1/days` summed every point of each stale day on its page (up to 366
+/// days) under the store lock, so after an import one days read stalled uploads and every bearer
+/// check. The stale summaries are now summed on the read connection and written back briefly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cold_days_page_lets_ingest_through() {
+    let hub = Arc::new(Hub::start("lock-days").await);
+    let written = write_synthetic_history(&mut hub.db(), 150, 3_000);
+    assert_eq!(written, 450_000);
+    let (elapsed, reply, worst) =
+        read_with_ingests(Arc::clone(&hub), "/v1/days?from=2020-01-01&to=2020-12-31").await;
+    let page: serde_json::Value = reply.json();
+    assert_eq!(page["days"].as_array().unwrap().len(), 150);
+    assert!(
+        worst < elapsed / 2,
+        "an ingest waited {worst:?} of a {elapsed:?} cold days page"
+    );
+    // The summaries were stored: a second read sums nothing and agrees.
+    let again: serde_json::Value = hub
+        .get("/v1/days?from=2020-01-01&to=2020-12-31")
+        .await
+        .json();
+    assert_eq!(again["days"], page["days"]);
+    let stored: i64 = hub
+        .db()
+        .query_row("SELECT COUNT(*) FROM day_summary", [], |r| r.get(0))
+        .unwrap();
+    assert!(stored >= 150, "{stored} summaries stored");
+}
