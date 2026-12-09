@@ -951,6 +951,40 @@ fn cli_status_reports_one_json_line_without_changing_anything() {
     assert_eq!(migrated["devices_active"], 1);
 }
 
+/// P1 (review 1209): the Docker healthcheck runs `status`, which a managed config refused, so a
+/// managed container was never healthy. Status now runs there and reports the listener and TLS
+/// only, leaving the witnessed database unopened.
+#[test]
+fn cli_status_runs_for_a_managed_hub_without_opening_its_database() {
+    let hub = Hub::new("status-managed");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bind = listener.local_addr().unwrap();
+    let roots: Vec<_> = ["authority", "journal", "deltas"]
+        .iter()
+        .map(|name| {
+            let dir = hub.dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .collect();
+    let config = format!(
+        "bind = \"{bind}\"\ndatabase = {:?}\n[recovery]\nauthority = {:?}\njournal = {:?}\ndeltas = {:?}\n",
+        hub.db(),
+        roots[0],
+        roots[1],
+        roots[2]
+    );
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    let out = hub.run(&["status"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let value: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+    assert_eq!(value["running"], true);
+    assert_eq!(value["schema_version"], serde_json::Value::Null);
+    assert_eq!(value["devices_active"], serde_json::Value::Null);
+    assert!(!hub.db().exists(), "status created the database");
+    drop(listener);
+}
+
 #[test]
 fn cli_status_sees_a_listening_hub() {
     let hub = Hub::new("status-running");

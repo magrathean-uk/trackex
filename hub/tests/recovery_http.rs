@@ -413,6 +413,59 @@ async fn managed_credentials_can_rotate_and_revoke_after_verified_admission() {
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
 
+/// HUB-03 (review 1209): credential changes never advance the history revision, so a database
+/// volume rolled back past a revocation and an invitation redemption still proves against the
+/// current authority. The independent credential record now holds the restored copy instead of
+/// reviving the revoked bearer and the redeemed invitation.
+#[tokio::test]
+async fn a_volume_rollback_past_a_revocation_holds_authentication() {
+    let fixture = fixture("credential-rollback");
+    let auth = |bearer: &str| {
+        headers(&[
+            ("Authorization", &format!("Bearer {bearer}")),
+            ("Trackex-Recovery", "1"),
+        ])
+    };
+    let hub = app(&fixture);
+    let (first, _, _) = pair(&hub, &fixture.old_invitation).await;
+    let (status, _, _) = send(&hub, "GET", "/v1/history/status", auth(&first), "").await;
+    assert_eq!(status, StatusCode::OK);
+    drop(hub);
+
+    // The provider snapshots the database volume.
+    checkpoint(&fixture.database);
+    let saved = fixture.dir.join("volume.sqlite");
+    std::fs::copy(&fixture.database, &saved).unwrap();
+
+    // Later: a second phone pairs and the first is revoked.
+    let hub = app(&fixture);
+    let (second, _, _) = pair(&hub, &fixture.fresh_invitation).await;
+    let (status, _, _) = send(&hub, "POST", "/v1/device/revoke", auth(&first), "").await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    drop(hub);
+
+    // The old volume comes back; the authority and the record store are intact.
+    checkpoint(&fixture.database);
+    drop_sidecars(&fixture.database);
+    std::fs::copy(&saved, &fixture.database).unwrap();
+    let hub = app(&fixture);
+    let (status, _, body) = send(&hub, "GET", "/v1/history/status", auth(&first), "").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (status, _, body) = send(
+        &hub,
+        "POST",
+        "/v1/pair",
+        headers(&[("Trackex-Recovery", "1")]),
+        &json!({ "code": fixture.fresh_invitation, "device_name": "synthetic client" }).to_string(),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    let (status, _, _) = send(&hub, "GET", "/v1/history/status", auth(&second), "").await;
+    assert_ne!(status, StatusCode::OK);
+    drop(hub);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
 #[tokio::test]
 async fn managed_watch_gap_marks_only_its_install_and_follows_the_nearest_late_successor() {
     use hub::api::ingest::{WATCH_GAPS_PATH, parse_timestamp};

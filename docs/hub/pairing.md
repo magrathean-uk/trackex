@@ -35,6 +35,8 @@ Use the same `sudo` or `docker compose exec hub` prefix as above. On a Mac, run 
 
 Both work while the hub runs. On a hub with recovery set up, `revoke` waits for the request in flight (up to 10 seconds), and requests that arrive during the revocation itself get a brief "history unavailable" answer that the phone retries; if the hub stays busy, run it again.
 
+Recovery (managed history) is experimental in 1.0. On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
+
 Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
 
 ## If pairing fails

@@ -28,6 +28,11 @@ services:
       - ${TRACKEX_PUBLISH_ADDRESS:?set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address}:${TRACKEX_PORT:-8443}:${TRACKEX_PORT:-8443}
     volumes:
       - trackex-hub:/var/lib/trackex-hub
+      # Managed recovery ([recovery] in the config): the root file system is read-only, so mount
+      # the authority and deltas roots here from storage outside the trackex-hub volume, owned by
+      # uid 10001 with mode 0700, and name the container paths in the config, for example
+      # - /srv/trackex-recovery/authority:/var/lib/trackex-recovery/authority
+      # - /srv/trackex-recovery/deltas:/var/lib/trackex-recovery/deltas
     read_only: true
     tmpfs:
       - /tmp

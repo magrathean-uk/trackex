@@ -605,7 +605,18 @@ pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
     let local_ms = days_from_civil(year, month, day) * 86_400_000
         + (hour * 3600 + minute * 60 + second) * 1000
         + millis;
-    Ok((local_ms - i64::from(offset_min) * 60_000, offset_min))
+    let ts_ms = local_ms - i64::from(offset_min) * 60_000;
+    // The instant itself must fall in 0000-01-01Z..=9999-12-31T23:59:59.999Z: a local year 0000
+    // or 9999 with an offset can leave it, and the hub could neither echo such an instant as a
+    // four-digit year nor name it in a key deletion.
+    const MIN_MS: i64 = -62_167_219_200_000;
+    const MAX_MS: i64 = 253_402_300_799_999;
+    if !(MIN_MS..=MAX_MS).contains(&ts_ms) {
+        return Err(format!(
+            "timestamp {s:?} falls outside years 0000 to 9999 UTC"
+        ));
+    }
+    Ok((ts_ms, offset_min))
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {

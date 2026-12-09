@@ -36,6 +36,9 @@ ProtectKernelLogs=true
 ProtectClock=true
 ProtectHostname=true
 ProtectSystem=strict
+# Managed recovery keeps its authority and deltas roots off this volume; add them with a
+# drop-in (`systemctl edit trackex-hub`: [Service] ReadWritePaths=<authority> <deltas>), or
+# the witness lock cannot be opened and history stays held (docs/hub/maintenance.md).
 ReadWritePaths=/var/lib/trackex-hub
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
