@@ -33,11 +33,8 @@ struct WelcomePage: View {
                 OnboardingCopy.Welcome.trySample, identifier: "onboarding.sample", perform: trySample),
             hero: { Hero() },
             content: {
-                OnboardingFactGroup {
-                    ForEach(OnboardingCopy.Welcome.facts) { fact in
-                        OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
-                    }
-                }
+                // A7: what Trackex does, as plain lines on the ground, not raised rows that look like they open.
+                OnboardingFeatureList(facts: OnboardingCopy.Welcome.facts)
                 if sampleRefused {
                     OnboardingNoteCard(text: model.services.demo.refusal == .watchArmed
                         ? OnboardingCopy.Welcome.sampleRefusedWatch : OnboardingCopy.Welcome.sampleRefused)

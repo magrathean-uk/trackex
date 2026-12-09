@@ -20,9 +20,10 @@ enum DaysText {
         civilCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
     }
 
-    /// "Tue 24 Nov 2026".
+    /// "Tue 24 Nov": a row under its month heading, which already names the year (A1). VoiceOver keeps the full
+    /// date through `rowLabel`.
     static func rowDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(civilFormat.weekday(.abbreviated).day().month(.abbreviated).year()) ?? day.description
+        date(day)?.formatted(civilFormat.weekday(.abbreviated).day().month(.abbreviated)) ?? day.description
     }
 
     /// "Tuesday 24 November 2026".
