@@ -252,12 +252,15 @@ async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bo
     Ok((index.expect("at least one refresh"), false))
 }
 
+/// A day summary a days page summed: the day, the generation it was summed at, the summary.
+type Summed = (String, i64, StoredSummary);
+
 fn days_page(
     conn: &Connection,
     from: &str,
     to: &str,
     after: Option<&str>,
-) -> Result<(String, Vec<(String, i64, StoredSummary)>), StoreError> {
+) -> Result<(String, Vec<Summed>), StoreError> {
     let mut days = geometry::day_rows(conn, from, to, after, DAYS_PER_PAGE as i64 + 1)?;
     let more = days.len() > DAYS_PER_PAGE;
     days.truncate(DAYS_PER_PAGE);
@@ -306,10 +309,7 @@ fn days_page(
 
 /// Stores the summaries a days page summed, each only while its day is still at the generation
 /// it was summed at (an upload or deletion since then makes it stale).
-fn store_summaries(
-    conn: &Connection,
-    computed: &[(String, i64, StoredSummary)],
-) -> Result<(), StoreError> {
+fn store_summaries(conn: &Connection, computed: &[Summed]) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
     for (day, generation, stored) in computed {
         let current: Option<i64> = tx
