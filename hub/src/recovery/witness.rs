@@ -42,6 +42,11 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+/// Why a fresh enrolment refuses a replay root that already holds records (HUB-12).
+pub const USED_REPLAY_ROOT: &str = "the replay root already holds the records of a history; a new \
+     hub needs an empty replay root, and an existing history is restored by staging and \
+     activating a witnessed package";
+
 fn err(e: impl std::fmt::Display) -> Error {
     Error(e.to_string())
 }
@@ -468,6 +473,12 @@ impl Witness {
         proved.map_err(|e| err(format!("admission held: {e:?}")))
     }
 
+    /// Whether the replay record store at `deltas` already holds records of some history, which
+    /// a fresh enrolment refuses (see [`USED_REPLAY_ROOT`]).
+    pub fn replay_records_exist(deltas: &Path) -> Result<bool> {
+        super::records::has_any(deltas).map_err(err)
+    }
+
     /// Freshness must be attested by the provisioner: existing empty legacy databases cannot be
     /// distinguished from a newly created database by inspecting SQLite. No legacy adoption here.
     pub fn enrol_fresh(
@@ -482,6 +493,11 @@ impl Witness {
             || has_artifacts(&self.journal, "journal.json")?
         {
             return Err(err("not a fresh unprovisioned database"));
+        }
+        if let Some(root) = &self.records
+            && super::records::has_any(root).map_err(err)?
+        {
+            return Err(err(USED_REPLAY_ROOT));
         }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

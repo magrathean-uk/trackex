@@ -283,6 +283,10 @@ fn open_database(config: &Config, enrol_fresh: bool) -> Result<Connection, CliEr
                 ));
             }
         }
+        // Refused before the database exists, so a refusal leaves nothing to clear away.
+        if Witness::replay_records_exist(&recovery.deltas).map_err(recovery_error)? {
+            return Err(recovery_error(crate::recovery::witness::USED_REPLAY_ROOT));
+        }
         OpenOptions::new()
             .write(true)
             .create_new(true)
