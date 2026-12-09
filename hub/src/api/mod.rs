@@ -110,6 +110,14 @@ pub fn system_clock() -> Clock {
 #[derive(Clone)]
 pub struct ApiState {
     inner: Arc<Inner>,
+    warmer_access: WarmerAccess,
+}
+
+#[derive(Clone)]
+enum WarmerAccess {
+    Unmanaged,
+    Managed(recovery_gate::RecoveryGate),
+    Worker(recovery_gate::RecoveryGate),
 }
 
 struct Inner {
@@ -151,6 +159,7 @@ impl ApiState {
                 warmer: warmer.then(warm::Warmer::default),
                 pair_throttle: Mutex::default(),
             }),
+            warmer_access: WarmerAccess::Unmanaged,
         }
     }
 
@@ -163,7 +172,17 @@ impl ApiState {
     /// warmer.
     pub fn nudge_warmer(&self, unreadable: Vec<String>) {
         if let Some(warmer) = self.warmer() {
-            warm::nudge(self, warmer, unreadable);
+            if let WarmerAccess::Managed(gate) = &self.warmer_access {
+                // Only the background clone acquires its own admission. HTTP handlers
+                // already hold it through the middleware when they use the shared store.
+                let worker = Self {
+                    inner: Arc::clone(&self.inner),
+                    warmer_access: WarmerAccess::Worker(gate.clone()),
+                };
+                warm::nudge(&worker, warmer, unreadable);
+            } else {
+                warm::nudge(self, warmer, unreadable);
+            }
         }
     }
 
@@ -198,8 +217,13 @@ impl ApiState {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     {
+        let admission = match &self.warmer_access {
+            WarmerAccess::Worker(gate) => Some(gate.admit_warmer().await?),
+            _ => None,
+        };
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
+            let _admission = admission;
             let mut guard = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.is_none() {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
@@ -644,7 +668,11 @@ async fn input_receipt(
 /// Routes for a configured recovery history. Admission is outermost: a held authority answers
 /// before anything opens the SQLite database, an unrecognised bearer is refused through a
 /// read-only lookup before any proof work, and pairing and the store open only after the proof.
-pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+    state.warmer_access = WarmerAccess::Managed(gate.clone());
+    if tokio::runtime::Handle::try_current().is_ok() {
+        state.nudge_warmer(Vec::new());
+    }
     let gate = recovery_gate::GateState {
         gate,
         api: state.clone(),

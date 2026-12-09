@@ -2120,16 +2120,10 @@ pub fn app(database: PathBuf) -> Router {
     app_with(ApiState::new(database.clone()), database)
 }
 
-/// [`app`] with the legacy background warmer started on a first pass. Managed recovery starts
-/// without a warmer so a history read cannot trigger background database work.
+/// [`app`] with a first warming pass. The managed router admits the warmer through its gate.
 fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryGate>) -> Router {
-    let managed = recovery.is_some();
-    let state = if managed {
-        ApiState::with_clock(database.clone(), api::system_clock())
-    } else {
-        ApiState::new(database.clone())
-    };
-    if !managed {
+    let state = ApiState::new(database.clone());
+    if recovery.is_none() {
         state.nudge_warmer(Vec::new());
     }
     app_configured(state, database, recovery)

@@ -564,6 +564,72 @@ async fn managed_readiness_during_body(tag: &str, path: &str) {
 }
 
 #[tokio::test]
+async fn managed_warmer_waits_for_proof_and_warms_after_ingest() {
+    let fixture = fixture("managed-warming");
+    let witness_file = fixture.recovery.authority.join("authority.json");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    ingest(
+        &app,
+        &auth,
+        "first-warm-input",
+        &overland("fixture", "2026-06-14T11:00:00Z", 0.0),
+    )
+    .await;
+    drop(app);
+
+    let held_file = witness_file.with_extension("held");
+    std::fs::rename(&witness_file, &held_file).unwrap();
+    let gate = RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone());
+    let state = ApiState::with_clock_and_warmer(fixture.database.clone(), Arc::new(|| NOW));
+    let app = hub::api::managed_router(state, gate.clone());
+    assert!(!gate.ready().await);
+    let warm_rows = || -> i64 {
+        Connection::open(&fixture.database)
+            .unwrap()
+            .query_row("SELECT count(*) FROM day_geometry", [], |row| row.get(0))
+            .unwrap()
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(warm_rows(), 0);
+    std::fs::rename(&held_file, &witness_file).unwrap();
+    let wait_for_geometry = || async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while warm_rows() != 4 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("admitted geometry was not warmed");
+    };
+    wait_for_geometry().await;
+
+    ingest(
+        &app,
+        &auth,
+        "second-warm-input",
+        &overland("fixture", "2026-06-14T11:01:00Z", 0.001),
+    )
+    .await;
+    wait_for_geometry().await;
+    let mut request = Request::get("/v1/tiles/12/2048/1362?v=1")
+        .body(Body::empty())
+        .unwrap();
+    *request.headers_mut() = auth;
+    let tile = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(tile.status(), StatusCode::OK);
+    assert!(tile.headers().contains_key("etag"));
+    let body = axum::body::to_bytes(tile.into_body(), 1_048_576)
+        .await
+        .unwrap();
+    assert!(!hub::geo::tiles::decode(&body).unwrap().is_empty());
+    assert!(gate.ready().await);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
 async fn unauthenticated_requests_do_no_proof_work_and_steady_state_reuses_the_proof() {
     let fixture = fixture("no-proof-before-auth");
     let (app, gate) = app_with_gate(&fixture);

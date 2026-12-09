@@ -11,7 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::api::{ApiError, ApiState, Clock, buffer_history_body};
 use crate::config::RecoveryConfig;
@@ -34,7 +34,7 @@ struct Inner {
     authority: PathBuf,
     journal: PathBuf,
     deltas: PathBuf,
-    serial: Mutex<()>,
+    serial: Arc<Mutex<()>>,
     proofs: Arc<ProofCache>,
 }
 
@@ -85,7 +85,7 @@ impl RecoveryGate {
                 authority: config.authority,
                 journal: config.journal,
                 deltas: config.deltas,
-                serial: Mutex::new(()),
+                serial: Arc::default(),
                 proofs: Arc::default(),
             }),
         }
@@ -104,6 +104,20 @@ impl RecoveryGate {
     pub async fn ready(&self) -> bool {
         let _serial = self.inner.serial.lock().await;
         self.verify(false).await.is_ok()
+    }
+
+    /// Prove a warmer read or cache write without settling an interrupted revision.
+    /// The caller holds both guards for the database step, and releases them before building.
+    pub(super) async fn admit_warmer(&self) -> Result<(Witness, OwnedMutexGuard<()>), ApiError> {
+        let serial = Arc::clone(&self.inner.serial).lock_owned().await;
+        let (_, witness) = self.verify(false).await.map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "history_unavailable",
+                "history recovery proof is unavailable",
+            )
+        })?;
+        Ok((witness, serial))
     }
 
     /// Settle an interrupted ordinary revision with the offline proofs before serving: commit it
