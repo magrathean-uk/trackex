@@ -120,8 +120,26 @@ func gpxFixture(_ name: String) throws -> Data {
         let error = await #expect(throws: GPXImportError.self) {
             _ = try await GPXImporter(sink: CountingSink()).importFile(at: url, fileID: "big")
         }
-        #expect(error == .tooLarge(megabytes: 201))
+        let megabytes = (GPXImporter.maximumFileBytes + 2_000_000 - 1) / 1_000_000
+        #expect(error == .tooLarge(megabytes: megabytes))
         #expect(error?.errorDescription?.contains("Split it") == true)
+        // The message names the limit in force, not a stale figure.
+        #expect(error?.errorDescription?.contains("under \(GPXImporter.maximumFileBytes / 1_000_000) MB") == true)
+    }
+
+    /// U-F7: the limit is what a phone can parse, not what a disk can hold. The XML tree is held many times the
+    /// file size, so a file of this size must be refused before it is read.
+    @Test func aFileOfAHundredMegabytesIsRefusedBeforeItIsRead() async throws {
+        let dir = try TempDirectory()
+        let url = dir.url.appendingPathComponent("large.gpx")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: 100_000_000)
+        try handle.close()
+        let error = await #expect(throws: GPXImportError.self) {
+            _ = try await GPXImporter(sink: CountingSink()).importFile(at: url, fileID: "large")
+        }
+        #expect(error == .tooLarge(megabytes: 100))
     }
 
     @Test func aSmallFileIsReadFromDisk() async throws {

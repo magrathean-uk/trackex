@@ -10,6 +10,8 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     case missingTime(count: Int)
     /// The file is above `GPXImporter.maximumFileBytes`; `megabytes` is its size, rounded up.
     case tooLarge(megabytes: Int)
+    /// The files previewed together would be above `ImportPreviews.maximumCombinedBytes`; `limitMegabytes` is that limit.
+    case combinedTooLarge(limitMegabytes: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -20,6 +22,9 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
         case .tooLarge(let megabytes):
             "This GPX file is \(megabytes) MB, which is too big to import in one go. "
                 + "Split it into files under \(GPXImporter.maximumFileBytes / 1_000_000) MB and import them one at a time."
+        case .combinedTooLarge(let limit):
+            "This file was left out because the files chosen together are over \(limit) MB. "
+                + "Choose fewer files at a time."
         }
     }
 }
@@ -68,8 +73,9 @@ public struct GPXImportSummary: Sendable, Hashable {
 
 /// Imports GPX 1.0 and 1.1 tracks as source `gpx` through `PointSink`, one route per track.
 public struct GPXImporter: Sendable {
-    /// Files above this size are refused: the XML tree is held in memory, many times the file size.
-    public static let maximumFileBytes = 200_000_000
+    /// Files above this size are refused: the XML tree is held in memory, many times the file size, and an
+    /// iPhone ends an app that grows past about a gigabyte or two. Estimated, not measured on a device.
+    public static let maximumFileBytes = 25_000_000
 
     private let sink: any PointSink
     let utcOffsetMinutes: @Sendable (Date) -> Int
