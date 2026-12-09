@@ -275,31 +275,6 @@ struct OnboardingFactGroup<Content: View>: View {
     }
 }
 
-/// Welcome's three lines about the app (A7): glyph and words on the ground, no card, hairline or row height that
-/// would read as a list to tap. VoiceOver reads each line as plain text.
-struct OnboardingFeatureList: View {
-    let facts: [OnboardingFactCopy]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.m) {
-            ForEach(facts) { fact in
-                Label {
-                    Text(fact.title)
-                        .font(MagraType.body)
-                        .foregroundStyle(MagraColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: fact.symbol)
-                        .foregroundStyle(MagraColor.text2)
-                        .accessibilityHidden(true)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, MagraSpace.s)
-    }
-}
-
 /// The colour of a fact row's symbol: the accent for plain facts, a status colour where a state is reported
 /// (the connection test and loading stages).
 enum OnboardingFactTone: Sendable {

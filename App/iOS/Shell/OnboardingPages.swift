@@ -222,3 +222,28 @@ struct WelcomeLogo: View {
             .accessibilityHidden(true)
     }
 }
+
+/// Welcome's three lines about the app (A7): glyph and words on the ground, no card, hairline or row height that
+/// would read as a list to tap. VoiceOver reads each line as plain text.
+struct OnboardingFeatureList: View {
+    let facts: [OnboardingFactCopy]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
+            ForEach(facts) { fact in
+                Label {
+                    Text(fact.title)
+                        .font(MagraType.body)
+                        .foregroundStyle(MagraColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                } icon: {
+                    Image(systemName: fact.symbol)
+                        .foregroundStyle(MagraColor.text2)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, MagraSpace.s)
+    }
+}

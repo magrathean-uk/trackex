@@ -223,25 +223,11 @@ public struct TrackexSeriesCanvas: View {
             let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
             for (index, run) in series.runs.enumerated() where run.count > 1 {
                 if let colours = series.segmentColours?[safe: index], colours.count == run.count - 1 {
-                    drawColouredRun(run, colours: colours, series: series, style: style, context: &context, plot: plot)
+                    drawColouredRun(run, colours: colours, series: series, context: &context, plot: plot)
                 } else {
                     context.stroke(buildPath(run: run, series: series, plot: plot), with: .color(series.role.color), style: style)
                 }
             }
-        }
-    }
-
-    /// One stroke per stretch of equal colour, so a run of one band is still one path.
-    private func drawColouredRun(
-        _ run: [CGPoint], colours: [Color], series: Series, style: StrokeStyle, context: inout GraphicsContext, plot: CGRect
-    ) {
-        var start = 0
-        while start < colours.count {
-            var end = start
-            while end + 1 < colours.count, colours[end + 1] == colours[start] { end += 1 }
-            let stretch = Array(run[start...(end + 1)])
-            context.stroke(buildPath(run: stretch, series: series, plot: plot), with: .color(colours[start]), style: style)
-            start = end + 1
         }
     }
 
@@ -307,6 +293,23 @@ public struct TrackexSeriesCanvas: View {
             .onEnded { _ in
                 scrubX = nil
             }
+    }
+}
+
+extension TrackexSeriesCanvas {
+    /// One stroke per stretch of equal colour, so a run of one band is still one path.
+    func drawColouredRun(
+        _ run: [CGPoint], colours: [Color], series: Series, context: inout GraphicsContext, plot: CGRect
+    ) {
+        let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
+        var start = 0
+        while start < colours.count {
+            var end = start
+            while end + 1 < colours.count, colours[end + 1] == colours[start] { end += 1 }
+            let stretch = Array(run[start...(end + 1)])
+            context.stroke(buildPath(run: stretch, series: series, plot: plot), with: .color(colours[start]), style: style)
+            start = end + 1
+        }
     }
 }
 
