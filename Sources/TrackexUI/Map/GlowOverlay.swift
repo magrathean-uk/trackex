@@ -221,8 +221,9 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
         guard !tracks.isEmpty else { return }
         let projection = MapPointProjection(origin: overlay.boundingMapRect.origin)
         let style = GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha)
-        if let core = renderer as? GlowRenderCore {
-            core.draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style, haloWidth: haloWidth)
+        if renderer is GlowRenderCore {
+            GlowRenderCore(haloWidth: haloWidth)
+                .draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
         } else {
             renderer.draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
         }

@@ -16,7 +16,13 @@ import TrackexCore
 /// Health import's history a tile took seconds, so MapKit showed no routes at that zoom until it
 /// was done. The skipping does not depend on the tile, so neighbouring tiles meet seamlessly.
 public struct GlowRenderCore: GlowRendering {
-    public init() {}
+    /// The halo's width in drawing units for every draw (0: no halo, the all-time overview tier of
+    /// `TrackexRoute.allTimeStroke`); nil draws it `TrackexRoute.haloWidthFactor` times the core's width.
+    public var haloWidth: CGFloat?
+
+    public init(haloWidth: CGFloat? = nil) {
+        self.haloWidth = haloWidth
+    }
 
     public func draw(
         _ tracks: [DayTrack],
@@ -25,27 +31,7 @@ public struct GlowRenderCore: GlowRendering {
         clipCircles: [ZoneCircle],
         style: GlowStyle
     ) {
-        draw(
-            tracks, in: context, projection: projection, clipCircles: clipCircles, style: style,
-            haloWidth: style.lineWidth * TrackexRoute.haloWidthFactor)
-    }
-
-    /// As `draw(_:in:projection:clipCircles:style:)` with the halo's width given (0: no halo, the all-time
-    /// overview tier of `TrackexRoute.allTimeStroke`).
-    ///
-    /// Blending (B4, M8): the halos are summed (`plusLighter`) in a layer of their own laid on the map at
-    /// `TrackexRoute.haloCeiling`, so a pile of halos never turns white; the cores are drawn over it with
-    /// normal blending in `TrackexRoute.drawRank` order (unknown speed, then slow to fast, the faster band on
-    /// top), so where routes overlap the top route keeps its hue and repeated lines of one band brighten
-    /// only up to that band's colour.
-    public func draw(
-        _ tracks: [DayTrack],
-        in context: CGContext,
-        projection: some GlowProjection,
-        clipCircles: [ZoneCircle],
-        style: GlowStyle,
-        haloWidth: CGFloat
-    ) {
+        let haloWidth = self.haloWidth ?? style.lineWidth * TrackexRoute.haloWidthFactor
         context.saveGState()
         defer { context.restoreGState() }
 

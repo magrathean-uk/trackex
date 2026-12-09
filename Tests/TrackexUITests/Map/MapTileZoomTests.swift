@@ -255,7 +255,8 @@ struct MapTileZoomTests {
         for (vertices, points, tiles) in [(11_999, 0, false), (12_000, 0, true), (0, 168_000, true), (0, 167_999, false)] {
             let answer = summary(vertices: vertices, points: points)
             for allowed in [true, false] {
-                let rig = await spyModel(levels: [3: history, 0: history], answer: .init(tilesAllowed: allowed, pending: [], summary: answer))
+                let rig = await spyModel(
+                    levels: [3: history, 0: history], answer: .init(tilesAllowed: allowed, pending: [], summary: answer))
                 let calls = await rig.spy.trackCalls
                 #expect(rig.model.drawsFromTiles == (tiles && allowed), "\(vertices) vertices, \(points) points")
                 #expect(rig.model.routesHeldForTiles == (tiles && !allowed))

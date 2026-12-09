@@ -82,9 +82,9 @@ import TrackexCore
         // Beside the cores only the halos are lit: many of them stay at or under the ceiling's grey.
         let lines = (0..<30).map { index in line((-60, Double(index % 3) - 1), (60, Double(index % 3) - 1), speed: Double(index % 5) * 6) }
         let context = canvas()
-        GlowRenderCore().draw(
+        GlowRenderCore(haloWidth: 16).draw(
             [DayTrack(date: day, lines: lines)], in: context, projection: Flat(), clipCircles: [],
-            style: GlowStyle(lineWidth: 4, baseAlpha: TrackexRoute.allTimeBaseAlpha), haloWidth: 16)
+            style: GlowStyle(lineWidth: 4, baseAlpha: TrackexRoute.allTimeBaseAlpha))
         let fringe = pixel(context, 100, 106)
         let ceiling = Int((TrackexRoute.haloCeiling * 255).rounded())
         for value in fringe { #expect(value <= ceiling + 2, "halo \(fringe) above the ceiling \(ceiling)") }
@@ -93,9 +93,9 @@ import TrackexCore
 
     @Test func noHaloWhenItsWidthIsZero() {
         let context = canvas()
-        GlowRenderCore().draw(
+        GlowRenderCore(haloWidth: 0).draw(
             [DayTrack(date: day, lines: [line((-60, 0), (60, 0), speed: 20)])], in: context, projection: Flat(),
-            clipCircles: [], style: GlowStyle(lineWidth: 4, baseAlpha: 1), haloWidth: 0)
+            clipCircles: [], style: GlowStyle(lineWidth: 4, baseAlpha: 1))
         #expect(pixel(context, 100, 105) == [0, 0, 0])
         #expect(pixel(context, 100, 100) != [0, 0, 0])
     }

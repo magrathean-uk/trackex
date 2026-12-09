@@ -12,7 +12,8 @@ import Testing
         let city = TrackexRoute.allTimeStroke(zoom: 15)
         #expect(overview == .init(coreWidth: 1.5, haloWidth: 0))
         #expect(region == .init(coreWidth: 2, haloWidth: 5))
-        #expect(city == .init(coreWidth: TrackexRoute.allTimeLineWidth, haloWidth: TrackexRoute.allTimeLineWidth * TrackexRoute.haloWidthFactor))
+        let cityHalo = TrackexRoute.allTimeLineWidth * TrackexRoute.haloWidthFactor
+        #expect(city == .init(coreWidth: TrackexRoute.allTimeLineWidth, haloWidth: cityHalo))
         #expect(overview.coreWidth < region.coreWidth && region.coreWidth < city.coreWidth)
         #expect(TrackexRoute.allTimeMaximumReach == city.haloWidth)
     }

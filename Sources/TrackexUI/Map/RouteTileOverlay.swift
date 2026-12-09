@@ -166,22 +166,6 @@ enum RouteTileGeometry {
     }
 }
 
-/// One stroke of a route tile draw: a speed band (nil: the glow colour) and the visit bucket of its segments'
-/// weights (`TrackexRoute.visitBucket`), which sets its core alpha.
-struct RouteTileStroke: Hashable {
-    var band: Int?
-    var bucket: Int
-
-    /// The core alpha of the bucket (`TrackexRoute.visitBucketAlphas`).
-    var alpha: CGFloat { TrackexRoute.visitBucketAlphas[min(max(0, bucket), TrackexRoute.visitBucketAlphas.count - 1)] }
-
-    /// Draw order (B4, M8): unknown speed, then the bands slow to fast, within a band the dimmer bucket first.
-    static func drawsBefore(_ a: RouteTileStroke, _ b: RouteTileStroke) -> Bool {
-        let rankA = a.band.map { $0 + 1 } ?? 0, rankB = b.band.map { $0 + 1 } ?? 0
-        return rankA != rankB ? rankA < rankB : a.bucket < b.bucket
-    }
-}
-
 /// One overlay over the whole world for the hub route tiles, under the glow overlay.
 public final class RouteTileOverlay: NSObject, MKOverlay {
     public var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -284,10 +268,18 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         // made Quartz fill a cap per endpoint, about 300 ms a dense tile on a device.
         context.setLineCap(.butt)
         context.setLineJoin(.bevel)
+        let parts = strokeParts(plan, within: padded, reach: reach, origin: origin)
+        strokeParts(parts, lineWidth: lineWidth, haloWidth: haloWidth, in: context)
+    }
+
+    /// One drawn tile's strokes, with the clip of a stand-in ancestor (nil: none).
+    private typealias Part = (clip: [CGRect]?, paths: [RouteTileStroke: [CGMutablePath]])
+
+    /// Every drawn tile's strokes first, each with the clip of a stand-in ancestor, so the halos of all of them
+    /// go into one capped layer and the cores of all of them are drawn in one band order (B4, M8).
+    private func strokeParts(_ plan: [RouteTileDrawItem], within padded: MKMapRect, reach: Double, origin: MKMapPoint) -> [Part] {
         var budget = RouteTileGeometry.maxSegmentsPerDraw
-        // Every drawn tile's strokes first, each with the clip of a stand-in ancestor, so the halos of all of
-        // them go into one capped layer and the cores of all of them are drawn in one band order (B4, M8).
-        var parts: [(clip: [CGRect]?, paths: [RouteTileStroke: [CGMutablePath]])] = []
+        var parts: [Part] = []
         for item in plan where budget > 0 {
             guard let clips = item.clips else {
                 parts.append((nil, RouteTileGeometry.paths(of: item.tile, within: padded, origin: origin, byBand: true, budget: &budget)))
@@ -301,7 +293,13 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 areas.map { CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y, width: $0.width, height: $0.height) },
                 RouteTileGeometry.paths(of: item.tile, within: within, origin: origin, byBand: true, budget: &budget)))
         }
-        func each(_ body: (RouteTileStroke, CGMutablePath) -> Void, order: [RouteTileStroke]) {
+        return parts
+    }
+
+    /// The halos of `parts` in one capped layer (none at overview, `haloWidth` 0), then their cores band by band
+    /// with normal blending, so a faster band of one tile is never under a slower one of the next.
+    private func strokeParts(_ parts: [Part], lineWidth: CGFloat, haloWidth: CGFloat, in context: CGContext) {
+        func each(_ order: [RouteTileStroke], _ body: (RouteTileStroke, CGMutablePath) -> Void) {
             for part in parts {
                 if let clip = part.clip {
                     context.saveGState()
@@ -314,18 +312,17 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let order = Set(parts.flatMap(\.paths.keys)).sorted(by: RouteTileStroke.drawsBefore)
         if haloWidth > 0 {
             GlowRenderCore.haloLayer(in: context) {
-                each({ stroke, path in
+                each(order) { stroke, path in
                     self.stroke(path, RouteTileGeometry.colour(band: stroke.band), width: haloWidth,
                                 alpha: TrackexRoute.haloLayerAlpha(core: stroke.alpha), in: context)
-                }, order: order)
+                }
             }
         }
         context.setBlendMode(.normal)
-        // Band by band across every drawn tile, so a faster band of one tile is never under a slower one of the next.
         for stroke in order {
-            each({ _, path in
+            each([stroke]) { _, path in
                 self.stroke(path, RouteTileGeometry.colour(band: stroke.band), width: lineWidth, alpha: stroke.alpha, in: context)
-            }, order: [stroke])
+            }
         }
     }
 
