@@ -1,0 +1,37 @@
+import Testing
+import TrackexCore
+@testable import TrackexUI
+
+/// B1: the Zones map without a location fix opens on the owner's history or region, never on 0 N 0 E.
+@Suite struct ZoneStartTests {
+    private func day(_ date: String, _ points: [(Double, Double)]) -> DayTrack {
+        DayTrack(date: LocalDay(date)!, lines: [
+            TrackLine(coordinates: points.map { Coordinate(latitude: $0.0, longitude: $0.1) }, source: .phone, meanSpeed: 5, visits: 1)
+        ])
+    }
+
+    private let region = ZoneStartView(centre: Coordinate(latitude: 47.5, longitude: 19.0), distanceMetres: 400_000)
+
+    @Test func theLastRecordedPointComesFirst() throws {
+        let history = [day("2026-03-01", [(51.5, -0.1)]), day("2026-04-01", [(10, 20), (52.2, 0.1)])]
+        let view = try #require(ZoneStart.resolve(history: history, deviceRegion: region))
+        #expect(view.centre == Coordinate(latitude: 52.2, longitude: 0.1))
+        #expect(view.distanceMetres == ZoneStart.streetDistance)
+    }
+
+    @Test func aDayWithoutLinesIsSkipped() throws {
+        let history = [day("2026-03-01", [(51.5, -0.1)]), DayTrack(date: LocalDay("2026-04-01")!, lines: [])]
+        let view = try #require(ZoneStart.resolve(history: history, deviceRegion: nil))
+        #expect(view.centre == Coordinate(latitude: 51.5, longitude: -0.1))
+    }
+
+    @Test func noHistoryFallsBackToTheDeviceRegionWithinTheCameraRange() throws {
+        let view = try #require(ZoneStart.resolve(history: [], deviceRegion: region))
+        #expect(view.centre == region.centre)
+        #expect(view.distanceMetres == ZoneStart.maximumDistance)
+    }
+
+    @Test func nothingKnownGivesNoStart() {
+        #expect(ZoneStart.resolve(history: [], deviceRegion: nil) == nil)
+    }
+}
