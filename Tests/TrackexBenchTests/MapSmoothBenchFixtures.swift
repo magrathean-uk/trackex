@@ -148,9 +148,14 @@ final class SyntheticTiles: RouteTileProviding, Sendable {
     private let pending = Mutex<[DayTrack]>([])
     private let summary: RouteTileSummary
 
-    init(world: SyntheticWorld) {
-        days = world.days.reversed()
-        summary = world.summary
+    convenience init(world: SyntheticWorld) {
+        self.init(lines: world.lines, days: world.days, summary: world.summary)
+    }
+
+    /// Tiles of any lines (the sample city for the pictures), `days` oldest first.
+    init(lines: [SyntheticWorld.Line], days worldDays: [LocalDay], summary: RouteTileSummary) {
+        days = worldDays.reversed()
+        self.summary = summary
         let worldPixels = Double(Int64(1) << Self.baseZoom) * RouteTilePayload.tilePixels
         func pixel(_ c: Coordinate) -> (Double, Double) {
             let radians = c.latitude * .pi / 180
@@ -158,8 +163,8 @@ final class SyntheticTiles: RouteTileProviding, Sendable {
         }
         let bucketSpan = RouteTilePayload.tilePixels * Double(Int64(1) << (Self.baseZoom - Self.bucketZoom))
         var buckets: [Int64: [Segment]] = [:]
-        let dayCount = world.days.count
-        for line in world.lines {
+        let dayCount = worldDays.count
+        for line in lines {
             let bin = UInt8(RouteTilePayload.speedBin(metresPerSecond: line.speed) ?? 255)
             let day = UInt16(dayCount - 1 - line.day)
             var previous = pixel(line.coordinates[0])
